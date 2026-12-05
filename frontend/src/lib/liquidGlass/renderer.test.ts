@@ -117,5 +117,8 @@ describe("panelGeometryStale", () => {
     expect(panelGeometryStale(hiddenCollected(100, 100, 100, 100), 1280, 800, 2)).toBe(false);
     expect(panelGeometryStale(hiddenCollected(-200, -200, 100, 100), 1280, 800, 2)).toBe(true);
     expect(panelGeometryStale(hiddenCollected(100, 100, 110, 100), 1280, 800, 2)).toBe(true);
+    expect(panelGeometryStale(hiddenCollected(-120, 100, -119.25, 100), 1280, 800, 2)).toBe(true);
+    expect(panelGeometryStale(hiddenCollected(100, -80, 100, -79.25), 1280, 800, 2)).toBe(true);
+    expect(panelGeometryStale(hiddenCollected(-130, 100, -129.5, 100), 1280, 800, 2)).toBe(false);
   });
 });

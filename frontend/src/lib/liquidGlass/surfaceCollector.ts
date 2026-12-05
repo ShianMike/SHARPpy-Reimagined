@@ -262,14 +262,19 @@ export function panelGeometryStale(collected: CollectedSurfaces, viewportW: numb
   }
   for (const el of collected.webglHidden) {
     const rect = el.getBoundingClientRect();
+    const visible = rect.width >= 2 && rect.height >= 2 && rect.right > 0 && rect.bottom > 0
+      && rect.left < viewportW && rect.top < viewportH;
     const recorded = collected.hiddenRects.get(el);
-    if (recorded !== undefined
-      && Math.abs(rect.left - recorded.left) <= 1 && Math.abs(rect.top - recorded.top) <= 1
-      && Math.abs(rect.width - recorded.width) <= 1 && Math.abs(rect.height - recorded.height) <= 1) {
+    if (recorded === undefined) {
+      if (visible) return true;
       continue;
     }
-    if (rect.width >= 2 && rect.height >= 2 && rect.right > 0 && rect.bottom > 0
-      && rect.left < viewportW && rect.top < viewportH) {
+    const wasVisible = recorded.width >= 2 && recorded.height >= 2 && recorded.left + recorded.width > 0
+      && recorded.top + recorded.height > 0 && recorded.left < viewportW && recorded.top < viewportH;
+    if (!wasVisible && visible) return true;
+    if (visible
+      && (Math.abs(rect.left - recorded.left) > 1 || Math.abs(rect.top - recorded.top) > 1
+        || Math.abs(rect.width - recorded.width) > 1 || Math.abs(rect.height - recorded.height) > 1)) {
       return true;
     }
   }

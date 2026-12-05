@@ -117,6 +117,7 @@ export function LiquidGlassHost(): ReactNode {
     let motionLikely = true;
     let lastCollected: CollectedSurfaces | null = null;
     let lastViewportW = -1, lastViewportH = -1, lastDpr = -1, lastIsMap = false;
+    let geometryProbePending = false;
     let mapBgRgb = readMapBackgroundRgb();
     const drawnElements = new Set<HTMLElement>();
 
@@ -136,6 +137,10 @@ export function LiquidGlassHost(): ReactNode {
       renderer.resize(viewportW * dpr, viewportH * dpr);
       const isMap = isMapWorkspaceRef.current;
       const viewMatch = lastViewportW === viewportW && lastViewportH === viewportH && lastDpr === dpr && lastIsMap === isMap;
+      if (geometryProbePending) {
+        geometryProbePending = false;
+        if (!surfacesDirty && !motionLikely && stalePanelGeometry()) surfacesDirty = true;
+      }
       const cached = lastCollected !== null && !surfacesDirty && !motionLikely && !lastCollected.hasActiveAnimations && viewMatch ? lastCollected : null;
       const collected = cached ?? collectLiquidPanels(isMap, viewportW, viewportH, dpr, motionLikely);
       const rendered = renderer.renderFrame(collected.base, collected.overlay, overlayRef.current, {
@@ -205,14 +210,16 @@ export function LiquidGlassHost(): ReactNode {
       schedule();
     };
 
-    // An unrelated transition can still move glass (a sibling height change shifts
-    // a panel); compare cached geometry on filtered events, and otherwise skip.
+    // An unrelated transition can still move glass (a sibling height change shifts a
+    // panel). Defer the geometry probe to the frame scheduler so animation bursts pay
+    // one layout check per frame, and keep skipping collection when nothing moved.
     const stalePanelGeometry = (): boolean =>
       lastCollected === null || panelGeometryStale(lastCollected, lastViewportH, lastDpr);
 
     const onMotionEvent = (event: Event): void => {
-      if (!isRelevantMotionTarget(event.target) && !stalePanelGeometry()) return;
-      motionLikely = true; surfacesDirty = true; schedule();
+      if (isRelevantMotionTarget(event.target)) { motionLikely = true; surfacesDirty = true; schedule(); return; }
+      geometryProbePending = true;
+      schedule();
     };
     const onResize = (): void => { surfacesDirty = true; schedule(); };
     const onContextLost = (): void => {

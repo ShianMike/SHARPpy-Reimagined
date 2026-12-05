@@ -7,7 +7,7 @@ import { useGraphicsStore } from "../../stores/graphicsStore";
 import { getBackdropEntries, subscribeBackdropFrames, type BackdropFrameEvent } from "./backdropRegistry";
 import { isRelevantMotionTarget, isRelevantMutation } from "./motionTargets";
 import { LiquidGlassRenderer } from "./renderer";
-import { collectLiquidPanels, type CollectedSurfaces } from "./surfaceCollector";
+import { collectLiquidPanels, panelGeometryStale, type CollectedSurfaces } from "./surfaceCollector";
 import { getRegisteredSurfaces, subscribeSurfaceRegistry } from "./surfaceRegistry";
 import styles from "./LiquidGlassHost.module.css";
 
@@ -207,18 +207,8 @@ export function LiquidGlassHost(): ReactNode {
 
     // An unrelated transition can still move glass (a sibling height change shifts
     // a panel); compare cached geometry on filtered events, and otherwise skip.
-    const stalePanelGeometry = (): boolean => {
-      const collected = lastCollected;
-      if (collected === null) return true;
-      for (const panel of [...collected.base, ...collected.overlay]) {
-        const rect = panel.element.getBoundingClientRect();
-        if (Math.abs((rect.left + rect.width * 0.5) * lastDpr - panel.cx) > 1
-          || Math.abs((lastViewportH - (rect.top + rect.height * 0.5)) * lastDpr - panel.cy) > 1
-          || Math.abs(rect.width * 0.5 * lastDpr - panel.halfW) > 1
-          || Math.abs(rect.height * 0.5 * lastDpr - panel.halfH) > 1) return true;
-      }
-      return false;
-    };
+    const stalePanelGeometry = (): boolean =>
+      lastCollected === null || panelGeometryStale(lastCollected, lastViewportH, lastDpr);
 
     const onMotionEvent = (event: Event): void => {
       if (!isRelevantMotionTarget(event.target) && !stalePanelGeometry()) return;

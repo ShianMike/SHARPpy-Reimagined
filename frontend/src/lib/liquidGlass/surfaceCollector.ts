@@ -236,3 +236,20 @@ export function collectLiquidPanels(
     hasActiveAnimations,
   };
 }
+
+/**
+ * Compares each collected panel's current rect against its snapshot so a
+ * transition that shifts glass through an unrelated sibling is still detected.
+ */
+export function panelGeometryStale(collected: CollectedSurfaces, viewportH: number, dpr: number): boolean {
+  for (const panel of [...collected.base, ...collected.overlay]) {
+    const rect = panel.element.getBoundingClientRect();
+    if (Math.abs((rect.left + rect.width * 0.5) * dpr - panel.cx) > 1
+      || Math.abs((viewportH - (rect.top + rect.height * 0.5)) * dpr - panel.cy) > 1
+      || Math.abs(rect.width * 0.5 * dpr - panel.halfW) > 1
+      || Math.abs(rect.height * 0.5 * dpr - panel.halfH) > 1) {
+      return true;
+    }
+  }
+  return false;
+}

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { isRelevantMotionTarget } from "./motionTargets";
 import { PanelFingerprint } from "./panelFingerprint";
+import { panelGeometryStale } from "./surfaceCollector";
 import type { LiquidPanelSnapshot } from "./surfaceCollector";
 import { registerGlassSurface } from "./surfaceRegistry";
 
@@ -88,5 +89,20 @@ describe("isRelevantMotionTarget", () => {
     cleanups.push(() => { svg.remove(); });
     expect(isRelevantMotionTarget(svg)).toBe(false);
     expect(isRelevantMotionTarget(document.createTextNode(""))).toBe(false);
+  });
+});
+
+describe("panelGeometryStale", () => {
+  it("detects panel movement but tolerates sub-pixel drift", () => {
+    const makeCollected = (left: number, top: number) => {
+      const element = document.createElement("div");
+      element.getBoundingClientRect = () => new DOMRect(left, top, 120, 80);
+      const panel = snapshot({ element, cx: 520, cy: 720, halfW: 120, halfH: 80 });
+      return { base: [panel], overlay: [], webglHidden: [], cssOnly: [], hasActiveAnimations: false };
+    };
+    expect(panelGeometryStale(makeCollected(200, 400), 800, 2)).toBe(false);
+    expect(panelGeometryStale(makeCollected(200.4, 400.3), 800, 2)).toBe(false);
+    expect(panelGeometryStale(makeCollected(210, 400), 800, 2)).toBe(true);
+    expect(panelGeometryStale(makeCollected(200, 380), 800, 2)).toBe(true);
   });
 });

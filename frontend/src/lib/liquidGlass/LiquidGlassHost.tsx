@@ -5,14 +5,14 @@ import { documentTokenReader, parseColour } from "../../map/canvasTokens";
 import { useAppStore } from "../../stores/appStore";
 import { useGraphicsStore } from "../../stores/graphicsStore";
 import { getBackdropEntries, subscribeBackdropFrames, type BackdropFrameEvent } from "./backdropRegistry";
+import { isRelevantMotionTarget, isRelevantMutation } from "./motionTargets";
 import { LiquidGlassRenderer } from "./renderer";
-import { collectLiquidPanels, type CollectedSurfaces } from "./surfaceCollector";
+import { collectLiquidPanels, panelGeometryStale, type CollectedSurfaces } from "./surfaceCollector";
 import { getRegisteredSurfaces, subscribeSurfaceRegistry } from "./surfaceRegistry";
 import styles from "./LiquidGlassHost.module.css";
 
 const BASE_KEY_FILL_ANGLE = -0.68;
 const MOTION_EVENTS = ["transitionrun", "transitionstart", "transitionend", "transitioncancel", "animationstart", "animationend", "animationcancel"] as const;
-const GLASS_SELECTOR = '[data-material="glass"], .glass, [data-popover], [data-popover-backdrop]';
 
 function useMediaQuery(query: string): boolean {
   return useSyncExternalStore(
@@ -45,21 +45,6 @@ function readMapBackgroundRgb(): [number, number, number] {
   const [r, g, b] = parseColour(documentTokenReader()("--map-background"), "--map-background");
   return [r, g, b];
 }
-
-// Canvas/SVG subtrees repaint themselves and never change glass topology; unrelated
-// DOM edits must not trigger a collection pass. No layout reads happen in here.
-const inPaintSubtree = (el: Element): boolean => el.tagName === "CANVAS" || el.tagName === "SVG" || el.closest("svg") !== null;
-const touchesGlass = (el: Element): boolean => el.closest(GLASS_SELECTOR) !== null || el.querySelector(GLASS_SELECTOR) !== null;
-const touchesRegistered = (el: Element): boolean => {
-  for (const surface of getRegisteredSurfaces().keys()) if (el.contains(surface)) return true;
-  return false;
-};
-const relevantAttrTarget = (target: Node): boolean =>
-  target instanceof HTMLElement && !inPaintSubtree(target) &&
-  (getRegisteredSurfaces().has(target) || touchesRegistered(target) || touchesGlass(target));
-const relevantNode = (node: Node): boolean => node instanceof Element && !inPaintSubtree(node) && (touchesGlass(node) || touchesRegistered(node));
-const isRelevantMutation = (m: MutationRecord): boolean =>
-  m.type === "attributes" ? relevantAttrTarget(m.target) : [...m.addedNodes, ...m.removedNodes].some(relevantNode);
 
 function syncSurfaceMarkers(collected: CollectedSurfaces, drawnElements: Set<HTMLElement>): void {
   const nextDrawn = new Set<HTMLElement>();
@@ -132,6 +117,7 @@ export function LiquidGlassHost(): ReactNode {
     let motionLikely = true;
     let lastCollected: CollectedSurfaces | null = null;
     let lastViewportW = -1, lastViewportH = -1, lastDpr = -1, lastIsMap = false;
+    let geometryProbePending = false;
     let mapBgRgb = readMapBackgroundRgb();
     const drawnElements = new Set<HTMLElement>();
 
@@ -151,6 +137,10 @@ export function LiquidGlassHost(): ReactNode {
       renderer.resize(viewportW * dpr, viewportH * dpr);
       const isMap = isMapWorkspaceRef.current;
       const viewMatch = lastViewportW === viewportW && lastViewportH === viewportH && lastDpr === dpr && lastIsMap === isMap;
+      if (geometryProbePending) {
+        geometryProbePending = false;
+        if (!surfacesDirty && !motionLikely && stalePanelGeometry()) { surfacesDirty = true; motionLikely = true; }
+      }
       const cached = lastCollected !== null && !surfacesDirty && !motionLikely && !lastCollected.hasActiveAnimations && viewMatch ? lastCollected : null;
       const collected = cached ?? collectLiquidPanels(isMap, viewportW, viewportH, dpr, motionLikely);
       const rendered = renderer.renderFrame(collected.base, collected.overlay, overlayRef.current, {
@@ -220,7 +210,17 @@ export function LiquidGlassHost(): ReactNode {
       schedule();
     };
 
-    const onMotionEvent = (): void => { motionLikely = true; surfacesDirty = true; schedule(); };
+    // An unrelated transition can still move glass (a sibling height change shifts a
+    // panel). Defer the geometry probe to the frame scheduler so animation bursts pay
+    // one layout check per frame, and keep skipping collection when nothing moved.
+    const stalePanelGeometry = (): boolean =>
+      lastCollected === null || panelGeometryStale(lastCollected, lastViewportW, lastViewportH, lastDpr);
+
+    const onMotionEvent = (event: Event): void => {
+      if (isRelevantMotionTarget(event.target)) { motionLikely = true; surfacesDirty = true; schedule(); return; }
+      geometryProbePending = true;
+      schedule();
+    };
     const onResize = (): void => { surfacesDirty = true; schedule(); };
     const onContextLost = (): void => {
       lastCollected = null;

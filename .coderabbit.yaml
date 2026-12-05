@@ -1,0 +1,106 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: false
+  sequence_diagrams: false
+  changed_files_summary: true
+  review_status: true
+  poem: false
+  path_filters:
+    - "!**/package-lock.json"
+    - "!**/Cargo.lock"
+    - "!benchmarks/results/**"
+    - "!**/dist/**"
+    - "!**/target/**"
+    - "!**/__pycache__/**"
+  path_instructions:
+    - path: "**"
+      instructions: |
+        This is SHARPpy Reimagined: a Tauri 2 + React 19 desktop app for severe
+        weather forecasting, with a Python 3.11-3.13 scientific analysis layer
+        (PyO3/NumPy/ecCodes) and Rust native kernels (rust/sharpmod-rs), plus a
+        persistent offscreen Qt sounding renderer. Be assertive but respect the
+        project's established contracts:
+
+        - Numerical correctness is authoritative. Never suggest a formula,
+          kernel, or float-handling change without an equivalence test against
+          the existing Python reference; a numerically different substitution
+          was rejected before (LSCP/NSTP). Masked/missing-value sentinel
+          semantics must be preserved.
+        - Performance claims require measurement. Do not accept or suggest
+          speed wording ("faster", "optimizes") without a benchmark citation;
+          percentages from separate experiments must not be added.
+        - TypeScript files have a 300-line limit enforced by
+          frontend/scripts/check-boundaries.mjs (rule 6); flag files nearing it.
+        - Do not suggest adding comments to code; this codebase deliberately
+          uses sparse comments.
+        - Style, import ordering and formatting are enforced by ruff, eslint
+          and CI; do not comment on them.
+        - Contracts must not change silently: Tauri DTOs, the SHRF binary grid
+          routes, bridge JSON-lines protocol, cache keys and public scientific
+          facades all carry compatibility obligations. Flag breaking changes.
+    - path: "sharpmod/sharptab/**"
+      instructions: |
+        Scientific SHARPpy kernels. Check: numerical equivalence with the
+        upstream reference and the Rust backend, masked/missing-value
+        handling, unit consistency, and that Python fallback paths remain
+        tested when a native route exists. Do not suggest replacing the
+        authoritative formula with an approximation.
+    - path: "rust/sharpmod-rs/src/**"
+      instructions: |
+        Native Rust kernels and PyO3 boundary. Check: snapshotting of
+        Python-owned arrays before GIL detachment, exact float and
+        sentinel conventions matching the Python reference, cache-key
+        compatibility (e.g. grid-v3/v4), and error handling that keeps
+        the tested Python fallback reachable.
+    - path: "frontend/src/**"
+      instructions: |
+        React 19 + MapLibre/deck.gl/Tauri UI. Check: no per-frame
+        allocations or layout reads (getBoundingClientRect/getComputedStyle)
+        in render or animation loops unless change-gated, zustand selectors
+        using useShallow where object identity matters, lazy loading for
+        route chunks, and WebGL resource disposal on context loss.
+        Redraw/skip semantics must be preserved exactly when optimizing.
+    - path: "src-tauri/src/**"
+      instructions: |
+        Tauri command router and DTOs. Check: cancellation propagation
+        (Stop), bounded queues and backpressure, validation of the binary
+        bridge contract, and no unbounded native memory growth. DTO changes
+        are breaking changes for the frontend contracts.
+    - path: "sharpmod/providers/**"
+      instructions: |
+        Model data providers. Check: byte-range planning keeps validators
+        and ETag/identity pinning, serializes ecCodes access, preserves
+        source identity checks, and downgrades safely on rejected parallel
+        traffic or missing validators.
+    - path: "docs/performance/**"
+      instructions: |
+        Performance documentation. Check: every speed claim names its
+        measurement source, environment and snapshot hash; separate
+        experiments are never summed; deferred work is labeled as
+        investigation rather than a promised speedup.
+    - path: "benchmarks/**"
+      instructions: |
+        Benchmark harnesses. Check: outputs are validated before timing,
+        path order alternates between repeats, warm/cold states are
+        distinguished, and no build or test runs concurrently with timing.
+  auto_review:
+    enabled: true
+    drafts: true
+  tools:
+    eslint:
+      enabled: false
+    ruff:
+      enabled: false
+
+chat:
+  auto_reply: true
+
+knowledge_base:
+  opt_out: false
+  learnings:
+    scope: auto

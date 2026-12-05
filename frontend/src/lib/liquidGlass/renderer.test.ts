@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { isRelevantMotionTarget } from "./LiquidGlassHost";
+import { isRelevantMotionTarget } from "./motionTargets";
 import { PanelFingerprint } from "./panelFingerprint";
 import type { LiquidPanelSnapshot } from "./surfaceCollector";
 import { registerGlassSurface } from "./surfaceRegistry";

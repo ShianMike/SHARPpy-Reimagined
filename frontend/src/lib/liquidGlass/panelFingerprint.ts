@@ -28,15 +28,6 @@ export interface BackdropOptionsKey {
   b: number;
 }
 
-export function frameOptionsEqual(a: FrameOptionsKey, b: FrameOptionsKey): boolean {
-  return a.width === b.width && a.height === b.height && a.backdropVersion === b.backdropVersion && a.dpr === b.dpr
-    && a.darkMode === b.darkMode && a.quality === b.quality && Object.is(a.keyFillAngle, b.keyFillAngle);
-}
-
-export function backdropOptionsEqual(a: BackdropOptionsKey, b: BackdropOptionsKey): boolean {
-  return a.dpr === b.dpr && a.quality === b.quality && a.r === b.r && a.g === b.g && a.b === b.b;
-}
-
 export class PanelFingerprint {
   private readonly values = new Float64Array(MAX_LIQUID_PANELS * FINGERPRINT_FIELDS);
   private readonly elevations = new Float64Array(MAX_LIQUID_PANELS);

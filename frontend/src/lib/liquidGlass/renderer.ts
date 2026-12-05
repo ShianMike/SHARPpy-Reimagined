@@ -1,7 +1,7 @@
 // WebGL2 renderer for QuartzCore Liquid Glass panels and Gaussian backdrop mips.
 
 import { configureLinearTexture, createGlResources, disposeGlResources, type GlResources } from "./glResources";
-import { PanelFingerprint, backdropOptionsEqual, frameOptionsEqual, type BackdropOptionsKey, type FrameOptionsKey } from "./panelFingerprint";
+import { PanelFingerprint, type BackdropOptionsKey, type FrameOptionsKey } from "./panelFingerprint";
 import { MAX_LIQUID_PANELS } from "./shaders";
 import type { LiquidPanelSnapshot } from "./surfaceCollector";
 
@@ -143,16 +143,27 @@ export class LiquidGlassRenderer {
     options: RenderOptions,
   ): boolean {
     if (this.isContextLost() || !this.hasBackdrop || this.panels.size === 0 || this.width < 1 || this.height < 1) return false;
-    const bg: BackdropOptionsKey = { dpr: options.dpr, quality: options.quality, r: options.mapBgRgb[0], g: options.mapBgRgb[1], b: options.mapBgRgb[2] };
-    if (this.lastBg === null || !backdropOptionsEqual(this.lastBg, bg)) { this.lastBg = bg; this.markBackdropDirty(); }
+    const lastBg = this.lastBg;
+    const bgChanged = lastBg === null || lastBg.dpr !== options.dpr || lastBg.quality !== options.quality
+      || lastBg.r !== options.mapBgRgb[0] || lastBg.g !== options.mapBgRgb[1] || lastBg.b !== options.mapBgRgb[2];
+    if (bgChanged) {
+      this.lastBg = { dpr: options.dpr, quality: options.quality, r: options.mapBgRgb[0], g: options.mapBgRgb[1], b: options.mapBgRgb[2] };
+      this.markBackdropDirty();
+    }
     if ((basePanels.length > 0 || overlayPanels.length > 0) && this.backdropDirty) { this.rebuildBackdrop(options.dpr, options.mapBgRgb); this.backdropDirty = false; }
     const gl = this.gl; gl.bindVertexArray(this.res.vao);
-    const frame: FrameOptionsKey = { width: this.width, height: this.height, backdropVersion: this.backdropVersion, dpr: options.dpr, darkMode: options.darkMode, quality: options.quality, keyFillAngle: options.keyFillAngle };
-    const frameOptionsChanged = this.lastFrame === null || !frameOptionsEqual(this.lastFrame, frame);
-    if (frameOptionsChanged) this.lastFrame = frame;
+    const lastFrame = this.lastFrame;
+    const frameOptionsChanged = lastFrame === null || lastFrame.width !== this.width || lastFrame.height !== this.height
+      || lastFrame.backdropVersion !== this.backdropVersion || lastFrame.dpr !== options.dpr || lastFrame.darkMode !== options.darkMode
+      || lastFrame.quality !== options.quality || !Object.is(lastFrame.keyFillAngle, options.keyFillAngle);
+    if (frameOptionsChanged) {
+      this.lastFrame = { width: this.width, height: this.height, backdropVersion: this.backdropVersion, dpr: options.dpr, darkMode: options.darkMode, quality: options.quality, keyFillAngle: options.keyFillAngle };
+    }
     let overlayDrew = false;
     const ctx2d = this.overlay2dContext(overlayCanvas2d);
-    if (ctx2d !== null) {
+    if (ctx2d === null) {
+      this.overlayFp.reset();
+    } else {
       const overlayChanged = frameOptionsChanged || !this.overlayFp.matches(overlayPanels);
       if (overlayPanels.length > 0 && overlayChanged) {
         const prev = this.overlayDirtyRect;

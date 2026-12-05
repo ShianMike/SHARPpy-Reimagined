@@ -5,6 +5,7 @@ import { documentTokenReader, parseColour } from "../../map/canvasTokens";
 import { useAppStore } from "../../stores/appStore";
 import { useGraphicsStore } from "../../stores/graphicsStore";
 import { getBackdropEntries, subscribeBackdropFrames, type BackdropFrameEvent } from "./backdropRegistry";
+import { isRelevantMotionTarget, isRelevantMutation } from "./motionTargets";
 import { LiquidGlassRenderer } from "./renderer";
 import { collectLiquidPanels, type CollectedSurfaces } from "./surfaceCollector";
 import { getRegisteredSurfaces, subscribeSurfaceRegistry } from "./surfaceRegistry";
@@ -12,7 +13,6 @@ import styles from "./LiquidGlassHost.module.css";
 
 const BASE_KEY_FILL_ANGLE = -0.68;
 const MOTION_EVENTS = ["transitionrun", "transitionstart", "transitionend", "transitioncancel", "animationstart", "animationend", "animationcancel"] as const;
-const GLASS_SELECTOR = '[data-material="glass"], .glass, [data-popover], [data-popover-backdrop]';
 
 function useMediaQuery(query: string): boolean {
   return useSyncExternalStore(
@@ -45,21 +45,6 @@ function readMapBackgroundRgb(): [number, number, number] {
   const [r, g, b] = parseColour(documentTokenReader()("--map-background"), "--map-background");
   return [r, g, b];
 }
-
-// Canvas/SVG subtrees repaint themselves and never change glass topology; unrelated
-// DOM edits must not trigger a collection pass. No layout reads happen in here.
-const inPaintSubtree = (el: Element): boolean => el.tagName === "CANVAS" || el.tagName === "SVG" || el.closest("svg") !== null;
-const touchesGlass = (el: Element): boolean => el.closest(GLASS_SELECTOR) !== null || el.querySelector(GLASS_SELECTOR) !== null;
-const touchesRegistered = (el: Element): boolean => {
-  for (const surface of getRegisteredSurfaces().keys()) if (el.contains(surface)) return true;
-  return false;
-};
-export const isRelevantMotionTarget = (target: EventTarget | null): boolean =>
-  target instanceof HTMLElement && !inPaintSubtree(target) &&
-  (getRegisteredSurfaces().has(target) || touchesRegistered(target) || touchesGlass(target));
-const relevantNode = (node: Node): boolean => node instanceof Element && !inPaintSubtree(node) && (touchesGlass(node) || touchesRegistered(node));
-const isRelevantMutation = (m: MutationRecord): boolean =>
-  m.type === "attributes" ? isRelevantMotionTarget(m.target) : [...m.addedNodes, ...m.removedNodes].some(relevantNode);
 
 function syncSurfaceMarkers(collected: CollectedSurfaces, drawnElements: Set<HTMLElement>): void {
   const nextDrawn = new Set<HTMLElement>();
@@ -220,8 +205,23 @@ export function LiquidGlassHost(): ReactNode {
       schedule();
     };
 
+    // An unrelated transition can still move glass (a sibling height change shifts
+    // a panel); compare cached geometry on filtered events, and otherwise skip.
+    const stalePanelGeometry = (): boolean => {
+      const collected = lastCollected;
+      if (collected === null) return true;
+      for (const panel of [...collected.base, ...collected.overlay]) {
+        const rect = panel.element.getBoundingClientRect();
+        if (Math.abs((rect.left + rect.width * 0.5) * lastDpr - panel.cx) > 1
+          || Math.abs((lastViewportH - (rect.top + rect.height * 0.5)) * lastDpr - panel.cy) > 1
+          || Math.abs(rect.width * 0.5 * lastDpr - panel.halfW) > 1
+          || Math.abs(rect.height * 0.5 * lastDpr - panel.halfH) > 1) return true;
+      }
+      return false;
+    };
+
     const onMotionEvent = (event: Event): void => {
-      if (!isRelevantMotionTarget(event.target)) return;
+      if (!isRelevantMotionTarget(event.target) && !stalePanelGeometry()) return;
       motionLikely = true; surfacesDirty = true; schedule();
     };
     const onResize = (): void => { surfacesDirty = true; schedule(); };

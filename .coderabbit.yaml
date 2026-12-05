@@ -10,30 +10,6 @@ reviews:
   changed_files_summary: true
   review_status: true
   poem: false
-  instructions: |
-    This is SHARPpy Reimagined: a Tauri 2 + React 19 desktop app for severe
-    weather forecasting, with a Python 3.11-3.13 scientific analysis layer
-    (PyO3/NumPy/ecCodes) and Rust native kernels (rust/sharpmod-rs), plus a
-    persistent offscreen Qt sounding renderer. Be assertive but respect the
-    project's established contracts:
-
-    - Numerical correctness is authoritative. Never suggest a formula,
-      kernel, or float-handling change without an equivalence test against
-      the existing Python reference; a numerically different substitution
-      was rejected before (LSCP/NSTP). Masked/missing-value sentinel
-      semantics must be preserved.
-    - Performance claims require measurement. Do not accept or suggest
-      speed wording ("faster", "optimizes") without a benchmark citation;
-      percentages from separate experiments must not be added.
-    - TypeScript files have a 300-line limit enforced by
-      frontend/scripts/check-boundaries.mjs (rule 6); flag files nearing it.
-    - Do not suggest adding comments to code; this codebase deliberately
-      uses sparse comments.
-    - Style, import ordering and formatting are enforced by ruff, eslint
-      and CI; do not comment on them.
-    - Contracts must not change silently: Tauri DTOs, the SHRF binary grid
-      routes, bridge JSON-lines protocol, cache keys and public scientific
-      facades all carry compatibility obligations. Flag breaking changes.
   path_filters:
     - "!**/package-lock.json"
     - "!**/Cargo.lock"
@@ -42,6 +18,31 @@ reviews:
     - "!**/target/**"
     - "!**/__pycache__/**"
   path_instructions:
+    - path: "**"
+      instructions: |
+        This is SHARPpy Reimagined: a Tauri 2 + React 19 desktop app for severe
+        weather forecasting, with a Python 3.11-3.13 scientific analysis layer
+        (PyO3/NumPy/ecCodes) and Rust native kernels (rust/sharpmod-rs), plus a
+        persistent offscreen Qt sounding renderer. Be assertive but respect the
+        project's established contracts:
+
+        - Numerical correctness is authoritative. Never suggest a formula,
+          kernel, or float-handling change without an equivalence test against
+          the existing Python reference; a numerically different substitution
+          was rejected before (LSCP/NSTP). Masked/missing-value sentinel
+          semantics must be preserved.
+        - Performance claims require measurement. Do not accept or suggest
+          speed wording ("faster", "optimizes") without a benchmark citation;
+          percentages from separate experiments must not be added.
+        - TypeScript files have a 300-line limit enforced by
+          frontend/scripts/check-boundaries.mjs (rule 6); flag files nearing it.
+        - Do not suggest adding comments to code; this codebase deliberately
+          uses sparse comments.
+        - Style, import ordering and formatting are enforced by ruff, eslint
+          and CI; do not comment on them.
+        - Contracts must not change silently: Tauri DTOs, the SHRF binary grid
+          routes, bridge JSON-lines protocol, cache keys and public scientific
+          facades all carry compatibility obligations. Flag breaking changes.
     - path: "sharpmod/sharptab/**"
       instructions: |
         Scientific SHARPpy kernels. Check: numerical equivalence with the
@@ -90,9 +91,7 @@ reviews:
   auto_review:
     enabled: true
     drafts: true
-    incremental_reviews: true
   tools:
-    enabled: true
     eslint:
       enabled: false
     ruff:

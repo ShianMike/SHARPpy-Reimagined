@@ -1,0 +1,92 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from "vitest";
+import { isRelevantMotionTarget } from "./LiquidGlassHost";
+import { PanelFingerprint } from "./panelFingerprint";
+import type { LiquidPanelSnapshot } from "./surfaceCollector";
+import { registerGlassSurface } from "./surfaceRegistry";
+
+function snapshot(overrides: Partial<LiquidPanelSnapshot> = {}): LiquidPanelSnapshot {
+  return {
+    element: document.createElement("div"),
+    layer: "base",
+    cx: 100,
+    cy: 200,
+    halfW: 50,
+    halfH: 30,
+    radius: 18,
+    opacity: 0.8,
+    elevation: 1,
+    ...overrides,
+  };
+}
+
+describe("PanelFingerprint", () => {
+  it("matches identical panels and detects geometry, opacity, elevation, and count changes", () => {
+    const fp = new PanelFingerprint();
+    const panels = [snapshot(), snapshot({ cx: 400.25, elevation: 2 })];
+    fp.update(panels);
+    expect(fp.matches(panels)).toBe(true);
+    expect(fp.matches([snapshot(), snapshot({ cx: 400.25, elevation: 2 })])).toBe(true);
+
+    expect(fp.matches([snapshot({ cx: 100.02 }), snapshot({ cx: 400.25, elevation: 2 })])).toBe(false);
+    expect(fp.matches([snapshot(), snapshot({ cx: 400.25, elevation: 1 })])).toBe(false);
+    expect(fp.matches([snapshot(), snapshot({ cx: 400.25, opacity: 0.8001, elevation: 2 })])).toBe(false);
+    expect(fp.matches([snapshot()])).toBe(false);
+    expect(fp.matches([snapshot(), snapshot({ cx: 400.25, elevation: 2 }), snapshot()])).toBe(false);
+
+    fp.reset();
+    expect(fp.matches(panels)).toBe(false);
+  });
+
+  it("keeps sub-quantum drift stable like the previous fixed-decimal keys", () => {
+    const fp = new PanelFingerprint();
+    fp.update([snapshot({ cx: 100.004 })]);
+    expect(fp.matches([snapshot({ cx: 100.0049 })])).toBe(true);
+    expect(fp.matches([snapshot({ cx: 100.02 })])).toBe(false);
+    fp.update([snapshot({ opacity: 0.80004 })]);
+    expect(fp.matches([snapshot({ opacity: 0.800049 })])).toBe(true);
+    expect(fp.matches([snapshot({ opacity: 0.8001 })])).toBe(false);
+  });
+});
+
+describe("isRelevantMotionTarget", () => {
+  const cleanups: (() => void)[] = [];
+
+  afterEach(() => {
+    while (cleanups.length > 0) cleanups.pop()?.();
+  });
+
+  it("accepts registered surfaces, glass ancestors, and glass descendants but filters unrelated paint work", () => {
+    const surface = document.createElement("div");
+    document.body.appendChild(surface);
+    const unregister = registerGlassSurface(surface, "floating");
+    cleanups.push(() => { unregister(); surface.remove(); });
+
+    expect(isRelevantMotionTarget(surface)).toBe(true);
+
+    const ancestor = document.createElement("div");
+    ancestor.appendChild(surface);
+    document.body.appendChild(ancestor);
+    cleanups.push(() => { ancestor.remove(); });
+    expect(isRelevantMotionTarget(ancestor)).toBe(true);
+
+    const glass = document.createElement("div");
+    glass.setAttribute("data-material", "glass");
+    document.body.appendChild(glass);
+    cleanups.push(() => { glass.remove(); });
+    const child = document.createElement("span");
+    glass.appendChild(child);
+    expect(isRelevantMotionTarget(child)).toBe(true);
+
+    const unrelated = document.createElement("div");
+    document.body.appendChild(unrelated);
+    cleanups.push(() => { unrelated.remove(); });
+    expect(isRelevantMotionTarget(unrelated)).toBe(false);
+
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    document.body.appendChild(svg);
+    cleanups.push(() => { svg.remove(); });
+    expect(isRelevantMotionTarget(svg)).toBe(false);
+    expect(isRelevantMotionTarget(document.createTextNode(""))).toBe(false);
+  });
+});

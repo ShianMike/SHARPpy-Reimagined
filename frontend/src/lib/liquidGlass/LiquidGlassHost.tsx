@@ -54,12 +54,12 @@ const touchesRegistered = (el: Element): boolean => {
   for (const surface of getRegisteredSurfaces().keys()) if (el.contains(surface)) return true;
   return false;
 };
-const relevantAttrTarget = (target: Node): boolean =>
+export const isRelevantMotionTarget = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && !inPaintSubtree(target) &&
   (getRegisteredSurfaces().has(target) || touchesRegistered(target) || touchesGlass(target));
 const relevantNode = (node: Node): boolean => node instanceof Element && !inPaintSubtree(node) && (touchesGlass(node) || touchesRegistered(node));
 const isRelevantMutation = (m: MutationRecord): boolean =>
-  m.type === "attributes" ? relevantAttrTarget(m.target) : [...m.addedNodes, ...m.removedNodes].some(relevantNode);
+  m.type === "attributes" ? isRelevantMotionTarget(m.target) : [...m.addedNodes, ...m.removedNodes].some(relevantNode);
 
 function syncSurfaceMarkers(collected: CollectedSurfaces, drawnElements: Set<HTMLElement>): void {
   const nextDrawn = new Set<HTMLElement>();
@@ -220,7 +220,10 @@ export function LiquidGlassHost(): ReactNode {
       schedule();
     };
 
-    const onMotionEvent = (): void => { motionLikely = true; surfacesDirty = true; schedule(); };
+    const onMotionEvent = (event: Event): void => {
+      if (!isRelevantMotionTarget(event.target)) return;
+      motionLikely = true; surfacesDirty = true; schedule();
+    };
     const onResize = (): void => { surfacesDirty = true; schedule(); };
     const onContextLost = (): void => {
       lastCollected = null;

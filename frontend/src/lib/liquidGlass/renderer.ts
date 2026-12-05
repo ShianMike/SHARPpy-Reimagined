@@ -1,6 +1,7 @@
 // WebGL2 renderer for QuartzCore Liquid Glass panels and Gaussian backdrop mips.
 
 import { configureLinearTexture, createGlResources, disposeGlResources, type GlResources } from "./glResources";
+import { PanelFingerprint, backdropOptionsEqual, frameOptionsEqual, type BackdropOptionsKey, type FrameOptionsKey } from "./panelFingerprint";
 import { MAX_LIQUID_PANELS } from "./shaders";
 import type { LiquidPanelSnapshot } from "./surfaceCollector";
 
@@ -45,14 +46,6 @@ export function computeOverlayDirtyBounds(
   return { x, y, w, h };
 }
 
-function fingerprintPanels(panels: readonly LiquidPanelSnapshot[]): string {
-  let key = "";
-  for (const p of panels) {
-    key += `${p.cx.toFixed(2)},${p.cy.toFixed(2)},${p.halfW.toFixed(2)},${p.halfH.toFixed(2)},${p.radius.toFixed(2)},${p.opacity.toFixed(4)},${String(p.elevation)};`;
-  }
-  return key;
-}
-
 export class LiquidGlassRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
@@ -63,7 +56,10 @@ export class LiquidGlassRenderer {
   private width = 0; private height = 0;
   private backdropW = 0; private backdropH = 0;
   private backdropDirty = true; private backdropVersion = 0; private hasBackdrop = false; private lost = false;
-  private lastBgKey = ""; private lastBaseKey = ""; private lastOverlayKey = "";
+  private lastBg: BackdropOptionsKey | null = null;
+  private lastFrame: FrameOptionsKey | null = null;
+  private readonly baseFp = new PanelFingerprint();
+  private readonly overlayFp = new PanelFingerprint();
   private overlayCanvasRef: HTMLCanvasElement | null = null;
   private overlayCtx2d: CanvasRenderingContext2D | null = null;
   private overlayDirtyRect: PixelRect | null = null;
@@ -85,7 +81,7 @@ export class LiquidGlassRenderer {
   private readonly handleContextRestored = (): void => {
     this.lost = false; this.panels.clear(); this.hasBackdrop = false;
     this.backdropW = 0; this.backdropH = 0;
-    this.lastBaseKey = ""; this.lastOverlayKey = "";
+    this.baseFp.reset(); this.overlayFp.reset(); this.lastFrame = null;
     this.res = createGlResources(this.gl); this.markBackdropDirty();
   };
 
@@ -147,17 +143,18 @@ export class LiquidGlassRenderer {
     options: RenderOptions,
   ): boolean {
     if (this.isContextLost() || !this.hasBackdrop || this.panels.size === 0 || this.width < 1 || this.height < 1) return false;
-    const bgKey = `${String(options.mapBgRgb[0])},${String(options.mapBgRgb[1])},${String(options.mapBgRgb[2])},${String(options.dpr)},${String(options.quality)}`;
-    if (bgKey !== this.lastBgKey) { this.lastBgKey = bgKey; this.markBackdropDirty(); }
+    const bg: BackdropOptionsKey = { dpr: options.dpr, quality: options.quality, r: options.mapBgRgb[0], g: options.mapBgRgb[1], b: options.mapBgRgb[2] };
+    if (this.lastBg === null || !backdropOptionsEqual(this.lastBg, bg)) { this.lastBg = bg; this.markBackdropDirty(); }
     if ((basePanels.length > 0 || overlayPanels.length > 0) && this.backdropDirty) { this.rebuildBackdrop(options.dpr, options.mapBgRgb); this.backdropDirty = false; }
     const gl = this.gl; gl.bindVertexArray(this.res.vao);
-    const optionsKey = `${String(options.dpr)},${String(options.darkMode ? 1 : 0)},${String(options.quality)},${String(options.keyFillAngle)}`;
-    const framePrefix = `${String(this.width)}x${String(this.height)}#${String(this.backdropVersion)}#${optionsKey}`;
+    const frame: FrameOptionsKey = { width: this.width, height: this.height, backdropVersion: this.backdropVersion, dpr: options.dpr, darkMode: options.darkMode, quality: options.quality, keyFillAngle: options.keyFillAngle };
+    const frameOptionsChanged = this.lastFrame === null || !frameOptionsEqual(this.lastFrame, frame);
+    if (frameOptionsChanged) this.lastFrame = frame;
     let overlayDrew = false;
     const ctx2d = this.overlay2dContext(overlayCanvas2d);
     if (ctx2d !== null) {
-      const overlayKey = `${framePrefix}|${fingerprintPanels(overlayPanels)}`;
-      if (overlayPanels.length > 0 && overlayKey !== this.lastOverlayKey) {
+      const overlayChanged = frameOptionsChanged || !this.overlayFp.matches(overlayPanels);
+      if (overlayPanels.length > 0 && overlayChanged) {
         const prev = this.overlayDirtyRect;
         if (prev !== null) ctx2d.clearRect(prev.x, prev.y, prev.w, prev.h);
         const dirty = computeOverlayDirtyBounds(overlayPanels, this.width, this.height, options.dpr);
@@ -168,18 +165,18 @@ export class LiquidGlassRenderer {
           overlayDrew = true;
         }
         this.overlayDirtyRect = dirty;
-        this.lastOverlayKey = overlayKey;
-      } else if (overlayPanels.length === 0 && overlayKey !== this.lastOverlayKey) {
+        this.overlayFp.update(overlayPanels);
+      } else if (overlayPanels.length === 0 && overlayChanged) {
         const prev = this.overlayDirtyRect;
         if (prev !== null) { ctx2d.clearRect(prev.x, prev.y, prev.w, prev.h); this.overlayDirtyRect = null; }
-        this.lastOverlayKey = overlayKey;
+        this.overlayFp.reset();
       }
     }
-    const baseKey = `${framePrefix}|${fingerprintPanels(basePanels)}`;
-    if (overlayDrew || baseKey !== this.lastBaseKey) {
+    const baseChanged = frameOptionsChanged || !this.baseFp.matches(basePanels);
+    if (overlayDrew || baseChanged) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, this.width, this.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       if (basePanels.length > 0) this.drawPanelLayer(basePanels, options);
-      this.lastBaseKey = baseKey;
+      this.baseFp.update(basePanels);
     }
     return true;
   }
@@ -200,7 +197,7 @@ export class LiquidGlassRenderer {
       overlayCanvas2d.width = this.width; overlayCanvas2d.height = this.height; this.overlayDirtyRect = null;
     }
     if (this.overlayCanvasRef !== overlayCanvas2d) {
-      this.overlayCanvasRef = overlayCanvas2d; this.overlayCtx2d = overlayCanvas2d.getContext("2d"); this.overlayDirtyRect = null; this.lastOverlayKey = "";
+      this.overlayCanvasRef = overlayCanvas2d; this.overlayCtx2d = overlayCanvas2d.getContext("2d"); this.overlayDirtyRect = null; this.overlayFp.reset();
     }
     return this.overlayCtx2d;
   }

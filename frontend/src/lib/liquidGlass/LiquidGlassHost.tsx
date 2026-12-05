@@ -139,7 +139,7 @@ export function LiquidGlassHost(): ReactNode {
       const viewMatch = lastViewportW === viewportW && lastViewportH === viewportH && lastDpr === dpr && lastIsMap === isMap;
       if (geometryProbePending) {
         geometryProbePending = false;
-        if (!surfacesDirty && !motionLikely && stalePanelGeometry()) surfacesDirty = true;
+        if (!surfacesDirty && !motionLikely && stalePanelGeometry()) { surfacesDirty = true; motionLikely = true; }
       }
       const cached = lastCollected !== null && !surfacesDirty && !motionLikely && !lastCollected.hasActiveAnimations && viewMatch ? lastCollected : null;
       const collected = cached ?? collectLiquidPanels(isMap, viewportW, viewportH, dpr, motionLikely);
@@ -214,7 +214,7 @@ export function LiquidGlassHost(): ReactNode {
     // panel). Defer the geometry probe to the frame scheduler so animation bursts pay
     // one layout check per frame, and keep skipping collection when nothing moved.
     const stalePanelGeometry = (): boolean =>
-      lastCollected === null || panelGeometryStale(lastCollected, lastViewportH, lastDpr);
+      lastCollected === null || panelGeometryStale(lastCollected, lastViewportW, lastViewportH, lastDpr);
 
     const onMotionEvent = (event: Event): void => {
       if (isRelevantMotionTarget(event.target)) { motionLikely = true; surfacesDirty = true; schedule(); return; }

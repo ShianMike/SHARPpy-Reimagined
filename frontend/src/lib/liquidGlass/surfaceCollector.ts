@@ -240,14 +240,24 @@ export function collectLiquidPanels(
 /**
  * Compares each collected panel's current rect against its snapshot so a
  * transition that shifts glass through an unrelated sibling is still detected.
+ * A hidden panel that moved back into the viewport also counts as stale: the
+ * cached presentation assignment must not keep CSS glass suppressed while
+ * WebGL has no panel to draw.
  */
-export function panelGeometryStale(collected: CollectedSurfaces, viewportH: number, dpr: number): boolean {
+export function panelGeometryStale(collected: CollectedSurfaces, viewportW: number, viewportH: number, dpr: number): boolean {
   for (const panel of [...collected.base, ...collected.overlay]) {
     const rect = panel.element.getBoundingClientRect();
     if (Math.abs((rect.left + rect.width * 0.5) * dpr - panel.cx) > 1
       || Math.abs((viewportH - (rect.top + rect.height * 0.5)) * dpr - panel.cy) > 1
       || Math.abs(rect.width * 0.5 * dpr - panel.halfW) > 1
       || Math.abs(rect.height * 0.5 * dpr - panel.halfH) > 1) {
+      return true;
+    }
+  }
+  for (const el of collected.webglHidden) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width >= 2 && rect.height >= 2 && rect.right > 0 && rect.bottom > 0
+      && rect.left < viewportW && rect.top < viewportH) {
       return true;
     }
   }

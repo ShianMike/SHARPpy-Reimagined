@@ -100,9 +100,20 @@ describe("panelGeometryStale", () => {
       const panel = snapshot({ element, cx: 520, cy: 720, halfW: 120, halfH: 80 });
       return { base: [panel], overlay: [], webglHidden: [], cssOnly: [], hasActiveAnimations: false };
     };
-    expect(panelGeometryStale(makeCollected(200, 400), 800, 2)).toBe(false);
-    expect(panelGeometryStale(makeCollected(200.4, 400.3), 800, 2)).toBe(false);
-    expect(panelGeometryStale(makeCollected(210, 400), 800, 2)).toBe(true);
-    expect(panelGeometryStale(makeCollected(200, 380), 800, 2)).toBe(true);
+    expect(panelGeometryStale(makeCollected(200, 400), 1280, 800, 2)).toBe(false);
+    expect(panelGeometryStale(makeCollected(200.4, 400.3), 1280, 800, 2)).toBe(false);
+    expect(panelGeometryStale(makeCollected(210, 400), 1280, 800, 2)).toBe(true);
+    expect(panelGeometryStale(makeCollected(200, 380), 1280, 800, 2)).toBe(true);
+  });
+
+  it("flags a hidden panel that moved back into the viewport", () => {
+    const hiddenAt = (left: number, top: number) => {
+      const element = document.createElement("div");
+      element.getBoundingClientRect = () => new DOMRect(left, top, 120, 80);
+      return { base: [], overlay: [], webglHidden: [element], cssOnly: [], hasActiveAnimations: false };
+    };
+    expect(panelGeometryStale(hiddenAt(-200, -200), 1280, 800, 2)).toBe(false);
+    expect(panelGeometryStale(hiddenAt(-200, -210), 1280, 800, 2)).toBe(false);
+    expect(panelGeometryStale(hiddenAt(100, 100), 1280, 800, 2)).toBe(true);
   });
 });

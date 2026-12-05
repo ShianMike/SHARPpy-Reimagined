@@ -15,10 +15,13 @@ export interface LiquidPanelSnapshot {
   elevation: 0 | 1 | 2;
 }
 
+export interface HiddenPanelRect { left: number; top: number; width: number; height: number; }
+
 export interface CollectedSurfaces {
   base: LiquidPanelSnapshot[];
   overlay: LiquidPanelSnapshot[];
   webglHidden: HTMLElement[];
+  hiddenRects: ReadonlyMap<HTMLElement, HiddenPanelRect>;
   cssOnly: HTMLElement[];
   hasActiveAnimations: boolean;
 }
@@ -166,6 +169,7 @@ export function collectLiquidPanels(
   const baseCandidates: SortableSnapshot[] = [];
   const overlayCandidates: SortableSnapshot[] = [];
   const webglHidden: HTMLElement[] = [];
+  const hiddenRects = new Map<HTMLElement, HiddenPanelRect>();
   const cssOnly: HTMLElement[] = [];
   const opacityCache = new Map<HTMLElement, number>();
   const animCache = new Map<HTMLElement, boolean>();
@@ -199,6 +203,7 @@ export function collectLiquidPanels(
 
     if (hidden) {
       webglHidden.push(el);
+      hiddenRects.set(el, { left: rect.left, top: rect.top, width: rect.width, height: rect.height });
       continue;
     }
 
@@ -232,6 +237,7 @@ export function collectLiquidPanels(
     base: splitCappedLayer(baseCandidates, cssOnly),
     overlay: splitCappedLayer(overlayCandidates, cssOnly),
     webglHidden,
+    hiddenRects,
     cssOnly,
     hasActiveAnimations,
   };
@@ -256,6 +262,12 @@ export function panelGeometryStale(collected: CollectedSurfaces, viewportW: numb
   }
   for (const el of collected.webglHidden) {
     const rect = el.getBoundingClientRect();
+    const recorded = collected.hiddenRects.get(el);
+    if (recorded !== undefined
+      && Math.abs(rect.left - recorded.left) <= 1 && Math.abs(rect.top - recorded.top) <= 1
+      && Math.abs(rect.width - recorded.width) <= 1 && Math.abs(rect.height - recorded.height) <= 1) {
+      continue;
+    }
     if (rect.width >= 2 && rect.height >= 2 && rect.right > 0 && rect.bottom > 0
       && rect.left < viewportW && rect.top < viewportH) {
       return true;

@@ -525,8 +525,13 @@ def test_release_pins_satisfy_the_declared_requirements():
         line = line.strip()
         if not line or line.startswith("#") or "==" not in line:
             continue
-        name, _, version = line.partition("==")
-        pinned[canonical(name.strip())] = version.strip()
+        pin = packaging_requirements.Requirement(line)
+        if pin.marker is not None and not pin.marker.evaluate():
+            continue
+        (specifier,) = pin.specifier
+        assert specifier.operator == "==", f"expected an exact release pin: {line}"
+        previous = pinned.setdefault(canonical(pin.name), specifier.version)
+        assert previous == specifier.version, f"conflicting active release pins: {line}"
     assert pinned, "no pins parsed from the release constraints"
 
     with open(root / "pyproject.toml", "rb") as fh:
@@ -544,6 +549,8 @@ def test_release_pins_satisfy_the_declared_requirements():
     conflicts = []
     for raw in declared:
         requirement = packaging_requirements.Requirement(raw)
+        if requirement.marker is not None and not requirement.marker.evaluate():
+            continue
         version = pinned.get(canonical(requirement.name))
         if version is None or not requirement.specifier:
             continue

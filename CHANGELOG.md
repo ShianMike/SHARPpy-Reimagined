@@ -47,6 +47,11 @@ Target version: **3.11.1** (not published).
 - Redraw Liquid Glass panels as they slide back into the viewport, including
   subpixel movement, and avoid redundant collection for stationary hidden panels.
 
+### Security
+
+- Update `serde_json` to 1.0.157 across the Rust components to address
+  RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## [v3.11.0] - 2026-11-28
 
 ### Added

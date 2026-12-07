@@ -33,7 +33,8 @@ Target version: **3.11.1** (not published).
 
 - Check release highlights, published changelog history, and Python source
   growth in CI. Consolidate the developer guides around the typed contracts
-  and executable checks.
+  and executable checks. Ignore local working notes and generated validation
+  output in Git.
 - Replace the Lucide icon set with bold-weight Phosphor icons across the
   interface, preserving every control label, icon size, glass treatment, and
   the expand chevron rotation.

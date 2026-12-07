@@ -1,27 +1,29 @@
-# ---------------------------------------------------------------------------
-# Working material (kept locally; not part of consumer releases)
-# ---------------------------------------------------------------------------
+# Local notes, plans, and scratch files
+/.local/
+/docs/local/
+*.local.md
+/.superpowers/
 /docs/superpowers/
 /docs/improvement-goal/
 /docs/ENGINEERING_BACKLOG.md
 /foundissues/
-/AGENTS.md
-/instruction-release.md
 
-# Agent / assistant tooling state. Local configuration and caches, not project
-# source. (.kiro/ previously sat under virtual environments, which it is not.)
+# Machine-specific agent instructions and settings
+/AGENTS.md
+/AGENTS.override.md
+/instruction-release.md
+/CLAUDE.md
+/.claude/settings.local.json
 /.agents/
 /.codex/
 /.codex-worktrees/
 .kiro/
 
-# Generated code-review output. Written per run and named by timestamp, so it
-# would otherwise pile up one untracked file at a time.
+# Generated validation, review, and render output
+/artifacts/
+/validation/
 /semantic-review/
-
-# Local sounding render outputs
 /rendered_soundings/
-/CLAUDE.md
 
 # ---------------------------------------------------------------------------
 # Virtual environments (recreate with `pip install -e ".[dev,era5,wrf]"`)
@@ -156,3 +158,5 @@ node_modules/
 /frontend/dist-browser/
 /frontend/test-results/
 /frontend/playwright-report/
+/test-results/
+/playwright-report/

@@ -125,8 +125,9 @@ HRRR surface regression, and dependency audits.
 
 ## Project Conventions
 
-- Use [`docs/CODE_STRUCTURE.md`](docs/CODE_STRUCTURE.md) to find the frontend,
-  bridge and scientific modules. The legacy Qt GUI is retired from this tree.
+- Use the [architecture guide](docs/frontend/ARCHITECTURE.md) to find the
+  frontend, bridge and scientific modules. The legacy Qt GUI remains in the
+  [v2.0.0 Legacy release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/tag/v2.0.0).
 - Keep the `sharpmod` import/package name stable.
 - Prefer package-relative resource access through `importlib.resources`.
 - Keep optional data-source dependencies behind extras and lazy imports.

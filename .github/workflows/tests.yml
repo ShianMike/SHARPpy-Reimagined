@@ -471,6 +471,18 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
+          fetch-depth: 2
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24.12.0"
+
+      - name: Check change and release metadata policy
+        env:
+          CHANGE_BASE: ${{ !inputs.ref && github.event.pull_request.base.sha || '' }}
+        run: |
+          node --test packaging/change-policy.test.mjs
+          node packaging/change-policy.mjs "$CHANGE_BASE"
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6

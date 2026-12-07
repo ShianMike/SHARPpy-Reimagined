@@ -108,13 +108,19 @@ export function useForecastContext(): ForecastContext | null {
 
 /** The run and lead for a sounding opened from the active map panel. */
 export function useActivePanelForecastContext(): ForecastContext | null {
-  const context = useForecastContext();
+  const forecast = useActivePanelForecast();
+  return forecast.status === "ready" ? forecast.context : null;
+}
+
+export function useActivePanelForecast(): ForecastResolution | { status: "unavailable" } {
+  const forecast = useForecast();
   const panel = useMapStore((state) => state.activePanel);
-  const comparison = useComparisonPanel(context, panel);
-  if (comparison === null || context === null) return context;
+  const comparison = useComparisonPanel(forecast.status === "ready" ? forecast.context : null, panel);
+  if (forecast.status !== "ready" || comparison === null) return forecast;
+  const { context } = forecast;
   const target = comparison.target;
-  if (target?.scheduled !== true) return null;
+  if (target?.scheduled !== true) return { status: "unavailable" };
   const limit = context.model.maxForecastHours[new Date(target.runTime).getUTCHours()] ?? 0;
-  return { ...context, run: target.runTime, hour: target.forecastHour,
-    hours: context.model.forecastHours.filter((hour) => hour <= limit) };
+  return { status: "ready", context: { ...context, run: target.runTime, hour: target.forecastHour,
+    hours: context.model.forecastHours.filter((hour) => hour <= limit) } };
 }

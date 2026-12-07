@@ -20,7 +20,7 @@ export function WorkspaceSettings(): ReactNode {
         <span className={styles.badge}>On this device</span>
       </header>
       <dl className={styles.summary}>
-        <div><MapTrifoldIcon className="icon" aria-hidden="true" /><dt><strong>MapTrifold setup</strong><span>Panels, layers & overlays</span></dt><dd>{String(panelLayout)} {panelLayout === 1 ? "panel" : "panels"}</dd></div>
+        <div><MapTrifoldIcon className="icon" aria-hidden="true" /><dt><strong>Map setup</strong><span>Panels, layers & overlays</span></dt><dd>{String(panelLayout)} {panelLayout === 1 ? "panel" : "panels"}</dd></div>
         <div><SlidersHorizontalIcon className="icon" aria-hidden="true" /><dt><strong>App preferences</strong><span>Appearance, units & playback</span></dt><dd>{theme === "system" ? "System" : theme === "dark" ? "Dark" : "Light"} theme</dd></div>
       </dl>
       <p className={styles.note}>Reopen with your setup and the model’s latest suggested run.</p>

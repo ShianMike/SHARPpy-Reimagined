@@ -34,7 +34,7 @@ export function validateReleaseNotes(notes, version) {
 function publishedSections(document) {
   const sections = new Map();
   for (const section of document.replaceAll("\r\n", "\n").split(/(?=^## \[)/m)) {
-    const tag = /^## \[(v\d[^\]]*)\]/.exec(section)?.[1];
+    const tag = /^## \[(v?\d[^\]]*)\]/.exec(section)?.[1];
     if (tag === undefined) continue;
     if (!sections.has(tag)) sections.set(tag, []);
     sections.get(tag).push(section.trimEnd());

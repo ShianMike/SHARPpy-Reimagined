@@ -15,7 +15,7 @@ python -c "from sharpmod.backends import backend_info; print(backend_info())"
 
 ## Build the local Rust extension
 
-Start from the [source setup](../README.md#run-v3-from-source). Build with the
+Start from the [source setup](../README.md#get-started). Build with the
 stable Rust toolchain. Check the [crate manifest](../rust/sharpmod-rs/Cargo.toml)
 for the minimum supported version. Windows builds require the MSVC C++ linker.
 

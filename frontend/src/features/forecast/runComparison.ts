@@ -74,7 +74,14 @@ export function useComparisonFrameLoading(context: ForecastContext | null): bool
   const model = context?.model.key;
   const targets = context === null || comparison === null ? []
     : comparisonTargets(context.model, context.run, context.validTime, layout === 4 && comparison.secondary !== null ? 2 : layout);
-  return useIsFetching({ predicate: ({ queryKey: [kind, category, third, fourth, fifth] }) => {
+  const validTime = targets.length === 0 ? null : context?.validTime;
+  return useIsFetching({ predicate: (query) => {
+    const [kind, category, third, fourth, fifth] = query.queryKey;
+    if (kind === "reports" || kind === "outlooks" || kind === "wpc-outlook") {
+      // Comparison runs share a valid time. Background refreshes and disabled overlays needn't hold the frame.
+      return validTime != null && (kind === "reports" ? category : third) === validTime
+        && query.isActive() && query.state.data === undefined;
+    }
     if ((kind === "fields" || kind === "contours") && fifth === model) {
       return targets.some(({ runTime, forecastHour }) => third === runTime && fourth === forecastHour);
     }

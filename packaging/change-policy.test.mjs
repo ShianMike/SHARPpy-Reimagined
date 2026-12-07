@@ -42,3 +42,10 @@ test("enforces the production Python line limit and the locked legacy ceilings",
   assert.match(rule("sharpmod/rendering/cli.py", 1053)[0], /1053 lines.*1052/);
   assert.deepEqual(rule("sharpmod/tests/test_existing.py", 1000), []);
 });
+
+test("protects unprefixed release sections while allowing Unreleased edits", () => {
+  const legacy = previous.replace("v3.11.0", "3.11.0");
+  assert.match(checkChangePolicy([], legacy, legacy.replace("Shipped charts.", "Different history."))[0], /3\.11\.0/);
+  assert.match(checkChangePolicy([], legacy, "## [Unreleased]\n")[0], /3\.11\.0/);
+  assert.deepEqual(checkChangePolicy([], legacy, legacy.replace("## [Unreleased]\n", "## [Unreleased]\n\n- New charts.\n")), []);
+});

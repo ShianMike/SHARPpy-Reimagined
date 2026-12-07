@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { panelReports, useMapStore } from "./mapStore";
+import { panelLayers, panelReports, useMapStore } from "./mapStore";
 import { useAppStore } from "./appStore";
 import { useForecastStore } from "./forecastStore";
 import { useGraphicsStore } from "./graphicsStore";
@@ -39,4 +39,27 @@ it("restores each panel's reports and migrates old shared report settings withou
   expect(panelReports(useMapStore.getState(), 2).reportFilter).toBe("hail");
   resetLayerSettings();
   expect(panelReports(useMapStore.getState(), 2)).toMatchObject({ reportFilter: "all", reportWindowS: 21600 });
+});
+
+it("resets comparison layer overrides while keeping the compared products and layout", () => {
+  const map = useMapStore.getState();
+  map.setPanelLayout(4);
+  map.setActivePanel(2);
+  map.setProduct("dpt-2m");
+  const runComparison = { primary: "refd-1km", secondary: "tmp-2m" };
+  useForecastStore.getState().setRunComparison(runComparison);
+  map.setLayerVisible("isobars", true);
+  map.setLayerOpacity("model-field", 0.2);
+
+  resetLayerSettings();
+
+  const state = useMapStore.getState();
+  expect(state).toMatchObject({ panelLayout: 4, activePanel: 2 });
+  expect(state.panels[1]?.productKey).toBe("dpt-2m");
+  expect(useForecastStore.getState().runComparison).toEqual(runComparison);
+  expect(state.comparisonLayers).toHaveLength(4);
+  for (let panel = 0; panel < 4; panel++) {
+    const defaults = panelLayers(useMapStore.getInitialState(), panel);
+    expect(panelLayers(state, panel)).toEqual({ ...defaults, "model-field": { ...defaults["model-field"], visible: true } });
+  }
 });

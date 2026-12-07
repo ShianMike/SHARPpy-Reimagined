@@ -19,7 +19,7 @@
 .layouts { --selection-gap: var(--space-0-5); --selection-fill: var(--accent-glass-sheen), var(--accent-subtle); --selection-shadow: var(--accent-glass-shadow); --selection-radius: var(--radius-round); }
 .layouts[data-selection-track] button[aria-pressed="true"] { background: transparent; }
 
-@media (max-height: 1000px), (max-width: 1050px) and (max-height: 1240px) {
+@media (max-height: 1100px), (max-width: 1050px) and (max-height: 1240px) {
   .toolbar[data-in-panel] {
     display: grid;
     grid-template: "zoom views" auto "analysis views" auto / auto auto;

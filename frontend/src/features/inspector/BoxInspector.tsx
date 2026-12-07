@@ -7,7 +7,7 @@ import { useForecastStore } from "../../stores/forecastStore";
 import { useAppStore } from "../../stores/appStore";
 import { useSoundingStore } from "../../stores/soundingStore";
 import { boxCentre, boxDimensions } from "../../map/box/boxGeometry";
-import { useActivePanelForecastContext, type ForecastContext } from "../forecast/useForecast";
+import { useActivePanelForecast, type ForecastContext } from "../forecast/useForecast";
 import type { Bounds } from "../../types/soundings";
 import { compactUtc, forecastLabel } from "../sounding/soundingTime";
 import { useOpenSounding } from "../sounding/soundingQueries";
@@ -60,7 +60,15 @@ export function BoxInspector(): ReactNode {
   const bounds = useBoxSoundingStore((state) => state.editing ? state.draft : state.bounds);
   const editing = useBoxSoundingStore((state) => state.editing);
   const revision = useBoxSoundingStore((state) => state.revision);
-  const context = useActivePanelForecastContext();
+  const forecast = useActivePanelForecast();
+  const context = forecast.status === "ready" ? forecast.context : null;
+  const guidance = {
+    loading: "Loading models…",
+    unavailable: "No forecast for this comparison panel. Choose another panel or forecast hour.",
+    empty: "No forecast models are available for this selection.",
+    error: "Could not load forecast models.",
+    ready: "Drag on the map to select a region.",
+  }[forecast.status];
   const dimensions = bounds === null ? null : boxDimensions(bounds);
   return <Surface as="aside" aria-label="Box sounding" elevation="floating" className={styles.inspector} data-kind="box" data-testid="box-inspector">
     <div className={styles.header}>
@@ -76,7 +84,7 @@ export function BoxInspector(): ReactNode {
     <div className={styles.body}>
       {bounds === null ? null : <p className={styles.boxHint}>Drag corners to resize · Space to pan</p>}
       {bounds === null || editing || context === null ? <p role="status" className={styles.explanation}>
-        {editing ? "Adjusting box…" : context === null ? "Loading models…" : "Drag on the map to select a region."}
+        {editing ? "Adjusting box…" : guidance}
       </p> : <BoxRequest key={`${context.model.key}:${context.run}:${String(context.hour)}:${String(revision)}`} context={context} bounds={bounds} revision={revision} />}
       <details className={styles.boxHelp}>
         <summary>How it works<CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>

@@ -41,6 +41,10 @@ Target version: **3.11.1** (not published).
   between forecast and radar fields instead of full-width rules.
 - Place the map tools below the lower-left title in four-panel Model Viewer
   layouts so the title can align with the map edge.
+- Update the packaged Qt runtime to PySide6 6.12.1 and the forecast data
+  client to Herbie 2026.11.0. Linux source installs using Python 3.11 keep the
+  Qt 6.11 compatibility limit.
+- Update the GitHub Actions pins for Node setup and release packaging.
 
 ### Fixed
 

@@ -97,7 +97,6 @@
   /* Icons: Lucide's 24px default is too large for 28 to 32px controls */
   --icon-size-sm: 12.6px;
   --icon-size-md: 18px;
-  --icon-stroke: 1.8;
 
   /* Type: locally bundled Inter with platform fallbacks; no CDN */
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI Variable Text", "Segoe UI",

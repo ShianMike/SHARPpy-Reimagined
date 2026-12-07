@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Copy, Download, Film, GripHorizontal, ListChecks, ListX, Pause, Play, X } from "lucide-react";
+import { CopyIcon, DownloadSimpleIcon, FilmStripIcon, DotsSixIcon, ListChecksIcon, EraserIcon, PauseIcon, PlayIcon, XIcon } from "@phosphor-icons/react";
 import { Popover } from "../../components/Popover";
 import { Notice } from "../../components/Notice";
 import { Action, IconAction } from "../../ui/Controls";
@@ -103,9 +103,9 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
     : hasFrames ? `Choose 2–${frameLimit} frames to preview or export.` : "";
   return <Popover id="sounding-animation" open anchor={anchor} onClose={close} role="dialog" label="Animate sounding" initialFocus="container" movable backdrop className={styles.dialog}>
     <header className={styles.header} data-popover-drag>
-      <IconAction icon={GripHorizontal} size="sm" label="Move sounding animation screen" data-popover-move />
+      <IconAction icon={DotsSixIcon} size="sm" label="Move sounding animation screen" data-popover-move />
       <div><h2>Animate sounding</h2><p>{summary.location ?? summary.title} · {view.mode === "winter" ? "Winter" : "Severe"}</p></div>
-      <IconAction icon={X} size="sm" label="Close sounding animation" onClick={close} />
+      <IconAction icon={XIcon} size="sm" label="Close sounding animation" onClick={close} />
     </header>
     <div className={styles.body}>
       <div className={styles.settings}>
@@ -121,10 +121,10 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
               <div className={local.frameActions}>
                 <Action aria-label={selectAll ? "Select all frames" : `Select first ${frameLimit} frames`}
                   onClick={() => { reset(); setSelected(choices.slice(0, SOUNDING_ANIMATION_FRAME_LIMIT).map((item) => item.value)); }}>
-                  <ListChecks className="icon-sm" aria-hidden="true" />{selectAll ? "Select all" : `First ${frameLimit}`}
+                  <ListChecksIcon className="icon-sm" aria-hidden="true" />{selectAll ? "Select all" : `First ${frameLimit}`}
                 </Action>
                 <Action disabled={chosen.length === 0} aria-label="Clear selected frames" onClick={() => { reset(); setSelected([]); }}>
-                  <ListX className="icon-sm" aria-hidden="true" />Clear
+                  <EraserIcon className="icon-sm" aria-hidden="true" />Clear
                 </Action>
               </div>
               <span className={local.frameCount} role="status">{chosen.length} / {maxFrames} selected</span>
@@ -153,13 +153,13 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
       </div>
       <section className={styles.previewSection} aria-label="Sounding animation preview">
         <div className={cx(styles.preview, local.preview)} style={{ "--animation-aspect": prepared === null ? "16 / 9" : `${String(prepared.width)} / ${String(prepared.height)}` } as CSSProperties}>
-          {url === null ? <div className={styles.placeholder}><Film aria-hidden="true" /><strong>Your sounding animation</strong>
+          {url === null ? <div className={styles.placeholder}><FilmStripIcon aria-hidden="true" /><strong>Your sounding animation</strong>
             {hasFrames ? <p>Prepare frames to play every selected hour.</p> : null}
           </div> : <img src={url} alt="Selected sounding animation frame" />}
           <canvas ref={preview} hidden aria-label="Sounding encoding preview" />
         </div>
         {prepared === null || result !== null ? null : <div className={local.playback}>
-          <Action disabled={busy} onClick={() => { setPlaying(!playing); }}>{playing ? <Pause className="icon-sm" /> : <Play className="icon-sm" />}{playing ? "Pause" : "Play"}</Action>
+          <Action disabled={busy} onClick={() => { setPlaying(!playing); }}>{playing ? <PauseIcon className="icon-sm" /> : <PlayIcon className="icon-sm" />}{playing ? "Pause" : "Play"}</Action>
           <input aria-label="Sounding animation frame" type="range" min={0} max={prepared.frames.length - 1} value={index} disabled={busy}
             onChange={(event) => { setPlaying(false); setIndex(Number(event.currentTarget.value)); }} />
           <span>{prepared.frames[index]?.label}</span>
@@ -172,7 +172,7 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
       <div className={exportReady ? local.resultBar : undefined}>
         <div className={exportReady ? local.resultSummary : styles.status} role="status" aria-busy={busy || copying}>
           {exportReady ? <>
-            <span className={local.resultIcon}><Film className="icon" aria-hidden="true" /></span>
+            <span className={local.resultIcon}><FilmStripIcon className="icon" aria-hidden="true" /></span>
             <div>
               <strong>{result.format === "gif" && copied ? "GIF copied" : `${formatLabel} ready`}</strong>
               <span className={local.resultSize}>{(result.blob.size / 1024 ** 2).toFixed(2)} MiB</span>
@@ -182,19 +182,19 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
           </>}
         </div>
         {exportReady ? <div className={local.resultActions} role="group" aria-label="Finished animation">
-          {result.format === "gif" && canCopyGif ? <Action disabled={copying} onClick={copy}><Copy className="icon-sm" aria-hidden="true" />{copying ? "Copying…" : "Copy GIF"}</Action> : null}
-          <a className={styles.save} href={url} download={result.filename}><Download className="icon-sm" aria-hidden="true" />Save {formatLabel}</a>
+          {result.format === "gif" && canCopyGif ? <Action disabled={copying} onClick={copy}><CopyIcon className="icon-sm" aria-hidden="true" />{copying ? "Copying…" : "Copy GIF"}</Action> : null}
+          <a className={styles.save} href={url} download={result.filename}><DownloadSimpleIcon className="icon-sm" aria-hidden="true" />Save {formatLabel}</a>
         </div> : null}
       </div>
       <div className={local.actionBar}>
         {busy ? <Action onClick={() => { controller.current?.abort(); }}>Cancel</Action> : <>
           <div className={local.previewActions}>
             <Action onClick={close}>Close</Action>
-            <Action disabled={!valid} onClick={() => { if (prepared === null) start(); else { setResult(null); setPlaying(true); } }}><Play className="icon-sm" aria-hidden="true" />Prepare playback</Action>
+            <Action disabled={!valid} onClick={() => { if (prepared === null) start(); else { setResult(null); setPlaying(true); } }}><PlayIcon className="icon-sm" aria-hidden="true" />Prepare playback</Action>
           </div>
           <div className={local.createActions}>
             <Action disabled={!valid} onClick={() => { start("webp"); }}>Create WebP</Action>
-            <Action tone="accent" disabled={!valid} onClick={() => { start("gif"); }}><Film className="icon-sm" aria-hidden="true" />Create GIF</Action>
+            <Action tone="accent" disabled={!valid} onClick={() => { start("gif"); }}><FilmStripIcon className="icon-sm" aria-hidden="true" />Create GIF</Action>
           </div>
         </>}
       </div>

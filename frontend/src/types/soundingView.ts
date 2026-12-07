@@ -8,8 +8,15 @@ export interface InspectionLevel {
 }
 export interface ViewOptions { chart?: string; panel?: string }
 export type SoundingMode = "severe" | "winter";
+export interface HodographOptions {
+  readonly topPressure?: 200 | 150 | 100;
+  readonly frame?: "fit" | "right" | "left" | "mean" | "origin";
+  readonly vectors?: "all" | "movers" | "right" | "left" | "none";
+}
 export interface ViewRequest extends ViewOptions {
   mode?: SoundingMode;
+  hodograph?: HodographOptions;
+  reserveLocator?: boolean;
   timeIndex?: number;
   animationRange?: number;
   edits: ViewEdit[];

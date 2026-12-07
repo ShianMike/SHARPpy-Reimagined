@@ -7,6 +7,46 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Target version: **3.11.1** (not published).
+
+### Added
+
+- Set the hodograph trace top to 200, 150, or 100 mb, with 150 mb as the
+  default. The plot fits the selected trace and visible wind vectors, with
+  options to center on the right mover, left mover, mean wind, or wind origin.
+  Choose which storm-motion vectors to show from Soundings Controls. The
+  plot keeps the wind trace and vectors clear of the upper-left locator map
+  and draws speed rings every 10 kt through 500 kt, spacing out the labels
+  as the view zooms out.
+- Add an Image mode to forecast export. Pick Image or Animation at the top
+  of the export screen: Image saves one PNG per selected forecast hour with
+  per-file download links and a save-all action, while Animation keeps the
+  per-hour timing control and the GIF and WebP encoders. Both modes share the
+  forecast-hour grid and its range shortcuts, and the chosen mode is
+  remembered.
+- Compare two or four runs of the selected forecast model at the same valid
+  time in Model Viewer. Use a shared parameter across all panels or compare
+  two parameters across two runs in the four-panel layout. Each panel shows its
+  run and lead time, and unavailable fields leave a gap at the selected time.
+
+### Changed
+
+- Check release highlights, published changelog history, and Python source
+  growth in CI. Consolidate the developer guides around the typed contracts
+  and executable checks.
+- Replace the Lucide icon set with bold-weight Phosphor icons across the
+  interface, preserving every control label, icon size, glass treatment, and
+  the expand chevron rotation.
+- Match the map toolbar's separators to the centered hairline design used
+  between forecast and radar fields instead of full-width rules.
+- Place the map tools below the lower-left title in four-panel Model Viewer
+  layouts so the title can align with the map edge.
+
+### Fixed
+
+- Redraw Liquid Glass panels as they slide back into the viewport, including
+  subpixel movement, and avoid redundant collection for stationary hidden panels.
+
 ## [v3.11.0] - 2026-11-28
 
 ### Added

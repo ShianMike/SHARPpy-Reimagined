@@ -189,7 +189,7 @@ def test_native_edits_panels_reset_and_full_resolution(tmp_path):
         upper = next(level for level in original["inspection"]["levels"] if level["pressure"] == 175)
         assert upper["height"] - float(profile.hght[profile.sfc]) > 12000
         assert upper["hodograph"] is not None
-        assert not any(point["id"] == f"wind:{upper['index']}" for point in original["points"])
+        assert upper["hodograph"] == {key: find(original, f"wind:{upper['index']}")[key] for key in ("x", "y")}
         dragged = soundings.render_view({**request, "view": {
             "edits": [], "chart": "theta", "panel": "COND STP",
             "drag": {"target": "tmpc:0", "x": temperature["x"] + 0.01, "y": temperature["y"]}}})

@@ -1,4 +1,4 @@
-import { Cpu, Download, HardDrive, Monitor, Palette, Play, Ruler, SlidersHorizontal } from "lucide-react";
+import { CpuIcon, DownloadSimpleIcon, HardDriveIcon, MonitorIcon, PaletteIcon, PlayIcon, RulerIcon, SlidersHorizontalIcon } from "@phosphor-icons/react";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { CapabilityTable } from "./CapabilityTable";
 import { GraphicsSettings } from "./GraphicsSettings";
@@ -10,14 +10,14 @@ import { WorkspaceSettings } from "./WorkspaceSettings";
 import styles from "./SettingsView.module.css";
 
 const SECTIONS = [
-  { id: "workspace", label: "Workspace", icon: SlidersHorizontal, description: "Keep your setup between sessions, or start fresh." },
-  { id: "appearance", label: "Appearance", icon: Palette, description: "Choose how the workspace looks on your screen." },
-  { id: "units", label: "Units", icon: Ruler, description: "Choose how temperature and wind values are displayed." },
-  { id: "playback", label: "Playback", icon: Play, description: "Set the pace of forecast and live timelines." },
-  { id: "graphics", label: "Map rendering", icon: Monitor, description: "Balance map detail with performance on this computer." },
-  { id: "storage", label: "Storage", icon: HardDrive, description: "See what’s cached and free up space on this device." },
-  { id: "diagnostics", label: "Device Info", icon: Cpu, description: "Graphics capabilities and the current renderer state." },
-  { id: "updates", label: "Updates", icon: Download, description: "See what’s new and get desktop updates." },
+  { id: "workspace", label: "Workspace", icon: SlidersHorizontalIcon, description: "Keep your setup between sessions, or start fresh." },
+  { id: "appearance", label: "Appearance", icon: PaletteIcon, description: "Choose how the workspace looks on your screen." },
+  { id: "units", label: "Units", icon: RulerIcon, description: "Choose how temperature and wind values are displayed." },
+  { id: "playback", label: "Playback", icon: PlayIcon, description: "Set the pace of forecast and live timelines." },
+  { id: "graphics", label: "Map rendering", icon: MonitorIcon, description: "Balance map detail with performance on this computer." },
+  { id: "storage", label: "Storage", icon: HardDriveIcon, description: "See what’s cached and free up space on this device." },
+  { id: "diagnostics", label: "Device Info", icon: CpuIcon, description: "Graphics capabilities and the current renderer state." },
+  { id: "updates", label: "Updates", icon: DownloadSimpleIcon, description: "See what’s new and get desktop updates." },
 ] as const;
 
 export function SettingsView(): ReactNode {

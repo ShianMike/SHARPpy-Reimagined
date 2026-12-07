@@ -76,10 +76,10 @@
   :where(details[data-motion="details"])::details-content { transition: none; }
 }
 
-:where(button[aria-expanded] > .lucide-chevron-down, summary > .lucide-chevron-down) {
+:where(button[aria-expanded] > .chevron, summary > .chevron) {
   transition: transform var(--motion-fast) var(--ease-standard);
 }
-:where(button[aria-expanded="true"] > .lucide-chevron-down, details[open] > summary > .lucide-chevron-down) { transform: rotate(180deg); }
+:where(button[aria-expanded="true"] > .chevron, details[open] > summary > .chevron) { transform: rotate(180deg); }
 
 /* Discrete display transitions preserve hidden semantics without animating panel dimensions. */
 :where([data-motion="panel"]) {

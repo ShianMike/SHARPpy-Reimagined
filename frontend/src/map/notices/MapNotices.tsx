@@ -6,7 +6,7 @@ import { Surface } from "../../ui/Surface";
 import { useGraphicsStore } from "../../stores/graphicsStore";
 import { useMapNoticeStore } from "./mapNoticeStore";
 import styles from "./MapNotices.module.css";
-import { ChevronDown, Map, RotateCw } from "lucide-react";
+import { CaretDownIcon, MapTrifoldIcon, ArrowClockwiseIcon } from "@phosphor-icons/react";
 
 export const LAYERS_NOTICE_TITLE = "Map layers missing";
 export const CONTEXT_LOST_TITLE = "Map drawing stopped";
@@ -42,7 +42,7 @@ export function MapNotices(): ReactNode {
         data-tone={contextLost ? "danger" : "warning"} role={contextLost ? "alert" : "status"}
         aria-labelledby={`${id}-title`} data-testid={contextLost ? "map-context-lost" : "map-layers-notice"}>
         <div className={styles.content}>
-          <Map className={styles.icon} aria-hidden="true" />
+          <MapTrifoldIcon className={styles.icon} aria-hidden="true" />
           <div className={styles.copy}>
             <p id={`${id}-title`} className={styles.title}>{contextLost ? CONTEXT_LOST_TITLE : LAYERS_NOTICE_TITLE}</p>
             <p className={styles.message}>{contextLost ? "The graphics device was reset." : "Some map layers are unavailable."}</p>
@@ -51,10 +51,10 @@ export function MapNotices(): ReactNode {
         <div className={styles.actions}>
           {contextLost ? null : <Action className={styles.disclosure} aria-expanded={detailsOpen} aria-controls={`${id}-details`}
             onClick={() => { setDetailsOpen(!detailsOpen); }}>
-            Details <ChevronDown className="icon-sm" aria-hidden="true" />
+            Details <CaretDownIcon className="chevron icon-sm" aria-hidden="true" />
           </Action>}
           <Action tone="accent" onClick={() => { setDetailsOpen(false); useGraphicsStore.getState().retryMap(); }}>
-            <RotateCw className="icon-sm" aria-hidden="true" /> Reload map
+            <ArrowClockwiseIcon className="icon-sm" aria-hidden="true" /> Reload map
           </Action>
         </div>
         {contextLost ? null : <p id={`${id}-details`} className={styles.details} hidden={!detailsOpen}>

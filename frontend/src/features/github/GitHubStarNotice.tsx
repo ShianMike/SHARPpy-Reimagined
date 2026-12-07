@@ -1,4 +1,4 @@
-import { Check, LoaderCircle, Star, X } from "lucide-react";
+import { CheckIcon, CircleNotchIcon, StarIcon, XIcon } from "@phosphor-icons/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { recordLog } from "../../stores/logStore";
 import { GITHUB_STAR_BROWSER_SNOOZE_MS, GITHUB_STAR_NOT_NOW_MS } from "../../stores/githubStarPreferences";
@@ -35,12 +35,12 @@ export function GitHubStarNotice(): ReactNode {
     return (
       <Surface elevation="floating" className={styles.notice} data-motion="enter" data-state="starred" role="status" data-testid="github-star-notice">
         <div className={styles.header}>
-          <span className={styles.icon} aria-hidden="true"><Check /></span>
+          <span className={styles.icon} aria-hidden="true"><CheckIcon /></span>
           <div className={styles.content}>
             <p className={styles.title}>Thanks for starring SHARPpy Reimagined!</p>
             <p className={styles.message}>Your support helps the project grow.</p>
           </div>
-          <IconAction icon={X} size="sm" label="Close" onClick={() => { setSessionClosed(true); }} />
+          <IconAction icon={XIcon} size="sm" label="Close" onClick={() => { setSessionClosed(true); }} />
         </div>
       </Surface>
     );
@@ -79,7 +79,7 @@ export function GitHubStarNotice(): ReactNode {
   return (
     <Surface elevation="floating" className={styles.notice} data-motion="enter" data-state={phase} role="status" data-testid="github-star-notice">
       <div className={styles.header}>
-        <span className={styles.icon} aria-hidden="true"><Star /></span>
+        <span className={styles.icon} aria-hidden="true"><StarIcon /></span>
         <div className={styles.content}>
           <p className={styles.title}>Enjoying SHARPpy Reimagined?</p>
           <p className={styles.message}>Star the project on GitHub to support development.</p>
@@ -90,12 +90,12 @@ export function GitHubStarNotice(): ReactNode {
             </a>
           </>}
         </div>
-        <IconAction icon={X} size="sm" label="Don’t ask again" disabled={busy} onClick={handleDismiss} />
+        <IconAction icon={XIcon} size="sm" label="Don’t ask again" disabled={busy} onClick={handleDismiss} />
       </div>
       <div className={styles.actions}>
         <Action disabled={busy} onClick={handleNotNow}>Not Now</Action>
         <Action tone="accent" disabled={busy} onClick={() => { void handleStar(); }}>
-          {busy ? <LoaderCircle className="icon-sm" data-loading="true" aria-hidden="true" /> : <Star className="icon-sm" aria-hidden="true" />}
+          {busy ? <CircleNotchIcon className="icon-sm" data-loading="true" aria-hidden="true" /> : <StarIcon className="icon-sm" aria-hidden="true" />}
           {busy ? "Starring…" : "Star on GitHub"}
         </Action>
       </div>

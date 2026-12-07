@@ -58,15 +58,8 @@ impl<'py> Fixture<'py> {
                 {
                     assert_eq!(args.get_item(3)?.extract::<String>()?, "hd");
                     assert!(path.parent().unwrap().is_dir() && !path.exists());
-                    let metadata = PyModule::import(py, "json")?.call_method1(
-                        "loads",
-                        (r#"{"inspection":{"levels":[
-                            {"hodograph": null, "windSpeed": 270},
-                            {"hodograph": {"x": 0.2, "y": 0.3}, "windSpeed": 72.5},
-                            {"hodograph": {"x": 0.3, "y": 0.4}, "windSpeed": null},
-                            {"hodograph": {"x": 0.4, "y": 0.5}, "windSpeed": 25}
-                        ]}, "edits": []}"#,),
-                    )?;
+                    let metadata = PyModule::import(py, "json")?
+                        .call_method1("loads", (r#"{"maximumWindKt":72.5, "edits":[]}"#,))?;
                     return Ok(metadata.cast_into::<PyDict>()?.unbind());
                 }
                 match state.load(Ordering::Relaxed) {
@@ -222,27 +215,6 @@ fn wind_measurement_has_only_the_visible_maximum_and_preserves_image_cache() {
         view.set_item("measureWind", false)?;
         assert!(fixture.render(true, 100)?.eq(original)?);
         assert_eq!(fixture.calls.load(Ordering::Relaxed), 2);
-        Ok(())
-    })
-    .unwrap();
-}
-
-#[test]
-fn empty_and_ineligible_wind_levels_keep_the_zero_starting_maximum() {
-    Python::initialize();
-    Python::attach(|py| -> PyResult<()> {
-        let json = PyModule::import(py, "json")?;
-        for levels in [
-            "[]",
-            r#"[{"hodograph": null, "windSpeed": 150}, {"hodograph": {"x": 0.5, "y": 0.5}, "windSpeed": null}]"#,
-            r#"[{"hodograph": {"x": 0.5, "y": 0.5}, "windSpeed": 0}]"#,
-        ] {
-            let metadata = json.call_method1(
-                "loads",
-                (format!(r#"{{"inspection": {{"levels": {levels}}}}}"#),),
-            )?;
-            assert_eq!(maximum_visible_wind(&metadata)?, 0.0);
-        }
         Ok(())
     })
     .unwrap();

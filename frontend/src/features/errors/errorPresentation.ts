@@ -2,7 +2,7 @@
 
 import type { AnyBackendError, ErrorContext } from "../../types/contracts";
 import type { CommandName } from "../../lib/backend/transport";
-import { Activity, Archive, Bell, CloudDownload, CloudSun, Database, FileSearch, Layers, Map, MapPin, Radar, Satellite, Server, Wind, type LucideIcon } from "lucide-react";
+import { PulseIcon, ArchiveIcon, BellIcon, CloudArrowDownIcon, CloudSunIcon, DatabaseIcon, FileMagnifyingGlassIcon, StackIcon, MapTrifoldIcon, MapPinIcon, CrosshairIcon, GpsIcon, HardDrivesIcon, WindIcon, type Icon } from "@phosphor-icons/react";
 
 export interface ErrorActions {
   /** Retry: repeating the same request may succeed. */
@@ -96,43 +96,43 @@ export function errorTitle(context: ErrorContext | undefined): string {
   return (context !== undefined && Object.hasOwn(TITLES, context.operation) ? TITLES[context.operation] : undefined) ?? "Weather request failed";
 }
 
-const RECOVERY: Partial<Record<CommandName, readonly [string, LucideIcon]>> = {
-  get_cached_forecast_hours: ["Check saved hours", Archive],
-  cancel_request: ["Cancel request", Activity],
-  get_radar_tilts: ["Check elevations", Radar],
-  get_storage_usage: ["Refresh usage", Database],
-  clear_cache: ["Clear cache again", Database],
-  get_station_catalog: ["Reload stations", MapPin],
-  get_backend_health: ["Check connection", Server],
-  get_model_catalog: ["Reload models", CloudSun],
-  get_model_status: ["Check model", CloudSun],
-  open_sounding: ["Try again", CloudDownload],
-  inspect_wrf: ["Read file again", FileSearch],
-  get_sounding_analysis: ["Recalculate", Activity],
-  render_sounding: ["Redraw sounding", Activity],
-  render_sounding_view: ["Redraw sounding", Activity],
-  get_map_catalog: ["Reload parameters", Layers],
-  get_weather_field: ["Retry field", Layers],
-  get_spc_outlook: ["Retry outlook", Map],
-  get_wpc_outlook: ["Retry outlook", Map],
-  get_weather_alerts: ["Retry alerts", Bell],
-  get_radar_frame: ["Retry radar", Radar],
-  get_radar_site_frame: ["Retry radar", Radar],
-  get_radar_sites: ["Reload radar sites", Radar],
-  get_satellite_frame: ["Retry imagery", Satellite],
-  get_storm_reports: ["Retry reports", MapPin],
-  get_report_options: ["Reload dates", MapPin],
-  get_field_contours: ["Retry contours", Wind],
-  get_surface_plots: ["Retry observations", Wind],
-  get_latest_surface_plots: ["Retry observations", Wind],
-  get_spotter_positions: ["Retry Spotter Network", MapPin],
-  get_place_labels: ["Retry place names", MapPin],
-  get_station_availability: ["Check station", MapPin],
+const RECOVERY: Partial<Record<CommandName, readonly [string, Icon]>> = {
+  get_cached_forecast_hours: ["Check saved hours", ArchiveIcon],
+  cancel_request: ["Cancel request", PulseIcon],
+  get_radar_tilts: ["Check elevations", CrosshairIcon],
+  get_storage_usage: ["Refresh usage", DatabaseIcon],
+  clear_cache: ["Clear cache again", DatabaseIcon],
+  get_station_catalog: ["Reload stations", MapPinIcon],
+  get_backend_health: ["Check connection", HardDrivesIcon],
+  get_model_catalog: ["Reload models", CloudSunIcon],
+  get_model_status: ["Check model", CloudSunIcon],
+  open_sounding: ["Try again", CloudArrowDownIcon],
+  inspect_wrf: ["Read file again", FileMagnifyingGlassIcon],
+  get_sounding_analysis: ["Recalculate", PulseIcon],
+  render_sounding: ["Redraw sounding", PulseIcon],
+  render_sounding_view: ["Redraw sounding", PulseIcon],
+  get_map_catalog: ["Reload parameters", StackIcon],
+  get_weather_field: ["Retry field", StackIcon],
+  get_spc_outlook: ["Retry outlook", MapTrifoldIcon],
+  get_wpc_outlook: ["Retry outlook", MapTrifoldIcon],
+  get_weather_alerts: ["Retry alerts", BellIcon],
+  get_radar_frame: ["Retry radar", CrosshairIcon],
+  get_radar_site_frame: ["Retry radar", CrosshairIcon],
+  get_radar_sites: ["Reload radar sites", CrosshairIcon],
+  get_satellite_frame: ["Retry imagery", GpsIcon],
+  get_storm_reports: ["Retry reports", MapPinIcon],
+  get_report_options: ["Reload dates", MapPinIcon],
+  get_field_contours: ["Retry contours", WindIcon],
+  get_surface_plots: ["Retry observations", WindIcon],
+  get_latest_surface_plots: ["Retry observations", WindIcon],
+  get_spotter_positions: ["Retry Spotter Network", MapPinIcon],
+  get_place_labels: ["Retry place names", MapPinIcon],
+  get_station_availability: ["Check station", MapPinIcon],
 };
 
-export function errorRecovery(context: ErrorContext | undefined): readonly [string, LucideIcon] {
+export function errorRecovery(context: ErrorContext | undefined): readonly [string, Icon] {
   return (context !== undefined && Object.hasOwn(RECOVERY, context.operation)
-    ? RECOVERY[context.operation as CommandName] : undefined) ?? ["Try again", Server];
+    ? RECOVERY[context.operation as CommandName] : undefined) ?? ["Try again", HardDrivesIcon];
 }
 
 const PROVIDERS: Readonly<Record<string, string>> = {

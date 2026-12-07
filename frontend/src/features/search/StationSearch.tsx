@@ -1,5 +1,5 @@
 // Search and results share one movable popup and one keyboard focus boundary.
-import { ArrowUpRight, GripHorizontal, MapPin, Radar, Search, X } from "lucide-react";
+import { ArrowUpRightIcon, DotsSixIcon, MapPinIcon, CrosshairIcon, MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Popover } from "../../components/Popover";
 import { cx } from "../../lib/cx";
@@ -81,28 +81,28 @@ export function StationSearch(): ReactNode {
   };
 
   return <>
-    <IconAction ref={setAnchor} id={STATION_SEARCH_TRIGGER_ID} icon={Search} label="Search stations" hintSide="bottom-end"
+    <IconAction ref={setAnchor} id={STATION_SEARCH_TRIGGER_ID} icon={MagnifyingGlassIcon} label="Search stations" hintSide="bottom-end"
       aria-description="Find sounding stations and radar sites." aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? "map-search-popup" : undefined}
       aria-keyshortcuts="Control+K Meta+K /" onClick={() => { if (open) close(); else { setQuery(""); setSection("stations"); setActive(-1); setOpen(true); } }} />
     <Popover open={open} anchor={anchor} onClose={close} role="dialog" label="Station search" movable
       initialFocus={disabled ? "container" : "first"} width="content" id="map-search-popup" className={styles.popover}>
       <header className={picker.dialogHeader} data-popover-drag>
-        <IconAction icon={GripHorizontal} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." />
-        <h2>Search</h2><IconAction icon={X} size="sm" label="Close search" onClick={done} />
+        <IconAction icon={DotsSixIcon} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." />
+        <h2>Search</h2><IconAction icon={XIcon} size="sm" label="Close search" onClick={done} />
       </header>
       <div className={styles.sections} role="group" aria-label="Search categories">
-        <button type="button" aria-pressed={section === "stations"} onClick={() => { setSection("stations"); setQuery(""); setActive(-1); }}><MapPin className="icon-sm" aria-hidden="true" />Stations</button>
+        <button type="button" aria-pressed={section === "stations"} onClick={() => { setSection("stations"); setQuery(""); setActive(-1); }}><MapPinIcon className="icon-sm" aria-hidden="true" />Stations</button>
         <button type="button" aria-pressed={section === "radar"} disabled={!live} title={live ? undefined : "Radar sites are available in Live Tracking."}
-          onClick={() => { setSection("radar"); setQuery(""); setActive(-1); }}><Radar className="icon-sm" aria-hidden="true" />Radar sites</button>
+          onClick={() => { setSection("radar"); setQuery(""); setActive(-1); }}><CrosshairIcon className="icon-sm" aria-hidden="true" />Radar sites</button>
       </div>
       <div className={styles.field} data-disabled={disabled}>
-        <Search className={cx("icon icon-sm", styles.icon)} aria-hidden="true" />
+        <MagnifyingGlassIcon className={cx("icon icon-sm", styles.icon)} aria-hidden="true" />
         <input ref={input} data-autofocus id={STATION_SEARCH_INPUT_ID} className={styles.input} type="text" role="combobox"
           aria-label={label} aria-expanded={showList} aria-controls={showList ? listId : undefined}
           aria-autocomplete="list" aria-activedescendant={activeId}
           autoComplete="off" spellCheck={false} maxLength={MAX_QUERY_LENGTH} placeholder={placeholder} disabled={disabled} value={query}
           onChange={(event) => { setQuery(event.target.value); setActive(-1); }} onKeyDown={onKeyDown} />
-        {query === "" ? null : <IconAction icon={X} size="sm" label="Clear search" onClick={() => { setQuery(""); setActive(-1); input.current?.focus(); }} />}
+        {query === "" ? null : <IconAction icon={XIcon} size="sm" label="Clear search" onClick={() => { setQuery(""); setActive(-1); input.current?.focus(); }} />}
       </div>
       <div className={styles.listHeading}><span>{section === "stations" ? "Sounding stations" : "Radar sites"}</span><span>{results.length} shown</span></div>
       {showList ? <div role="listbox" aria-label={section === "stations" ? "Station results" : "Radar site results"} id={listId} className={styles.results} data-testid="station-results">
@@ -119,7 +119,7 @@ export function StationSearch(): ReactNode {
             className={styles.option} title={text} aria-label={text} aria-description={isStation ? undefined : detail}
             onMouseDown={(event) => { event.preventDefault(); }} onClick={() => { choose(location); }}>
             {isStation ? <span className={cx(styles.id, "tabular")}>{location.id}</span> : null}
-            <span className={styles.name}>{name}<small>{detail}</small></span><ArrowUpRight className="icon-sm" aria-hidden="true" />
+            <span className={styles.name}>{name}<small>{detail}</small></span><ArrowUpRightIcon className="icon-sm" aria-hidden="true" />
           </div>;
         })}
       </div> : source.isError ? <SoundingErrorNotice error={source.error} operation={section === "stations" ? "get_station_catalog" : "get_radar_sites"}

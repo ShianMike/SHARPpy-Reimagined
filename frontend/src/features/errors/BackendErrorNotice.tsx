@@ -2,7 +2,7 @@
 // Keep the producer's message and provenance in Details; raw error.details
 // remain in the diagnostic log, never rendered as page content.
 
-import { ChevronDown, LoaderCircle, RotateCcw } from "lucide-react";
+import { CaretDownIcon, CircleNotchIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { Action } from "../../ui/Controls";
 import { Notice } from "../../components/Notice";
@@ -47,12 +47,12 @@ export function BackendErrorNotice({
       <>
         {actions.retry ? (
           <Action tone="accent" disabled={busy} aria-busy={busy && action === "retry"} onClick={() => { setAction("retry"); onRetry(); }}>
-            {busy && action === "retry" ? <><LoaderCircle className="icon-sm" data-loading="true" aria-hidden="true" />Retrying…</> : <><RotateCcw className="icon-sm" aria-hidden="true" />{retryLabel}</>}
+            {busy && action === "retry" ? <><CircleNotchIcon className="icon-sm" data-loading="true" aria-hidden="true" />Retrying…</> : <><ArrowCounterClockwiseIcon className="icon-sm" aria-hidden="true" />{retryLabel}</>}
           </Action>
         ) : null}
         {actions.restart ? (
           <Action tone={actions.retry ? "quiet" : "accent"} disabled={busy} aria-busy={busy && action === "restart"} onClick={() => { setAction("restart"); onRestart(); }}>
-            {busy && action === "restart" ? <><LoaderCircle className="icon-sm" data-loading="true" aria-hidden="true" />Restarting…</> : "Restart service"}
+            {busy && action === "restart" ? <><CircleNotchIcon className="icon-sm" data-loading="true" aria-hidden="true" />Restarting…</> : "Restart service"}
           </Action>
         ) : null}
       </>
@@ -70,7 +70,7 @@ export function BackendErrorNotice({
       showIcon={showIcon}
     >
       <details className={styles.details}>
-        <summary>Details<ChevronDown className="icon-sm" aria-hidden="true" /></summary>
+        <summary>Details<CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
         {copy.message === error.message ? null : <p>{error.message}</p>}
         {source === null ? null : <p>{source}</p>}
         <code>{error.code}{context === undefined ? "" : ` · ${context.operation}`}</code>

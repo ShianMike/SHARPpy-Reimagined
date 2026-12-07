@@ -15,6 +15,7 @@
 .leftDock { position: absolute; top: var(--forecast-top); bottom: max(var(--chrome-inset), env(safe-area-inset-bottom)); left: max(var(--chrome-inset), env(safe-area-inset-left)); display: flex; flex-direction: column; justify-content: center; gap: var(--space-3); z-index: var(--z-chrome); pointer-events: none; }
 .rail, .mapTools { flex: none; pointer-events: auto; }
 .mapTools:empty { display: none; }
+.shell:has([data-panel-tools]) .leftDock[data-model-viewer] { bottom: calc(50% + var(--space-2)); }
 @media (max-height: 760px) {
   .leftDock:has(.mapTools:not(:empty)) { flex-direction: row; align-items: center; }
 }

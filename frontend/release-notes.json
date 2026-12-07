@@ -1,4 +1,33 @@
 {
+  "3.11.1": {
+    "summary": "Customize the hodograph, compare forecast runs at the same valid time, and export selected forecast hours as PNGs.",
+    "highlights": [
+      {
+        "title": "Trace winds up to 100 mb",
+        "description": "The hodograph now defaults to 150 mb. Choose 200 mb for a shorter trace or 100 mb for a deeper view when the sounding has winds that high."
+      },
+      {
+        "title": "Frame the full trace automatically",
+        "description": "The plot fits the selected pressure range and visible vectors around the locator map. Speed rings appear every 10 kt through 500 kt, with fewer labels at lower zoom. Center on either storm mover, the mean wind, or the zero-wind origin."
+      },
+      {
+        "title": "Choose which wind vectors appear",
+        "description": "Show all wind vectors, both storm movers, either mover on its own, or just the wind trace. Your choices carry across soundings and appear in PNG exports."
+      },
+      {
+        "title": "Compare forecast runs side by side",
+        "description": "Compare two or four runs at the same valid time, or compare two parameters across two runs. Each panel shows its run and lead time. A panel stays empty when its field is unavailable at the selected time."
+      },
+      {
+        "title": "Export a PNG for each selected forecast hour",
+        "description": "Pick Image to save one PNG per selected hour or Animation to export a GIF or WebP. Image mode includes individual downloads and a save-all button."
+      },
+      {
+        "title": "Clearer map controls and glass transitions",
+        "description": "Map tools sit below the lower-left panel title in four-panel layouts. Controls use bold Phosphor icons, and Liquid Glass panels redraw as they slide back into view."
+      }
+    ]
+  },
   "3.11.0": {
     "summary": "Explore Liquid Glass panels, smoother forecast maps, 500 mb height anomalies, and NSSL MPAS archives, backed by expanded native Rust processing.",
     "highlights": [

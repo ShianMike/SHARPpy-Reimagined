@@ -1,5 +1,5 @@
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
-import { Radio, Repeat } from "lucide-react";
+import { RadioIcon, RepeatIcon } from "@phosphor-icons/react";
 import { useCallback, useEffect, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cx } from "../../lib/cx";
@@ -67,9 +67,9 @@ export function LiveTimeline({ className, scanTarget }: { className?: string | u
         const current = PLAYBACK_SPEEDS.findIndex((item) => item === speed);
         useUiStore.getState().setSpeed(PLAYBACK_SPEEDS[(current + 1) % PLAYBACK_SPEEDS.length] ?? 1);
       }}>{speed}×<span className={hints.hint} data-side="top" aria-hidden="true">Change playback speed · {speed}×</span></button>
-      <IconAction icon={Repeat} size="sm" label="Loop live animation" hintSide="top" aria-pressed={loop} onClick={() => { useUiStore.getState().setLoop(!loop); }} />
+      <IconAction icon={RepeatIcon} size="sm" label="Loop live animation" hintSide="top" aria-pressed={loop} onClick={() => { useUiStore.getState().setLoop(!loop); }} />
       <Action className={cx(styles.option, hints.target)} aria-label="Live" aria-pressed={selectedTime === null} onClick={() => { useLiveTrackingStore.getState().tick(); choose(null); }}>
-        <Radio className="icon" aria-hidden="true" />Live<span className={hints.hint} data-side="top" aria-hidden="true">{selectedTime === null ? "Following current live data" : "Return to current live data"}</span>
+        <RadioIcon className="icon" aria-hidden="true" />Live<span className={hints.hint} data-side="top" aria-hidden="true">{selectedTime === null ? "Following current live data" : "Return to current live data"}</span>
       </Action>
     </div>
     <span className={styles.announcement} role="status" aria-label="Live data status">{status}</span>

@@ -661,12 +661,17 @@ fn hodo_label_for_height(height_m: f64) -> String {
 
 /// Interpolated `(label, level_m, u, v)` samples for the requested AGL levels.
 #[pyfunction]
+#[pyo3(signature = (heights, u_vals, v_vals, target_levels, max_height=None))]
 fn hodo_prepare_height_wind_samples(
     heights: Vec<f64>,
     u_vals: Vec<f64>,
     v_vals: Vec<f64>,
-    target_levels: Vec<f64>,
+    mut target_levels: Vec<f64>,
+    max_height: Option<f64>,
 ) -> Vec<HeightSample> {
+    if let Some(max_height) = max_height {
+        target_levels.retain(|&level| level <= max_height);
+    }
     prepare_height_wind_samples_core(&heights, &u_vals, &v_vals, &target_levels)
 }
 

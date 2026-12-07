@@ -52,6 +52,14 @@ export function soundingFrameChoices(summary: SoundingSummary, model: ForecastMo
   return animationSource(summary, model)?.choices ?? [];
 }
 
+export function viewForSoundingAnimation(view: ViewRequest): ViewRequest {
+  const request = { ...view };
+  delete request.drag;
+  delete request.animationRange;
+  delete request.reserveLocator;
+  return request;
+}
+
 /** Source profiles are prepared first; both plots then use one fixed extent. */
 export async function prepareSoundingAnimation(options: SoundingAnimationOptions, client: BackendClient,
   signal: AbortSignal, progress: (state: SoundingAnimationProgress) => void): Promise<PreparedSoundings> {
@@ -65,6 +73,7 @@ export async function prepareSoundingAnimation(options: SoundingAnimationOptions
     throw new Error("A selected sounding hour is unavailable.");
   }
   const { point } = animation;
+  const frameView = viewForSoundingAnimation(options.view);
   const loaded: { summary: SoundingSummary; view: ViewRequest; label: string }[] = [];
   const report = (phase: SoundingAnimationProgress["phase"], done: number): void => { progress({ phase, done, total: options.selected.length }); };
   report("loading", 0);
@@ -92,8 +101,7 @@ export async function prepareSoundingAnimation(options: SoundingAnimationOptions
     const timeIndex = point === undefined ? item.value : 0;
     const viewId = timeIndex === 0 ? source.soundingId : `${source.soundingId}:${String(timeIndex)}`;
     const state = useSoundingStore.getState().views[viewId] ?? INITIAL_VIEW;
-    const view: ViewRequest = { ...options.view, edits: state.history[state.cursor] ?? [], timeIndex };
-    delete view.drag; delete view.animationRange;
+    const view: ViewRequest = { ...frameView, edits: state.history[state.cursor] ?? [], timeIndex };
     loaded.push({ summary: source, view, label: item.label });
     report("loading", index + 1);
   }
@@ -107,8 +115,8 @@ export async function prepareSoundingAnimation(options: SoundingAnimationOptions
     largest = Math.max(largest, wind);
     report("scaling", index + 1);
   }
-  const radius = Math.max(40, Math.ceil((largest + 15) / 20) * 20);
-  if (radius > 500) throw new Error("The selected profiles exceed the supported animation range.");
+  if (largest > 500 + 1e-6) throw new Error("The selected profiles exceed the supported animation range.");
+  const radius = Math.max(40, Math.min(500, Math.ceil((largest + 15) / 20) * 20));
   const frames: AnimationFrame[] = [];
   let bytes = 0, width = 0, height = 0;
   report("rendering", 0);

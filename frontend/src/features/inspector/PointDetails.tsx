@@ -4,7 +4,7 @@
 // fills the Model form with the forecast time and this point.
 
 import type { ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
+import { CaretDownIcon } from "@phosphor-icons/react";
 import { cx } from "../../lib/cx";
 import { convertUnit, displayUnit } from "../../lib/displayUnits";
 import { useUiStore } from "../../stores/uiStore";
@@ -24,7 +24,7 @@ function FieldValue({ panel, point, active }: { panel: number; point: MapPoint; 
   const units = useUiStore((state) => state.units);
   const field = usePanelField(panel);
   const frame = field.frame.data;
-  if (field.blocked !== null || field.product === null) {
+  if (field.product === null || field.blocked === "hidden" || (field.blocked !== null && field.comparison === null)) {
     return null;
   }
   const panelNumber = panel + 1;
@@ -34,17 +34,19 @@ function FieldValue({ panel, point, active }: { panel: number; point: MapPoint; 
   const note = decoded === null ? "" : drawnRangeNote(decoded.amount, field.product.palette);
   const ptypeNote = [decoded?.ptypeLabel, note === "" ? null : note].filter((part): part is string => part != null && part !== "").join(" · ");
   const unit = displayUnit(frame?.units ?? "", units, field.product.palette.display);
+  const target = field.comparison?.target;
+  const unavailable = field.frame.isError || field.catalog.isError || field.blocked === "comparison-unavailable";
   return (
     <li>
       <button type="button" className={styles.reading} aria-label={`Inspect panel ${String(panelNumber)}: ${field.product.label}`} aria-describedby={valueId} aria-pressed={active}
-        aria-busy={frame === undefined && !field.frame.isError} onClick={() => { useMapStore.getState().setActivePanel(panel); }} title={`Use panel ${String(panelNumber)}`}>
+        aria-busy={frame === undefined && !unavailable} onClick={() => { useMapStore.getState().setActivePanel(panel); }} title={`Use panel ${String(panelNumber)}`}>
         <span className={cx(styles.panelNumber, "tabular")} aria-hidden="true">{panelNumber}</span>
         <strong className={styles.fieldName}>{field.product.shortLabel}</strong>
         <span id={valueId} className={cx(styles.readingValue, "tabular")} data-state={decoded === null ? "unavailable" : "ready"} data-testid={valueId}>
-          {field.frame.isError ? "Unavailable" : frame === undefined ? "Loading…" : decoded === null ? "No data" : formatValue(convertUnit(decoded.amount, frame.units, unit, field.product.palette.display))}
+          {unavailable ? "Unavailable" : frame === undefined ? "Loading…" : decoded === null ? "No data" : formatValue(convertUnit(decoded.amount, frame.units, unit, field.product.palette.display))}
           {decoded === null || unit === "" ? null : <span className={styles.units}> {unit}</span>}
         </span>
-        <span className={styles.fieldDescription}>{field.product.label}</span>
+        <span className={styles.fieldDescription}>{target == null ? field.product.label : `${compactUtc(target.runTime)} run · ${forecastLabel(target.forecastHour)}`}</span>
         {ptypeNote === "" ? null : <span className={styles.rangeNote}>{ptypeNote}</span>}
       </button>
     </li>
@@ -115,9 +117,11 @@ export function PointDetails({ point }: { point: MapPoint }): ReactNode {
   const activePanel = useMapStore((state) => state.activePanel);
   const anyFieldVisible = useMapStore((state) => Array.from({ length: state.panelLayout }, (_, panel) => panelLayers(state, panel)["model-field"].visible).some(Boolean));
   const field = usePanelField(activePanel);
-  const emptyMessage = context === null ? "Loading forecast…" : !context.fieldsAvailable ? "Map fields aren’t available for this model."
+  const timing = field.comparison === null ? context : field.comparison.target?.scheduled === true
+    ? { run: field.comparison.target.runTime, hour: field.comparison.target.forecastHour } : null;
+  const emptyMessage = context === null ? "Loading forecast…" : field.comparison === null && !context.fieldsAvailable ? "Map fields aren’t available for this model."
     : !anyFieldVisible ? "Turn on a model layer in Layers to read this point."
-    : field.catalog.data === undefined ? field.catalog.isError ? "Map parameters unavailable." : "Loading map parameters…" : null;
+    : field.comparison === null && field.catalog.data === undefined ? field.catalog.isError ? "Map parameters unavailable." : "Loading map parameters…" : null;
   return (
     <>
       {emptyMessage !== null ? <p className={styles.readingsEmpty} role="status">{emptyMessage}</p> : <>
@@ -131,11 +135,11 @@ export function PointDetails({ point }: { point: MapPoint }): ReactNode {
       {context === null ? null : <OutlookAreas point={point} validTime={context.validTime} />}
       {context === null ? null : <details className={styles.disclosure} open={sourceOpen}
         onToggle={(event) => { useUiStore.getState().setInspectorSourceOpen(event.currentTarget.open); }}>
-        <summary>Forecast &amp; source <ChevronDown className="icon icon-sm" aria-hidden="true" /></summary>
+        <summary>Forecast &amp; source <CaretDownIcon className="chevron icon icon-sm" aria-hidden="true" /></summary>
         <dl className={styles.metadata}>
           <dt>Model</dt><dd>{context.model.label}</dd>
-          <dt>Run (UTC)</dt><dd>{compactUtc(context.run)}</dd>
-          <dt>Forecast hour</dt><dd>{forecastLabel(context.hour)}</dd>
+          <dt>Run (UTC)</dt><dd>{timing === null ? "Unavailable" : compactUtc(timing.run)}</dd>
+          <dt>Forecast hour</dt><dd>{timing === null ? "Unavailable" : forecastLabel(timing.hour)}</dd>
           <dt>Valid (UTC)</dt><dd>{compactUtc(context.validTime)}</dd>
           {field.blocked !== null || field.frame.isError || field.frame.data === undefined ? null : <><dt>Source</dt><dd>{field.frame.data.attribution}</dd></>}
         </dl>

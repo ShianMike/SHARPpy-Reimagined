@@ -185,16 +185,24 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
     field.request?.forecastHour ?? null,
     auxiliaryWanted,
     field.request?.model,
+    field.comparison !== null,
   );
   const contourLines = contourQuery.isError ? null : contourQuery.data ?? null;
   const pressureProduct = field.catalog.data?.products.find((product) => product.key === "mslp");
-  const isobarRequest = isobarsWanted && !field.catalog.isPlaceholderData && pressureProduct !== undefined && context?.fieldsAvailable === true;
+  const target = field.comparison?.target;
+  const pressureTime = field.comparison === null
+    ? (context?.fieldsAvailable === true ? { runTime: context.run, forecastHour: context.hour } : null)
+    : target?.scheduled === true && field.catalog.data?.fieldModel === context?.model.key ? target : null;
+  const isobarRequest = isobarsWanted && !field.catalog.isPlaceholderData && pressureProduct !== undefined && pressureTime !== null
+    && pressureTime.forecastHour >= pressureProduct.minimumForecastHour
+    && (pressureProduct.forecastHours?.includes(pressureTime.forecastHour) ?? true);
   const isobarQuery = useFieldContours(
     isobarRequest ? pressureProduct.key : null,
-    isobarRequest ? context.run : null,
-    isobarRequest ? context.hour : null,
+    isobarRequest ? pressureTime.runTime : null,
+    isobarRequest ? pressureTime.forecastHour : null,
     isobarRequest,
     context?.model.key,
+    field.comparison !== null,
   );
   const isobars = isobarRequest && !isobarQuery.isError ? isobarQuery.data ?? null : null;
   const outlookState = useOutlooks(panel, live ? null : validTime);

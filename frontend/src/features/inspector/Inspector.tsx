@@ -1,7 +1,7 @@
 // Location, readings, and the sounding action lead; provenance stays in a
 // disclosure. A removed station still offers a clear-selection recovery.
 
-import { Activity, Check, Copy, MapPin, MapPinOff, RadioTower } from "lucide-react";
+import { PulseIcon, CheckIcon, CopyIcon, MapPinIcon, SelectionSlashIcon, CellTowerIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { Action } from "../../ui/Controls";
 import { Surface } from "../../ui/Surface";
@@ -12,7 +12,8 @@ import { useMapStore } from "../../stores/mapStore";
 import { displayName, formatCoordinates } from "../../stations/stationFormat";
 import { useSelectedStation } from "../../stations/stationIndex";
 import { useStationCatalog } from "../../stations/stationQueries";
-import { useForecastContext } from "../forecast/useForecast";
+import { useActivePanelForecastContext } from "../forecast/useForecast";
+import { useRunComparisonMode } from "../forecast/runComparison";
 import { compactUtc, forecastLabel } from "../sounding/soundingTime";
 import { openModelSounding, PointDetails } from "./PointDetails";
 import { openInSounding, StationDetails } from "./StationDetails";
@@ -28,7 +29,8 @@ function clearSelection(): void {
 }
 
 function PointInspector({ point, className }: { point: MapPoint; className?: string | undefined }): ReactNode {
-  const context = useForecastContext();
+  const context = useActivePanelForecastContext();
+  const comparing = useRunComparisonMode() !== null;
   const live = useMapStore((state) => state.view === "live");
   const coordinates = `${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)}`;
   const [copy, setCopy] = useState<{ coordinates: string; state: "copying" | "copied" | "error" } | null>(null);
@@ -43,13 +45,13 @@ function PointInspector({ point, className }: { point: MapPoint; className?: str
       data-kind="point"
     >
       <div className={styles.header}>
-        <span className={styles.locationIcon}><MapPin className="icon" aria-hidden="true" /></span>
+        <span className={styles.locationIcon}><MapPinIcon className="icon" aria-hidden="true" /></span>
         <div className={styles.heading}>
           <p className={styles.id}>{live ? "Live location" : "Forecast point"}</p>
           <p className={cx(styles.coordinates, "tabular")}>{formatCoordinates(point)}</p>
         </div>
         <div className={styles.locationActions}>
-          <IconAction icon={copyState === "copied" ? Check : Copy} size="sm" label={copyState === "copied" ? "Coordinates copied" : "Copy coordinates"} loading={copyState === "copying"} disabled={copy?.state === "copying"}
+          <IconAction icon={copyState === "copied" ? CheckIcon : CopyIcon} size="sm" label={copyState === "copied" ? "Coordinates copied" : "Copy coordinates"} loading={copyState === "copying"} disabled={copy?.state === "copying"}
             onClick={() => {
               if (!("clipboard" in navigator)) { setCopy({ coordinates, state: "error" }); return; }
               setCopy({ coordinates, state: "copying" });
@@ -58,14 +60,14 @@ function PointInspector({ point, className }: { point: MapPoint; className?: str
                 () => { setCopy({ coordinates, state: "error" }); },
               );
             }} />
-          <IconAction icon={MapPinOff} size="sm" label="Clear selection" onClick={clearSelection} />
+          <IconAction icon={SelectionSlashIcon} size="sm" label="Clear selection" onClick={clearSelection} />
         </div>
       </div>
       {copyState === "copied" || copyState === "error" ? <p className={styles.copyNotice} role={copyState === "error" ? "alert" : "status"} data-error={copyState === "error"}>
         {copyState === "copied" ? "Coordinates copied." : "Couldn’t copy. Select the coordinates to copy manually."}
       </p> : null}
       {live || context === null ? null : <div className={styles.context} data-testid="point-forecast">
-        <strong>{context.model.label} <span className="tabular">{forecastLabel(context.hour)}</span></strong>
+        <strong>{context.model.label} <span className="tabular">{comparing ? `${compactUtc(context.run)} · ` : ""}{forecastLabel(context.hour)}</span></strong>
         <time className="tabular" dateTime={context.validTime}>Valid {compactUtc(context.validTime)} UTC</time>
       </div>}
       <div className={styles.body}>
@@ -81,7 +83,7 @@ function PointInspector({ point, className }: { point: MapPoint; className?: str
           data-testid="open-model-here"
           aria-label={context === null ? "Open model sounding here" : `Open ${context.model.label} sounding here`}
         >
-          <Activity className="icon" aria-hidden="true" /> Open sounding
+          <PulseIcon className="icon" aria-hidden="true" /> Open sounding
         </Action>
       </div>}
     </Surface>
@@ -109,13 +111,13 @@ export function Inspector({ className }: InspectorProps): ReactNode {
       data-kind="station"
     >
       <div className={styles.header}>
-        <span className={styles.locationIcon}><RadioTower className="icon" aria-hidden="true" /></span>
+        <span className={styles.locationIcon}><CellTowerIcon className="icon" aria-hidden="true" /></span>
         <div className={styles.heading}>
           <p className={styles.caption}>Station</p>
           <p className={cx(styles.id, "tabular")}>{selection.id}</p>
           {found ? <p className={styles.name}>{displayName(selection.station.name)}</p> : null}
         </div>
-        <IconAction icon={MapPinOff} size="sm" label="Clear selection" onClick={clearSelection} />
+        <IconAction icon={SelectionSlashIcon} size="sm" label="Clear selection" onClick={clearSelection} />
       </div>
       <div className={styles.body}>
         {found ? (

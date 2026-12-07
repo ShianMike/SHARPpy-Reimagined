@@ -7,21 +7,26 @@ import { useForecastStore } from "../stores/forecastStore";
 import { panelLayers, panelProduct, useMapStore } from "../stores/mapStore";
 import { useModelCatalog } from "../features/sounding/soundingQueries";
 import { isNsslMpas, resolveModelRun } from "../features/sounding/soundingTime";
+import { useRunComparisonMode, type ComparisonTarget } from "../features/forecast/runComparison";
 import type { MapCatalog } from "../types/map";
 import { nameMapParameter } from "./mapParameters";
 
 function usesRunInventory(model: string): boolean {
   return model === "hrrr" || model === "rap" || model === "rdps" || model === "hrdps" || model === "rrfs-a" || model === "refs" || model.startsWith("refs-")
-    || model === "nam-3km-conus" || model === "gfs" || model === "gdps" || model === "aigfs"
+    || model === "nam" || model === "nam-3km-conus" || model === "gfs" || model === "gdps" || model === "aigfs"
     || model === "openmeteo-icon-global" || model === "openmeteo-ecmwf-ifs025" || model === "ecmwf-ifs-9km" || model.startsWith("hrw-")
     || isNsslMpas(model);
 }
 
 export function useSelectedForecastProducts(): readonly string[] {
-  return useMapStore(useShallow((state) => Array.from({ length: state.panelLayout }, (_, panel) =>
+  const comparison = useRunComparisonMode();
+  const products = useMapStore(useShallow((state) => Array.from({ length: state.panelLayout }, (_, panel) =>
     panelLayers(state, panel)["model-field"].visible ? panelProduct(state, panel) ?? "" : "",
   )));
+  return comparison === null ? products : NO_PRODUCTS;
 }
+
+const NO_PRODUCTS: readonly string[] = [];
 
 export function minimumMapForecastHour(catalog: MapCatalog | undefined, selectedProducts: readonly string[]): number {
   if (catalog === undefined) return 0;
@@ -53,6 +58,14 @@ export function useSupportedMapCatalog(model: string, enabled = true) {
   return useQuery({
     ...mapCatalogQueryOptions(client, model),
     enabled: enabled && usesRunInventory(model),
+  });
+}
+
+export function useComparisonCatalog(model: string, target: ComparisonTarget | null) {
+  const client = useBackendClient();
+  return useQuery({
+    ...mapCatalogQueryOptions(client, model, target?.runTime, target?.forecastHour),
+    enabled: target?.scheduled === true,
   });
 }
 

@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ClipboardPaste, CloudHail, GripHorizontal, Layers, Move, Pentagon, Pencil, Redo2, SwatchBook, Tornado, Trash2, Undo2, Wind, X } from "lucide-react";
+import { CheckIcon, CaretDownIcon, ClipboardTextIcon, CloudSnowIcon, DotsSixIcon, StackIcon, ArrowsOutCardinalIcon, PentagonIcon, PencilSimpleIcon, ArrowUUpRightIcon, SwatchesIcon, TornadoIcon, TrashIcon, ArrowUUpLeftIcon, WindIcon, XIcon } from "@phosphor-icons/react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
@@ -19,10 +19,10 @@ import { ForecastRiskChoice } from "./ForecastRiskChoice";
 import styles from "./ForecastDrawingTools.module.css";
 
 const PRODUCT_BUTTONS = {
-  cat: { label: "Category", icon: Layers },
-  torn: { label: "Tornado", icon: Tornado },
-  hail: { label: "Hail", icon: CloudHail },
-  wind: { label: "Wind", icon: Wind },
+  cat: { label: "Category", icon: StackIcon },
+  torn: { label: "Tornado", icon: TornadoIcon },
+  hail: { label: "Hail", icon: CloudSnowIcon },
+  wind: { label: "Wind", icon: WindIcon },
 };
 function riskLabel(product: ForecastProduct, level: number, hatch: boolean): string {
   if (hatch) return `CIG ${String(level)}`;
@@ -134,15 +134,15 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
   </div>;
 
   return <div className={styles.tools} role="group" aria-label="Forecast drawing" data-motion="enter">
-    <IconAction ref={setAnchor} className={styles.tool} icon={SwatchBook} label="Forecast risk" hintSide="right" hintText={selection}
+    <IconAction ref={setAnchor} className={styles.tool} icon={SwatchesIcon} label="Forecast risk" hintSide="right" hintText={selection}
       aria-description={selection} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
       onClick={() => { if (open) closePicker(); else setOpen(true); }} />
-    <IconAction className={styles.tool} icon={Pentagon} alternateIcon={{ icon: Check, active }}
+    <IconAction className={styles.tool} icon={PentagonIcon} alternateIcon={{ icon: CheckIcon, active }}
       label={areaActionLabel} hintSide="right" loading={active && saving}
       hintText={!active && savedAreaHint !== undefined ? `${areaActionLabel} · ${savedAreaHint}` : areaActionLabel}
       aria-description={active ? undefined : savedAreaHint} disabled={busy || (active && vertexCount < 3)}
       onClick={active ? () => { void useForecastDrawingStore.getState().finish(backend); } : startDrawing} />
-    {mode !== "draw" && (hasAreas || active) ? <IconAction className={styles.tool} icon={Move} label="Move area"
+    {mode !== "draw" && (hasAreas || active) ? <IconAction className={styles.tool} icon={ArrowsOutCardinalIcon} label="Move area"
       hintSide="right" hintText={moving ? "Return to vertex editing" : "Move area"} aria-pressed={moving} disabled={busy}
       onClick={() => { useForecastDrawingStore.getState().setEditTool(moving ? "reshape" : "move"); }} /> : null}
     <VisuallyHidden role="status">{active ? status : outlineNotice ?? status}</VisuallyHidden>
@@ -154,13 +154,13 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
             {feedbackNote}
           </div>
           {active ? <div className={styles.sketchActions}>
-            <IconAction icon={Undo2} size="sm" label="Undo" hintSide="top" hintText="Undo · Ctrl+Z"
+            <IconAction icon={ArrowUUpLeftIcon} size="sm" label="Undo" hintSide="top" hintText="Undo · Ctrl+Z"
               aria-keyshortcuts="Control+Z Meta+Z" disabled={busy || !canUndo}
               onClick={() => { useForecastDrawingStore.getState().undo(); }} />
-            <IconAction icon={Redo2} size="sm" label="Redo" hintSide="top" hintText="Redo · Ctrl+Y"
+            <IconAction icon={ArrowUUpRightIcon} size="sm" label="Redo" hintSide="top" hintText="Redo · Ctrl+Y"
               aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Y Meta+Shift+Z" disabled={busy || !canRedo}
               onClick={() => { useForecastDrawingStore.getState().redo(); }} />
-            <IconAction icon={X} size="sm" label={mode === "edit" ? "Cancel edit" : "Cancel drawing"} disabled={busy}
+            <IconAction icon={XIcon} size="sm" label={mode === "edit" ? "Cancel edit" : "Cancel drawing"} disabled={busy}
               onClick={(event) => {
                 if (document.activeElement === event.currentTarget) anchor?.focus({ preventScroll: true });
                 useForecastDrawingStore.getState().cancel();
@@ -174,10 +174,10 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
     <Popover id={id} open={open} anchor={anchor} onClose={(reason) => { if (reason !== "outside") closePicker(false); }}
       role="dialog" labelledBy={`${id}-title`} initialFocus="first" movable className={styles.picker}>
       <header className={cx(styles.heading, styles.pickerHeader)} data-popover-drag>
-        <IconAction icon={GripHorizontal} size="sm" label="Move popup" data-popover-move
+        <IconAction icon={DotsSixIcon} size="sm" label="Move popup" data-popover-move
           aria-description="Drag the header to move the picker. Use the arrow keys to move or Home to center." />
         <h2 id={`${id}-title`}>Draw forecast</h2>
-        <IconAction icon={X} size="sm" label="Close forecast risk" onClick={() => { closePicker(); }} />
+        <IconAction icon={XIcon} size="sm" label="Close forecast risk" onClick={() => { closePicker(); }} />
       </header>
       <div className={styles.body}>
         {transferring ? <ForecastDrawingOutlineTransfer product={product} outline={copiedName} disabled={busy}
@@ -209,12 +209,12 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
           })}
           {!active && product === "cat" ? <ForecastDrawingOutlinePicker disabled={busy} onCopy={useOutline} /> : null}
           {!active && product !== "cat" && copiedName !== null ? <Action className={styles.useOutline} disabled={busy} onClick={useOutline}>
-            <ClipboardPaste className="icon-sm" aria-hidden="true" />Use {copiedName} outline
+            <ClipboardTextIcon className="icon-sm" aria-hidden="true" />Use {copiedName} outline
           </Action> : null}
           {!active && outlineNotice !== null ? <p className={styles.note} aria-hidden="true">{outlineNotice}</p> : null}
           {polygons.length > 0 ? <Action className={cx(styles.choice, styles.areaToggle)} aria-expanded={areasOpen}
             aria-controls={`${id}-areas`} onClick={() => { setOutlineNotice(null); setShowAreas(!areasOpen); }}>
-            Areas <ChevronDown className="icon-sm" aria-hidden="true" />
+            Areas <CaretDownIcon className="chevron icon-sm" aria-hidden="true" />
           </Action> : null}
           {polygons.length > 0 ? <div className={styles.areaManager} id={`${id}-areas`}
             data-motion="disclosure" hidden={!areasOpen} inert={!areasOpen} aria-hidden={!areasOpen || undefined}>
@@ -240,11 +240,11 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
                   if (!state.startEdit(selectedId)) return;
                   state.setEditTool("reshape");
                   closePicker();
-                }}><Pencil className="icon-sm" aria-hidden="true" />Edit area</Action>
+                }}><PencilSimpleIcon className="icon-sm" aria-hidden="true" />Edit area</Action>
                 <Action className={styles.choice} disabled={active || busy || selectedId === null} onClick={() => {
                   if (selectedId === null) return;
                   void useForecastDrawingStore.getState().deletePolygon(selectedId, backend);
-                }}><Trash2 className="icon-sm" aria-hidden="true" />{selected?.sourceId === undefined ? "Remove area" : "Reset contour"}</Action>
+                }}><TrashIcon className="icon-sm" aria-hidden="true" />{selected?.sourceId === undefined ? "Remove area" : "Reset contour"}</Action>
               </div>
             </section>
             {result !== undefined && result.generatedContours.length > 0 ? <section className={styles.areas} aria-labelledby={`${id}-generated`}>

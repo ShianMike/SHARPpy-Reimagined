@@ -1,4 +1,4 @@
-// SHRF binary frames (docs/DATA_CONTRACTS.md): get_weather_field and
+// SHRF binary frames: get_weather_field and
 // get_radar_frame answer with one, an ArrayBuffer from Tauri. Layout: "SHRF",
 // u16 version 1, u16 0, u32 header length N (all little-endian), N bytes of
 // JSON padded with spaces so the body starts on an 8-byte boundary, then the
@@ -30,6 +30,18 @@ export interface ShrfFrame {
   header: JsonObject;
   /** A view of an ordinary response buffer; shared input is snapshotted once. */
   body: Uint8Array<ArrayBuffer>;
+}
+
+/** The data and the overlay must both describe the requested forecast frame. */
+export function requireForecastFrame<T extends Pick<FieldFrame, "product" | "runTime" | "forecastHour"> & Partial<Pick<FieldFrame, "validTime">>>(
+  frame: T, product: string, runTime: string, forecastHour: number,
+): T {
+  const run = Date.parse(runTime);
+  if (frame.product !== product || Date.parse(frame.runTime) !== run || frame.forecastHour !== forecastHour
+    || (frame.validTime !== undefined && Date.parse(frame.validTime) !== run + forecastHour * 3_600_000)) {
+    throw new ContractError("forecast frame", "the response does not match the requested product, run and valid time");
+  }
+  return frame;
 }
 
 function bytesOf(value: unknown, path: string): Uint8Array<ArrayBuffer> {

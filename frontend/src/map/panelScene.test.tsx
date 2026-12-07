@@ -95,6 +95,27 @@ it.each([false, true])("loads selected-time pressure lines for a standalone or p
   hook.unmount(); queryClient.clear();
 });
 
+it("uses the older run for isobars even when its comparison field is hidden", async () => {
+  const map = useMapStore.getState();
+  map.setPanelLayout(2);
+  map.setActivePanel(1);
+  useForecastStore.setState({ modelKey: "hrrr", runTime: "2026-10-04T15:00:00Z", forecastHour: 3 });
+  useForecastStore.getState().setRunComparison({ primary: "refd-1km", secondary: null });
+  map.setLayerVisible("model-field", false);
+  map.setLayerVisible("isobars", true);
+  const transport = createTransport();
+  const calls = vi.spyOn(transport, "call");
+  const queryClient = createQueryClient(), client = new BackendClient(transport);
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>;
+  const scene: Partial<SceneData> = {};
+  const runtime = { setScene: (patch: Partial<SceneData>) => { Object.assign(scene, patch); }, setStations: vi.fn() } as unknown as MapRuntime;
+  const hook = renderHook(() => usePanelScene(runtime, 1), { wrapper });
+  await waitFor(() => { expect(scene.isobars?.forecastHour).toBe(4); });
+  expect(scene.isobars?.runTime).toBe("2026-10-04T14:00:00Z");
+  expect(calls).not.toHaveBeenCalledWith("get_weather_field", expect.anything());
+  hook.unmount(); queryClient.clear();
+});
+
 it.each(["map", "live"] as const)("renders storm reports at the %s clock with the selected hazard and event window", async (view) => {
   const layers = defaultLayerStates();
   layers["storm-reports"].visible = true;

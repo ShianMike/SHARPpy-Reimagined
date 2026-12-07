@@ -1,29 +1,308 @@
-//! Hodograph background styling, shared by both sounding views.
+//! Hodograph framing and background styling, shared by both sounding views.
+mod framing;
+mod motion;
+mod trace;
 
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyModule};
+use pyo3::{
+    exceptions::PyValueError,
+    prelude::*,
+    types::{PyCFunction, PyDict, PyModule, PySet, PyTuple},
+};
 
-const RING_LIMIT_KNOTS: u16 = 200;
-const RING_LIMIT_METERS_PER_SECOND: u16 = 105;
+pub(crate) const RING_LIMIT_KNOTS: u16 = 500;
+const RING_LIMIT_METERS_PER_SECOND: u16 = 260;
+pub(crate) const DEFAULT_TOP_PRESSURE: u16 = 150;
+pub(crate) const TOP_PRESSURES: [u16; 3] = [100, DEFAULT_TOP_PRESSURE, 200];
+pub(crate) const FRAMES: [&str; 5] = ["fit", "right", "left", "mean", "origin"];
+pub(crate) const VECTOR_OPTIONS: [&str; 5] = ["all", "movers", "right", "left", "none"];
+
+#[derive(Clone, Copy)]
+pub(crate) struct HodographStyle {
+    pub top_pressure: u16,
+    pub right: bool,
+    pub left: bool,
+    extras: bool,
+    critical_angle: bool,
+}
+
+impl HodographStyle {
+    fn new(top_pressure: u16, vectors: &str, winter: bool) -> Self {
+        Self {
+            top_pressure,
+            right: matches!(vectors, "all" | "movers" | "right"),
+            left: matches!(vectors, "all" | "movers" | "left"),
+            extras: vectors == "all",
+            critical_angle: vectors == "all" && !winter,
+        }
+    }
+}
+
+pub(crate) fn style(widget: &Bound<'_, PyAny>) -> PyResult<HodographStyle> {
+    match widget.getattr_opt("_sharpmod_hodo_style")? {
+        Some(style) => {
+            let (top_pressure, right, left, extras, critical_angle) = style.extract()?;
+            Ok(HodographStyle {
+                top_pressure,
+                right,
+                left,
+                extras,
+                critical_angle,
+            })
+        }
+        None => Ok(HodographStyle::new(DEFAULT_TOP_PRESSURE, "all", false)),
+    }
+}
+
+fn plotted_winds(hodo: &Bound<'_, PyAny>, settings: HodographStyle) -> PyResult<Vec<[f64; 2]>> {
+    let prof = hodo.getattr("prof")?;
+    let collection = hodo
+        .getattr("prof_collections")?
+        .get_item(hodo.getattr("pc_idx")?)?;
+    let profiles = collection.call_method0("getCurrentProfs")?;
+    let mut winds = Vec::new();
+    for member in profiles.call_method0("values")?.try_iter()? {
+        let member = member?;
+        if member
+            .getattr("wdir")?
+            .call_method0("count")?
+            .extract::<usize>()?
+            > 1
+        {
+            winds.extend(
+                trace::profile_trace(&member, settings.top_pressure)?
+                    .into_iter()
+                    .map(|level| level.wind),
+            );
+        }
+    }
+    let storm = hodo.getattr("srwind")?;
+    let bunkers = prof.getattr("bunkers")?;
+    for (show, offset) in [(settings.right, 0), (settings.left, 2)] {
+        if show {
+            winds.extend(motion::pair(&storm, offset)?);
+            winds.extend(motion::pair(&bunkers, offset)?);
+        }
+    }
+    if settings.extras {
+        winds.extend(motion::pair(&hodo.getattr("mean_lcl_el")?, 0)?);
+        for (u, v) in [
+            ("corfidi_up_u", "corfidi_up_v"),
+            ("corfidi_dn_u", "corfidi_dn_v"),
+        ] {
+            winds.extend(motion::components(&hodo.getattr(u)?, &hodo.getattr(v)?)?);
+        }
+    }
+    Ok(winds)
+}
+
+#[pyfunction]
+pub(crate) fn configure_hodograph_view(
+    sw: &Bound<'_, PyAny>,
+    view: &Bound<'_, PyDict>,
+) -> PyResult<()> {
+    let value = view.get_item("hodograph")?;
+    let options = value
+        .as_ref()
+        .map(|value| value.cast::<PyDict>())
+        .transpose()?;
+    let option = |name| {
+        options
+            .map(|options| options.get_item(name))
+            .transpose()
+            .map(Option::flatten)
+    };
+    let top = option("topPressure")?
+        .map(|value| value.extract())
+        .transpose()?
+        .unwrap_or(DEFAULT_TOP_PRESSURE);
+    let winter = view
+        .get_item("mode")?
+        .map(|mode| mode.eq("winter"))
+        .transpose()?
+        .unwrap_or(false);
+    let vectors = option("vectors")?
+        .map(|value| value.extract::<String>())
+        .transpose()?;
+    let settings = HodographStyle::new(
+        top,
+        vectors
+            .as_deref()
+            .unwrap_or(if winter { "none" } else { "all" }),
+        winter,
+    );
+    let frame = option("frame")?
+        .map(|value| value.extract::<String>())
+        .transpose()?;
+    let hodo = sw.getattr("hodo")?;
+    if settings.critical_angle != style(&hodo)?.critical_angle {
+        if settings.critical_angle {
+            hodo.delattr("drawCriticalAngle")?;
+        } else {
+            let no_angle = PyCFunction::new_closure(
+                sw.py(),
+                Some(c"omit_hodograph_critical_angle"),
+                None,
+                |args: &Bound<'_, PyTuple>, _: Option<&Bound<'_, PyDict>>| args.py().None(),
+            )?;
+            hodo.setattr("drawCriticalAngle", no_angle)?;
+        }
+    }
+    let anchor = match frame.as_deref() {
+        Some("right") => motion::pair(&hodo.getattr("srwind")?, 0)?,
+        Some("left") => motion::pair(&hodo.getattr("srwind")?, 2)?,
+        Some("mean") => motion::pair(&hodo.getattr("mean_lcl_el")?, 0)?,
+        Some("origin") => Some([0., 0.]),
+        _ => None,
+    };
+    let locator = native_locator_rect(&hodo)?;
+    let reserve_captured = view
+        .get_item("reserveLocator")?
+        .map(|value| value.extract::<bool>())
+        .transpose()?
+        .unwrap_or(false);
+    fit_and_redraw(&hodo, settings, anchor, locator, reserve_captured)
+}
+
+fn native_locator_rect(hodo: &Bound<'_, PyAny>) -> PyResult<Option<[f64; 4]>> {
+    let py = hodo.py();
+    let rect = PyModule::import(py, "sharpmod.viz.hodo_locator")?.call_method1(
+        "locator_rect_for_widget",
+        (hodo, PyModule::import(py, "qtpy.QtCore")?),
+    )?;
+    if rect.is_none() {
+        return Ok(None);
+    }
+    let [left, top, right, bottom] =
+        ["left", "top", "right", "bottom"].map(|edge| rect.call_method0(edge)?.extract());
+    Ok(Some([left?, top?, right?, bottom?]))
+}
+
+#[pyfunction]
+fn fit_hodograph_around_native_locator(sw: &Bound<'_, PyAny>) -> PyResult<()> {
+    let hodo = sw.getattr("hodo")?;
+    if let Some(locator) = native_locator_rect(&hodo)? {
+        fit_and_redraw(&hodo, style(&hodo)?, None, Some(locator), false)?;
+    }
+    Ok(())
+}
+
+fn fit_and_redraw(
+    hodo: &Bound<'_, PyAny>,
+    settings: HodographStyle,
+    anchor: Option<[f64; 2]>,
+    native_locator: Option<[f64; 4]>,
+    reserve_captured: bool,
+) -> PyResult<()> {
+    let width: f64 = hodo.call_method0("width")?.extract()?;
+    let height: f64 = hodo.call_method0("height")?.extract()?;
+    let size = [width, height];
+    let locator = if reserve_captured {
+        let frame = [
+            hodo.getattr("tlx")?.extract()?,
+            hodo.getattr("tly")?.extract()?,
+        ];
+        crate::locator_paths::captured_inset_rect(size, frame).or(native_locator)
+    } else {
+        native_locator
+    };
+    let framing::Viewport {
+        origin: [x, y],
+        scale,
+    } = framing::fit_winds(&plotted_winds(hodo, settings)?, anchor, size, locator);
+    let units = if hodo.getattr("wind_units")?.eq("m/s")? {
+        PyModule::import(hodo.py(), "sharppy.sharptab.utils")?
+            .call_method1("KTS2MS", (1.,))?
+            .extract()?
+    } else {
+        1.
+    };
+    let display_scale = scale / units;
+    hodo.setattr(
+        "_sharpmod_hodo_style",
+        (
+            settings.top_pressure,
+            settings.right,
+            settings.left,
+            settings.extras,
+            settings.critical_angle,
+        ),
+    )?;
+    hodo.setattr("center_loc", "centered")?;
+    hodo.setattr(
+        "centered",
+        ((width * 0.5 - x) / scale, (y - height * 0.5) / scale),
+    )?;
+    hodo.setattr("centerx", x)?;
+    hodo.setattr("centery", y)?;
+    hodo.setattr("hodomag", width / display_scale)?;
+    hodo.setattr("scale", display_scale)?;
+    let bitmap = hodo.getattr("plotBitMap")?;
+    bitmap.call_method1("fill", (hodo.getattr("bg_color")?,))?;
+    hodo.call_method0("plotBackground")?;
+    hodo.setattr("backgroundBitMap", bitmap.call_method0("copy")?)?;
+    hodo.call_method0("clearData")?;
+    hodo.call_method0("plotData")?;
+    hodo.call_method0("update")?;
+    Ok(())
+}
+
+#[pyfunction]
+fn measure_hodograph_wind(sw: &Bound<'_, PyAny>) -> PyResult<f64> {
+    let hodo = sw.getattr("hodo")?;
+    Ok(plotted_winds(&hodo, style(&hodo)?)?
+        .into_iter()
+        .map(|[u, v]| u.hypot(v))
+        .fold(0., f64::max))
+}
+
+#[pyfunction]
+fn show_hodograph_extras(widget: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(style(widget)?.extras)
+}
 
 fn rings(increment: u16, metric: bool) -> Result<Vec<u16>, &'static str> {
     if increment == 0 {
         return Err("hodograph ring increment must be positive");
     }
-    // 105 m/s includes the first 5 m/s ring past 200 knots (102.9 m/s).
+    // 260 m/s includes the first 5 m/s mark past the 500-kt equivalent.
     let limit = if metric {
         RING_LIMIT_METERS_PER_SECOND
     } else {
         RING_LIMIT_KNOTS
     };
-    Ok((1..=limit / increment).map(|i| i * increment).collect())
+    Ok((1..=limit / increment)
+        .map(|i| i * increment)
+        .take_while(|&speed| speed <= limit.saturating_sub(increment))
+        .chain(std::iter::once(limit))
+        .collect())
+}
+
+fn label_increment_for_scale(increment: u16, scale: f64) -> u16 {
+    let step_pixels = f64::from(increment) * scale;
+    // Leave room for a three-digit value and horizontal padding at logical density.
+    let multiplier = [1, 2, 5, 10, 20]
+        .into_iter()
+        .find(|&factor| step_pixels * f64::from(factor) >= 30.)
+        .unwrap_or(20);
+    increment.saturating_mul(multiplier)
 }
 
 #[pyfunction]
 fn configure_hodograph_rings(widget: &Bound<'_, PyAny>) -> PyResult<()> {
     let increment = widget.getattr("ring_increment")?.extract()?;
     let metric = widget.getattr("wind_units")?.extract::<String>()? == "m/s";
+    let label_increment = if widget.hasattr("_sharpmod_hodo_style")? {
+        label_increment_for_scale(increment, widget.getattr("scale")?.extract()?)
+    } else {
+        increment
+    };
     let values = rings(increment, metric).map_err(PyValueError::new_err)?;
-    widget.setattr("rings", values)
+    let labels = rings(label_increment, metric).map_err(PyValueError::new_err)?;
+    widget.setattr("rings", values)?;
+    widget.setattr(
+        "_sharpmod_hodo_ring_labels",
+        PySet::new(widget.py(), labels)?,
+    )
 }
 
 fn grid_pen<'py>(widget: &Bound<'py, PyAny>, opacity: f64) -> PyResult<Bound<'py, PyAny>> {
@@ -37,8 +316,18 @@ fn grid_pen<'py>(widget: &Bound<'py, PyAny>, opacity: f64) -> PyResult<Bound<'py
 }
 
 #[pyfunction]
-fn hodograph_speed_label_pen<'py>(widget: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    grid_pen(widget, 0.72)
+fn hodograph_speed_label_pen<'py>(
+    widget: &Bound<'py, PyAny>,
+    speed: u16,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if widget
+        .getattr("_sharpmod_hodo_ring_labels")?
+        .contains(speed)?
+    {
+        grid_pen(widget, 0.72).map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 #[pyfunction]
@@ -64,7 +353,16 @@ fn draw_hodograph_axes(widget: &Bound<'_, PyAny>, painter: &Bound<'_, PyAny>) ->
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(configure_hodograph_rings, module)?)?;
     module.add_function(wrap_pyfunction!(hodograph_speed_label_pen, module)?)?;
-    module.add_function(wrap_pyfunction!(draw_hodograph_axes, module)?)
+    module.add_function(wrap_pyfunction!(draw_hodograph_axes, module)?)?;
+    module.add_function(wrap_pyfunction!(trace::draw_hodograph_trace, module)?)?;
+    module.add_function(wrap_pyfunction!(motion::draw_hodograph_movers, module)?)?;
+    module.add_function(wrap_pyfunction!(configure_hodograph_view, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        fit_hodograph_around_native_locator,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(measure_hodograph_wind, module)?)?;
+    module.add_function(wrap_pyfunction!(show_hodograph_extras, module)?)
 }
 
 #[cfg(test)]
@@ -72,21 +370,146 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rings_reach_200_knots_and_keep_the_existing_spacing() {
+    #[ignore = "requires the pinned offscreen Qt rendering environment"]
+    fn renders_pressure_choices_and_only_enabled_movers_in_severe_and_winter() {
+        use pyo3::types::PyList;
+        use std::path::Path;
+
+        let _guard = crate::lock_python_backend_test();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/soundings/hrrr_point_36.68N_95.66W_f018.npz");
+        let output =
+            std::env::temp_dir().join(format!("sharpmod-hodograph-{}", std::process::id()));
+        std::fs::create_dir_all(&output).unwrap();
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let cli = PyModule::import(py, "sharpmod.rendering.cli")?;
+            for (mode, top, frame, vectors, right, left, map) in [
+                ("severe", 150, "fit", "all", true, true, false),
+                ("severe", 100, "right", "right", true, false, false),
+                ("severe", 200, "left", "left", false, true, false),
+                ("winter", 100, "fit", "none", false, false, false),
+                ("severe", 150, "fit", "all", true, true, true),
+            ] {
+                let view = PyDict::new(py);
+                view.set_item("mode", mode)?;
+                view.set_item("edits", PyList::empty(py))?;
+                if map {
+                    view.set_item("reserveLocator", true)?;
+                }
+                if top != 150 {
+                    let settings = PyDict::new(py);
+                    settings.set_item("topPressure", top)?;
+                    settings.set_item("frame", frame)?;
+                    settings.set_item("vectors", vectors)?;
+                    view.set_item("hodograph", settings)?;
+                }
+                let view = crate::sounding_view::validate_sounding_view(py, view.as_any())?;
+                let result = PyDict::new(py);
+                let args = PyDict::new(py);
+                args.set_item("view", view)?;
+                args.set_item("view_result", &result)?;
+                args.set_item("show_locator", map)?;
+                args.set_item("image_mode", "hd")?;
+                let suffix = if map { "-map" } else { "" };
+                let png = output.join(format!("{mode}-{top}-{vectors}{suffix}.png"));
+                cli.call_method("render", (&fixture, &png), Some(&args))?;
+                assert!(std::fs::metadata(png)?.len() > 100_000);
+                let points = result.get_item("points")?.unwrap();
+                let ids: std::collections::HashSet<String> = points
+                    .try_iter()?
+                    .map(|point| point?.get_item("id")?.extract())
+                    .collect::<PyResult<_>>()?;
+                assert_eq!(ids.contains("storm:-1"), right);
+                assert_eq!(ids.contains("storm:-2"), left);
+                if map {
+                    let bounds = result.get_item("locatorBounds")?.unwrap();
+                    let right: f64 = bounds.get_item("right")?.extract()?;
+                    let bottom: f64 = bounds.get_item("bottom")?.extract()?;
+                    for point in points.try_iter()? {
+                        let point = point?;
+                        let id: String = point.get_item("id")?.extract()?;
+                        if id.starts_with("wind:") || id.starts_with("storm:") {
+                            let x: f64 = point.get_item("x")?.extract()?;
+                            let y: f64 = point.get_item("y")?.extract()?;
+                            assert!(x > right || y > bottom, "{id} overlaps the locator");
+                        }
+                    }
+                }
+                let levels = result.get_item("inspection")?.unwrap().get_item("levels")?;
+                for level in levels.try_iter()? {
+                    let level = level?;
+                    let p: f64 = level.get_item("pressure")?.extract()?;
+                    if [100., 125., 150., 175., 200.].contains(&p) {
+                        let index: usize = level.get_item("index")?.extract()?;
+                        assert_eq!(
+                            ids.contains(&format!("wind:{index}")),
+                            p >= f64::from(top),
+                            "{mode} {top} mb view, {p} mb wind"
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        println!("Hodograph PNGs: {}", output.display());
+    }
+
+    #[test]
+    fn rings_reach_500_knots_and_its_metric_equivalent() {
         assert_eq!(
             rings(10, false).unwrap(),
-            vec![
-                10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180,
-                190, 200,
-            ]
+            (1..=50).map(|step| step * 10).collect::<Vec<_>>()
         );
         let metric = rings(5, true).unwrap();
-        assert_eq!(metric.len(), 21);
+        assert_eq!(metric.len(), 52);
         assert_eq!(metric.first(), Some(&5));
-        assert_eq!(metric.last(), Some(&105));
+        assert_eq!(metric.last(), Some(&260));
         assert!(metric.windows(2).all(|pair| pair[1] - pair[0] == 5));
-        assert!(f64::from(*metric.last().unwrap()) >= 200. * 0.514444);
+        assert!(f64::from(*metric.last().unwrap()) >= 500. * 0.514444);
         assert!(rings(0, false).is_err());
+    }
+
+    #[test]
+    fn wide_hodographs_space_out_labels_and_keep_the_outer_limit() {
+        assert_eq!(label_increment_for_scale(10, 3.), 10);
+        assert_eq!(
+            rings(label_increment_for_scale(10, 1.7), false).unwrap(),
+            (1..=25).map(|step| step * 20).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            rings(label_increment_for_scale(10, 0.75), false).unwrap(),
+            (1..=10).map(|step| step * 50).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            rings(label_increment_for_scale(10, 0.25), false).unwrap(),
+            vec![200, 500]
+        );
+        assert_eq!(rings(25, true).unwrap().last(), Some(&260));
+    }
+
+    #[test]
+    fn a_fitted_hodograph_keeps_every_ten_knot_ring() {
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let widget = PyModule::import(py, "types")?
+                .getattr("SimpleNamespace")?
+                .call0()?;
+            widget.setattr("ring_increment", 10)?;
+            widget.setattr("wind_units", "knots")?;
+            widget.setattr("_sharpmod_hodo_style", (150, true, true, true, true))?;
+            widget.setattr("scale", 0.75)?;
+            configure_hodograph_rings(&widget)?;
+            let actual: Vec<u16> = widget.getattr("rings")?.extract()?;
+            assert_eq!(actual, (1..=50).map(|i| i * 10).collect::<Vec<_>>());
+            let labeled = widget.getattr("_sharpmod_hodo_ring_labels")?;
+            assert!(!labeled.contains(10)?);
+            assert!(labeled.contains(50)?);
+            assert!(labeled.contains(500)?);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

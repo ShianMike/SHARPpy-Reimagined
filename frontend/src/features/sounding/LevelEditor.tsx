@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { CaretDownIcon, CaretUpIcon } from "@phosphor-icons/react";
 import { useMemo, type CSSProperties, type ReactNode } from "react";
 import { useUiStore } from "../../stores/uiStore";
 import type { ViewPoint } from "../../types/soundingView";
@@ -37,11 +37,11 @@ export function LevelEditor({ points, selected, edited, busy, onSelect, onApply,
     <header><strong>Edit level</strong><Action aria-label="Finish editing" onClick={onDone}>Done</Action></header>
     {level === undefined || point === undefined ? <p>No editable levels.</p> : <>
       <div className={styles.navigation}>
-        <IconAction icon={ChevronUp} size="sm" label="Previous level" disabled={busy || index === 0} onClick={() => { selectLevel(index - 1); }} />
+        <IconAction icon={CaretUpIcon} size="sm" label="Previous level" disabled={busy || index === 0} onClick={() => { selectLevel(index - 1); }} />
         <SourceSelect label="Profile level" value={index} disabled={busy} compact
           options={levels.map((level, index) => ({ value: index, label: level.label + (edited.has(level.id) ? " · Edited" : "") }))}
           onChange={selectLevel} />
-        <IconAction icon={ChevronDown} size="sm" label="Next level" disabled={busy || index === levels.length - 1} onClick={() => { selectLevel(index + 1); }} />
+        <IconAction icon={CaretDownIcon} size="sm" label="Next level" disabled={busy || index === levels.length - 1} onClick={() => { selectLevel(index + 1); }} />
       </div>
       <div className={styles.levelCount}>{index + 1} / {levels.length}</div>
       {level.points.length < 2 ? null : <div className={styles.variables} role="group" aria-label="Edit variable" data-selection-track="horizontal"

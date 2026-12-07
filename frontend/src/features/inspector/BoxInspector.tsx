@@ -1,4 +1,4 @@
-import { Activity, ChevronDown, MapPinOff, SquareDashedMousePointer } from "lucide-react";
+import { PulseIcon, CaretDownIcon, SelectionSlashIcon, SelectionIcon } from "@phosphor-icons/react";
 import { type ReactNode } from "react";
 import { Action, IconAction } from "../../ui/Controls";
 import { Surface } from "../../ui/Surface";
@@ -7,7 +7,7 @@ import { useForecastStore } from "../../stores/forecastStore";
 import { useAppStore } from "../../stores/appStore";
 import { useSoundingStore } from "../../stores/soundingStore";
 import { boxCentre, boxDimensions } from "../../map/box/boxGeometry";
-import { useForecastContext, type ForecastContext } from "../forecast/useForecast";
+import { useActivePanelForecastContext, type ForecastContext } from "../forecast/useForecast";
 import type { Bounds } from "../../types/soundings";
 import { compactUtc, forecastLabel } from "../sounding/soundingTime";
 import { useOpenSounding } from "../sounding/soundingQueries";
@@ -51,7 +51,7 @@ function BoxRequest({ context, bounds, revision }: { context: ForecastContext; b
     {open.isError && !open.cancelled ? <BoxSoundingIssue error={open.error} onRetry={submit} busy={open.isPending}
       onRedraw={() => { useBoxSoundingStore.getState().clear(); }} onDismiss={open.reset} /> : null}
     {open.isError && !open.cancelled ? null : <Action tone="accent" disabled={!supported || open.isPending} aria-busy={open.isPending} onClick={submit}>
-      <Activity className="icon" aria-hidden="true" />{open.isPending ? "Generating…" : completed === undefined ? "Generate sounding" : "Regenerate sounding"}
+      <PulseIcon className="icon" aria-hidden="true" />{open.isPending ? "Generating…" : completed === undefined ? "Generate sounding" : "Regenerate sounding"}
     </Action>}
   </>;
 }
@@ -60,14 +60,14 @@ export function BoxInspector(): ReactNode {
   const bounds = useBoxSoundingStore((state) => state.editing ? state.draft : state.bounds);
   const editing = useBoxSoundingStore((state) => state.editing);
   const revision = useBoxSoundingStore((state) => state.revision);
-  const context = useForecastContext();
+  const context = useActivePanelForecastContext();
   const dimensions = bounds === null ? null : boxDimensions(bounds);
   return <Surface as="aside" aria-label="Box sounding" elevation="floating" className={styles.inspector} data-kind="box" data-testid="box-inspector">
     <div className={styles.header}>
-      <span className={styles.locationIcon}><SquareDashedMousePointer className="icon" aria-hidden="true" /></span>
+      <span className={styles.locationIcon}><SelectionIcon className="icon" aria-hidden="true" /></span>
       <div className={styles.heading}><p className={styles.id}>Box sounding</p>
         <p className={styles.name}>{dimensions === null ? "Select a region" : `${dimensions[0].toFixed(1)} × ${dimensions[1].toFixed(1)} km`}</p></div>
-      <IconAction icon={MapPinOff} size="sm" label="Clear box" disabled={bounds === null} onClick={() => { useBoxSoundingStore.getState().clear(); }} />
+      <IconAction icon={SelectionSlashIcon} size="sm" label="Clear box" disabled={bounds === null} onClick={() => { useBoxSoundingStore.getState().clear(); }} />
     </div>
     {context === null ? null : <div className={styles.context}>
       <strong>{context.model.label} <span className="tabular">{forecastLabel(context.hour)}</span></strong>
@@ -79,7 +79,7 @@ export function BoxInspector(): ReactNode {
         {editing ? "Adjusting box…" : context === null ? "Loading models…" : "Drag on the map to select a region."}
       </p> : <BoxRequest key={`${context.model.key}:${context.run}:${String(context.hour)}:${String(revision)}`} context={context} bounds={bounds} revision={revision} />}
       <details className={styles.boxHelp}>
-        <summary>How it works<ChevronDown className="icon-sm" aria-hidden="true" /></summary>
+        <summary>How it works<CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
         <p>Thin traces show up to 64 grid columns. The thick trace and diagnostics use the area mean, above the contributing terrain.</p>
         <p>Drag to draw, drag inside to move, or use the corners to resize. Hold Space to pan. Focus the map and press Enter for a small box; use arrow keys on a corner to resize.</p>
       </details>

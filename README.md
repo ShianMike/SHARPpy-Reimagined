@@ -1,6 +1,6 @@
 <div align="center">
 
-# SHARPpy Reimagined · v3.11.0
+# SHARPpy Reimagined · v3.11.1 (Unreleased)
 
 **Forecast maps, live weather and sounding analysis in one desktop workspace.**
 
@@ -16,7 +16,17 @@ If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of
 
 </div>
 
-## What's new in 3.11.0
+## What's new in 3.11.1 (Unreleased)
+
+- **Hodograph controls.** Plot winds to 200, 150, or 100 mb, with 150 mb as the
+  default. Choose which storm movers appear and automatically fit the trace
+  around a center you select.
+- **Forecast run comparison.** Compare two or four runs at the same valid time
+  in Model Viewer, with each panel labeled by run and lead time.
+- **Forecast image export.** Save a separate PNG for each selected forecast
+  hour, with individual download links and a save-all button.
+
+**Highlights from the published 3.11.0 release**
 
 - **Liquid Glass interface and shared motion.** Floating toolbars, timelines,
   panels, and popovers use the WebGL2 QuartzCore Liquid Glass pipeline with

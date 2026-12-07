@@ -1,0 +1,175 @@
+// @vitest-environment jsdom
+import catalog from "@contracts/public/map/catalog.json";
+import models from "@contracts/public/soundings/models.catalog.json";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTransport } from "../../lib/backend/fixtureTransport";
+import { parseMapCatalog } from "../../lib/contracts/map";
+import { parseModelCatalog } from "../../lib/contracts/soundings";
+import { renderWithBackend } from "../../test/backendHarness";
+import { resolveForecast } from "../forecast/useForecast";
+import { useMapStore } from "../../stores/mapStore";
+import { useAppStore } from "../../stores/appStore";
+import { useUiStore } from "../../stores/uiStore";
+import { DEFAULT_FORECAST_EXPORT_SETTINGS } from "../../stores/forecastExportSettings";
+import { ForecastExportDialog } from "./ForecastExportDialog";
+import { defaultProductFor } from "../../map/panelField";
+
+const actions = vi.hoisted(() => ({ exportForecast: vi.fn(), copyGif: vi.fn() }));
+const hourChip = (hour: number) => screen.getByRole<HTMLInputElement>("checkbox", { name: `Export forecast hour ${String(hour)}` });
+vi.mock("./exportForecast", async (original) => ({ ...await original<typeof import("./exportForecast")>(), exportForecast: actions.exportForecast }));
+vi.mock("./forecastClipboard", async (original) => ({ ...await original<typeof import("./forecastClipboard")>(), copyForecastGif: actions.copyGif }));
+
+beforeEach(() => {
+  useMapStore.getState().setLayerVisible("model-field", true);
+  useUiStore.setState({ forecastExport: DEFAULT_FORECAST_EXPORT_SETTINGS });
+});
+afterEach(() => { cleanup(); useAppStore.setState({ platform: "browser" }); useMapStore.setState(useMapStore.getInitialState(), true); useUiStore.setState({ forecastExport: DEFAULT_FORECAST_EXPORT_SETTINGS }); vi.resetAllMocks(); vi.unstubAllGlobals(); });
+
+it("shows the hour grid without animation-only controls in image mode", () => {
+  const inventory = parseMapCatalog(catalog), product = inventory.products[0];
+  const context = resolveForecast(parseModelCatalog(models).models, inventory, { modelKey: "hrrr", runTime: null, forecastHour: 0 });
+  if (context === null || product === undefined) throw new Error("Forecast fixture missing");
+  const anchor = document.createElement("button"); document.body.append(anchor);
+  const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
+  expect(screen.getByRole("group", { name: "Export type" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  expect(screen.getByRole("button", { name: "Image" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("group", { name: "Hours to export" })).toBeTruthy();
+  expect(hourChip(0).checked).toBe(true);
+  expect(screen.getByRole("combobox", { name: "Export resolution" }).textContent).toContain("1920 × 1080");
+  expect(screen.queryByRole("combobox", { name: "Time per forecast hour" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Create GIF" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Create WebP" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Create PNG" }).hasAttribute("disabled")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  expect(screen.getByRole("status").textContent).toBe("Select at least one forecast hour.");
+  expect(screen.getByRole("button", { name: "Create PNG" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(hourChip(3));
+  expect(screen.getByRole("button", { name: "Create PNG" }).hasAttribute("disabled")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Animation" }));
+  expect(screen.getByRole("combobox", { name: "Time per forecast hour" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Create GIF" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Create WebP" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Create PNG" })).toBeNull();
+  view.unmount(); queryClient.clear(); anchor.remove();
+});
+
+it("exports the picked hour as PNG, not the timeline hour", () => {
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:forecast") });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+  const inventory = parseMapCatalog(catalog), product = inventory.products[0];
+  const context = resolveForecast(parseModelCatalog(models).models, inventory, { modelKey: "hrrr", runTime: null, forecastHour: 0 });
+  if (context === null || product === undefined) throw new Error("Forecast fixture missing");
+  actions.exportForecast.mockResolvedValue(new Blob(["PNG"], { type: "image/png" }));
+  const anchor = document.createElement("button"); document.body.append(anchor);
+  const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(hourChip(3));
+  fireEvent.click(screen.getByRole("button", { name: "Create PNG" }));
+  expect(actions.exportForecast).toHaveBeenCalledWith(expect.objectContaining({ format: "png", hours: [3], width: 1920, height: 1080 }), expect.anything(), expect.anything(), expect.any(AbortSignal), expect.any(HTMLCanvasElement), expect.any(Function));
+  view.unmount(); queryClient.clear(); anchor.remove();
+});
+
+it("exports one PNG per selected hour", async () => {
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:forecast") });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+  const inventory = parseMapCatalog(catalog), product = inventory.products[0];
+  const context = resolveForecast(parseModelCatalog(models).models, inventory, { modelKey: "hrrr", runTime: null, forecastHour: 0 });
+  if (context === null || product === undefined) throw new Error("Forecast fixture missing");
+  actions.exportForecast.mockResolvedValue(new Blob(["PNG"], { type: "image/png" }));
+  const anchor = document.createElement("button"); document.body.append(anchor);
+  const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(hourChip(2));
+  fireEvent.click(hourChip(5));
+  fireEvent.click(screen.getByRole("button", { name: "Create PNG" }));
+  await waitFor(() => { expect(actions.exportForecast).toHaveBeenCalledTimes(2); });
+  expect(actions.exportForecast.mock.calls[0]?.[0]).toMatchObject({ format: "png", hours: [2] });
+  expect(actions.exportForecast.mock.calls[1]?.[0]).toMatchObject({ format: "png", hours: [5] });
+  expect(await screen.findByRole("link", { name: "Save F002" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Save F005" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save all" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Copy PNG" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Save PNG" })).toBeNull();
+  view.unmount(); queryClient.clear(); anchor.remove();
+});
+
+it("resets the hour selection and keeps the mode when reopened", () => {
+  const inventory = parseMapCatalog(catalog), product = inventory.products[0];
+  const context = resolveForecast(parseModelCatalog(models).models, inventory, { modelKey: "hrrr", runTime: null, forecastHour: 0 });
+  if (context === null || product === undefined) throw new Error("Forecast fixture missing");
+  const anchor = document.createElement("button"); document.body.append(anchor);
+  const dialog = <ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />;
+  const first = renderWithBackend(dialog, createTransport());
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(hourChip(17));
+  first.view.unmount(); first.queryClient.clear();
+  const reopened = renderWithBackend(dialog, createTransport());
+  expect(screen.getByRole("button", { name: "Image" }).getAttribute("aria-pressed")).toBe("true");
+  expect(hourChip(17).checked).toBe(false);
+  expect(hourChip(0).checked).toBe(true);
+  reopened.view.unmount(); reopened.queryClient.clear(); anchor.remove();
+});
+
+it("keeps create PNG disabled while a panel has no model field", () => {
+  useMapStore.getState().setLayerVisible("model-field", false);
+  const inventory = parseMapCatalog(catalog), product = inventory.products[0];
+  const context = resolveForecast(parseModelCatalog(models).models, inventory, { modelKey: "hrrr", runTime: null, forecastHour: 0 });
+  if (context === null || product === undefined) throw new Error("Forecast fixture missing");
+  const anchor = document.createElement("button"); document.body.append(anchor);
+  const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  expect(screen.getByRole("button", { name: "Create PNG" }).hasAttribute("disabled")).toBe(true);
+  view.unmount(); queryClient.clear(); anchor.remove();
+});
+
+it("defaults the selection to the first available hours when the current hour is out of range", () => {
+  const inventory = parseMapCatalog(catalog);
+  const base = defaultProductFor(inventory, 0);
+  const context = resolveForecast(parseModelCatalog(models).models, inventory, { modelKey: "hrrr", runTime: null, forecastHour: 0 });
+  if (context === null || base === undefined) throw new Error("Forecast fixture missing");
+  const product = { ...base, minimumForecastHour: 1 };
+  const anchor = document.createElement("button"); document.body.append(anchor);
+  const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  expect(screen.queryByRole("checkbox", { name: "Export forecast hour 0" })).toBeNull();
+  expect(hourChip(1).checked).toBe(true);
+  expect(screen.getByRole("button", { name: "Create PNG" }).hasAttribute("disabled")).toBe(false);
+  view.unmount(); queryClient.clear(); anchor.remove();
+});
+
+it("keeps a finished result when the active mode button is clicked again", async () => {
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:forecast") });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+  const inventory = parseMapCatalog(catalog), product = inventory.products[0];
+  const context = resolveForecast(parseModelCatalog(models).models, inventory, { modelKey: "hrrr", runTime: null, forecastHour: 0 });
+  if (context === null || product === undefined) throw new Error("Forecast fixture missing");
+  actions.exportForecast.mockResolvedValue(new Blob(["PNG"], { type: "image/png" }));
+  const anchor = document.createElement("button"); document.body.append(anchor);
+  const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(hourChip(0));
+  fireEvent.click(screen.getByRole("button", { name: "Create PNG" }));
+  expect(await screen.findByRole("link", { name: "Save PNG" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  expect(screen.getByRole("link", { name: "Save PNG" })).toBeTruthy();
+  view.unmount(); queryClient.clear(); anchor.remove();
+});
+
+it("disables the mode switch while an export is running", () => {
+  const inventory = parseMapCatalog(catalog), product = inventory.products[0];
+  const context = resolveForecast(parseModelCatalog(models).models, inventory, { modelKey: "hrrr", runTime: null, forecastHour: 0 });
+  if (context === null || product === undefined) throw new Error("Forecast fixture missing");
+  actions.exportForecast.mockReturnValue(new Promise(() => {}));
+  const anchor = document.createElement("button"); document.body.append(anchor);
+  const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
+  fireEvent.click(screen.getByRole("button", { name: "Create GIF" }));
+  expect(screen.getByRole("button", { name: "Image" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Animation" }).hasAttribute("disabled")).toBe(true);
+  view.unmount(); queryClient.clear(); anchor.remove();
+});

@@ -1,5 +1,5 @@
 import { Fragment, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
-import { X } from "lucide-react";
+import { XIcon } from "@phosphor-icons/react";
 import { Surface } from "../../ui/Surface";
 import { IconAction } from "../../ui/Controls";
 import { cx } from "../../lib/cx";
@@ -53,7 +53,7 @@ export function ReportTooltip(): ReactNode {
           <p className={styles.reportTitle} dir="auto">{title}</p>
           <p className={styles.meta}>{spotter.displayName === undefined ? "Spotter Network" : `${kind} · Spotter Network`}</p>
         </div>
-        {pinned === null ? null : <IconAction ref={closeButton} icon={X} size="sm" label="Close spotter details" onClick={close} />}
+        {pinned === null ? null : <IconAction ref={closeButton} icon={XIcon} size="sm" label="Close spotter details" onClick={close} />}
       </header>
       <dl className={styles.reportFacts}>
         <dt>Last position</dt><dd><time dateTime={spotter.updatedAt} title={spotter.updatedAt.replace("T", " ").replace(/Z$/u, " UTC")}>

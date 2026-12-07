@@ -1480,7 +1480,7 @@ dependencies = [
 
 [[package]]
 name = "sharpmod-rs"
-version = "3.11.0"
+version = "3.11.1"
 dependencies = [
  "base64 0.23.1",
  "criterion",
@@ -1501,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "sharpmod-weather"
-version = "3.11.0"
+version = "3.11.1"
 dependencies = [
  "base64 0.22.1",
  "bzip2",

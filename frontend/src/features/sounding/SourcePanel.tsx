@@ -1,6 +1,6 @@
 // The sounding source as a tab list over one form.
 import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
-import { RadioTower, CloudSun, History, FileUp } from "lucide-react";
+import { CellTowerIcon, CloudSunIcon, ClockCounterClockwiseIcon, FileArrowUpIcon } from "@phosphor-icons/react";
 import { useSoundingStore, type SoundingSource } from "../../stores/soundingStore";
 import { FileForm } from "./FileForm";
 import { ModelForm } from "./ModelForm";
@@ -49,7 +49,7 @@ export function SourcePanel(): ReactNode {
               setSource(item.id);
             }}
           >
-            {item.id === "observed" ? <RadioTower className="icon" aria-hidden="true" /> : item.id === "model" ? <CloudSun className="icon" aria-hidden="true" /> : item.id === "era5" ? <History className="icon" aria-hidden="true" /> : <FileUp className="icon" aria-hidden="true" />}
+            {item.id === "observed" ? <CellTowerIcon className="icon" aria-hidden="true" /> : item.id === "model" ? <CloudSunIcon className="icon" aria-hidden="true" /> : item.id === "era5" ? <ClockCounterClockwiseIcon className="icon" aria-hidden="true" /> : <FileArrowUpIcon className="icon" aria-hidden="true" />}
             {item.label}
           </button>
         ))}

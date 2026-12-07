@@ -1,4 +1,4 @@
-import { Check, LoaderCircle, type LucideIcon } from "lucide-react";
+import { CheckIcon, CircleNotchIcon, type Icon } from "@phosphor-icons/react";
 import { useId, type ButtonHTMLAttributes, type ReactNode, type Ref } from "react";
 import { cx } from "../lib/cx";
 import styles from "./Controls.module.css";
@@ -14,9 +14,9 @@ export function Action({ tone = "quiet", type = "button", className, ...props }:
 }
 
 export interface IconActionProps extends Omit<ActionProps, "children"> {
-  icon: LucideIcon;
+  icon: Icon;
   loading?: boolean;
-  alternateIcon?: { icon: LucideIcon; active: boolean };
+  alternateIcon?: { icon: Icon; active: boolean };
   label: string;
   size?: "sm" | "md";
   hintSide?: "left" | "right" | "top" | "bottom" | "bottom-end";
@@ -27,7 +27,7 @@ export function IconAction({ icon: Icon, loading = false, alternateIcon, label, 
   const Alternate = alternateIcon?.icon;
   return (
     <button {...props} type="button" aria-label={label} aria-busy={loading || props["aria-busy"]} title={hintSide === undefined ? hintText : undefined} data-size={size} className={cx(styles.iconAction, hintSide === undefined ? undefined : hints.target, className)}>
-      {loading ? <LoaderCircle className="icon" data-loading="true" aria-hidden="true" /> : Alternate === undefined ? <Icon className="icon" aria-hidden="true" /> :
+      {loading ? <CircleNotchIcon className="icon" data-loading="true" aria-hidden="true" /> : Alternate === undefined ? <Icon className="icon" aria-hidden="true" /> :
         <span className={styles.iconSwap} aria-hidden="true" data-alternate={alternateIcon?.active}>
           <Icon className="icon" /><Alternate className="icon" />
         </span>}
@@ -48,7 +48,7 @@ export function Toggle({ label, checked, onChange, disabled = false, id }: {
       className={styles.toggle} onClick={() => { onChange(!checked); }}>
       <span className={styles.toggleLabel}>{label}</span>
       <span className={styles.toggleTrack} aria-hidden="true">
-        <span className={styles.toggleThumb}><Check /></span>
+        <span className={styles.toggleThumb}><CheckIcon /></span>
       </span>
     </button>
   );
@@ -83,7 +83,7 @@ export function RangeControl({ label, value, min, max, step, onChange, formatVal
 export function EmptyPanel({ title, message, icon: Icon, children, headingLevel = 2 }: {
   title: string;
   message?: ReactNode;
-  icon?: LucideIcon;
+  icon?: Icon;
   children?: ReactNode;
   headingLevel?: 2 | 3;
 }): ReactNode {

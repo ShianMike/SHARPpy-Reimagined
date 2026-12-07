@@ -1,19 +1,35 @@
 .toolbar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-0-5);
   padding: var(--space-1);
   border-radius: var(--radius-pill);
   width: var(--dock-w);
   pointer-events: auto;
 }
 
-.divider {
-  height: var(--hairline);
-  margin: var(--space-1) var(--space-2);
-  background: var(--border-subtle);
+.zoom, .views, .layouts, .analysis {
+  display: grid;
+  justify-content: center;
+  gap: var(--space-0-5);
 }
 
-.layouts { display: grid; align-self: center; gap: var(--space-0-5); --selection-gap: var(--space-0-5); --selection-fill: var(--accent-glass-sheen), var(--accent-subtle); --selection-shadow: var(--accent-glass-shadow); --selection-radius: var(--radius-round); }
-.toolbar > button, .layouts > button { width: var(--control-h-md); height: var(--control-h-md); align-self: center; }
+.views, .analysis { position: relative; margin-top: var(--space-1); padding-top: var(--space-1); }
+.views::before, .analysis::before { content: ""; position: absolute; top: 0; left: 50%; width: 52%; height: var(--hairline); transform: translate(-50%, -50%); background: var(--border-subtle); pointer-events: none; }
+
+.layouts { --selection-gap: var(--space-0-5); --selection-fill: var(--accent-glass-sheen), var(--accent-subtle); --selection-shadow: var(--accent-glass-shadow); --selection-radius: var(--radius-round); }
 .layouts[data-selection-track] button[aria-pressed="true"] { background: transparent; }
+
+@media (max-height: 1000px), (max-width: 1050px) and (max-height: 1240px) {
+  .toolbar[data-in-panel] {
+    display: grid;
+    grid-template: "zoom views" auto "analysis views" auto / auto auto;
+    align-items: start;
+    column-gap: var(--space-2);
+    width: max-content;
+    border-radius: var(--radius-lg);
+  }
+  .toolbar[data-in-panel] .zoom { grid-area: zoom; }
+  .toolbar[data-in-panel] .views { grid-area: views; margin-top: 0; padding-top: 0; }
+  .toolbar[data-in-panel] .views::before { content: none; }
+  .toolbar[data-in-panel] .analysis { grid-area: analysis; }
+}

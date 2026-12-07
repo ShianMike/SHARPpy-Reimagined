@@ -58,6 +58,7 @@ function makeField(withVariant: boolean): PanelField {
     selectableProducts: [product],
     request: null,
     blocked: null,
+    comparison: null,
     frame: { data: frame, isError: false } as unknown as PanelField["frame"],
     catalog: {} as unknown as PanelField["catalog"] & { data?: MapCatalog },
   };

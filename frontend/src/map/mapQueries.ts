@@ -4,6 +4,7 @@ import { notifyManager, useQueries, useQuery, useQueryClient, type QueryClient, 
 import { useBackendClient } from "../lib/backend/BackendProvider";
 import type { RadarTilt } from "../types/map";
 import type { BackendClient } from "../lib/backend/client";
+import { requireForecastFrame } from "../lib/contracts/frames";
 import { BASE_QUERY_OPTIONS, mapKeys, QUERY_KEYS, RADAR_HISTORY_STALE_MS } from "../lib/backend/queryOptions";
 import { profileSettings } from "../lib/graphics/profileSettings";
 import { useGraphicsStore } from "../stores/graphicsStore";
@@ -81,13 +82,15 @@ export function fieldQueryOptions(client: BackendClient, queryClient: QueryClien
 }
 
 /** Only the requested product, run, and hour; no previous selection while loading. */
-export function useFieldFrame(request: FrameRequest | null): UseQueryResult<FieldFrame> {
+export function useFieldFrame(request: FrameRequest | null, exact = false): UseQueryResult<FieldFrame> {
   const client = useBackendClient();
   const queryClient = useQueryClient();
   const fallback: FrameRequest = { model: "hrrr", product: "", runTime: "", forecastHour: 0 };
   return useQuery({
     ...fieldQueryOptions(client, queryClient, request ?? fallback),
     enabled: request !== null,
+    ...(exact && request !== null ? { select: (frame: FieldFrame) =>
+      requireForecastFrame(frame, request.product, request.runTime, request.forecastHour) } : {}),
   });
 }
 

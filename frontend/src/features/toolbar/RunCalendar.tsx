@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { CaretDownIcon, CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { IconAction } from "../../ui/Controls";
 import { addHours, utcDate } from "../sounding/soundingTime";
@@ -51,9 +51,9 @@ export function RunCalendar({ value, min = MIN_DATE, max, label = "Run calendar"
   }}>
     <div className={styles.heading}>
       {monthsOpen ? <label className={styles.year}>Year<input aria-label="Calendar year" inputMode="numeric" type="number" min={min.slice(0, 4)} max={max.slice(0, 4)} value={year} onChange={(event) => { setYear(event.target.value); }} /></label> : <>
-        <IconAction icon={ChevronLeft} size="sm" label="Previous month" disabled={month <= min.slice(0, 7)} onClick={() => { move(shiftMonth(focused, -1)); }} />
-        <button type="button" className={styles.monthTitle} aria-label="Choose month and year" onClick={() => { setYear(focused.slice(0, 4)); setMonthsOpen(true); }}>{MONTHS[monthNumber]} {focused.slice(0, 4)}<ChevronDown className="icon-sm" aria-hidden="true" /></button>
-        <IconAction icon={ChevronRight} size="sm" label="Next month" disabled={month >= max.slice(0, 7)} onClick={() => { move(shiftMonth(focused, 1)); }} />
+        <IconAction icon={CaretLeftIcon} size="sm" label="Previous month" disabled={month <= min.slice(0, 7)} onClick={() => { move(shiftMonth(focused, -1)); }} />
+        <button type="button" className={styles.monthTitle} aria-label="Choose month and year" onClick={() => { setYear(focused.slice(0, 4)); setMonthsOpen(true); }}>{MONTHS[monthNumber]} {focused.slice(0, 4)}<CaretDownIcon className="icon-sm" aria-hidden="true" /></button>
+        <IconAction icon={CaretRightIcon} size="sm" label="Next month" disabled={month >= max.slice(0, 7)} onClick={() => { move(shiftMonth(focused, 1)); }} />
       </>}
       {monthsOpen ? <button type="button" className={styles.back} onClick={() => { setMonthsOpen(false); }}>Back to days</button> : null}
     </div>

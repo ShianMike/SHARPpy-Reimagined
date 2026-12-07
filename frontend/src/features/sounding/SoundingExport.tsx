@@ -1,4 +1,4 @@
-import { Copy, Download, LoaderCircle, TriangleAlert } from "lucide-react";
+import { CopyIcon, DownloadSimpleIcon, CircleNotchIcon, WarningIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { copyPngToClipboard, useCanCopyPng } from "../../lib/imageClipboard";
 import { useUiStore } from "../../stores/uiStore";
@@ -23,7 +23,7 @@ export function SoundingExport({ view, quality, onQualityChange, ready, busy, fi
   const exporting = currentNotice?.pending === true;
   const enabled = ready && url !== null && view !== undefined && !exporting;
   const canCopy = useCanCopyPng();
-  const StatusIcon = busy || exporting ? LoaderCircle : ready && !currentNotice?.failed ? null : TriangleAlert;
+  const StatusIcon = busy || exporting ? CircleNotchIcon : ready && !currentNotice?.failed ? null : WarningIcon;
   const description = annotations.length === 0 ? "Lossless PNG" : "Lossless PNG with edited levels in your display units";
   const exportImage = async (copy: boolean): Promise<void> => {
     if (!enabled) return;
@@ -56,11 +56,11 @@ export function SoundingExport({ view, quality, onQualityChange, ready, busy, fi
     </div>
     <SourceSelect<ImageMode> label="Image resolution" value={quality} disabled={busy || exporting} options={[{ value: "uhd", label: "UHD · lossless" }, { value: "hd", label: "HD · lossless" }]} onChange={onQualityChange} />
     <div className={styles.exportButtons}>
-      <Action tone="accent" disabled={!enabled} title={description} aria-description={description} onClick={() => { void exportImage(false); }}><Download className="icon-sm" aria-hidden="true" />Export PNG</Action>
-      {canCopy ? <Action aria-label="Copy sounding image" disabled={!enabled} title={description} aria-description={description} onClick={() => { void exportImage(true); }}><Copy className="icon-sm" aria-hidden="true" />Copy</Action> : null}
+      <Action tone="accent" disabled={!enabled} title={description} aria-description={description} onClick={() => { void exportImage(false); }}><DownloadSimpleIcon className="icon-sm" aria-hidden="true" />Export PNG</Action>
+      {canCopy ? <Action aria-label="Copy sounding image" disabled={!enabled} title={description} aria-description={description} onClick={() => { void exportImage(true); }}><CopyIcon className="icon-sm" aria-hidden="true" />Copy</Action> : null}
     </div>
     {currentNotice?.failed ? <Notice tone="danger" role="alert" title={currentNotice.copy ? "Image copy unavailable" : "Image export failed"}
-      icon={currentNotice.copy ? Copy : Download} message={currentNotice.text}
+      icon={currentNotice.copy ? CopyIcon : DownloadSimpleIcon} message={currentNotice.text}
       actions={<Action tone="accent" disabled={!enabled} onClick={() => { void exportImage(false); }}>Export PNG again</Action>} /> : null}
   </>;
 }

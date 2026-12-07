@@ -8,8 +8,10 @@ import { useModelCatalog } from "../sounding/soundingQueries";
 import { addHours, resolveModelRun } from "../sounding/soundingTime";
 import { minimumMapForecastHour, useMapCatalogSelection, useSelectedForecastProducts } from "../../map/catalogQuery";
 import { useForecastStore, type ForecastState } from "../../stores/forecastStore";
+import { useMapStore } from "../../stores/mapStore";
 import type { MapCatalog } from "../../types/map";
 import type { ForecastModel } from "../../types/soundings";
+import { useComparisonPanel } from "./runComparison";
 
 export interface ForecastContext {
   models: readonly ForecastModel[];
@@ -102,4 +104,17 @@ export function useForecast(): ForecastResolution {
 export function useForecastContext(): ForecastContext | null {
   const forecast = useForecast();
   return forecast.status === "ready" ? forecast.context : null;
+}
+
+/** The run and lead for a sounding opened from the active map panel. */
+export function useActivePanelForecastContext(): ForecastContext | null {
+  const context = useForecastContext();
+  const panel = useMapStore((state) => state.activePanel);
+  const comparison = useComparisonPanel(context, panel);
+  if (comparison === null || context === null) return context;
+  const target = comparison.target;
+  if (target?.scheduled !== true) return null;
+  const limit = context.model.maxForecastHours[new Date(target.runTime).getUTCHours()] ?? 0;
+  return { ...context, run: target.runTime, hour: target.forecastHour,
+    hours: context.model.forecastHours.filter((hour) => hour <= limit) };
 }

@@ -136,14 +136,6 @@ fn configure_winter_view<'py>(
     ] {
         sound.setattr(name, &noop)?;
     }
-    for name in [
-        "drawSMV",
-        "drawCorfidi",
-        "drawLCLtoEL_MW",
-        "drawCriticalAngle",
-    ] {
-        hodo.setattr(name, &noop)?;
-    }
     // Use the underlying Skew-T painter so the winter layers are drawn
     // without the Severe CAPE, HGZ and thermal-level overlays.
     let base = sound.get_type().getattr("plotData")?.unbind();
@@ -173,8 +165,7 @@ fn configure_winter_view<'py>(
     sound.setattr("plotData", partial.call1((paint, &sound))?)?;
     sound.setattr("plotdgz", false)?;
     sound.setattr("pcl", py.None())?;
-    // Retain the severe view's zoom and selected center. The native resize
-    // handler reapplies that center to the new height without changing winds.
+    // Fit the hodograph only once the winter layout's new plot size settles.
     win.call_method0("adjustSize")?;
     for _ in 0..3 {
         app.call_method0("processEvents")?;
@@ -185,6 +176,7 @@ fn configure_winter_view<'py>(
         .call_method1("deepcopy", (view.get_item("edits")?.unwrap(),))?;
     if let Some(drag) = view.get_item("drag")? {
         if !drag.is_none() {
+            crate::hodograph::configure_hodograph_view(&sw, view)?;
             interactive.call_method1("_drag", (&sw, drag, &edits))?;
         }
     }
@@ -197,9 +189,8 @@ fn configure_winter_view<'py>(
     sound.call_method0("clearData")?;
     sound.call_method0("plotData")?;
     sound.call_method0("update")?;
-    hodo.call_method0("clearData")?;
-    hodo.call_method0("plotData")?;
-    plots::winter_markers(&sound, &hodo, &data, &diagnostics, false)?;
+    crate::hodograph::configure_hodograph_view(&sw, view)?;
+    plots::winter_markers(&sound, &hodo, &data, &diagnostics, true)?;
     hodo.call_method0("update")?;
 
     // Read the settled native hazard inset after profile edits. Its selected
@@ -240,27 +231,10 @@ fn configure_winter_view<'py>(
     // Reuse the owning hit-target/original-value logic after the new geometry
     // has settled. Hidden severe panel selections remain intact for switching back.
     let metadata_view = view.copy()?;
-    metadata_view.set_item("mode", "severe")?;
-    if metadata_view.contains("drag")? {
-        metadata_view.del_item("drag")?;
-    }
-    metadata_view.set_item("edits", edits)?;
     metadata_view.set_item("panel", sw.getattr("right_inset")?)?;
-    let result = interactive.call_method1("configure_view", (win, metadata_view, app, original))?;
+    let result =
+        interactive.call_method1("configure_view", (win, metadata_view, app, original, edits))?;
     result.set_item("options", pyo3::types::PyList::empty(py))?;
-    let points = result.get_item("points")?;
-    let visible = pyo3::types::PyList::empty(py);
-    for point in points.try_iter()? {
-        let point = point?;
-        if !point
-            .get_item("id")?
-            .extract::<String>()?
-            .starts_with("storm:")
-        {
-            visible.append(point)?;
-        }
-    }
-    result.set_item("points", visible)?;
     Ok(result)
 }
 

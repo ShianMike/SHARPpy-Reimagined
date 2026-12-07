@@ -35,7 +35,10 @@ it("uses each displayed panel's default parameter when exporting the whole layou
   const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
   fireEvent.click(screen.getByRole("combobox", { name: "Export area" }));
   fireEvent.click(screen.getByRole("option", { name: "Whole layout · 2 panels" }));
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
   await waitFor(() => { expect(screen.getByRole("button", { name: "Create PNG" }).hasAttribute("disabled")).toBe(false); });
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(screen.getByRole<HTMLInputElement>("checkbox", { name: "Export forecast hour 0" }));
   fireEvent.click(screen.getByRole("button", { name: "Create PNG" }));
   await waitFor(() => { expect(actions.exportForecast).toHaveBeenCalledOnce(); });
   expect(actions.exportForecast.mock.calls[0]?.[0]).toMatchObject({
@@ -69,7 +72,10 @@ it("remembers export options on reopening, uses one panel when needed, and resto
   act(() => { useMapStore.getState().setPanelLayout(2); });
   expect(screen.getByRole("combobox", { name: "Export area" }).textContent).toContain("Whole layout · 2 panels");
   actions.exportForecast.mockResolvedValue(new Blob(["png"], { type: "image/png" }));
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
   await waitFor(() => { expect(screen.getByRole<HTMLButtonElement>("button", { name: "Create PNG" }).disabled).toBe(false); });
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(screen.getByRole<HTMLInputElement>("checkbox", { name: "Export forecast hour 0" }));
   fireEvent.click(screen.getByRole("button", { name: "Create PNG" }));
   expect(actions.exportForecast.mock.calls[0]?.[0]).toMatchObject({ width: 2560, height: 1440, delay: 500, panels: [{ panel: 0 }, { panel: 1 }] });
   reopened.view.unmount(); reopened.queryClient.clear(); anchor.remove();
@@ -82,9 +88,10 @@ it("offers hours, resolution and timing without pixel, loop or transition contro
   const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
   expect(screen.queryByRole("combobox", { name: "Map pixels" })).toBeNull();
   expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.getByRole("group", { name: "Export type" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Clear" }));
   expect(screen.getByRole("button", { name: "Create GIF" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("button", { name: "Create PNG" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.queryByRole("button", { name: "Create PNG" })).toBeNull();
   fireEvent.click(screen.getByRole("combobox", { name: "Export resolution" }));
   const menu = screen.getByRole("listbox", { name: "Export resolution" });
   expect(menu.dataset.nested).toBe("true");
@@ -98,7 +105,7 @@ it("offers hours, resolution and timing without pixel, loop or transition contro
   view.unmount(); queryClient.clear(); anchor.remove();
 });
 
-it("creates a current-hour PNG without requiring selected GIF hours", async () => {
+it("creates a PNG of the hour selected in image mode", async () => {
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:forecast") });
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
   const inventory = parseMapCatalog(catalog), product = inventory.products[0];
@@ -108,7 +115,9 @@ it("creates a current-hour PNG without requiring selected GIF hours", async () =
   actions.exportForecast.mockResolvedValue(png);
   const anchor = document.createElement("button"); document.body.append(anchor);
   const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
   fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(screen.getByRole<HTMLInputElement>("checkbox", { name: "Export forecast hour 0" }));
   fireEvent.click(screen.getByRole("button", { name: "Create PNG" }));
   expect(actions.exportForecast).toHaveBeenCalledWith(expect.objectContaining({ format: "png", hours: [context.hour], width: 1920, height: 1080 }), expect.anything(), expect.anything(), expect.any(AbortSignal), expect.any(HTMLCanvasElement), expect.any(Function));
   expect((await screen.findByRole("link", { name: "Save PNG" })).getAttribute("download")).toMatch(/\.png$/u);
@@ -136,6 +145,9 @@ it("copies the complete PNG through the macOS webview API and keeps a save fallb
   actions.exportForecast.mockResolvedValue(png);
   const anchor = document.createElement("button"); document.body.append(anchor);
   const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(screen.getByRole<HTMLInputElement>("checkbox", { name: "Export forecast hour 0" }));
   fireEvent.click(screen.getByRole("button", { name: "Create PNG" }));
   fireEvent.click(await screen.findByRole("button", { name: "Copy PNG" }));
   expect(write).toHaveBeenCalledOnce();
@@ -170,6 +182,9 @@ it("reports unsupported PNG clipboard formats without claiming a copy succeeded"
   actions.exportForecast.mockResolvedValue(new Blob(["PNG"], { type: "image/png" }));
   const anchor = document.createElement("button"); document.body.append(anchor);
   const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(screen.getByRole<HTMLInputElement>("checkbox", { name: "Export forecast hour 0" }));
   fireEvent.click(screen.getByRole("button", { name: "Create PNG" }));
   fireEvent.click(await screen.findByRole("button", { name: "Copy PNG" }));
   expect((await screen.findByRole("alert")).textContent).toContain("PNG copy unavailable");
@@ -216,6 +231,9 @@ it("keeps GIF and PNG downloads available on Linux when clipboard copying is una
   expect(await screen.findByRole("link", { name: "Save GIF" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Copy GIF" })).toBeNull();
   expect(screen.queryByText(/16 MiB/u)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  fireEvent.click(screen.getByRole<HTMLInputElement>("checkbox", { name: "Export forecast hour 0" }));
   fireEvent.click(screen.getByRole("button", { name: "Create PNG" }));
   expect(await screen.findByRole("link", { name: "Save PNG" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Copy PNG" })).toBeNull();

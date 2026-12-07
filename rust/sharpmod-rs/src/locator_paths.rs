@@ -202,7 +202,6 @@ fn sounding_locator_bounds<'py>(
 
 fn inset_bounds(hodo: [f64; 4], frame: [f64; 2], root: [f64; 2]) -> Option<[f64; 4]> {
     let [left, top, width, height] = hodo;
-    let [frame_left, frame_top] = frame.map(|offset| offset + 1.);
     let [root_width, root_height] = root;
     if !hodo
         .into_iter()
@@ -211,8 +210,6 @@ fn inset_bounds(hodo: [f64; 4], frame: [f64; 2], root: [f64; 2]) -> Option<[f64;
         .all(f64::is_finite)
         || left < 0.
         || top < 0.
-        || frame_left < 0.
-        || frame_top < 0.
         || root_width <= 0.
         || root_height <= 0.
         || left + width > root_width
@@ -220,20 +217,27 @@ fn inset_bounds(hodo: [f64; 4], frame: [f64; 2], root: [f64; 2]) -> Option<[f64;
     {
         return None;
     }
+    let [x1, y1, x2, y2] = captured_inset_rect([width, height], frame)?;
+    Some([
+        (left + x1) / root_width,
+        (top + y1) / root_height,
+        (left + x2) / root_width,
+        (top + y2) / root_height,
+    ])
+}
+
+pub(crate) fn captured_inset_rect([width, height]: [f64; 2], frame: [f64; 2]) -> Option<[f64; 4]> {
+    let [left, top] = frame.map(|offset| offset + 1.);
+    if left < 0. || top < 0. {
+        return None;
+    }
     // Anchor the captured map in the hodograph's framed corner at logical density.
-    let inset_width = (width * 0.29)
-        .clamp(150., 250.)
-        .min(width - frame_left - 8.);
-    let inset_height = ((inset_width * 0.64).max(96.) * 1.2).min(height - frame_top - 8.);
+    let inset_width = (width * 0.29).clamp(150., 250.).min(width - left - 8.);
+    let inset_height = ((inset_width * 0.64).max(96.) * 1.2).min(height - top - 8.);
     if inset_width < 110. || inset_height < 72. {
         return None;
     }
-    Some([
-        (left + frame_left) / root_width,
-        (top + frame_top) / root_height,
-        (left + frame_left + inset_width) / root_width,
-        (top + frame_top + inset_height) / root_height,
-    ])
+    Some([left, top, left + inset_width, top + inset_height])
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {

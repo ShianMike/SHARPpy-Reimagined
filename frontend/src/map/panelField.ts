@@ -5,10 +5,12 @@
 
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useMemo } from "react";
+import { comparisonRow, useComparisonPanel, useRunComparisonMode, type ComparisonPanel } from "../features/forecast/runComparison";
 import { useForecastContext, type ForecastContext } from "../features/forecast/useForecast";
+import { useForecastStore } from "../stores/forecastStore";
 import { panelLayers, panelProduct, useMapStore } from "../stores/mapStore";
 import type { FieldFrame, FieldProduct, FieldVariant, MapCatalog } from "../types/map";
-import { useSupportedMapCatalog } from "./catalogQuery";
+import { useComparisonCatalog, useSupportedMapCatalog } from "./catalogQuery";
 import { useFieldFrame, useMapCatalog, type FrameRequest } from "./mapQueries";
 
 /**
@@ -30,7 +32,7 @@ export function defaultProductFor(catalog: MapCatalog, panel: number): FieldProd
 }
 
 /** Why a panel draws no field, or null when it should. */
-export type FieldBlock = "hidden" | "no-catalog" | "other-model" | "loading-models";
+export type FieldBlock = "hidden" | "no-catalog" | "other-model" | "loading-models" | "comparison-unavailable" | "checking-run";
 
 export interface PanelField {
   product: FieldProduct | null;
@@ -41,6 +43,7 @@ export interface PanelField {
   /** The frame to draw; null when blocked. */
   request: FrameRequest | null;
   blocked: FieldBlock | null;
+  comparison: ComparisonPanel | null;
   frame: UseQueryResult<FieldFrame>;
   catalog: UseQueryResult<MapCatalog>;
 }
@@ -52,12 +55,13 @@ export interface DrawnField {
 
 /** The product a panel shows: its choice (or one of its variants) when listed, else its default. */
 export function productOf(catalog: MapCatalog | undefined, chosen: string | null, panel: number): FieldProduct | null {
-  if (catalog === undefined) {
-    return null;
-  }
-  return catalog.products.find((product) =>
+  return exactProductOf(catalog, chosen) ?? (catalog === undefined ? null : defaultProductFor(catalog, panel) ?? null);
+}
+
+function exactProductOf(catalog: MapCatalog | undefined, chosen: string | null): FieldProduct | undefined {
+  return catalog?.products.find((product) =>
     product.key === chosen || product.variants?.some((variant) => variant.key === chosen) === true,
-  ) ?? defaultProductFor(catalog, panel) ?? null;
+  );
 }
 
 /** The active variant for `product`, or null when the product has no variants. */
@@ -81,9 +85,19 @@ export function fieldAuxiliaries(product: FieldProduct): boolean {
   return product.wind || (product.key !== "mslp" && product.contour !== null);
 }
 
-function blockOf(visible: boolean, catalog: MapCatalog | undefined, context: ForecastContext | null): FieldBlock | null {
+function blockOf(visible: boolean, catalog: MapCatalog | undefined, context: ForecastContext | null,
+  comparison: ComparisonPanel | null, availableProduct: FieldProduct | undefined): FieldBlock | null {
   if (!visible) {
     return "hidden";
+  }
+  if (comparison !== null) {
+    if (context === null) return "loading-models";
+    const target = comparison.target;
+    if (target?.scheduled !== true) return "comparison-unavailable";
+    if (catalog === undefined) return "no-catalog";
+    return catalog.fieldModel === context.model.key && availableProduct !== undefined
+      && target.forecastHour >= availableProduct.minimumForecastHour
+      && (availableProduct.forecastHours?.includes(target.forecastHour) ?? true) ? null : "comparison-unavailable";
   }
   if (catalog === undefined) {
     return "no-catalog";
@@ -95,10 +109,14 @@ function blockOf(visible: boolean, catalog: MapCatalog | undefined, context: For
 }
 
 export function usePanelField(panel: number): PanelField {
-  const catalog = useMapCatalog();
+  const selectedCatalog = useMapCatalog();
   const context = useForecastContext();
+  const comparison = useComparisonPanel(context, panel);
+  const runCatalog = useComparisonCatalog(context?.model.key ?? "hrrr", comparison?.target ?? null);
+  const catalog = comparison === null ? selectedCatalog : runCatalog;
   const supported = useSupportedMapCatalog(context?.model.key ?? "hrrr", context !== null).data;
-  const chosen = useMapStore((state) => panelProduct(state, panel));
+  const savedProduct = useMapStore((state) => panelProduct(state, panel));
+  const chosen = comparison?.product ?? savedProduct;
   const visible = useMapStore((state) => panelLayers(state, panel)["model-field"].visible);
   const live = useMapStore((state) => state.view === "live");
   const awaitingProduct = catalog.isPending || catalog.isPlaceholderData;
@@ -106,10 +124,15 @@ export function usePanelField(panel: number): PanelField {
     ? catalog.data?.products.find(({ key }) => key === chosen)
       ?? (awaitingProduct ? supported?.products.find(({ key }) => key === chosen) : undefined)
     : undefined;
-  const product = selected ?? productOf(catalog.data, chosen, panel);
+  const exactProduct = exactProductOf(catalog.data, chosen);
+  // Use the same scale for a comparison row, even across runs with different inventories.
+  const product = comparison === null ? selected ?? productOf(catalog.data, chosen, panel)
+    : exactProductOf(supported, chosen) ?? exactProduct ?? exactProductOf(selectedCatalog.data, chosen) ?? null;
   const variant = selectedVariant(product, chosen);
-  const blocked = blockOf(visible && !live, catalog.data, context);
+  const available = variant === null ? exactProduct : exactProductOf(catalog.data, variant.key);
+  const productBlock = blockOf(visible && !live, catalog.data, context, comparison, available);
   const selectableProducts = useMemo(() => {
+    if (comparison !== null) return supported?.products ?? selectedCatalog.data?.products ?? [];
     const current = catalog.data?.products ?? [];
     if (context?.fieldsAvailable !== true || supported === undefined) return current;
     const end = context.hours.at(-1) ?? context.hour;
@@ -118,13 +141,39 @@ export function usePanelField(panel: number): PanelField {
       && item.minimumForecastHour <= end && !current.some(({ key }) => key === item.key),
     );
     return upcoming.length === 0 ? current : [...current, ...upcoming];
-  }, [catalog.data, context, supported]);
-  const request =
-    blocked === null && !catalog.isPlaceholderData && product !== null && context !== null
-      && context.hour >= product.minimumForecastHour
-      ? { model: context.model.key, product: variant?.key ?? product.key, runTime: context.run, forecastHour: context.hour }
+  }, [catalog.data, comparison, context, selectedCatalog.data, supported]);
+  const runTime = comparison?.target?.runTime ?? context?.run;
+  const forecastHour = comparison?.target?.forecastHour ?? context?.hour;
+  const eligible =
+    productBlock === null && !catalog.isPlaceholderData && product !== null && context !== null
+      && runTime !== undefined && forecastHour !== undefined && forecastHour >= product.minimumForecastHour
+      ? { model: context.model.key, product: variant?.key ?? product.key, runTime, forecastHour }
       : null;
-  return { product, variant, selectableProducts, request, blocked, frame: useFieldFrame(request), catalog };
+  // The backend can synthesize a zero accumulation at initialization without reading a forecast.
+  // Require another field from that exact frame before displaying the total in a comparison.
+  const checkPublication = comparison !== null && eligible?.product === "apcp" && eligible.forecastHour === 0;
+  const referenceProduct = checkPublication ? catalog.data?.products.find(({ key }) => key === "tmp-2m")
+    ?? catalog.data?.products.find(({ key, forecastHours, minimumForecastHour }) => key !== "apcp" && minimumForecastHour === 0
+      && (forecastHours?.includes(0) ?? true)) : undefined;
+  const publication = useFieldFrame(checkPublication && referenceProduct !== undefined
+    ? { ...eligible, product: variantKeyOf(referenceProduct, null) } : null, true);
+  const blocked = !checkPublication || publication.isSuccess ? productBlock
+    : referenceProduct === undefined || publication.isError ? "comparison-unavailable" : "checking-run";
+  const request = blocked === null ? eligible : null;
+  return { product, variant, selectableProducts, request, blocked, comparison, frame: useFieldFrame(request, comparison !== null), catalog };
+}
+
+export function selectPanelProduct(panel: number, key: string, showField = false): void {
+  const map = useMapStore.getState();
+  const { runComparison, setRunComparison } = useForecastStore.getState();
+  map.setActivePanel(panel);
+  if (runComparison !== null && map.view === "map" && map.panelLayout > 1) {
+    const row = comparisonRow(runComparison, map.panelLayout, panel);
+    setRunComparison(row === 1 ? { ...runComparison, secondary: key } : { ...runComparison, primary: key });
+  } else {
+    map.setProduct(key);
+  }
+  if (showField) map.setLayerVisible("model-field", true);
 }
 
 /**
@@ -132,6 +181,7 @@ export function usePanelField(panel: number): PanelField {
  * for and prefetches them). A stable array while they do not change.
  */
 export function useDrawnFields(): readonly DrawnField[] {
+  const comparison = useRunComparisonMode();
   const inventory = useMapCatalog();
   const catalog = inventory.isPlaceholderData ? undefined : inventory.data;
   const fieldsAvailable = useForecastContext()?.fieldsAvailable === true;
@@ -143,7 +193,7 @@ export function useDrawnFields(): readonly DrawnField[] {
     ).join("|"),
   );
   return useMemo(() => {
-    if (catalog === undefined || !fieldsAvailable) {
+    if (catalog === undefined || !fieldsAvailable || comparison !== null) {
       return [];
     }
     const entries = new Map<string, DrawnField>();
@@ -156,7 +206,7 @@ export function useDrawnFields(): readonly DrawnField[] {
       if (!entries.has(key)) entries.set(key, { product, key });
     }
     return [...entries.values()];
-  }, [catalog, fieldsAvailable, chosen]);
+  }, [catalog, fieldsAvailable, chosen, comparison]);
 }
 
 export function useDrawnProducts(): readonly FieldProduct[] {

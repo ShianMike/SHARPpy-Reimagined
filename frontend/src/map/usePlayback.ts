@@ -10,6 +10,7 @@ import { useShallow } from "zustand/react/shallow";
 import { shallow } from "zustand/shallow";
 import { useAppStore } from "../stores/appStore";
 import { useForecastContext } from "../features/forecast/useForecast";
+import { useComparisonFrameLoading, useRunComparisonMode } from "../features/forecast/runComparison";
 import { useBackendClient } from "../lib/backend/BackendProvider";
 import { profileSettings } from "../lib/graphics/profileSettings";
 import { useForecastStore } from "../stores/forecastStore";
@@ -56,6 +57,8 @@ interface FrameLoad {
 export function usePlayback(): void {
   const active = useAppStore((state) => state.activeWorkspace === "map");
   const context = useForecastContext();
+  const comparison = useRunComparisonMode();
+  const comparisonLoading = useComparisonFrameLoading(context);
   const products = useDrawnFields();
   const playing = useForecastStore((state) => state.playing);
   const exporting = useForecastStore((state) => state.exporting);
@@ -72,7 +75,7 @@ export function usePlayback(): void {
   const hour = context?.hour ?? null;
   const hours = context?.hours ?? null;
   const current = useFieldFrames(
-    !active || run === null || hour === null ? [] : products.map(({ key }) => ({ model, product: key, runTime: run, forecastHour: hour })),
+    !active || comparison !== null || run === null || hour === null ? [] : products.map(({ key }) => ({ model, product: key, runTime: run, forecastHour: hour })),
   );
   const settled = current.every((query) => query.isSuccess || query.isError);
   // While playing, the extra frames of the window are fetched too.
@@ -86,11 +89,26 @@ export function usePlayback(): void {
       for (const load of loads.values()) load.controller.abort();
       loads.clear();
     };
-  }, [active, exporting, model, run, playing, layout, client, queryClient]);
+  }, [active, exporting, model, run, playing, layout, client, queryClient, comparison]);
+
+  useEffect(() => {
+    if (!active || comparison === null || comparisonLoading || !playing || exporting || hours === null || hour === null) return;
+    const forecast = useForecastStore.getState();
+    const timer = setTimeout(() => {
+      const latest = useForecastStore.getState();
+      if (!latest.playing || latest.exporting || latest.runComparison !== comparison || latest.modelKey !== forecast.modelKey
+        || latest.runTime !== forecast.runTime || latest.forecastHour !== forecast.forecastHour
+        || useAppStore.getState().activeWorkspace !== "map") return;
+      const next = hourAfter(hours, hour, 1, loop);
+      if (next === null || next === hour) latest.setPlaying(false);
+      else latest.setHour(next);
+    }, FRAME_INTERVAL_MS / speed);
+    return () => { clearTimeout(timer); };
+  }, [active, comparison, comparisonLoading, exporting, hour, hours, loop, playing, speed]);
 
   useEffect(() => {
     const loads = preloads.current;
-    if (!active || exporting || run === null || hour === null || hours === null || !settled || checkingProducts) {
+    if (!active || comparison !== null || exporting || run === null || hour === null || hours === null || !settled || checkingProducts) {
       for (const load of loads.values()) load.controller.abort();
       loads.clear();
       return;
@@ -178,5 +196,5 @@ export function usePlayback(): void {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [active, exporting, model, run, hour, hours, products, settled, checkingProducts, ahead, playing, loop, speed, client, queryClient, layout]);
+  }, [active, comparison, exporting, model, run, hour, hours, products, settled, checkingProducts, ahead, playing, loop, speed, client, queryClient, layout]);
 }

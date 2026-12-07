@@ -83,23 +83,28 @@ def original_values(prof):
     return sounding_original_values(prof)
 
 
-def configure_view(win, view, app, original):
-    if view.get("mode") == "winter":
-        from sharpmod_rs import configure_winter_view
-        return configure_winter_view(win, view, app, original)
+def configure_view(win, view, app, original, edits=None):
     sw = win.spc_widget
-    edits = deepcopy(view["edits"])
-    if view.get("drag") is not None:
-        _drag(sw, view["drag"], edits)
-    if not sw.streamwiseness.setChart(view["chart"]):
-        raise ValueError("The selected height chart is unavailable.")
-    if view["panel"] == "HEIGHT CHARTS":
-        sw.right_inset_ob.hide()
-        sw.grid3.addWidget(sw.streamwiseness.companionCharts(sw.text), 0, 4)
-    elif sw.right_inset != view["panel"] and not show_sounding_panel(win, view["panel"]):
-        raise ValueError("The selected diagnostic panel is unavailable.")
-    for _ in range(3):
-        app.processEvents()
+    if edits is None:
+        if view.get("mode") == "winter":
+            from sharpmod_rs import configure_winter_view
+            return configure_winter_view(win, view, app, original)
+        from sharpmod_rs import configure_hodograph_view
+
+        edits = deepcopy(view["edits"])
+        if not sw.streamwiseness.setChart(view["chart"]):
+            raise ValueError("The selected height chart is unavailable.")
+        if view["panel"] == "HEIGHT CHARTS":
+            sw.right_inset_ob.hide()
+            sw.grid3.addWidget(sw.streamwiseness.companionCharts(sw.text), 0, 4)
+        elif sw.right_inset != view["panel"] and not show_sounding_panel(win, view["panel"]):
+            raise ValueError("The selected diagnostic panel is unavailable.")
+        for _ in range(3):
+            app.processEvents()
+        configure_hodograph_view(sw, view)
+        if view.get("drag") is not None:
+            _drag(sw, view["drag"], edits)
+            configure_hodograph_view(sw, view)
     points = targets(sw)
     for point in points:
         kind, index = point["id"].split(":")

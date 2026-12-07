@@ -212,7 +212,6 @@
   width: var(--ptype-column-w);
   height: var(--ptype-column-w);
   color: var(--text-primary);
-  stroke-width: var(--icon-stroke);
   filter: drop-shadow(0 var(--hairline) var(--hairline) var(--surface-0));
 }
 .ptypeTrack:focus-visible { outline: none; }

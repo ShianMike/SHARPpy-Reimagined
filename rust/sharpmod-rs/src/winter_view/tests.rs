@@ -91,8 +91,6 @@ fn winter_render_keeps_edit_targets_and_severe_render_is_unchanged() {
                 let original = args.get_item(3)?;
                 let sw = win.getattr("spc_widget")?;
                 let hodo = sw.getattr("hodo")?;
-                let magnitude: f64 = hodo.getattr("hodomag")?.extract()?;
-                let scale: f64 = hodo.getattr("scale")?.extract()?;
                 let center_mode: String = hodo.getattr("center_loc")?.extract()?;
                 let center = || -> PyResult<(f64, f64)> {
                     hodo.call_method1(
@@ -138,12 +136,7 @@ fn winter_render_keeps_edit_targets_and_severe_render_is_unchanged() {
                 assert_eq!(bracket_pixel(-35., 725.)?, severe_hgz);
                 assert_ne!(bracket_pixel(-40., 725.)?, severe_hgz);
                 assert_ne!(bracket_pixel(-35., 650.)?, severe_hgz);
-                assert_eq!(hodo.getattr("hodomag")?.extract::<f64>()?, magnitude);
-                assert_eq!(hodo.getattr("scale")?.extract::<f64>()?, scale);
-                assert_eq!(
-                    hodo.getattr("center_loc")?.extract::<String>()?,
-                    center_mode
-                );
+                assert!(hodo.getattr("scale")?.extract::<f64>()? > 0.);
                 let after = center()?;
                 assert!((before.0 - after.0).abs() < 1e-9);
                 assert!((before.1 - after.1).abs() < 1e-9);
@@ -190,6 +183,9 @@ fn winter_render_keeps_edit_targets_and_severe_render_is_unchanged() {
             view.set_item("chart", "streamwiseness")?;
             view.set_item("panel", "STP STATS")?;
             view.set_item("mode", mode)?;
+            let hodograph = PyDict::new(py);
+            hodograph.set_item("frame", "mean")?;
+            view.set_item("hodograph", hodograph)?;
             let metadata = PyDict::new(py);
             let kwargs = PyDict::new(py);
             kwargs.set_item("image_mode", "hd")?;

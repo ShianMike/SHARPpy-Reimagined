@@ -1,4 +1,4 @@
-import { Info } from "lucide-react";
+import { InfoIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { cx } from "../../lib/cx";
 import { useBackendHealth } from "../../lib/backend/BackendProvider";
@@ -27,7 +27,7 @@ export function HealthIndicator({ className }: HealthIndicatorProps): ReactNode 
       {edgePath === null ? null : <HostedEdgeStatus path={edgePath} />}
       <IconAction
         ref={setAnchor}
-        icon={Info}
+        icon={InfoIcon}
         label="Backend info"
         size="sm"
         className={cx(styles.indicator, className)}

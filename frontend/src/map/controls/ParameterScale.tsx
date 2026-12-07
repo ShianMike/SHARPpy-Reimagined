@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Eye, EyeOff, TriangleAlert } from "lucide-react";
+import { EyeIcon, EyeSlashIcon, WarningIcon } from "@phosphor-icons/react";
 import { useForecastContext } from "../../features/forecast/useForecast";
 import { cx } from "../../lib/cx";
 import { displayUnit } from "../../lib/displayUnits";
@@ -17,7 +17,7 @@ export function ModelLayerButton({ panel, field, className, hintSide }: {
 }): ReactNode {
   const visible = field.blocked !== "hidden";
   const loading = visible && field.frame.isFetching && !field.frame.isError;
-  return <IconAction className={cx(styles.visibility, className)} size="sm" icon={visible ? Eye : EyeOff} loading={loading} label="Model layer" aria-pressed={visible} aria-description={`${loading ? "Loading. " : ""}${visible ? "Layer on. Activate to hide." : "Layer off. Activate to show."}`} hintSide={hintSide} hintText={`Model layer${loading ? " · Loading…" : ""}`}
+  return <IconAction className={cx(styles.visibility, className)} size="sm" icon={visible ? EyeIcon : EyeSlashIcon} loading={loading} label="Model layer" aria-pressed={visible} aria-description={`${loading ? "Loading. " : ""}${visible ? "Layer on. Activate to hide." : "Layer off. Activate to show."}`} hintSide={hintSide} hintText={`Model layer${loading ? " · Loading…" : ""}`}
     onClick={() => {
       const state = useMapStore.getState();
       state.setActivePanel(panel);
@@ -29,12 +29,12 @@ export function ParameterScale({ panel, layout, field }: { panel: number; layout
   const units = useUiStore((state) => state.units);
   const context = useForecastContext();
   const { product, blocked, frame } = field;
-  if (product === null || context?.fieldsAvailable !== true) return null;
-  const unavailable = blocked !== "hidden" && frame.isError;
+  if (product === null || (field.comparison === null && context?.fieldsAvailable !== true)) return null;
+  const unavailable = blocked === "comparison-unavailable" || (blocked !== "hidden" && frame.isError);
   return <aside data-motion="fade" aria-label="Parameter scale" aria-description={`${product.label} · ${displayUnit(product.palette.units, units, product.palette.display) || "Unitless"}${layout > 1 ? ` · Panel ${String(panel + 1)}` : ""}`} className={styles.panel} data-testid="parameter-scale">
     <FieldLegend palette={product.palette} vertical />
     {layout === 1 || unavailable ? <Surface className={styles.controls}>
-      {unavailable ? <span className={cx(styles.status, hints.target)} tabIndex={0} role="img" aria-label="Unavailable"><TriangleAlert className="icon-sm" aria-hidden="true" /><span className={hints.hint} data-side="left" aria-hidden="true">Unavailable</span></span> : null}
+      {unavailable ? <span className={cx(styles.status, hints.target)} tabIndex={0} role="img" aria-label="Unavailable"><WarningIcon className="icon-sm" aria-hidden="true" /><span className={hints.hint} data-side="left" aria-hidden="true">Unavailable</span></span> : null}
       {layout === 1 ? <ModelLayerButton panel={panel} field={field} hintSide="left" /> : null}
     </Surface> : null}
   </aside>;

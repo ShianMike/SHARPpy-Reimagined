@@ -1,5 +1,5 @@
 // The open soundings, newest first: select one to view it, close it with X.
-import { X } from "lucide-react";
+import { XIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 import { IconAction } from "../../ui/Controls";
 import { useSoundingStore } from "../../stores/soundingStore";
@@ -84,7 +84,7 @@ export function OpenSoundings(): ReactNode {
                   )}
                 </button>
                 <IconAction
-                  icon={X}
+                  icon={XIcon}
                   size="sm"
                   className={styles.itemClose}
                   label={`Close ${summary.title}`}

@@ -9,6 +9,7 @@
 // A desktop build opened in a plain browser gets a full-window notice instead.
 
 import { QueryClientProvider } from "@tanstack/react-query";
+import { IconContext } from "@phosphor-icons/react";
 import { StrictMode, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { version } from "../package.json";
@@ -108,12 +109,15 @@ async function boot(container: HTMLElement): Promise<void> {
   window.addEventListener("pagehide", stopRecovery, { once: true });
   const queryClient = createQueryClient();
   const tree: ReactNode = (
-    <QueryClientProvider client={queryClient}>
-      <BackendProvider client={client}>
-        <App />
-        <ShellPaintedMark />
-      </BackendProvider>
-    </QueryClientProvider>
+    // One weight for every icon; individual icons never set a weight prop.
+    <IconContext.Provider value={{ weight: "bold" }}>
+      <QueryClientProvider client={queryClient}>
+        <BackendProvider client={client}>
+          <App />
+          <ShellPaintedMark />
+        </BackendProvider>
+      </QueryClientProvider>
+    </IconContext.Provider>
   );
   root.render(<StrictMode>{tree}</StrictMode>);
 }

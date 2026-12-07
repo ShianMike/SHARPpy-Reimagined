@@ -4,7 +4,7 @@
 // "Zoom to station", which issues a map focus request.
 
 import type { ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
+import { CaretDownIcon } from "@phosphor-icons/react";
 import { cx } from "../../lib/cx";
 import { useAppStore } from "../../stores/appStore";
 import { useSoundingStore } from "../../stores/soundingStore";
@@ -71,7 +71,7 @@ export function StationDetails({ station, origin, stationCount }: StationDetails
         onRetry={() => { void report.refetch(); }} busy={report.isFetching} testId="inspector-station-error" /> : null}
       <details className={styles.disclosure} open={sourceOpen}
         onToggle={(event) => { useUiStore.getState().setInspectorSourceOpen(event.currentTarget.open); }}>
-        <summary>Station &amp; source <ChevronDown className="icon icon-sm" aria-hidden="true" /></summary>
+        <summary>Station &amp; source <CaretDownIcon className="chevron icon icon-sm" aria-hidden="true" /></summary>
         <dl className={styles.metadata}>
           <dt>Source</dt>
           <dd>{sourceText(station.source)}</dd>

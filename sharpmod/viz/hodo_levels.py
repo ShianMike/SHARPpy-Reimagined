@@ -77,6 +77,7 @@ def height_level_points(
         u_wind.tolist(),
         v_wind.tolist(),
         [float(level) for level in levels],
+        getattr(widget, "_sharpmod_hodo_top_height", None),
     ):
         try:
             x, y = transform(u_value, v_value)

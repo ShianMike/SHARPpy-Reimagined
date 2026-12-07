@@ -1,4 +1,4 @@
-import { Ruler, X } from "lucide-react";
+import { RulerIcon, XIcon } from "@phosphor-icons/react";
 import { useId, useState, type ReactNode } from "react";
 import { Popover } from "../../components/Popover";
 import { IconAction } from "../../ui/Controls";
@@ -10,10 +10,10 @@ export function QuickUnits({ className }: { className?: string | undefined }): R
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   return <>
-    <IconAction ref={setAnchor} className={className} icon={Ruler} label="Change units" aria-haspopup="dialog" aria-expanded={open} aria-controls={id}
+    <IconAction ref={setAnchor} className={className} icon={RulerIcon} label="Change units" aria-haspopup="dialog" aria-expanded={open} aria-controls={id}
       onClick={() => { setOpen(!open); }} />
     <Popover id={id} anchor={anchor} open={open} onClose={() => { setOpen(false); }} role="dialog" label="Display units" side="right" initialFocus="first" className={styles.unitPopover}>
-      <header><h2>Display units</h2><IconAction icon={X} label="Close units" size="sm" onClick={() => { setOpen(false); anchor?.focus(); }} /></header>
+      <header><h2>Display units</h2><IconAction icon={XIcon} label="Close units" size="sm" onClick={() => { setOpen(false); anchor?.focus(); }} /></header>
       <UnitSettings />
     </Popover>
   </>;

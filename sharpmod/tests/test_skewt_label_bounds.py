@@ -186,6 +186,8 @@ class _HodographRingWidget(_HodographWidget):
     centerx = 105.0
     centery = 110.0
     scale = 1.0
+    ring_increment = 10
+    wind_units = "knots"
     fg_color = QtGui.QColor("#ffffff")
     bg_color = QtGui.QColor("#000000")
     isotach_color = QtGui.QColor("#777777")
@@ -666,8 +668,10 @@ def test_hodograph_ring_labels_use_only_natural_positions_that_fit(qt_app):
     render_mod._install_hodo_label_fit()
 
     from sharppy.viz.hodo import backgroundHodo
+    from sharpmod_rs import configure_hodograph_rings
 
     widget = _HodographRingWidget()
+    configure_hodograph_rings(widget)
     painter = _PanelPainter()
 
     backgroundHodo.draw_ring(widget, 80, painter)

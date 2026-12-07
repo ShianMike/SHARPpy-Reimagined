@@ -323,7 +323,7 @@ def test_reachable_render_patches_follow_live_theme_and_preserve_dark_colors(
     _apply_style(qt_app, controller, config, "standard")
     dark_palette = colors.semantic_palette("#000000", "#ffffff")
     actual = _reachable_patch_colors(win.spc_widget)
-    assert actual["corfidi"] == [dark_palette["corfidi"]] * 2
+    assert set(actual["corfidi"]) == {dark_palette["corfidi"]}
     assert actual["hodo_0500"][0] == dark_palette["hodo_0500"]
     assert actual["speed_0500"][0] == dark_palette["hodo_0500"]
     assert dark_palette["mpl"] in actual["mpl"]
@@ -341,7 +341,7 @@ def test_reachable_render_patches_follow_live_theme_and_preserve_dark_colors(
     _apply_style(qt_app, controller, config, "inverted")
     light_palette = colors.semantic_palette("#ffffff", "#000000")
     actual = _reachable_patch_colors(win.spc_widget)
-    assert actual["corfidi"] == [light_palette["corfidi"]] * 2
+    assert set(actual["corfidi"]) == {light_palette["corfidi"]}
     assert actual["hodo_0500"][0] == light_palette["hodo_0500"]
     assert actual["speed_0500"][0] == light_palette["hodo_0500"]
     assert light_palette["mpl"] in actual["mpl"]

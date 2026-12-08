@@ -11,6 +11,7 @@ import { subscribeWithSelector } from "zustand/middleware";
 import { RADAR_TILTABLE_PRODUCTS, type RadarTilt, type WpcOutlookDayMode, type WpcWinterProduct } from "../types/map";
 import type { CameraSnapshot } from "../map/runtime/camera";
 import { useLiveTrackingStore } from "./liveTrackingStore";
+import { comparisonLayerStates, modelViewerLayers, panelLayers, patchLayer } from "./mapLayerState";
 import {
   clampOpacity,
   defaultLayerStates,
@@ -21,6 +22,8 @@ import {
   type LayerState,
   type OrderableLayerId,
 } from "../map/layers/registry";
+
+export { panelLayers } from "./mapLayerState";
 
 /** A request to fly to a station; seq changes even when the station repeats. */
 export interface FocusRequest {
@@ -124,13 +127,6 @@ export interface MapState {
   requestFocus: (stationId: string, position?: FocusRequest["position"]) => void;
 }
 
-function modelViewerLayers(): Record<LayerId, LayerState> {
-  const layers = defaultLayerStates();
-  layers.roads.visible = false;
-  layers.rivers.visible = false;
-  return layers;
-}
-
 function extraPanel(): PanelState {
   const layers = modelViewerLayers();
   // A panel opened to compare fields shows its field from the start.
@@ -148,12 +144,6 @@ function livePanel(): LivePanelState {
 /** Live Tracking stays flat without changing the saved Model Viewer projection. */
 export function mapProjection(state: Pick<MapState, "view" | "projection">): MapState["projection"] {
   return state.view === "live" ? "mercator" : state.projection;
-}
-
-/** The layers a panel shows. */
-export function panelLayers(state: Pick<MapState, "layers" | "panels"> & Partial<Pick<MapState, "view" | "livePanels" | "comparisonLayers">>, panel: number): Record<LayerId, LayerState> {
-  if (state.view === "live") return state.livePanels?.[panel]?.layers ?? state.layers;
-  return state.comparisonLayers?.[panel] ?? (panel === 0 ? state.layers : (state.panels[panel - 1]?.layers ?? state.layers));
 }
 
 export function panelWeather(state: MapState, panel = state.activePanel): WeatherOptions {
@@ -178,23 +168,6 @@ function patchWeather(state: MapState, patch: Partial<WeatherOptions>): Partial<
 /** The field product a panel chose, or null for its default. */
 export function panelProduct(state: Pick<MapState, "productKey" | "panels">, panel: number): string | null {
   return panel === 0 ? state.productKey : (state.panels[panel - 1]?.productKey ?? null);
-}
-
-type LayerPatch = (layer: LayerState) => LayerState;
-
-/** The state change that patches one layer of the active panel. */
-function patchLayer(state: MapState, id: LayerId, patch: LayerPatch): Partial<MapState> {
-  if (state.view === "live") return { livePanels: state.livePanels.map((panel, index) => index === state.activePanel ? { ...panel, layers: { ...panel.layers, [id]: patch(panel.layers[id]) } } : panel) };
-  if (state.comparisonLayers !== null) return { comparisonLayers: state.comparisonLayers.map((layers, panel) =>
-    panel === state.activePanel ? { ...layers, [id]: patch(layers[id]) } : layers) };
-  if (state.activePanel === 0) {
-    return { layers: { ...state.layers, [id]: patch(state.layers[id]) } };
-  }
-  const index = state.activePanel - 1;
-  const panels = state.panels.map((panel, i) =>
-    i === index ? { ...panel, layers: { ...panel.layers, [id]: patch(panel.layers[id]) } } : panel,
-  );
-  return { panels };
 }
 
 export const useMapStore = create<MapState>()(
@@ -231,12 +204,7 @@ export const useMapStore = create<MapState>()(
     },
     setComparingRuns: (enabled) => { set((state) => {
       if (enabled === (state.comparisonLayers !== null)) return state;
-      if (!enabled) return { comparisonLayers: null };
-      // Match the active map's field rendering without changing the saved layout.
-      const layer = { ...panelLayers(state, state.activePanel)["model-field"], visible: true };
-      return { comparisonLayers: Array.from({ length: MAX_PANELS }, (_, panel) => ({
-        ...panelLayers(state, panel), "model-field": layer,
-      })) };
+      return { comparisonLayers: enabled ? comparisonLayerStates(state, MAX_PANELS) : null };
     }); },
     setPanelLayout: (layout) => { set((state) => ({ panelLayout: layout, activePanel: state.activePanel < layout ? state.activePanel : 0 })); },
     setProjection: (projection) => { set((state) => state.view === "live" ? state : { projection }); },

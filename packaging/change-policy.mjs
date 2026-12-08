@@ -83,12 +83,12 @@ function readPythonChanges(git, base) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const json = (path) => JSON.parse(readFileSync(resolve(root, path), "utf8"));
-  const [base] = process.argv.slice(2);
+  const [base, source = root] = process.argv.slice(2);
+  const json = (path) => JSON.parse(readFileSync(resolve(source, path), "utf8"));
   try {
     validateReleaseNotes(json("frontend/release-notes.json"), json("frontend/package.json").version);
     if (base) {
-      const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+      const git = (...args) => execFileSync("git", args, { cwd: source, encoding: "utf8" });
       const commit = git("rev-parse", "--verify", "--end-of-options", `${base}^{commit}`).trim();
       const problems = checkChangePolicy(readPythonChanges(git, commit), git("show", `${commit}:CHANGELOG.md`), git("show", "HEAD:CHANGELOG.md"));
       if (problems.length) throw new Error(problems.join("\n"));

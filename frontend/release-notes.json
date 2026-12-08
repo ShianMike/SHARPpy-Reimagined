@@ -20,7 +20,7 @@
       },
       {
         "title": "Export a PNG for each selected forecast hour",
-        "description": "Pick Image to save one PNG per selected hour or Animation to export a GIF or WebP. Image mode includes individual downloads and a save-all button."
+        "description": "Pick Image to save one PNG per selected hour or Animation to export a GIF or WebP. Image mode includes individual downloads and a save-all button for batches up to 128 MiB."
       },
       {
         "title": "Clearer map controls and glass transitions",

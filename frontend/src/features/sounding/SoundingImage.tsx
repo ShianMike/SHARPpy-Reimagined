@@ -1,7 +1,7 @@
-import { CaretDownIcon, CloudLightningIcon, HandIcon, ArrowsOutIcon, ArrowsHorizontalIcon, PencilSimpleIcon, ArrowUUpRightIcon, ArrowCounterClockwiseIcon, SnowflakeIcon, ArrowUUpLeftIcon, MagnifyingGlassPlusIcon, MagnifyingGlassMinusIcon } from "@phosphor-icons/react";
+import { CloudLightningIcon, HandIcon, PencilSimpleIcon, ArrowUUpRightIcon, ArrowCounterClockwiseIcon, SnowflakeIcon, ArrowUUpLeftIcon } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Action, IconAction } from "../../ui/Controls";
+import { Action } from "../../ui/Controls";
 import type { ImageMode, RenderChoice } from "../../types/soundings";
 import { convertUnit, displayUnit } from "../../lib/displayUnits";
 import { useUiStore } from "../../stores/uiStore";
@@ -15,8 +15,8 @@ import { HodographControls } from "./HodographControls";
 import { useObjectUrl } from "./soundingQueries";
 import { LevelEditor } from "./LevelEditor";
 import { LevelReadout } from "./LevelReadout";
-import { QuickUnits } from "../settings/QuickUnits";
 import { SourceSelect } from "./SourceFields";
+import { SoundingViewControls } from "./SoundingViewControls";
 import { useSoundingView } from "./useSoundingView";
 import { useSoundingLocator, useSoundingLocatorSource } from "./useSoundingLocator";
 import { replaceValues } from "./viewHistory";
@@ -218,21 +218,8 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
         </div>
       </section>}
       <HodographControls mode={mode} />
-      <details className={styles.viewControls} aria-label="View controls" data-motion="details" open={!editing}>
-        <summary>View<CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
-        <div className={styles.viewBody}>
-        <div className={styles.viewActions}><div className={styles.zoomControls}>
-          <IconAction icon={MagnifyingGlassMinusIcon} label="Zoom out" size="sm" onClick={() => { zoomTo(scale / 1.25); }} />
-          <button className={styles.zoomLabel} type="button" onClick={() => { zoomTo(1 / ratio); }} aria-label="Actual pixels (100%)" title="Actual pixels (100%)">{Math.round(scale * ratio * 100)}%</button>
-          <IconAction icon={MagnifyingGlassPlusIcon} label="Zoom in" size="sm" onClick={() => { zoomTo(scale * 1.25); }} />
-        </div><QuickUnits /></div>
-        <div className={styles.fitControls} data-selection-track={zoom === null ? "horizontal" : undefined}
-          style={{ "--selection-index": fitWidth ? 0 : 1 } as CSSProperties}>
-          <Action aria-label="Fit sounding to width" aria-pressed={zoom === null && fitWidth} onClick={() => { setFitWidth(true); setZoom(null); }}><ArrowsHorizontalIcon className="icon-sm" />Fit width</Action>
-          <Action aria-label="Fit sounding to view" aria-pressed={zoom === null && !fitWidth} onClick={() => { setFitWidth(false); setZoom(null); }}><ArrowsOutIcon className="icon-sm" />Fit all</Action>
-        </div>
-        </div>
-      </details>
+      <SoundingViewControls open={!editing} scale={scale} ratio={ratio} fitted={zoom === null} fitWidth={fitWidth}
+        onZoom={zoomTo} onFit={(width) => { setFitWidth(width); setZoom(null); }} />
       <div className={styles.exportTools}>
         <SoundingAnimation id={soundingId} choice={choice} quality={quality} view={request} ready={ready} />
         <SoundingExport view={data} quality={quality} onQualityChange={setQuality} ready={ready && !locatorPending} busy={busy || locatorPending}

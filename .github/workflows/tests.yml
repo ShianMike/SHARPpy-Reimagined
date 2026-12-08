@@ -473,6 +473,19 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
+      - name: Check out change policy for a separate source ref
+        id: workflow-policy
+        if: inputs.ref != '' && inputs.ref != github.sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-policy
+          sparse-checkout: |
+            /packaging/change-policy.mjs
+            /packaging/change-policy.test.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.12.0"
@@ -480,9 +493,10 @@ jobs:
       - name: Check change and release metadata policy
         env:
           CHANGE_BASE: ${{ !inputs.ref && github.event.pull_request.base.sha || '' }}
+          POLICY_DIR: ${{ steps.workflow-policy.outcome == 'success' && '.workflow-policy/packaging' || 'packaging' }}
         run: |
-          node --test packaging/change-policy.test.mjs
-          node packaging/change-policy.mjs "$CHANGE_BASE"
+          node --test "$POLICY_DIR/change-policy.test.mjs"
+          node "$POLICY_DIR/change-policy.mjs" "$CHANGE_BASE" "$PWD"
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6

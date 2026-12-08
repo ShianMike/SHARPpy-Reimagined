@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { checkChangePolicy, validateReleaseNotes } from "./change-policy.mjs";
 
 const notes = { "3.11.1": { summary: "Adjust the chart range.", highlights: [{ title: "Chart range", description: "Choose the trace top." }] } };
@@ -48,4 +53,25 @@ test("protects unprefixed release sections while allowing Unreleased edits", () 
   assert.match(checkChangePolicy([], legacy, legacy.replace("Shipped charts.", "Different history."))[0], /3\.11\.0/);
   assert.match(checkChangePolicy([], legacy, "## [Unreleased]\n")[0], /3\.11\.0/);
   assert.deepEqual(checkChangePolicy([], legacy, legacy.replace("## [Unreleased]\n", "## [Unreleased]\n\n- New charts.\n")), []);
+});
+
+test("validates release metadata in a source tree without policy scripts", (t) => {
+  const source = mkdtempSync(join(tmpdir(), "sharppy-change-policy-"));
+  t.after(() => rmSync(source, { recursive: true }));
+  const frontend = join(source, "frontend");
+  mkdirSync(frontend);
+  writeFileSync(join(frontend, "package.json"), JSON.stringify({ version: "3.11.0" }));
+  const releaseNotes = join(frontend, "release-notes.json");
+  writeFileSync(releaseNotes, JSON.stringify(notes));
+
+  const script = fileURLToPath(new URL("./change-policy.mjs", import.meta.url));
+  const run = () => spawnSync(process.execPath, [script, "", source], { encoding: "utf8" });
+  const missing = run();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Release highlights are missing for 3\.11\.0/);
+
+  writeFileSync(releaseNotes, JSON.stringify({ "3.11.0": notes["3.11.1"] }));
+  const passing = run();
+  assert.equal(passing.status, 0, passing.stderr);
+  assert.match(passing.stdout, /Change policy passed/);
 });

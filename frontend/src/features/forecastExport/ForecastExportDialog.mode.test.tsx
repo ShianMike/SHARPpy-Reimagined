@@ -14,8 +14,9 @@ import { useUiStore } from "../../stores/uiStore";
 import { DEFAULT_FORECAST_EXPORT_SETTINGS } from "../../stores/forecastExportSettings";
 import { ForecastExportDialog } from "./ForecastExportDialog";
 import { defaultProductFor } from "../../map/panelField";
+import type { exportForecast } from "./exportForecast";
 
-const actions = vi.hoisted(() => ({ exportForecast: vi.fn(), copyGif: vi.fn() }));
+const actions = vi.hoisted(() => ({ exportForecast: vi.fn<typeof exportForecast>(), copyGif: vi.fn() }));
 const hourChip = (hour: number) => screen.getByRole<HTMLInputElement>("checkbox", { name: `Export forecast hour ${String(hour)}` });
 vi.mock("./exportForecast", async (original) => ({ ...await original<typeof import("./exportForecast")>(), exportForecast: actions.exportForecast }));
 vi.mock("./forecastClipboard", async (original) => ({ ...await original<typeof import("./forecastClipboard")>(), copyForecastGif: actions.copyGif }));
@@ -72,13 +73,15 @@ it("exports the picked hour as PNG, not the timeline hour", () => {
   view.unmount(); queryClient.clear(); anchor.remove();
 });
 
-it("exports one PNG per selected hour", async () => {
+it("exports one PNG per selected hour at the batch byte limit", async () => {
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:forecast") });
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
   const inventory = parseMapCatalog(catalog), product = inventory.products[0];
   const context = resolveForecast(parseModelCatalog(models).models, inventory, { modelKey: "hrrr", runTime: null, forecastHour: 0 });
   if (context === null || product === undefined) throw new Error("Forecast fixture missing");
-  actions.exportForecast.mockResolvedValue(new Blob(["PNG"], { type: "image/png" }));
+  const png = new Blob(["PNG"], { type: "image/png" });
+  Object.defineProperty(png, "size", { value: 64 * 1024 ** 2 });
+  actions.exportForecast.mockResolvedValue(png);
   const anchor = document.createElement("button"); document.body.append(anchor);
   const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
   fireEvent.click(screen.getByRole("button", { name: "Image" }));
@@ -94,6 +97,26 @@ it("exports one PNG per selected hour", async () => {
   expect(screen.getByRole("button", { name: "Save all" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Copy PNG" })).toBeNull();
   expect(screen.queryByRole("link", { name: "Save PNG" })).toBeNull();
+  view.unmount(); queryClient.clear(); anchor.remove();
+});
+
+it("stops the remaining captures when a PNG batch exceeds the byte limit", async () => {
+  const inventory = parseMapCatalog(catalog), product = inventory.products[0];
+  const context = resolveForecast(parseModelCatalog(models).models, inventory, { modelKey: "hrrr", runTime: null, forecastHour: 0 });
+  if (context === null || product === undefined) throw new Error("Forecast fixture missing");
+  const largePng = new Blob(["PNG"], { type: "image/png" });
+  Object.defineProperty(largePng, "size", { value: 64 * 1024 ** 2 });
+  actions.exportForecast.mockResolvedValueOnce(largePng).mockResolvedValueOnce(largePng)
+    .mockResolvedValue(new Blob(["PNG"], { type: "image/png" }));
+  const anchor = document.createElement("button"); document.body.append(anchor);
+  const { view, queryClient } = renderWithBackend(<ForecastExportDialog anchor={anchor} context={context} product={product} panel={0} onClose={vi.fn()} />, createTransport());
+  fireEvent.click(screen.getByRole("button", { name: "Image" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+  for (const hour of [2, 5, 6, 7]) fireEvent.click(hourChip(hour));
+  fireEvent.click(screen.getByRole("button", { name: "Create PNG" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("128 MiB");
+  expect(actions.exportForecast.mock.calls.map(([options]) => options.hours)).toEqual([[2], [5], [6]]);
+  expect(screen.queryByRole("button", { name: "Save all" })).toBeNull();
   view.unmount(); queryClient.clear(); anchor.remove();
 });
 

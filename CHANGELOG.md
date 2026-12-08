@@ -23,7 +23,7 @@ Target version: **3.11.1** (not published).
   per-file download links and a save-all action, while Animation keeps the
   per-hour timing control and the GIF and WebP encoders. Both modes share the
   forecast-hour grid and its range shortcuts, and the chosen mode is
-  remembered.
+  remembered. PNG batches can contain up to 128 MiB of images.
 - Compare two or four runs of the selected forecast model at the same valid
   time in Model Viewer. Use a shared parameter across all panels or compare
   two parameters across two runs in the four-panel layout. Each panel shows its
@@ -51,6 +51,8 @@ Target version: **3.11.1** (not published).
 
 - Redraw Liquid Glass panels as they slide back into the viewport, including
   subpixel movement, and avoid redundant collection for stationary hidden panels.
+- Validate release metadata from the selected source when rebuilding a candidate
+  from a tag that predates the change-policy scripts.
 
 ### Security
 

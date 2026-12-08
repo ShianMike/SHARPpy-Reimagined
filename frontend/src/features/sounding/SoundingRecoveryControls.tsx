@@ -1,4 +1,4 @@
-import { ChevronRight, RotateCcw } from "lucide-react";
+import { CaretRightIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react";
 import { useId, useState, type ReactNode } from "react";
 import { Popover } from "../../components/Popover";
 import { Notice } from "../../components/Notice";
@@ -89,12 +89,12 @@ export function SoundingRecoveryStatus(): ReactNode {
   return <div className={styles.status}>
     {previous === null ? null : <Action className={styles.restoreCard} disabled={busy} aria-label="Restore previous session" aria-haspopup="dialog" aria-expanded={prompt}
       onClick={() => { useSoundingRecoveryStore.setState({ prompt: true }); }}>
-      <span className={styles.statusIcon}><RotateCcw className="icon-sm" aria-hidden="true" /></span>
+      <span className={styles.statusIcon}><ArrowCounterClockwiseIcon className="icon-sm" aria-hidden="true" /></span>
       <span className={styles.statusText}>
         <strong>Restore previous session</strong>
         <span className={styles.detail}>{previous.open.length} saved {previous.open.length === 1 ? "sounding" : "soundings"}</span>
       </span>
-      <ChevronRight className="icon-sm" aria-hidden="true" />
+      <CaretRightIcon className="icon-sm" aria-hidden="true" />
     </Action>}
     {status === "error" || status === "unavailable" ? <Notice tone="danger" title="Recovery copy unavailable" message={message ?? "Keep this app open and retry saving your session."}
       actions={status === "error" && retrySave !== null ? <Action onClick={retrySave}>Retry recovery save</Action> : undefined} />

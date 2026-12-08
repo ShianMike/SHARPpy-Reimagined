@@ -129,19 +129,17 @@ samp {
   color: var(--text-primary);
 }
 
-/* Icons: Lucide glyphs are sized here, never by props. */
+/* Icons: Phosphor glyphs are sized here, never by props. */
 .icon {
   flex: none;
   width: var(--icon-size-md);
   height: var(--icon-size-md);
-  stroke-width: var(--icon-stroke);
 }
 
 .icon-sm {
   flex: none;
   width: var(--icon-size-sm);
   height: var(--icon-size-sm);
-  stroke-width: var(--icon-stroke);
 }
 
 @media (prefers-reduced-motion: reduce) {

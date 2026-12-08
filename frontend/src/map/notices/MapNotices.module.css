@@ -13,7 +13,7 @@
 
 .notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); pointer-events: auto; }
 .content { display: flex; align-items: center; gap: var(--space-3); flex: 1 1 var(--chip-min-w); min-width: 0; }
-.icon { width: var(--icon-size-md); height: var(--icon-size-md); flex: none; color: var(--warning); stroke-width: var(--icon-stroke); }
+.icon { width: var(--icon-size-md); height: var(--icon-size-md); flex: none; color: var(--warning); }
 .notice[data-tone="danger"] .icon { color: var(--danger); }
 .copy { min-width: 0; }
 .title { color: var(--text-primary); font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }

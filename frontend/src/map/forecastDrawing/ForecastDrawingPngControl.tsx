@@ -1,4 +1,4 @@
-import { Download, GripHorizontal, X } from "lucide-react";
+import { DownloadSimpleIcon, DotsSixIcon, XIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode, type SubmitEvent } from "react";
 import { Popover } from "../../components/Popover";
 import { ForecastDrawingDetailsFields } from "../../features/forecastExport/ForecastDrawingDetailsFields";
@@ -59,15 +59,15 @@ export function ForecastDrawingPngControl({ disabled, className, unavailableReas
         setDetails(useUiStore.getState().forecastDrawingDetails);
         setDownloaded(false); setError(null); setOpen(true);
       }}>
-      <Download className="icon-sm" aria-hidden="true" />Export PNG
+      <DownloadSimpleIcon className="icon-sm" aria-hidden="true" />Export PNG
     </Action>
     <Popover id={DIALOG_ID} open={open} anchor={anchor} onClose={() => { close(false); }} role="dialog"
       labelledBy={`${DIALOG_ID}-title`} initialFocus="first" movable backdrop className={styles.dialog}>
       <header className={styles.header} data-popover-drag>
-        <IconAction icon={GripHorizontal} size="sm" label="Move outlook details" data-popover-move
+        <IconAction icon={DotsSixIcon} size="sm" label="Move outlook details" data-popover-move
           aria-description="Drag the header or use the arrow keys to move the popup." />
         <h2 id={`${DIALOG_ID}-title`}>Outlook details</h2>
-        <IconAction icon={X} size="sm" label="Close outlook details" onClick={() => { close(true); }} />
+        <IconAction icon={XIcon} size="sm" label="Close outlook details" onClick={() => { close(true); }} />
       </header>
       <form className={styles.form} onSubmit={download}>
         <ForecastDrawingDetailsFields value={details} disabled={pending} onChange={(value) => { setDetails(value); setDownloaded(false); setError(null); }} />
@@ -75,7 +75,7 @@ export function ForecastDrawingPngControl({ disabled, className, unavailableReas
         <footer className={styles.footer}>
           <span className={styles.status} role="status">{pending ? "Preparing PNG…" : downloaded ? "PNG download started." : ""}</span>
           <Action type="submit" tone="accent" disabled={pending || disabled}>
-            <Download className="icon-sm" aria-hidden="true" />Download PNG
+            <DownloadSimpleIcon className="icon-sm" aria-hidden="true" />Download PNG
           </Action>
         </footer>
       </form>

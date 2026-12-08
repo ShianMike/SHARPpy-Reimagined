@@ -38,6 +38,7 @@ function MapView(): ReactNode {
   const slots = useMapOverlaySlots();
   const layout = useMapStore((state) => state.panelLayout);
   const live = useMapStore((state) => state.view === "live");
+  const toolsInPanel = !live && layout === 4;
   const drawing = useForecastDrawingStore((state) => state.enabled);
   const grid = useRef<HTMLDivElement & { startViewTransition?: Document["startViewTransition"] }>(null);
   const requestedLayout = useRef<PanelLayout | null>(null);
@@ -52,7 +53,12 @@ function MapView(): ReactNode {
       // Skipped transitions still invoke their callback; only apply the latest click.
       if (requestedLayout.current !== next) return;
       requestedLayout.current = null;
+      const focused = document.activeElement;
       flushSync(() => { useMapStore.getState().setPanelLayout(next); });
+      if (focused?.hasAttribute("data-map-layout") === true && !focused.isConnected) {
+        const target = !live && next === 4 ? grid.current : slots.left;
+        target?.querySelector<HTMLButtonElement>(`[data-map-layout="${String(next)}"]`)?.focus({ preventScroll: true });
+      }
     };
     const target = grid.current;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -73,12 +79,17 @@ function MapView(): ReactNode {
     () => new Set<StationAvailability>(stations.map((station) => station.availability)),
     [stations],
   );
+  const mapTools = runtime === null ? null : <MapToolbar inPanel={toolsInPanel}
+    feedbackTarget={slots.timelineFeedback} onLayoutChange={changeLayout}
+    onZoomIn={() => { runtime.zoomBy(1); }} onZoomOut={() => { runtime.zoomBy(-1); }}
+    onResetView={() => { runtime.resetView(); }} />;
 
   return (
     <div className={styles.frame}>
-      <div ref={grid} className={styles.grid} data-layout={layout}>
+      <div ref={grid} className={styles.grid} data-layout={layout} data-panel-tools={toolsInPanel || undefined}>
         {Array.from({ length: layout }, (_, panel) => (
-          <MapPanel key={panel} panel={panel} layout={layout} onRuntime={panel === 0 ? setRuntime : undefined} />
+          <MapPanel key={panel} panel={panel} layout={layout} onRuntime={panel === 0 ? setRuntime : undefined}
+            mapTools={toolsInPanel && panel === 2 ? mapTools : null} />
         ))}
       </div>
       <VisuallyHidden id={MAP_HINT_ID}>
@@ -91,24 +102,7 @@ function MapView(): ReactNode {
       <StationTooltip />
       <OutlookTooltip />
       <ReportTooltip />
-      {slots.left === null || runtime === null
-        ? null
-        : createPortal(
-            <MapToolbar
-              feedbackTarget={slots.timelineFeedback}
-              onLayoutChange={changeLayout}
-              onZoomIn={() => {
-                runtime.zoomBy(1);
-              }}
-              onZoomOut={() => {
-                runtime.zoomBy(-1);
-              }}
-              onResetView={() => {
-                runtime.resetView();
-              }}
-            />,
-            slots.left,
-          )}
+      {!toolsInPanel && mapTools !== null && slots.left !== null ? createPortal(mapTools, slots.left) : null}
       {slots.centre === null
         ? null
         : createPortal(

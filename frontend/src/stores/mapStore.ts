@@ -11,6 +11,7 @@ import { subscribeWithSelector } from "zustand/middleware";
 import { RADAR_TILTABLE_PRODUCTS, type RadarTilt, type WpcOutlookDayMode, type WpcWinterProduct } from "../types/map";
 import type { CameraSnapshot } from "../map/runtime/camera";
 import { useLiveTrackingStore } from "./liveTrackingStore";
+import { comparisonLayerStates, modelViewerLayers, panelLayers, patchLayer } from "./mapLayerState";
 import {
   clampOpacity,
   defaultLayerStates,
@@ -21,6 +22,8 @@ import {
   type LayerState,
   type OrderableLayerId,
 } from "../map/layers/registry";
+
+export { panelLayers } from "./mapLayerState";
 
 /** A request to fly to a station; seq changes even when the station repeats. */
 export interface FocusRequest {
@@ -63,6 +66,7 @@ export interface MapState {
   /** Panel 0's field product; null takes the catalogue's default. */
   productKey: string | null;
   panels: PanelState[];
+  comparisonLayers: Record<LayerId, LayerState>[] | null;
   panelLayout: PanelLayout;
   projection: "mercator" | "globe";
   /** The panel the layer panel edits, 0 to 3. */
@@ -101,6 +105,7 @@ export interface MapState {
   setFieldSmoothing: (smoothing: boolean) => void;
   /** The field product of the active panel. */
   setProduct: (key: string) => void;
+  setComparingRuns: (enabled: boolean) => void;
   setPanelLayout: (layout: PanelLayout) => void;
   setProjection: (projection: MapState["projection"]) => void;
   setActivePanel: (panel: number) => void;
@@ -122,13 +127,6 @@ export interface MapState {
   requestFocus: (stationId: string, position?: FocusRequest["position"]) => void;
 }
 
-function modelViewerLayers(): Record<LayerId, LayerState> {
-  const layers = defaultLayerStates();
-  layers.roads.visible = false;
-  layers.rivers.visible = false;
-  return layers;
-}
-
 function extraPanel(): PanelState {
   const layers = modelViewerLayers();
   // A panel opened to compare fields shows its field from the start.
@@ -146,12 +144,6 @@ function livePanel(): LivePanelState {
 /** Live Tracking stays flat without changing the saved Model Viewer projection. */
 export function mapProjection(state: Pick<MapState, "view" | "projection">): MapState["projection"] {
   return state.view === "live" ? "mercator" : state.projection;
-}
-
-/** The layers a panel shows. */
-export function panelLayers(state: Pick<MapState, "layers" | "panels"> & Partial<Pick<MapState, "view" | "livePanels">>, panel: number): Record<LayerId, LayerState> {
-  if (state.view === "live") return state.livePanels?.[panel]?.layers ?? state.layers;
-  return panel === 0 ? state.layers : (state.panels[panel - 1]?.layers ?? state.layers);
 }
 
 export function panelWeather(state: MapState, panel = state.activePanel): WeatherOptions {
@@ -178,21 +170,6 @@ export function panelProduct(state: Pick<MapState, "productKey" | "panels">, pan
   return panel === 0 ? state.productKey : (state.panels[panel - 1]?.productKey ?? null);
 }
 
-type LayerPatch = (layer: LayerState) => LayerState;
-
-/** The state change that patches one layer of the active panel. */
-function patchLayer(state: MapState, id: LayerId, patch: LayerPatch): Partial<MapState> {
-  if (state.view === "live") return { livePanels: state.livePanels.map((panel, index) => index === state.activePanel ? { ...panel, layers: { ...panel.layers, [id]: patch(panel.layers[id]) } } : panel) };
-  if (state.activePanel === 0) {
-    return { layers: { ...state.layers, [id]: patch(state.layers[id]) } };
-  }
-  const index = state.activePanel - 1;
-  const panels = state.panels.map((panel, i) =>
-    i === index ? { ...panel, layers: { ...panel.layers, [id]: patch(panel.layers[id]) } } : panel,
-  );
-  return { panels };
-}
-
 export const useMapStore = create<MapState>()(
   subscribeWithSelector((set) => ({
     view: "map",
@@ -200,6 +177,7 @@ export const useMapStore = create<MapState>()(
     layers: modelViewerLayers(),
     productKey: null,
     panels: [extraPanel(), extraPanel(), extraPanel()],
+    comparisonLayers: null,
     panelLayout: 1,
     projection: "mercator",
     activePanel: 0,
@@ -224,6 +202,10 @@ export const useMapStore = create<MapState>()(
     setProduct: (key) => {
       set((state) => state.activePanel === 0 ? { productKey: key } : { panels: state.panels.map((panel, i) => (i === state.activePanel - 1 ? { ...panel, productKey: key } : panel)) });
     },
+    setComparingRuns: (enabled) => { set((state) => {
+      if (enabled === (state.comparisonLayers !== null)) return state;
+      return { comparisonLayers: enabled ? comparisonLayerStates(state, MAX_PANELS) : null };
+    }); },
     setPanelLayout: (layout) => { set((state) => ({ panelLayout: layout, activePanel: state.activePanel < layout ? state.activePanel : 0 })); },
     setProjection: (projection) => { set((state) => state.view === "live" ? state : { projection }); },
     setActivePanel: (panel) => { set((state) => (panel >= 0 && panel < state.panelLayout ? { activePanel: panel } : {})); },

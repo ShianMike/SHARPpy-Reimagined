@@ -1,10 +1,11 @@
-import { CalendarDays, ChevronLeft, ChevronRight, GripHorizontal, Search, X } from "lucide-react";
+import { CalendarDotsIcon, CaretLeftIcon, CaretRightIcon, DotsSixIcon, MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react";
 import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import { useForecastStore } from "../../stores/forecastStore";
 import { IconAction } from "../../ui/Controls";
 import type { useFrameDownload } from "../../map/useFrameDownload";
 import { ForecastDownloads } from "../timeline/ForecastDownloads";
 import type { ForecastContext } from "../forecast/useForecast";
+import { useRunComparisonMode } from "../forecast/runComparison";
 import type { ForecastModel } from "../../types/soundings";
 import { addHours, compactUtc, forecastLabel, formatUtc, isNsslMpas, releaseTime, resolveModelRun, utcDate } from "../sounding/soundingTime";
 import { isNamArchive, MODEL_REGIONS, modelRegion, NAM_ARCHIVE_NOTICE } from "../sounding/soundingQueries";
@@ -22,6 +23,7 @@ function modelCategory(model: ForecastModel): (typeof MODEL_CATEGORIES)[number] 
 export function ForecastDialog({ context, step, anchor, download, onClose }: {
   context: ForecastContext; step: ForecastStep; anchor: HTMLElement | null; download: ReturnType<typeof useFrameDownload>; onClose: () => void;
 }): ReactNode {
+  const comparing = useRunComparisonMode() !== null;
   const [query, setQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState(() => modelCategory(context.model));
   const categoryName = useId();
@@ -59,7 +61,7 @@ export function ForecastDialog({ context, step, anchor, download, onClose }: {
     useForecastStore.getState().setPlaying(false); useForecastStore.getState().setRun(run); done();
   };
   return <>
-    <header className={styles.dialogHeader} data-popover-drag><IconAction icon={GripHorizontal} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." /><h2>{FORECAST_TITLES[step]}</h2>{step === "model" ? null : <span className={styles.badge}>{context.model.label}</span>}<IconAction icon={X} size="sm" label="Close forecast setup" onClick={done} /></header>
+    <header className={styles.dialogHeader} data-popover-drag><IconAction icon={DotsSixIcon} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." /><h2>{FORECAST_TITLES[step]}</h2>{step === "model" ? null : <span className={styles.badge}>{context.model.label}</span>}<IconAction icon={XIcon} size="sm" label="Close forecast setup" onClick={done} /></header>
     {step === "model" ? <>
       <fieldset className={styles.modelCategories} aria-label="Model category" data-selection-track="horizontal"
         style={{ "--selection-index": MODEL_CATEGORIES.indexOf(selectedCategory), "--model-category-count": MODEL_CATEGORIES.length } as CSSProperties}>
@@ -71,9 +73,9 @@ export function ForecastDialog({ context, step, anchor, download, onClose }: {
         </label>)}
       </fieldset>
       <div className={styles.search}>
-        <Search className="icon-sm" aria-hidden="true" />
+        <MagnifyingGlassIcon className="icon-sm" aria-hidden="true" />
         <input data-autofocus type="search" aria-label="Search models" placeholder="Search all models" value={query} onChange={(event) => { setQuery(event.target.value); }} />
-        {query.length > 0 ? <IconAction icon={X} size="sm" label="Clear search" onClick={(event) => {
+        {query.length > 0 ? <IconAction icon={XIcon} size="sm" label="Clear search" onClick={(event) => {
           setQuery("");
           event.currentTarget.parentElement?.querySelector("input")?.focus();
         }} /> : null}
@@ -120,20 +122,20 @@ export function ForecastDialog({ context, step, anchor, download, onClose }: {
       <div className={styles.dateSection}>
         <label className={styles.name} htmlFor="forecast-run-date">Run date · UTC</label>
         <div className={styles.dateRow}>
-          <IconAction icon={ChevronLeft} size="sm" label="Previous run date" disabled={previousDate === undefined} onClick={() => { if (previousDate !== undefined) setDate(previousDate); }} />
+          <IconAction icon={CaretLeftIcon} size="sm" label="Previous run date" disabled={previousDate === undefined} onClick={() => { if (previousDate !== undefined) setDate(previousDate); }} />
           <button data-autofocus id="forecast-run-date" type="button" className={styles.dateButton} aria-label="Run date · UTC"
             aria-describedby={showRunNotice ? archiveNoticeId : undefined} aria-expanded={calendarOpen} onClick={() => { setCalendarOpen(!calendarOpen); }}>
-            <CalendarDays className="icon-sm" aria-hidden="true" />
+            <CalendarDotsIcon className="icon-sm" aria-hidden="true" />
             <span>{day === null ? date : new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(day))}</span>
             <small>UTC</small>
           </button>
-          <IconAction icon={ChevronRight} size="sm" label="Next run date" disabled={nextDate === undefined} onClick={() => { if (nextDate !== undefined) setDate(nextDate); }} />
+          <IconAction icon={CaretRightIcon} size="sm" label="Next run date" disabled={nextDate === undefined} onClick={() => { if (nextDate !== undefined) setDate(nextDate); }} />
         </div>
         {calendarOpen ? null : <button className={styles.latestRun} type="button"
           aria-label={archivedModel ? "Use latest archived run" : "Use latest suggested run"} onClick={() => { chooseRun(context.model.suggestedRun); }}>
           <span>{archivedModel ? "Latest archived run" : "Latest suggested"}</span>
           <strong>{compactUtc(context.model.suggestedRun)}</strong>
-          <ChevronRight className="icon-sm" aria-hidden="true" />
+          <CaretRightIcon className="icon-sm" aria-hidden="true" />
         </button>}
       </div>
       {calendarOpen ? null : <div className={styles.listHeading}><span>Cycle · UTC</span><span>Forecast range</span></div>}
@@ -172,7 +174,7 @@ export function ForecastDialog({ context, step, anchor, download, onClose }: {
         </div>
       </section>)}</div>
       <footer className={styles.pickerFooter}>{compactUtc(context.run)} run · {context.hours.length} frames · {forecastLabel(context.hours[0] ?? 0)}–{forecastLabel(context.hours.at(-1) ?? 0)}</footer>
-      <ForecastDownloads download={download} />
+      {comparing ? null : <ForecastDownloads download={download} />}
     </>}
   </>;
 }

@@ -1,4 +1,4 @@
-import { Eye, Monitor, Moon, Repeat, Sun } from "lucide-react";
+import { EyeIcon, MonitorIcon, MoonIcon, RepeatIcon, SunIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 import { PLAYBACK_SPEEDS, useUiStore } from "../../stores/uiStore";
 import { Toggle } from "../../ui/Controls";
@@ -7,14 +7,14 @@ import styles from "./SettingsView.module.css";
 import choices from "./PreferenceChoices.module.css";
 
 const THEMES = [
-  { value: "system", label: "System", hint: "Follow your computer", icon: Monitor },
-  { value: "light", label: "Light", hint: "A bright workspace", icon: Sun },
-  { value: "dark", label: "Dark", hint: "A dimmed workspace", icon: Moon },
+  { value: "system", label: "System", hint: "Follow your computer", icon: MonitorIcon },
+  { value: "light", label: "Light", hint: "A bright workspace", icon: SunIcon },
+  { value: "dark", label: "Dark", hint: "A dimmed workspace", icon: MoonIcon },
 ] as const;
 const SOUNDING_STYLES = [
-  { value: "standard", label: "Dark", hint: "Black chart background", icon: Moon },
-  { value: "inverted", label: "Light", hint: "White chart background", icon: Sun },
-  { value: "protanopia", label: "Protanopia", hint: "Red–green color support", icon: Eye },
+  { value: "standard", label: "Dark", hint: "Black chart background", icon: MoonIcon },
+  { value: "inverted", label: "Light", hint: "White chart background", icon: SunIcon },
+  { value: "protanopia", label: "Protanopia", hint: "Red–green color support", icon: EyeIcon },
 ] as const;
 
 export function AppearanceSettings({ section }: { section: "appearance" | "playback" }): ReactNode {
@@ -51,6 +51,6 @@ export function AppearanceSettings({ section }: { section: "appearance" | "playb
       </label>)}</div>
     </fieldset>
     <p className={styles.hint}>Used by Model Viewer and Live Tracking. Frames wait until their data is ready.</p>
-    <div className={choices.loopRow}><span className={choices.icon} aria-hidden="true"><Repeat className="icon" /></span><div><Toggle label="Loop forecast animation" checked={loop} onChange={(value) => { useUiStore.getState().setLoop(value); }} /><p className={styles.hint}>Return to the first frame when playback ends.</p></div></div>
+    <div className={choices.loopRow}><span className={choices.icon} aria-hidden="true"><RepeatIcon className="icon" /></span><div><Toggle label="Loop forecast animation" checked={loop} onChange={(value) => { useUiStore.getState().setLoop(value); }} /><p className={styles.hint}>Return to the first frame when playback ends.</p></div></div>
   </section>;
 }

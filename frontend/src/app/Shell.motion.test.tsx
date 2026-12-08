@@ -73,7 +73,7 @@ it("hides Point controls only in Live Tracking and returns focus to Layers after
   await screen.findByTestId("map-canvas");
   expect(screen.getByRole("button", { name: "Point details" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Point details" }));
-  expect(document.getElementById("map-details")?.querySelector(".lucide-map-pin")).toBeNull();
+  expect(document.getElementById("map-details")?.querySelector('[data-testid="inspector"]')).toBeNull();
   expect(screen.getByRole("heading", { name: "Explore a forecast point" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Live Tracking" }));
   expect(screen.queryByRole("button", { name: "Point details" })).toBeNull();

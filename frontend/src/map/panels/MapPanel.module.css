@@ -19,17 +19,27 @@
   z-index: var(--z-map);
 }
 
-/* Top-left of each panel, below the shared toolbar and clear of the rail. */
-.heading {
+/* The title comes first when a panel also contains the map toolbar. */
+.headingStack {
   --heading-left: var(--chrome-inset);
   position: absolute;
   top: calc(var(--chrome-inset) + var(--toolbar-h) + var(--space-3));
   left: var(--heading-left);
   z-index: var(--z-map-chip);
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  max-width: calc(100% - var(--heading-left) - var(--chrome-inset));
+  pointer-events: none;
+}
+
+.heading {
+  display: flex;
   align-items: stretch;
   gap: var(--space-2);
-  max-width: calc(100% - var(--heading-left) - var(--chrome-inset));
+  max-width: 100%;
+  pointer-events: auto;
 }
 
 .chipSurface {
@@ -37,6 +47,7 @@
   min-width: 0;
   max-width: var(--panel-chip-max-w);
   border-radius: var(--radius-md);
+  pointer-events: auto;
 }
 
 .toggleSurface {
@@ -66,9 +77,9 @@
 }
 
 @media (max-height: 799px) {
-  [data-layout="2"] [data-panel="1"] .heading,
-  [data-layout="4"] [data-panel="1"] .heading,
-  [data-layout="4"] [data-panel="3"] .heading { --heading-left: var(--dock-offset); }
+  [data-layout="2"] [data-panel="1"] .headingStack,
+  [data-layout="4"] [data-panel="1"] .headingStack,
+  [data-layout="4"] [data-panel="3"] .headingStack { --heading-left: var(--dock-offset); }
 }
 
 button.layerToggle[data-size="sm"] {
@@ -95,8 +106,14 @@ button.layerToggle:hover:not(:disabled) {
   color: var(--accent-bright);
 }
 
-[data-layout="4"] [data-panel="3"] .heading,
-[data-layout="4"] [data-panel="4"] .heading { top: var(--space-3); }
+[data-layout="4"] [data-panel="3"] .headingStack,
+[data-layout="4"] [data-panel="4"] .headingStack { top: var(--space-3); }
+
+[data-layout="4"][data-panel-tools] [data-panel="3"] .headingStack { --heading-left: var(--chrome-inset); }
+
+@media (max-height: 940px) {
+  [data-layout="4"][data-panel-tools] [data-panel="1"] .headingStack { --heading-left: var(--dock-offset); }
+}
 
 button.chip[aria-pressed="true"] {
   border-color: var(--selection-indicator);

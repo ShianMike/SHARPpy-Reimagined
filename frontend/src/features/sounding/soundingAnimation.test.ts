@@ -150,12 +150,15 @@ it("reuses edits from the matching model key and never from another variant with
 
 it("loads the complete selection and locks a shared scale using the strongest later profile", async () => {
   const { client, options, events, measure, render } = setup();
-  const prepared = await prepareSoundingAnimation(options, client, new AbortController().signal, () => undefined);
+  const view = { ...options.view, reserveLocator: true };
+  const prepared = await prepareSoundingAnimation({ ...options, view }, client, new AbortController().signal, () => undefined);
   const ids = [options.summary.soundingId, "hour-1", "hour-2"];
   expect(events).toEqual(["open:1", "open:2", ...ids.map((id) => `measure:${id}`), ...ids.map((id) => `render:${id}`)]);
-  expect(measure.mock.calls.every(([, , view]) => view.mode === "winter" && view.animationRange === undefined)).toBe(true);
+  expect(measure.mock.calls.every(([, , request]) => request.mode === "winter" && request.animationRange === undefined
+    && !("reserveLocator" in request))).toBe(true);
   expect(render.mock.calls.map((call) => call[3].animationRange)).toEqual([140, 140, 140]);
-  expect(render.mock.calls.every((call) => call[3].mode === "winter")).toBe(true);
+  expect(render.mock.calls.every(([, , , request]) => request.mode === "winter" && !("reserveLocator" in request))).toBe(true);
+  expect(view.reserveLocator).toBe(true);
   expect(prepared.frames).toHaveLength(3);
   expect(useSoundingStore.getState().open).toEqual([]);
 });
@@ -165,6 +168,13 @@ it("does not render a partial animation when one selected profile fails", async 
   await expect(prepareSoundingAnimation(options, client, new AbortController().signal, () => undefined)).rejects.toThrow("Missing forecast hour");
   expect(measure).not.toHaveBeenCalled();
   expect(render).not.toHaveBeenCalled();
+});
+
+it("renders profiles with winds at the 500 kt hodograph limit", async () => {
+  const { client, options, measure, render } = setup();
+  measure.mockResolvedValueOnce(500);
+  await prepareSoundingAnimation(options, client, new AbortController().signal, () => undefined);
+  expect(render.mock.calls.map((call) => call[3].animationRange)).toEqual([500, 500, 500]);
 });
 it("waits for open-profile retention without analyzing unrelated profiles", async () => {
   const { client, options, open } = setup();

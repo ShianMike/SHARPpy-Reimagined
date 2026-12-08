@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MapOverlaySlotsProvider } from "../app/MapOverlaySlots";
 import { useMapStore, type PanelLayout } from "../stores/mapStore";
@@ -13,13 +13,13 @@ vi.mock("./mapQueries", () => ({ useStationAvailability: () => ({ data: undefine
 vi.mock("./usePlayback", () => ({ usePlayback: () => undefined }));
 vi.mock("./panels/MapPanel", async () => {
   const { useEffect } = await import("react");
-  return { MAP_HINT_ID: "map-hint", MapPanel({ panel, onRuntime }: MapPanelProps) {
+  return { MAP_HINT_ID: "map-hint", MapPanel({ panel, onRuntime, mapTools }: MapPanelProps) {
     useEffect(() => {
       mounts(panel);
       onRuntime?.({ zoomBy: vi.fn(), resetView: vi.fn() } as unknown as MapRuntime);
       return () => { onRuntime?.(null); };
     }, [panel, onRuntime]);
-    return <div data-testid={`map-panel-${String(panel + 1)}`} />;
+    return <div data-testid={`map-panel-${String(panel + 1)}`}>{mapTools}</div>;
   } };
 });
 
@@ -48,6 +48,24 @@ function openMap(): void {
 }
 const labels: Record<PanelLayout, string> = { 1: "One map", 2: "Two synchronized panels", 4: "Four synchronized panels" };
 function choose(layout: PanelLayout): void { fireEvent.click(screen.getByRole("button", { name: labels[layout] })); }
+
+it("moves the map tools into panel three in the four-panel forecast layout", () => {
+  openMap();
+  const toolbar = { name: "Map" };
+  expect(within(left).getByRole("toolbar", toolbar)).toBeTruthy();
+  const fourPanels = screen.getByRole("button", { name: labels[4] });
+  fourPanels.focus();
+  choose(4);
+  act(() => { pending.shift()?.(); });
+  const lowerLeft = within(screen.getByTestId("map-panel-3"));
+  expect(lowerLeft.getByRole("toolbar", toolbar)).toBeTruthy();
+  expect(document.activeElement).toBe(lowerLeft.getByRole("button", { name: labels[4] }));
+  expect(within(left).queryByRole("toolbar", toolbar)).toBeNull();
+  choose(2);
+  act(() => { pending.shift()?.(); });
+  expect(within(left).getByRole("toolbar", toolbar)).toBeTruthy();
+  expect(screen.queryByTestId("map-panel-3")).toBeNull();
+});
 
 it("crossfades layout changes without replacing surviving maps or changing their settings", () => {
   useMapStore.setState({ cameraSnapshot: { center: [-97, 35], zoom: 6 } });

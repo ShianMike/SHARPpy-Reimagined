@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import summary from "@contracts/public/soundings/summary.example.json";
 import { useBoxSoundingStore } from "../../stores/boxSoundingStore";
 import { useForecastStore } from "../../stores/forecastStore";
+import { useMapStore } from "../../stores/mapStore";
 import { useAppStore } from "../../stores/appStore";
 import { useSoundingStore } from "../../stores/soundingStore";
 import { createTransport } from "../../lib/backend/fixtureTransport";
@@ -12,6 +13,7 @@ import { renderWithBackend } from "../../test/backendHarness";
 import { BoxInspector } from "./BoxInspector";
 
 beforeEach(() => {
+  useMapStore.setState(useMapStore.getInitialState(), true);
   useBoxSoundingStore.setState(useBoxSoundingStore.getInitialState(), true);
   useForecastStore.setState(useForecastStore.getInitialState(), true);
   useAppStore.setState(useAppStore.getInitialState(), true);
@@ -100,4 +102,20 @@ it("retries a download failure with one action and keeps the same bounds", async
   await waitFor(() => { expect(useSoundingStore.getState().open).toHaveLength(1); });
   expect(useBoxSoundingStore.getState().bounds).toEqual(bounds);
   expect(call.mock.calls.filter(([command]) => command === "open_sounding")).toHaveLength(2);
+});
+
+it("shows loading first and then explains why an older comparison panel cannot generate a sounding", async () => {
+  const map = useMapStore.getState();
+  map.setPanelLayout(2);
+  map.setActivePanel(1);
+  useForecastStore.setState({ runTime: "2026-10-04T00:00:00Z", forecastHour: 18 });
+  useForecastStore.getState().setRunComparison({ primary: "refd-1km", secondary: null });
+  useBoxSoundingStore.getState().commit({ west: -98, east: -97, south: 35, north: 36 });
+  const { queryClient } = renderWithBackend(<BoxInspector />, createTransport());
+  expect(screen.getByRole("status").textContent).toBe("Loading models…");
+  await screen.findByText(/choose another panel or forecast hour/i);
+  expect(screen.queryByRole("button", { name: "Generate sounding" })).toBeNull();
+  act(() => { map.setActivePanel(0); });
+  await screen.findByRole("button", { name: "Generate sounding" });
+  queryClient.clear();
 });

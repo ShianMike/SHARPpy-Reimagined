@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Eye, EyeOff, TriangleAlert } from "lucide-react";
+import { EyeIcon, EyeSlashIcon, WarningIcon } from "@phosphor-icons/react";
 import { cx } from "../../lib/cx";
 import { displayUnit } from "../../lib/displayUnits";
 import { useUiStore } from "../../stores/uiStore";
@@ -77,8 +77,8 @@ export function RadarScale({ panel, horizontal = false }: { panel: number; horiz
       <span className={cx(hints.hint, styles.key)} data-side="left" role="tooltip"><strong>{label}{units ? ` · ${units}` : ""}</strong>{frame?.legendPng ? <img src={frame.legendPng} alt={`${label} · NOAA color scale`} /> : <span>{status ?? (visible ? "Provider color key unavailable." : "Enable the layer to load its color key.")}</span>}</span>
     </div> : <FieldLegend palette={palette} vertical description={`${description}${scan === "" ? "" : ` ${scan}.`}`} />}
     <Surface className={scaleStyles.controls}>
-      {status === null || loading ? null : <span className={cx(scaleStyles.status, hints.target)} tabIndex={0} role="img" aria-label={status}><TriangleAlert className="icon-sm" aria-hidden="true" /><span className={hints.hint} data-side="left" aria-hidden="true">{label} · {status}{scan === "" ? "" : ` · ${scan}`}</span></span>}
-      <IconAction className={scaleStyles.visibility} size="sm" icon={visible ? Eye : EyeOff} loading={loading} label="Radar layer" aria-pressed={visible} aria-description={`${loading ? "Loading. " : ""}${visible ? "Layer on. Activate to hide." : "Layer off. Activate to show."}`} hintSide="left" hintText={`Radar layer${loading ? " · Loading…" : ""}`} onClick={() => {
+      {status === null || loading ? null : <span className={cx(scaleStyles.status, hints.target)} tabIndex={0} role="img" aria-label={status}><WarningIcon className="icon-sm" aria-hidden="true" /><span className={hints.hint} data-side="left" aria-hidden="true">{label} · {status}{scan === "" ? "" : ` · ${scan}`}</span></span>}
+      <IconAction className={scaleStyles.visibility} size="sm" icon={visible ? EyeIcon : EyeSlashIcon} loading={loading} label="Radar layer" aria-pressed={visible} aria-description={`${loading ? "Loading. " : ""}${visible ? "Layer on. Activate to hide." : "Layer off. Activate to show."}`} hintSide="left" hintText={`Radar layer${loading ? " · Loading…" : ""}`} onClick={() => {
         const state = useMapStore.getState();
         state.setActivePanel(panel);
         state.setLayerVisible("radar", !panelLayers(state, panel).radar.visible);

@@ -58,7 +58,11 @@ fn animation_axes_keep_severe_and_winter_centered_and_targets_aligned() {
                     .extract()?;
                 assert!(center.0.abs() < 1e-8 && center.1.abs() < 1e-8, "{center:?}");
                 let scale: f64 = hodo.getattr("scale")?.extract()?;
-                assert!((scale - w.min(h) / (2. * radius)).abs() < 0.02, "{scale}");
+                let padded_radius = if radius == 500. { 515. } else { radius };
+                assert!(
+                    (scale - w.min(h) / (2. * padded_radius)).abs() < 0.02,
+                    "{scale}"
+                );
                 let interactive = PyModule::import(args.py(), "sharpmod.rendering.interactive")?;
                 let expected =
                     interactive.call_method1("inspection", (win.getattr("spc_widget")?,))?;
@@ -69,7 +73,7 @@ fn animation_axes_keep_severe_and_winter_centered_and_targets_aligned() {
         extension.setattr("apply_animation_axes", verify)?;
         let cli = PyModule::import(py, "sharpmod.rendering.cli")?;
         for mode in ["severe", "winter"] {
-            for radius in [80.0, 140.0] {
+            for radius in [80.0, 140.0, 500.0] {
                 let view = PyDict::new(py);
                 view.set_item("edits", PyList::empty(py))?;
                 view.set_item("chart", "streamwiseness")?;

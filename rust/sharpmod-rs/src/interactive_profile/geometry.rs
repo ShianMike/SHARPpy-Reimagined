@@ -60,6 +60,7 @@ fn sounding_interactive_geometry<'py>(
     let profile = sw.getattr("default_prof")?;
     let sound = Plot::new(sw.getattr("sound")?, sw, &api, !inspection)?;
     let hodo = Plot::new(sw.getattr("hodo")?, sw, &api, true)?;
+    let hodo_style = crate::hodograph::style(&hodo.widget)?;
     let pmin: f64 = sound.widget.getattr("pmin")?.extract()?;
     let pmax: f64 = sound.widget.getattr("pmax")?.extract()?;
     let scale: f64 = sound.widget.getattr("scale")?.extract()?;
@@ -81,16 +82,10 @@ fn sounding_interactive_geometry<'py>(
             "interactive sounding column lengths disagree",
         ));
     }
-    let surface: f64 = if inspection {
-        0.
+    let surface: usize = if inspection {
+        0
     } else {
-        *fields[0]
-            .get(profile.getattr("sfc")?.extract::<usize>()?)
-            .ok_or_else(|| {
-                pyo3::exceptions::PyIndexError::new_err(
-                    "sounding surface index is outside the profile",
-                )
-            })?
+        profile.getattr("sfc")?.extract()?
     };
     let (left, top) = sound.position(
         sound.widget.getattr("lpad")?.extract()?,
@@ -206,7 +201,8 @@ fn sounding_interactive_geometry<'py>(
             if data[0].is_some()
                 && data[5].is_some()
                 && data[6].is_some()
-                && data[0].unwrap() - surface <= 12000.
+                && index >= surface
+                && p >= f64::from(hodo_style.top_pressure)
             {
                 let (x, y) = hodo
                     .widget
@@ -236,7 +232,13 @@ fn sounding_interactive_geometry<'py>(
     }
     if !inspection {
         let storm = hodo.widget.getattr("srwind")?;
-        for (index, label, offset) in [(-1, "Right mover", 0), (-2, "Left mover", 2)] {
+        for (visible, index, label, offset) in [
+            (hodo_style.right, -1, "Right mover", 0),
+            (hodo_style.left, -2, "Left mover", 2),
+        ] {
+            if !visible {
+                continue;
+            }
             let u = number.call1((storm.get_item(offset)?,))?;
             let v = number.call1((storm.get_item(offset + 1)?,))?;
             if u.is_none() || v.is_none() {

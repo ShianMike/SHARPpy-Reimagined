@@ -129,6 +129,10 @@ def install_hodo_label_fit(
                 qp.setPen(pen)
                 qp.drawEllipse(center, radius, radius)
 
+                label_pen = (speed_label_pen(self, spd) if speed_label_pen is not None
+                             else _QtGui.QPen(self.fg_color))
+                if label_pen is None:
+                    return
                 text = _tab.utils.INT2STR(spd)
                 avail_w = max(1, int(float(self.brx) - float(self.tlx) - 4))
                 avail_h = max(1, int(float(self.bry) - float(self.tly) - 4))
@@ -181,10 +185,7 @@ def install_hodo_label_fit(
                         _QtCore.QRectF(left_x, self.centery + offset, width, height)
                     )
 
-                qp.setPen(
-                    speed_label_pen(self) if speed_label_pen is not None
-                    else _QtGui.QPen(self.fg_color)
-                )
+                qp.setPen(label_pen)
                 for rect in rects:
                     qp.drawText(rect, _QtCore.Qt.AlignCenter, text)
             except Exception:
@@ -192,107 +193,9 @@ def install_hodo_label_fit(
 
         _bg.draw_ring = draw_ring
 
-        # --- 3. Override drawSMV to use font-metrics-sized rects ---
-        _orig_smv = _plot.drawSMV
-
+        # --- 3. Apply the selected movers through the native painter ---
         def drawSMV(self, qp):
-            try:
-                # Duplicates vendored logic but with dynamic rect sizing.
-                penwidth = 1
-                pen = _QtGui.QPen(self.fg_color, penwidth)
-                pen.setStyle(_QtCore.Qt.SolidLine)
-                qp.setPen(pen)
-
-                rstu, rstv, lstu, lstv = self.srwind
-                bkru, bkrv, bklu, bklv = self.prof.bunkers
-                if not _tab.utils.QC(rstu) or not _tab.utils.QC(lstu):
-                    return
-
-                # Bunkers location markers (+)
-                ruu_b, rvv_b = self.uv_to_pix(bkru, bkrv)
-                luu_b, lvv_b = self.uv_to_pix(bklu, bklv)
-                center_rm_b = _QPointF(ruu_b, rvv_b)
-                center_lm_b = _QPointF(luu_b, lvv_b)
-                qp.drawLine(center_rm_b - _QPoint(2, 0), center_rm_b + _QPoint(2, 0))
-                qp.drawLine(center_rm_b - _QPoint(0, 2), center_rm_b + _QPoint(0, 2))
-                qp.drawLine(center_lm_b - _QPoint(2, 0), center_lm_b + _QPoint(2, 0))
-                qp.drawLine(center_lm_b - _QPoint(0, 2), center_lm_b + _QPoint(0, 2))
-
-                # User storm motion vectors (circles)
-                ruu, rvv = self.uv_to_pix(rstu, rstv)
-                luu, lvv = self.uv_to_pix(lstu, lstv)
-                center_rm = _QPointF(ruu, rvv)
-                center_lm = _QPointF(luu, lvv)
-                qp.drawEllipse(center_rm, 5, 5)
-                qp.drawEllipse(center_lm, 5, 5)
-
-                # Effective inflow layer lines
-                ptop, pbottom = self.ptop, self.pbottom
-                if _tab.utils.QC(ptop) and _tab.utils.QC(pbottom):
-                    utop, vtop = _tab.interp.components(self.prof, ptop)
-                    ubot, vbot = _tab.interp.components(self.prof, pbottom)
-                    uutop, vvtop = self.uv_to_pix(utop, vtop)
-                    uubot, vvbot = self.uv_to_pix(ubot, vbot)
-                    pen = _QtGui.QPen(self.eff_inflow_color, penwidth)
-                    pen.setStyle(_QtCore.Qt.SolidLine)
-                    qp.setPen(pen)
-                    if self.use_left:
-                        qp.drawLine(center_lm.x(), center_lm.y(), uubot, vvbot)
-                        qp.drawLine(center_lm.x(), center_lm.y(), uutop, vvtop)
-                    else:
-                        qp.drawLine(center_rm.x(), center_rm.y(), uubot, vvbot)
-                        qp.drawLine(center_rm.x(), center_rm.y(), uutop, vvtop)
-
-                # RM / LM text labels -- sized to font metrics
-                qp.setFont(self.label_font)
-                fm = _QtGui.QFontMetrics(self.label_font)
-
-                rm_spd = self.bunkers_right_vec[1]
-                lm_spd = self.bunkers_left_vec[1]
-                if self.wind_units == "m/s":
-                    rm_spd = _tab.utils.KTS2MS(rm_spd)
-                    lm_spd = _tab.utils.KTS2MS(lm_spd)
-
-                rm_text = (
-                    _tab.utils.INT2STR(_np.float64(self.bunkers_right_vec[0]))
-                    + "/"
-                    + _tab.utils.INT2STR(rm_spd)
-                    + " RM"
-                )
-                lm_text = (
-                    _tab.utils.INT2STR(_np.float64(self.bunkers_left_vec[0]))
-                    + "/"
-                    + _tab.utils.INT2STR(lm_spd)
-                    + " LM"
-                )
-
-                h_offset = 2
-                v_offset = 5
-                pad = 2
-                rm_tw = fm.horizontalAdvance(rm_text) + pad * 2
-                lm_tw = fm.horizontalAdvance(lm_text) + pad * 2
-                th = fm.height() + pad
-
-                rm_rect = _QtCore.QRectF(ruu + h_offset, rvv + v_offset, rm_tw, th)
-                lm_rect = _QtCore.QRectF(luu + h_offset, lvv + v_offset, lm_tw, th)
-
-                pen = _QtGui.QPen(self.fg_color)
-                qp.setPen(pen)
-                qp.drawText(rm_rect, _QtCore.Qt.AlignCenter, rm_text)
-                qp.drawText(lm_rect, _QtCore.Qt.AlignCenter, lm_text)
-
-                occupied = getattr(self, "_sharpmod_hodo_annotation_rects", None)
-                if isinstance(occupied, list):
-                    occupied.extend(
-                        (
-                            _QtCore.QRectF(rm_rect),
-                            _QtCore.QRectF(lm_rect),
-                            _QtCore.QRectF(ruu - 5, rvv - 5, 10, 10),
-                            _QtCore.QRectF(luu - 5, lvv - 5, 10, 10),
-                        )
-                    )
-            except Exception:
-                _orig_smv(self, qp)
+            return sharpmod_rs.draw_hodograph_movers(self, qp)
 
         _plot.drawSMV = drawSMV
 
@@ -388,6 +291,8 @@ def install_hodo_label_fit(
         _orig_corfidi = _plot.drawCorfidi
 
         def drawCorfidi(self, qp):
+            if not sharpmod_rs.show_hodograph_extras(self):
+                return
             try:
                 penwidth = 1
                 corfidi_color = _semantic_qcolor(self, "corfidi")
@@ -433,30 +338,15 @@ def install_hodo_label_fit(
                     + _tab.utils.INT2STR(dn_spd)
                 )
 
-                h_offset = 1
-                v_offset = 3
-                pad = 2
-                up_tw = fm.horizontalAdvance(up_text) + pad * 2
-                dn_tw = fm.horizontalAdvance(dn_text) + pad * 2
-                th = fm.height() + pad
-
-                up_rect = _QtCore.QRectF(up_u + h_offset, up_v + v_offset, up_tw, th)
-                dn_rect = _QtCore.QRectF(dn_u + h_offset, dn_v + v_offset, dn_tw, th)
-
-                pen = _QtGui.QPen(corfidi_color)
-                qp.setPen(pen)
-                qp.drawText(up_rect, _QtCore.Qt.AlignCenter, up_text)
-                qp.drawText(dn_rect, _QtCore.Qt.AlignCenter, dn_text)
-                occupied = getattr(self, "_sharpmod_hodo_annotation_rects", None)
-                if isinstance(occupied, list):
-                    occupied.extend(
-                        (
-                            _QtCore.QRectF(up_rect),
-                            _QtCore.QRectF(dn_rect),
-                            _QtCore.QRectF(up_u - 3, up_v - 3, 6, 6),
-                            _QtCore.QRectF(dn_u - 3, dn_v - 3, 6, 6),
-                        )
+                occupied = self._sharpmod_hodo_annotation_rects
+                for x, y, text in ((up_u, up_v, up_text), (dn_u, dn_v, dn_text)):
+                    marker = _QtCore.QRectF(x - 3, y - 3, 6, 6)
+                    rect = _place_hodo_annotation_rect(
+                        self, _QtCore, marker, fm.horizontalAdvance(text) + 4,
+                        fm.height() + 2, occupied=occupied,
                     )
+                    qp.drawText(rect, _QtCore.Qt.AlignCenter, text)
+                    occupied.extend((rect, marker))
             except Exception:
                 _orig_corfidi(self, qp)
 
@@ -466,6 +356,8 @@ def install_hodo_label_fit(
         _orig_mean_wind = _plot.drawLCLtoEL_MW
 
         def drawLCLtoEL_MW(self, qp):
+            if not sharpmod_rs.show_hodograph_extras(self):
+                return
             try:
                 if not _tab.utils.QC(self.mean_lcl_el[0]):
                     return

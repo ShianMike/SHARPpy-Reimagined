@@ -1,7 +1,7 @@
-import { ChevronDown, CloudLightning, Hand, Maximize, MoveHorizontal, Pencil, Redo2, RotateCcw, Snowflake, Undo2, ZoomIn, ZoomOut } from "lucide-react";
+import { CloudLightningIcon, HandIcon, PencilSimpleIcon, ArrowUUpRightIcon, ArrowCounterClockwiseIcon, SnowflakeIcon, ArrowUUpLeftIcon } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Action, IconAction } from "../../ui/Controls";
+import { Action } from "../../ui/Controls";
 import type { ImageMode, RenderChoice } from "../../types/soundings";
 import { convertUnit, displayUnit } from "../../lib/displayUnits";
 import { useUiStore } from "../../stores/uiStore";
@@ -11,13 +11,14 @@ import { AscentPicker } from "./AscentPicker";
 import { SoundingErrorNotice } from "./SoundingErrorNotice";
 import { SoundingExport } from "./SoundingExport";
 import { SoundingAnimation } from "./SoundingAnimation";
+import { HodographControls } from "./HodographControls";
 import { useObjectUrl } from "./soundingQueries";
 import { LevelEditor } from "./LevelEditor";
 import { LevelReadout } from "./LevelReadout";
-import { QuickUnits } from "../settings/QuickUnits";
 import { SourceSelect } from "./SourceFields";
+import { SoundingViewControls } from "./SoundingViewControls";
 import { useSoundingView } from "./useSoundingView";
-import { useSoundingLocator } from "./useSoundingLocator";
+import { useSoundingLocator, useSoundingLocatorSource } from "./useSoundingLocator";
 import { replaceValues } from "./viewHistory";
 import { SoundingRenderStatus, type SoundingRenderPhase } from "./SoundingRenderStatus";
 import styles from "./Viewer.module.css";
@@ -36,12 +37,10 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
   const viewport = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const inspectButton = useRef<HTMLButtonElement>(null);
-  const gesture = useRef<{ id: string | null; x: number; y: number; left: number; top: number } | null>(null);
-  const { image, edit, state, edits, request, busy, ready, update } = useSoundingView(soundingId, choice, quality, timeIndex);
-  const locatorImage = useSoundingLocator(soundingId, timeIndex, image.data);
-  const data = locatorImage.view;
-  const locator = data?.image !== image.data?.image ? data?.locatorBounds : undefined;
-  const insideLocator = (x: number, y: number): boolean => locator !== undefined && x >= locator.left && x <= locator.right && y >= locator.top && y <= locator.bottom;
+  const locatorSource = useSoundingLocatorSource(soundingId, timeIndex);
+  const { image, edit, state, edits, request, busy, ready, update } = useSoundingView(soundingId, choice, quality, timeIndex, locatorSource !== null);
+  const { view: data, pending: locatorPending, contains: insideLocator } = useSoundingLocator(soundingId, timeIndex, locatorSource, image.data, image.isPlaceholderData);
+  const gesture = useRef<{ id: string | null; x: number; y: number; left: number; top: number; request: typeof request; view: typeof image.data } | null>(null);
   const editedLevels = useMemo(() => {
     const indices = new Set(edits.map((edit) => String(edit.index)));
     return new Set(data?.points.filter((point) => indices.has(point.id.split(":")[1] ?? "") && point.values.some((field) => field.original !== null && field.value !== field.original)).map((point) => point.id.split(":")[1]));
@@ -52,7 +51,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
   }).join(", ")}`) : [], [data?.points, units, editing]);
   const unavailable = busy || image.isError;
   const statusPhase: SoundingRenderPhase | null = busy ? (data === undefined ? "initial" : edit.isPending ? "recalculating" : "updating")
-    : data !== undefined && locatorImage.pending ? "refining" : null;
+    : data !== undefined && locatorPending ? "refining" : null;
   const allHeightCharts = (state.options.panel ?? data?.selection.panel) === "HEIGHT CHARTS";
   const allHeightChoice = data?.options.find((group) => group.key === "panel")?.choices.find((option) => option.key === "HEIGHT CHARTS");
   const levelIndex = inspected?.image === data?.image ? inspected?.index ?? 0 : 0;
@@ -135,7 +134,8 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
     if (nearest !== null) setSelected(nearest);
     setInspected(null);
     event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
-    gesture.current = { id: nearest, x: event.clientX, y: event.clientY, left: viewport.current.scrollLeft, top: viewport.current.scrollTop };
+    gesture.current = { id: nearest, x: event.clientX, y: event.clientY, left: viewport.current.scrollLeft, top: viewport.current.scrollTop,
+      request, view: image.data };
   };
   const move = (event: PointerEvent<HTMLDivElement>): void => {
     const active = gesture.current;
@@ -168,22 +168,23 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
   const finish = (event: PointerEvent<HTMLDivElement>): void => {
     const active = gesture.current; gesture.current = null; setPreview(null);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    if (active?.id && preview !== null && Math.hypot(event.clientX - active.x, event.clientY - active.y) > 3) {
-      edit.mutate({ ...request, drag: { target: active.id, x: preview.x, y: preview.y } });
+    if (active?.id && !unavailable && active.view === image.data
+      && preview !== null && Math.hypot(event.clientX - active.x, event.clientY - active.y) > 3) {
+      edit.mutate({ ...active.request, drag: { target: active.id, x: preview.x, y: preview.y } });
     }
   };
   const controls = <>
     <div className={styles.tools} data-docked={controlsTarget !== undefined} role="toolbar" aria-label="Sounding image controls">
       <div className={styles.weatherModes} role="group" aria-label="Sounding weather mode">
-        <Action aria-pressed={mode === "severe"} disabled={busy} onClick={() => { useSoundingStore.getState().setMode("severe"); }}><CloudLightning className="icon-sm" />Severe</Action>
-        <Action aria-pressed={mode === "winter"} disabled={busy} onClick={() => { useSoundingStore.getState().setMode("winter"); }}><Snowflake className="icon-sm" />Winter</Action>
+        <Action aria-pressed={mode === "severe"} disabled={busy} onClick={() => { useSoundingStore.getState().setMode("severe"); }}><CloudLightningIcon className="icon-sm" />Severe</Action>
+        <Action aria-pressed={mode === "winter"} disabled={busy} onClick={() => { useSoundingStore.getState().setMode("winter"); }}><SnowflakeIcon className="icon-sm" />Winter</Action>
       </div>
       <div className={styles.toolGroup} role="group" aria-label="Profile controls">
         <span className={styles.groupLabel}>Profile</span>
         {timeControl}
         <div className={styles.profileMode} data-selection-track="horizontal" style={{ "--selection-index": editing ? 1 : 0 } as CSSProperties}>
-          <Action ref={inspectButton} aria-pressed={!editing} onClick={() => { setEditing(false); setSelected(null); }}><Hand className="icon-sm" />Inspect</Action>
-          <Action aria-pressed={editing} onClick={() => { setEditing(true); setSelected((current) => current ?? data?.points[0]?.id ?? null); }} disabled={data === undefined || unavailable}><Pencil className="icon-sm" />Edit profile</Action>
+          <Action ref={inspectButton} aria-pressed={!editing} onClick={() => { setEditing(false); setSelected(null); }}><HandIcon className="icon-sm" />Inspect</Action>
+          <Action aria-pressed={editing} onClick={() => { setEditing(true); setSelected((current) => current ?? data?.points[0]?.id ?? null); }} disabled={data === undefined || unavailable}><PencilSimpleIcon className="icon-sm" />Edit profile</Action>
         </div>
         {mode === "severe" ? <AscentPicker /> : null}
         {state.history.length < 2 ? null : <><SourceSelect label="Undo history" value={state.cursor} disabled={busy}
@@ -191,9 +192,9 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
             : `${String(index)} · ${String(snapshot.length)} edited ${snapshot.length === 1 ? "level" : "levels"}` }))}
           onChange={(cursor) => { update({ ...state, cursor }); }} />
         <div className={styles.historyActions}>
-          <Action aria-label="Undo edit" disabled={busy || state.cursor === 0} onClick={undo}><Undo2 className="icon-sm" />Undo</Action>
-          <Action aria-label="Redo edit" disabled={busy || state.cursor >= state.history.length - 1} onClick={redo}><Redo2 className="icon-sm" />Redo</Action>
-          <Action aria-label="Reset profile" disabled={busy || edits.length === 0} onClick={() => { edit.mutate({ ...request, edits: [] }); }}><RotateCcw className="icon-sm" />Reset</Action>
+          <Action aria-label="Undo edit" disabled={busy || state.cursor === 0} onClick={undo}><ArrowUUpLeftIcon className="icon-sm" />Undo</Action>
+          <Action aria-label="Redo edit" disabled={busy || state.cursor >= state.history.length - 1} onClick={redo}><ArrowUUpRightIcon className="icon-sm" />Redo</Action>
+          <Action aria-label="Reset profile" disabled={busy || edits.length === 0} onClick={() => { edit.mutate({ ...request, edits: [] }); }}><ArrowCounterClockwiseIcon className="icon-sm" />Reset</Action>
         </div></>}
       </div>
       {!editing || data === undefined ? null : <LevelEditor points={data.points} selected={selected} edited={editedLevels} busy={unavailable} onSelect={setSelected}
@@ -216,24 +217,12 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
             }} />)}
         </div>
       </section>}
-      <details className={styles.viewControls} aria-label="View controls" data-motion="details" open={!editing}>
-        <summary>View<ChevronDown className="icon-sm" aria-hidden="true" /></summary>
-        <div className={styles.viewBody}>
-        <div className={styles.viewActions}><div className={styles.zoomControls}>
-          <IconAction icon={ZoomOut} label="Zoom out" size="sm" onClick={() => { zoomTo(scale / 1.25); }} />
-          <button className={styles.zoomLabel} type="button" onClick={() => { zoomTo(1 / ratio); }} aria-label="Actual pixels (100%)" title="Actual pixels (100%)">{Math.round(scale * ratio * 100)}%</button>
-          <IconAction icon={ZoomIn} label="Zoom in" size="sm" onClick={() => { zoomTo(scale * 1.25); }} />
-        </div><QuickUnits /></div>
-        <div className={styles.fitControls} data-selection-track={zoom === null ? "horizontal" : undefined}
-          style={{ "--selection-index": fitWidth ? 0 : 1 } as CSSProperties}>
-          <Action aria-label="Fit sounding to width" aria-pressed={zoom === null && fitWidth} onClick={() => { setFitWidth(true); setZoom(null); }}><MoveHorizontal className="icon-sm" />Fit width</Action>
-          <Action aria-label="Fit sounding to view" aria-pressed={zoom === null && !fitWidth} onClick={() => { setFitWidth(false); setZoom(null); }}><Maximize className="icon-sm" />Fit all</Action>
-        </div>
-        </div>
-      </details>
+      <HodographControls mode={mode} />
+      <SoundingViewControls open={!editing} scale={scale} ratio={ratio} fitted={zoom === null} fitWidth={fitWidth}
+        onZoom={zoomTo} onFit={(width) => { setFitWidth(width); setZoom(null); }} />
       <div className={styles.exportTools}>
         <SoundingAnimation id={soundingId} choice={choice} quality={quality} view={request} ready={ready} />
-        <SoundingExport view={data} quality={quality} onQualityChange={setQuality} ready={ready && !locatorImage.pending} busy={busy || locatorImage.pending}
+        <SoundingExport view={data} quality={quality} onQualityChange={setQuality} ready={ready && !locatorPending} busy={busy || locatorPending}
           filename={title.replace(/[^a-zA-Z0-9_-]+/g, "-") + (mode === "winter" ? "-winter" : "-" + choice) + (timeIndex > 0 ? `-time-${String(timeIndex + 1)}` : "") + (edits.length ? "-edited" : "") + ".png"} />
       </div>
     </div>

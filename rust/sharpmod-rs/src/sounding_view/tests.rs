@@ -145,6 +145,63 @@ fn accepts_numeric_boundaries_and_all_existing_plot_options() {
 }
 
 #[test]
+fn validates_hodograph_pressure_framing_and_vectors() {
+    Python::initialize();
+    Python::attach(|py| {
+        let view = validate_sounding_view(
+            py,
+            &request(py, r#"{"edits": [], "reserveLocator": true, "hodograph": {"topPressure": 100, "frame": "right", "vectors": "left"}}"#),
+        )
+        .unwrap();
+        assert!(view
+            .get_item("reserveLocator")
+            .unwrap()
+            .unwrap()
+            .extract::<bool>()
+            .unwrap());
+        rejected(py, &request(py, r#"{"edits": [], "reserveLocator": 1}"#));
+        let settings = view.get_item("hodograph").unwrap().unwrap();
+        assert_eq!(
+            settings
+                .get_item("topPressure")
+                .unwrap()
+                .extract::<u16>()
+                .unwrap(),
+            100
+        );
+        assert_eq!(
+            settings
+                .get_item("frame")
+                .unwrap()
+                .extract::<String>()
+                .unwrap(),
+            "right"
+        );
+        assert_eq!(
+            settings
+                .get_item("vectors")
+                .unwrap()
+                .extract::<String>()
+                .unwrap(),
+            "left"
+        );
+        for options in [
+            "null",
+            r#"{"topPressure": 175}"#,
+            r#"{"topPressure": 150.0}"#,
+            r#"{"frame": "wide"}"#,
+            r#"{"vectors": true}"#,
+            r#"{"unexpected": "value"}"#,
+        ] {
+            rejected(
+                py,
+                &request(py, &format!(r#"{{"edits": [], "hodograph": {options}}}"#)),
+            );
+        }
+    });
+}
+
+#[test]
 fn wind_measurement_validates_and_normalizes_the_view() {
     Python::initialize();
     Python::attach(|py| {

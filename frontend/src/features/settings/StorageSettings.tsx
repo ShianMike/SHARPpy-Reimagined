@@ -1,5 +1,5 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import { ArrowsClockwiseIcon } from "@phosphor-icons/react";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { useBackendClient } from "../../lib/backend/BackendProvider";
 import { QUERY_KEYS } from "../../lib/backend/queryOptions";
@@ -46,7 +46,7 @@ export function StorageSettings(): ReactNode {
   const error = mutation.error ?? usage.error;
   return <div className={styles.storage} aria-busy={busy}>
     <section className={styles.section} aria-label="Cache usage">
-      <div className={styles.storageHeading}><h3>Cached weather data</h3><IconAction icon={RefreshCw} size="sm" label="Refresh storage usage" disabled={busy} onClick={() => { mutation.reset(); void usage.refetch(); }} /></div>
+      <div className={styles.storageHeading}><h3>Cached weather data</h3><IconAction icon={ArrowsClockwiseIcon} size="sm" label="Refresh storage usage" disabled={busy} onClick={() => { mutation.reset(); void usage.refetch(); }} /></div>
       <div className={styles.storageSummary}><div>
         <p className={styles.storageTotal}>{usage.data === undefined ? "—" : formatStorageBytes(total)}</p>
         <p className={styles.hint}>{clearing ? "Clearing cached weather data…" : usage.isPending ? "Calculating cache usage…" : total === 0 && usage.data !== undefined ? "No cached weather data on this device." : usage.data === undefined ? "Cache usage is unavailable." : `${formatStorageBytes(clearable)} can be cleared`}</p>

@@ -21,7 +21,6 @@
   box-shadow: var(--accent-solid-shadow);
   text-shadow: none;
 }
-.action[data-tone="accent"] :global(.lucide),
 .action[data-tone="accent"] :global(.icon),
 .action[data-tone="accent"] :global(.icon-sm) {
   opacity: 1;
@@ -127,7 +126,7 @@
   text-align: center;
 }
 .emptyIcon { display: grid; place-items: center; width: var(--empty-icon-size); height: var(--empty-icon-size); border: var(--hairline) solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--control-fill); color: var(--text-tertiary); }
-.emptyIcon svg { width: var(--space-8); height: var(--space-8); stroke-width: var(--icon-stroke); }
+.emptyIcon svg { width: var(--space-8); height: var(--space-8); }
 .empty h2, .empty h3 { font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); color: var(--text-primary); }
 .emptyMessage { max-width: 42ch; color: var(--text-secondary); line-height: var(--line-height-body); }
 .emptyActions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }

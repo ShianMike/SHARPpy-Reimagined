@@ -1,16 +1,16 @@
-import { GripHorizontal, Search, X } from "lucide-react";
+import { DotsSixIcon, MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react";
 import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { useMapStore } from "../../stores/mapStore";
 import { useUiStore } from "../../stores/uiStore";
 import { displayUnit } from "../../lib/displayUnits";
 import { groupMapParameters, normalizeParameterSearch } from "../../map/mapParameters";
+import { selectPanelProduct } from "../../map/panelField";
 import type { FieldProduct } from "../../types/map";
 import { Action, IconAction } from "../../ui/Controls";
 import { Surface } from "../../ui/Surface";
 import styles from "./ForecastControls.module.css";
 
-export function ParameterPicker({ products, selected, anchor, onClose }: {
-  products: readonly FieldProduct[]; selected: string | null; anchor: HTMLElement | null; onClose: () => void;
+export function ParameterPicker({ panel, products, selected, anchor, onClose }: {
+  panel: number; products: readonly FieldProduct[]; selected: string | null; anchor: HTMLElement | null; onClose: () => void;
 }): ReactNode {
   const units = useUiStore((state) => state.units);
   const [query, setQuery] = useState("");
@@ -38,8 +38,8 @@ export function ParameterPicker({ products, selected, anchor, onClose }: {
   const done = (): void => { onClose(); anchor?.focus(); };
   return <>
     <Surface as="section" elevation="popover" aria-label="Parameter browser" className={styles.parameterMain}>
-    <header className={styles.dialogHeader} data-popover-drag><IconAction icon={GripHorizontal} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." /><h2>Parameters</h2><IconAction icon={X} size="sm" label="Close parameter selector" onClick={done} /></header>
-    <label className={styles.search}><Search className="icon-sm" aria-hidden="true" /><input data-autofocus type="search" aria-label="Search parameters" placeholder="Find a parameter…" value={query} onChange={(event) => { setQuery(event.target.value); }} /></label>
+    <header className={styles.dialogHeader} data-popover-drag><IconAction icon={DotsSixIcon} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." /><h2>Parameters</h2><IconAction icon={XIcon} size="sm" label="Close parameter selector" onClick={done} /></header>
+    <label className={styles.search}><MagnifyingGlassIcon className="icon-sm" aria-hidden="true" /><input data-autofocus type="search" aria-label="Search parameters" placeholder="Find a parameter…" value={query} onChange={(event) => { setQuery(event.target.value); }} /></label>
     <div className={styles.parameterBrowser}>
       <nav aria-label="Parameter categories" className={styles.categories} data-selection-track="vertical"
         style={{ "--selection-index": categoryIndex } as CSSProperties}>
@@ -59,7 +59,8 @@ export function ParameterPicker({ products, selected, anchor, onClose }: {
               aria-pressed={matchesProduct(product, selected)} aria-description={`${product.description} ${product.caveat}`}
               onFocus={() => { setPreview(product.key); }} onMouseEnter={() => { setPreview(product.key); }} onClick={() => {
                 const next = matchesProduct(product, selected) && selected !== null ? selected : product.key;
-                useMapStore.getState().setProduct(next); useMapStore.getState().setLayerVisible("model-field", true); done();
+                selectPanelProduct(panel, next, true);
+                done();
               }}><strong>{product.label}</strong><span className={styles.productUnit}>{unit}</span></button>;
           })}
         </div>)}

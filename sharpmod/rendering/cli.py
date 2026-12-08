@@ -786,10 +786,16 @@ def render(infile: str, outfile: str | None = None,
             if "animationRange" in view:
                 from sharpmod_rs import apply_animation_axes
                 apply_animation_axes(win, view["animationRange"], metadata, view.get("mode", "severe"))
+            elif view.get("measureWind", False):
+                from sharpmod_rs import measure_hodograph_wind
+                metadata["maximumWindKt"] = measure_hodograph_wind(win.spc_widget)
             for _ in range(3):
                 app.processEvents()
             if view_result is not None:
                 view_result.update(metadata)
+        elif show_locator:
+            from sharpmod_rs import fit_hodograph_around_native_locator
+            fit_hodograph_around_native_locator(win.spc_widget)
 
         if view is None or not view.get("measureWind", False):
             # Atomic write: render to a temp file in the destination directory,

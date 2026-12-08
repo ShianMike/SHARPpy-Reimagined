@@ -1,4 +1,5 @@
 //! Validate interactive sounding requests before scheduling a render worker.
+use crate::hodograph::{DEFAULT_TOP_PRESSURE, FRAMES, TOP_PRESSURES, VECTOR_OPTIONS};
 use pyo3::{
     prelude::*,
     types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString},
@@ -112,10 +113,42 @@ pub(crate) fn validate_sounding_view<'py>(
             "mode",
             "animationRange",
             "measureWind",
+            "hodograph",
+            "reserveLocator",
         ],
     )?;
     let view = PyDict::new(py);
-    view.set_item("mode", choice(&input, "mode", &["severe", "winter"])?)?;
+    let mode = choice(&input, "mode", &["severe", "winter"])?;
+    view.set_item("mode", &mode)?;
+    if let Some(value) = input.get_item("reserveLocator")? {
+        let reserve = value
+            .cast::<PyBool>()
+            .map_err(|_| invalid(py, "reserveLocator must be a boolean"))?;
+        if reserve.is_true() {
+            view.set_item("reserveLocator", true)?;
+        }
+    }
+    if let Some(value) = input.get_item("hodograph")? {
+        let input = object(&value, "hodograph")?;
+        keys(&input, &[], &["topPressure", "frame", "vectors"])?;
+        let options = PyDict::new(py);
+        let top = match input.get_item("topPressure")? {
+            Some(value) => integer(&value, "topPressure", 100, 200)? as u16,
+            None => DEFAULT_TOP_PRESSURE,
+        };
+        if !TOP_PRESSURES.contains(&top) {
+            return Err(invalid(py, "topPressure must be 100, 150, or 200 mb"));
+        }
+        options.set_item("topPressure", top)?;
+        options.set_item("frame", choice(&input, "frame", &FRAMES)?)?;
+        let vectors = if !input.contains("vectors")? && mode == "winter" {
+            "none".to_owned()
+        } else {
+            choice(&input, "vectors", &VECTOR_OPTIONS)?
+        };
+        options.set_item("vectors", vectors)?;
+        view.set_item("hodograph", options)?;
+    }
     view.set_item(
         "chart",
         choice(&input, "chart", &["streamwiseness", "srw", "theta", "cape"])?,

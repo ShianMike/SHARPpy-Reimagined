@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { GripHorizontal, Layers, LoaderCircle, Map, MapPin, Maximize, Minimize, X } from "lucide-react";
+import { DotsSixIcon, StackIcon, CircleNotchIcon, MapTrifoldIcon, MapPinIcon, ArrowsOutIcon, ArrowsInIcon, XIcon } from "@phosphor-icons/react";
 import { Popover } from "../components/Popover";
 import { VisuallyHidden } from "../components/VisuallyHidden";
 import { useBackendClient, useBackendHealth } from "../lib/backend/BackendProvider";
@@ -142,15 +142,15 @@ export function Shell(): ReactNode {
       <div className={styles.shell} data-live={isLive}>
         <Toolbar className={styles.toolbar} isMap={isMap} live={isLive} radarScansRef={attachRadarScans}>
           <div ref={detailTools} className={styles.detailTools} role="group" aria-label="Map detail views" hidden={!isMap}>
-            <IconAction ref={setLayersAnchor} icon={Layers} label="Layers" hintSide="bottom-end" aria-haspopup="dialog" aria-expanded={detailsOpen && sideTab === "layers"} aria-controls="map-layers-popup"
+            <IconAction ref={setLayersAnchor} icon={StackIcon} label="Layers" hintSide="bottom-end" aria-haspopup="dialog" aria-expanded={detailsOpen && sideTab === "layers"} aria-controls="map-layers-popup"
               onClick={() => { toggleDetails("layers"); }} />
-            {isLive || drawing ? null : <IconAction icon={MapPin} label="Point details" hintSide="bottom-end" aria-expanded={pointDetailsOpen} aria-controls="map-details"
+            {isLive || drawing ? null : <IconAction icon={MapPinIcon} label="Point details" hintSide="bottom-end" aria-expanded={pointDetailsOpen} aria-controls="map-details"
               onClick={() => { toggleDetails("point"); }} />}
-            <IconAction icon={fullscreen ? Minimize : Maximize} label={fullscreenError || (fullscreen ? "Exit fullscreen" : "Enter fullscreen")} hintSide="bottom-end"
+            <IconAction icon={fullscreen ? ArrowsInIcon : ArrowsOutIcon} label={fullscreenError || (fullscreen ? "Exit fullscreen" : "Enter fullscreen")} hintSide="bottom-end"
               aria-pressed={fullscreen} aria-keyshortcuts="F11" disabled={fullscreenBusy} onClick={() => { void toggleFullscreen(); }} />
           </div>
         </Toolbar>
-        <div className={styles.leftDock} data-point-open={isMap && pointDetailsOpen}>
+        <div className={styles.leftDock} data-point-open={isMap && pointDetailsOpen} data-model-viewer={workspace.id === "map" || undefined}>
           <NavigationRail className={styles.rail} />
           <div ref={attachLeft} className={styles.mapTools} data-motion="fade" inert={!isMap} hidden={!isMap} />
         </div>
@@ -160,9 +160,9 @@ export function Shell(): ReactNode {
               ? <Suspense fallback={null}><WeatherMap /></Suspense>
               : <ReducedRenderingView />}
             {mode === "full" && renderer === "pending" ? <Surface className={styles.mapLoading} role="status" aria-label="Loading map" data-motion="enter" hidden={!isMap}>
-              <span className={styles.loadingIcon} aria-hidden="true"><Map /></span>
+              <span className={styles.loadingIcon} aria-hidden="true"><MapTrifoldIcon /></span>
               <h2>Loading map</h2>
-              <p><LoaderCircle className="icon icon-sm" data-loading="true" aria-hidden="true" />Preparing your weather workspace…</p>
+              <p><CircleNotchIcon className="icon icon-sm" data-loading="true" aria-hidden="true" />Preparing your weather workspace…</p>
             </Surface> : null}
           </section>
           <LiquidGlassHost />
@@ -174,7 +174,7 @@ export function Shell(): ReactNode {
               onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeDetails(); } }}>
               <div className={styles.sideHeader} role="group" aria-label="Detail panel">
                 <h2>{boxMode && !isLive ? "Region" : "Point"}</h2>
-                <IconAction icon={X} size="sm" label="Close map details" onClick={closeDetails} />
+                <IconAction icon={XIcon} size="sm" label="Close map details" onClick={closeDetails} />
               </div>
               <div className={styles.point} data-motion="fade">
                 {boxMode && workspace.id === "map" ? <BoxInspector /> : hasSelection ? <Inspector /> : <EmptyPanel title={isLive ? "Explore live weather" : "Explore a forecast point"}
@@ -184,8 +184,8 @@ export function Shell(): ReactNode {
             <Popover id="map-layers-popup" open={isMap && detailsOpen && sideTab === "layers"} anchor={layersAnchor} role="dialog" label="Layers"
               initialFocus="first" movable width="content" className={styles.layersPopup} onClose={() => { setDetailsOpen(false); }}>
               <header className={pickerStyles.dialogHeader} data-popover-drag>
-                <IconAction icon={GripHorizontal} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." />
-                <h2>Layers</h2><IconAction icon={X} size="sm" label="Close layers" onClick={closeDetails} />
+                <IconAction icon={DotsSixIcon} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." />
+                <h2>Layers</h2><IconAction icon={XIcon} size="sm" label="Close layers" onClick={closeDetails} />
               </header>
               <div ref={attachRightEnd} className={styles.rightEnd} />
             </Popover>
@@ -195,13 +195,13 @@ export function Shell(): ReactNode {
             </div>
           </div>
           {panelWorkspace === null ? null : <Surface key={panelWorkspace.id} ref={workspacePanel} as="section" className={styles.workspace} data-motion="panel" data-workspace={panelWorkspace.id} data-testid="workspace-panel" aria-label={panelWorkspace.label} inert={isMap} aria-hidden={isMap} hidden={isMap}>
-            <Suspense fallback={<div className={styles.workspaceLoading} role="status"><LoaderCircle className="icon" data-loading="true" aria-hidden="true" /><span>Loading {panelWorkspace.label}…</span></div>}>
+            <Suspense fallback={<div className={styles.workspaceLoading} role="status"><CircleNotchIcon className="icon" data-loading="true" aria-hidden="true" /><span>Loading {panelWorkspace.label}…</span></div>}>
               <WorkspaceView workspace={panelWorkspace} />
             </Suspense>
           </Surface>}
         </main>
         <div className={styles.updateNotice}>
-          {fullscreenError === "" ? null : <Notice tone="warning" surface="floating" role="alert" icon={Maximize} title="Fullscreen unavailable"
+          {fullscreenError === "" ? null : <Notice tone="warning" surface="floating" role="alert" icon={ArrowsOutIcon} title="Fullscreen unavailable"
             message={fullscreenError} actions={<><Action onClick={dismissFullscreenError}>Dismiss</Action>
               <Action tone="accent" disabled={fullscreenBusy} onClick={() => { void toggleFullscreen(); }}>Try fullscreen again</Action></>} />}
           <UpdateNotice />

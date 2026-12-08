@@ -1,5 +1,5 @@
 import { useIsFetching } from "@tanstack/react-query";
-import { Blend, Film, Repeat, Zap } from "lucide-react";
+import { IntersectIcon, FilmStripIcon, RepeatIcon, LightningIcon } from "@phosphor-icons/react";
 import { lazy, Suspense, useState, type CSSProperties, type ReactNode } from "react";
 import { IconAction } from "../../ui/Controls";
 import { Surface } from "../../ui/Surface";
@@ -8,6 +8,7 @@ import { hourAfter } from "../../map/usePlayback";
 import { useForecastStore } from "../../stores/forecastStore";
 import { PLAYBACK_SPEEDS, useUiStore } from "../../stores/uiStore";
 import { useForecast, type ForecastContext } from "../forecast/useForecast";
+import { useComparisonFrameLoading, useRunComparisonMode } from "../forecast/runComparison";
 import type { FieldProduct } from "../../types/map";
 import { compactUtc, forecastLabel } from "../sounding/soundingTime";
 import { FORECAST_RANGE_ID } from "../toolbar/ForecastControls";
@@ -32,13 +33,18 @@ export function TimelineRegion({ className }: TimelineRegionProps): ReactNode {
   const field = usePanelField(panel);
   const [exportSelection, setExportSelection] = useState<{ anchor: HTMLButtonElement; context: ForecastContext; product: FieldProduct; panel: number } | null>(null);
   const context = forecast.status === "ready" ? forecast.context : null;
-  const loading = useIsFetching({ predicate: ({ queryKey: key }) =>
+  const comparing = useRunComparisonMode() !== null;
+  if (comparing && exportSelection !== null) setExportSelection(null);
+  const comparisonLoading = useComparisonFrameLoading(context);
+  const forecastLoading = useIsFetching({ predicate: ({ queryKey: key }) =>
     (key[0] === "fields" || key[0] === "contours") && key[2] === context?.run && key[3] === context?.hour && key[4] === context?.model.key,
   }) > 0;
+  const loading = comparing ? comparisonLoading : forecastLoading;
   const hours = context?.hours ?? [];
   const index = Math.max(0, hours.indexOf(context?.hour ?? 0));
   const last = Math.max(0, hours.length - 1);
-  const selectionHint = context === null ? "Waiting for forecast" : `${context.model.label} · ${compactUtc(context.run)} run · ${String(hours.length)} frames`;
+  const selectionHint = context === null ? "Waiting for forecast" : comparing ? `${context.model.label} · Shared valid time`
+    : `${context.model.label} · ${compactUtc(context.run)} run · ${String(hours.length)} frames`;
   const validTime = context === null ? "—" : `${compactUtc(context.validTime, { includeWeekday: true })} UTC`;
   const validHint = loading ? "Loading frame…" : "Valid time in UTC";
   const choose = (hour: number): void => { useForecastStore.getState().setPlaying(false); useForecastStore.getState().setHour(hour); };
@@ -57,8 +63,8 @@ export function TimelineRegion({ className }: TimelineRegionProps): ReactNode {
       <span className={hints.hint} data-side="top" aria-hidden="true">{selectionHint}</span>
     </strong>
     <div className={cx(styles.scrubber, hints.target)}>
-      <input id={FORECAST_RANGE_ID} type="range" aria-label="Forecast hour" min={0} max={last} step={1} value={index} disabled={hours.length < 2}
-        aria-valuetext={context === null ? "Forecast unavailable" : `${forecastLabel(context.hour)} · valid ${validTime}`}
+      <input id={FORECAST_RANGE_ID} type="range" aria-label={comparing ? "Shared valid time" : "Forecast hour"} min={0} max={last} step={1} value={index} disabled={hours.length < 2}
+        aria-valuetext={context === null ? "Forecast unavailable" : comparing ? validTime : `${forecastLabel(context.hour)} · valid ${validTime}`}
         style={{ "--played": `${String(last === 0 ? 0 : index / last * 100)}%` } as CSSProperties}
         onChange={(event) => { const hour = hours[Number(event.currentTarget.value)]; if (hour !== undefined) choose(hour); }} />
       {context !== null ? <span className={styles.endHour}>{forecastLabel(hours[last] ?? 0)}</span> : <span className={styles.waiting}>{forecast.status === "error" ? "Forecast unavailable" : forecast.status === "empty" ? "No forecast models" : "Loading forecast…"}</span>}
@@ -73,17 +79,18 @@ export function TimelineRegion({ className }: TimelineRegionProps): ReactNode {
         const current = PLAYBACK_SPEEDS.findIndex((item) => item === speed);
         useUiStore.getState().setSpeed(PLAYBACK_SPEEDS[(current + 1) % PLAYBACK_SPEEDS.length] ?? 1);
       }}>{speed}×<span className={hints.hint} data-side="top" aria-hidden="true">Change playback speed · {speed}×</span></button>
-      <IconAction icon={Repeat} size="sm" label="Loop Forecast Animation" hintSide="top" aria-pressed={loop} onClick={() => { useUiStore.getState().setLoop(!loop); }} />
-      <IconAction className={cx(styles.option, styles.mode)} size="sm" icon={Zap} alternateIcon={{ icon: Blend, active: smooth }}
+      <IconAction icon={RepeatIcon} size="sm" label="Loop Forecast Animation" hintSide="top" aria-pressed={loop} onClick={() => { useUiStore.getState().setLoop(!loop); }} />
+      <IconAction className={cx(styles.option, styles.mode)} size="sm" icon={LightningIcon} alternateIcon={{ icon: IntersectIcon, active: smooth }}
         label="Smooth Playback" hintSide="top" hintText={smooth ? "Smooth · Blend Between Frames" : "Fast · Switch Frames Instantly"}
         aria-pressed={smooth} onClick={() => { useUiStore.getState().setSmoothPlayback(!smooth); }} />
-      <IconAction className={styles.mode} size="sm" icon={Film} label="Export forecast" hintSide="top"
+      <IconAction className={styles.mode} size="sm" icon={FilmStripIcon} label="Export forecast" hintSide="top"
         aria-haspopup="dialog" aria-expanded={exportSelection !== null}
-        disabled={context === null || !context.fieldsAvailable || field.product === null || field.blocked !== null}
+        hintText={comparing ? "Exit Compare runs to export a forecast" : "Export forecast"}
+        disabled={comparing || context === null || !context.fieldsAvailable || field.product === null || field.blocked !== null}
         onClick={(event) => {
           if (context !== null && field.product !== null) setExportSelection({ anchor: event.currentTarget, context, product: field.product, panel });
         }} />
     </div>
-    {exportSelection === null ? null : <Suspense fallback={null}><ForecastExportDialog {...exportSelection} onClose={() => { setExportSelection(null); }} /></Suspense>}
+    {exportSelection === null || comparing ? null : <Suspense fallback={null}><ForecastExportDialog {...exportSelection} onClose={() => { setExportSelection(null); }} /></Suspense>}
   </Surface>;
 }

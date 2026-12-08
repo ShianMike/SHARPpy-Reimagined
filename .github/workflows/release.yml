@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (must match the package version, e.g. v3.11.0). Created if it does not exist."
+        description: "Release tag to publish (must match the package version, e.g. v3.11.1). Created if it does not exist."
         required: true
-        default: "v3.11.0"
+        default: "v3.11.1"
       publish_release:
         description: "Publish after verification; leave off to build a release candidate only."
         required: true
@@ -431,7 +431,7 @@ jobs:
           $result | ConvertTo-Json -Depth 5
 
       - name: Set up Node for the desktop shell
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: "24.12.0", cache: npm, cache-dependency-path: frontend/package-lock.json }
 
       - name: Install frontend dependencies
@@ -677,7 +677,7 @@ jobs:
         with:
           ref: ${{ needs.resolve-release.outputs.source_sha }}
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: "24.12.0", cache: npm, cache-dependency-path: frontend/package-lock.json }
       - run: npm ci
         working-directory: frontend
@@ -838,7 +838,7 @@ jobs:
       # Keep the release unpublished until the final publication step.
       - name: Publish GitHub Release
         id: create-release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ needs.resolve-release.outputs.tag }}
           target_commitish: ${{ needs.resolve-release.outputs.source_sha }}

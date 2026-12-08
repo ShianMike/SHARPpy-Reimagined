@@ -1,5 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
-import { ChevronDown } from "lucide-react";
+import { CaretDownIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { useBackendClient, useBackendHealth } from "../../lib/backend/BackendProvider";
 import type { ForecastModel, ModelStatus } from "../../types/soundings";
@@ -39,7 +39,7 @@ export function ModelBackendStatus({ models, open = true }: { models: readonly F
     <div className={styles.backendToolbar}><div className={styles.backendFilters} role="group" aria-label="Filter model statuses">{FILTERS.map((item) => <button key={item.key} type="button" aria-pressed={filter === item.key} onClick={() => { setFilter(item.key); }}>{item.label}<span aria-hidden="true">{counts[item.key]}</span></button>)}</div><span className={styles.backendProgress} role="status">{checking ? `${String(queries.filter((query) => !query.isFetching && (query.data !== undefined || query.isError)).length)} of ${String(models.length)} checked` : "Select a model for details"}</span></div>
     <ul className={styles.backendList} aria-label="Model backend statuses">{visible.map(({ model, query, status, state, label, message }) => <li key={model.key}>
       <details className={styles.backendModel} data-motion="details">
-        <summary><span className={styles.backendIdentity}><strong>{model.label}</strong><small>{status?.provider ?? "Provider check pending"}</small></span><span className={styles.backendState} data-state={state}><i aria-hidden="true" />{label}</span><ChevronDown className="icon-sm" aria-hidden="true" /></summary>
+        <summary><span className={styles.backendIdentity}><strong>{model.label}</strong><small>{status?.provider ?? "Provider check pending"}</small></span><span className={styles.backendState} data-state={state}><i aria-hidden="true" />{label}</span><CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
         <div className={styles.backendDetail}>
           {query?.isError ? <SoundingErrorNotice error={query.error} operation="get_model_status"
             onRetry={() => { void query.refetch(); }} busy={query.isFetching} testId={`model-status-error-${model.key}`} /> : <p>{message}</p>}

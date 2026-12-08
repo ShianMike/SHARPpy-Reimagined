@@ -1,9 +1,9 @@
-import { Cable, CircleHelp, FileWarning, Server, Settings2, type LucideIcon } from "lucide-react";
+import { PlugsConnectedIcon, QuestionIcon, FileXIcon, HardDrivesIcon, SlidersHorizontalIcon, type Icon } from "@phosphor-icons/react";
 import type { AnyBackendError, ErrorContext } from "../../types/contracts";
 import type { NoticeTone } from "../../components/Notice";
 import { errorRecovery, errorTitle } from "./errorPresentation";
 
-interface FailureCopy { title: string; message: string; icon: LucideIcon; tone: NoticeTone; }
+interface FailureCopy { title: string; message: string; icon: Icon; tone: NoticeTone; }
 
 /** Known service failures get a short explanation; original diagnostics stay in Details. */
 export function errorCopy(error: AnyBackendError, context: ErrorContext | undefined = error.context): FailureCopy {
@@ -19,40 +19,40 @@ export function errorCopy(error: AnyBackendError, context: ErrorContext | undefi
   const base: FailureCopy = { title: errorTitle(context), message, icon, tone: "danger" };
   switch (error.code) {
     case "PYTHON_NOT_FOUND":
-      return { ...base, title: "Weather service is not configured", icon: Settings2,
+      return { ...base, title: "Weather service is not configured", icon: SlidersHorizontalIcon,
         message: "Set up Python 3.11+ with sharpmod, then restart the app. See Details for the required setting." };
     case "BACKEND_UNAVAILABLE":
-      return { ...base, title: "Sounding engine unavailable", icon: Settings2,
+      return { ...base, title: "Sounding engine unavailable", icon: SlidersHorizontalIcon,
         message: "The required calculation engine is missing or incompatible. Check the installation in Details." };
     case "BACKEND_CONFIG_INVALID":
-      return { ...base, title: "Calculation settings need attention", icon: Settings2,
+      return { ...base, title: "Calculation settings need attention", icon: SlidersHorizontalIcon,
         message: "Correct the backend setting shown in Details, then restart the service." };
     case "BRIDGE_SPAWN_FAILED":
-      return { ...base, title: "Weather service could not start", icon: Server,
+      return { ...base, title: "Weather service could not start", icon: HardDrivesIcon,
         message: "Restart the service. If it still cannot start, check the installation in Details." };
     case "BRIDGE_TIMEOUT":
-      return { ...base, title: "Weather service is still starting", icon: Server, tone: "warning",
+      return { ...base, title: "Weather service is still starting", icon: HardDrivesIcon, tone: "warning",
         message: "Wait a moment, then try again." };
     case "BRIDGE_CRASHED":
-      return { ...base, title: "Weather service stopped", icon: Cable, message: "Try again to reconnect." };
+      return { ...base, title: "Weather service stopped", icon: PlugsConnectedIcon, message: "Try again to reconnect." };
     case "BRIDGE_UNAVAILABLE":
-      return { ...base, title: "Weather service is paused", icon: Server,
+      return { ...base, title: "Weather service is paused", icon: HardDrivesIcon,
         message: "Automatic restarts stopped after repeated failures. Restart the service to reconnect." };
     case "BRIDGE_PROTOCOL":
     case "CONTRACT_VIOLATION":
-      return { ...base, title: "App and service data do not match", icon: Cable,
+      return { ...base, title: "App and service data do not match", icon: PlugsConnectedIcon,
         message: "Use matching app and weather service versions. Details show the reported mismatch." };
     case "METHOD_NOT_FOUND":
-      return { ...base, title: "App and service versions differ", icon: Cable,
+      return { ...base, title: "App and service versions differ", icon: PlugsConnectedIcon,
         message: "Install matching versions before trying this action again." };
     case "TRANSPORT_FAILED":
-      return { ...base, icon: Cable, message: "The weather service is not responding. Try again to reconnect." };
+      return { ...base, icon: PlugsConnectedIcon, message: "The weather service is not responding. Try again to reconnect." };
     case "INTERNAL":
       return { ...base, message: "The service could not complete this step. See Details or Logs for the recorded failure." };
     case "SOUNDING_NOT_FOUND":
       return { ...base, title: "Sounding is no longer open", message: "Open the original sounding again to continue." };
     case "SOUNDING_INVALID":
-      return { ...base, title: "Sounding data could not be read", icon: FileWarning };
+      return { ...base, title: "Sounding data could not be read", icon: FileXIcon };
     case "SOUNDING_FETCH_FAILED":
       return { ...base, title: "Sounding download failed" };
     case "CATALOG_UNAVAILABLE":
@@ -61,10 +61,10 @@ export function errorCopy(error: AnyBackendError, context: ErrorContext | undefi
         : context?.operation === "get_model_catalog" ? "Reload the model list to choose a forecast."
         : context?.operation === "get_map_catalog" ? "Reload the parameter list to choose map fields." : error.message };
     case "INVALID_ARGUMENT":
-      return { ...base, title: "Check your selection", icon: Settings2, tone: "warning" };
+      return { ...base, title: "Check your selection", icon: SlidersHorizontalIcon, tone: "warning" };
     case "SOUNDING_UNAVAILABLE":
     case "FIELD_UNAVAILABLE":
-      return { ...base, tone: "warning", icon: CircleHelp };
+      return { ...base, tone: "warning", icon: QuestionIcon };
     default:
       return base;
   }

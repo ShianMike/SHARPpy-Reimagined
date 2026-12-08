@@ -40,7 +40,8 @@ fn apply_animation_axes(
     metadata: &Bound<'_, PyDict>,
     mode: &str,
 ) -> PyResult<()> {
-    if !radius.is_finite() || !(40.0..=500.0).contains(&radius) {
+    let limit = f64::from(crate::hodograph::RING_LIMIT_KNOTS);
+    if !radius.is_finite() || !(40.0..=limit).contains(&radius) {
         return Err(PyValueError::new_err(
             "Animation range must be between 40 and 500 kt.",
         ));
@@ -50,6 +51,12 @@ fn apply_animation_axes(
     let hodo = sw.getattr("hodo")?;
     let width: f64 = hodo.call_method0("width")?.extract()?;
     let height: f64 = hodo.call_method0("height")?.extract()?;
+    // Keep the outer speed ring and endpoint strokes inside the image at the limit.
+    let radius = if radius == limit {
+        radius + 15.
+    } else {
+        radius
+    };
     hodo.setattr("center_loc", "centered")?;
     hodo.setattr("centered", (0.0, 0.0))?;
     hodo.setattr("hodomag", 2.0 * radius * width / width.min(height).max(1.0))?;

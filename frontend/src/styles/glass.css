@@ -27,7 +27,7 @@
   --border-subtle: var(--glass-divider);
 }
 
-:where(.glass, [data-material="glass"]) :where(.lucide, .icon, .icon-sm) {
+:where(.glass, [data-material="glass"]) :where(.icon, .icon-sm) {
   opacity: var(--glass-icon-opacity);
   filter: var(--glass-icon-shadow);
   transition: opacity var(--motion-fast) var(--ease-standard),
@@ -38,8 +38,8 @@
 :where(
   :is(.glass, [data-material="glass"])
     :is(button, a, summary, [role="tab"], [role="option"]):is(:hover, :focus-visible, [aria-pressed="true"], [aria-expanded="true"], [aria-current="page"], [aria-current="true"], [data-active="true"]):not(:disabled)
-    :is(.lucide, .icon, .icon-sm),
-  :is(.glass, [data-material="glass"]) details[open] > summary :is(.lucide, .icon, .icon-sm)
+    :is(.icon, .icon-sm),
+  :is(.glass, [data-material="glass"]) details[open] > summary :is(.icon, .icon-sm)
 ) {
   opacity: var(--glass-icon-active-opacity);
 }

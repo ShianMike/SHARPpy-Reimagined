@@ -1,4 +1,4 @@
-import { Antenna, Globe, Layers, Radar } from "lucide-react";
+import { BroadcastIcon, GlobeIcon, StackIcon, CrosshairIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { cx } from "../../lib/cx";
 import { useMapCatalog, usePanelRadar, useRadarSiteFrame, useRadarSites } from "../../map/mapQueries";
@@ -33,7 +33,7 @@ export function LiveRadarControls({ className, scansRef }: { className?: string 
     : selected?.key === "echo-tops" ? "Full volume"
     : selected?.key === "reflectivity" || selected?.key === "base-reflectivity" || selected?.key === "velocity" || selected?.key === "hydrometeor" ? "Lowest available" : "Not applicable";
   return <Surface className={cx(controls.fields, styles.fields, className)} data-motion="fade" role="group" aria-label="Live radar" aria-description={`Controls for Panel ${String(panel + 1)}. Available elevations depend on the radar and its scan pattern.`} data-testid="live-radar-fields">
-    <SourceSelect label="Network" toolbarIcon={Globe} popup="list" value={activeNetwork}
+    <SourceSelect label="Network" toolbarIcon={GlobeIcon} popup="list" value={activeNetwork}
       options={[{ value: "all", label: "All networks" }, ...networks.map((country) => ({ value: country, label: radarNetworkLabel(country).split(" · ")[0] ?? country, detail: country === "OPERA" ? "Europe · OPERA · compatible scans only" : radarNetworkLabel(country) }))]}
       onChange={(country) => {
         setNetwork(country);
@@ -47,7 +47,7 @@ export function LiveRadarControls({ className, scansRef }: { className?: string 
           state.requestFocus(target.id, { latitude: target.latitude, longitude: target.longitude });
         }
       }} />
-    <SourceSelect label="Site" toolbarIcon={Antenna} popup="list" searchLabel="Find a radar by code or place name"
+    <SourceSelect label="Site" toolbarIcon={BroadcastIcon} popup="list" searchLabel="Find a radar by code or place name"
       value={scope === "mosaic" ? "mosaic" : site ?? "nearest"}
       options={[
         ...(activeNetwork === "all" || activeNetwork === "US" ? [{ value: "mosaic", label: "CONUS mosaic" }] : []),
@@ -64,13 +64,13 @@ export function LiveRadarControls({ className, scansRef }: { className?: string 
         const selectedSite = sites.data?.sites.find((item) => item.id === value);
         if (selectedSite !== undefined) state.requestFocus(selectedSite.id, { latitude: selectedSite.latitude, longitude: selectedSite.longitude });
       }} />
-    <SourceSelect label={`Site Product${panel > 0 ? ` · ${String(panel + 1)}` : ""}`} toolbarIcon={Radar} popup="list" value={selected?.key ?? ""} disabled={products.length === 0}
+    <SourceSelect label={`Site Product${panel > 0 ? ` · ${String(panel + 1)}` : ""}`} toolbarIcon={CrosshairIcon} popup="list" value={selected?.key ?? ""} disabled={products.length === 0}
       options={products.length === 0 ? [{ value: "", label: catalog.isError ? "Unavailable" : "Loading…" }] : products.map((item) => ({ value: item.key, label: provider === "MRRL" && item.key === "reflectivity" ? "Reflectivity" : item.label, detail: item.units }))}
       onChange={useMapStore.getState().setRadarProduct} />
     <div ref={scansRef} className={styles.scanSlot} />
-    {tiltable && selected !== undefined ? <RadarTiltSelect label="Site Tilt" toolbarIcon={Layers} site={effectiveSite} product={selected.key} tilt={tilt} angle={scan?.elevationAngle} />
+    {tiltable && selected !== undefined ? <RadarTiltSelect label="Site Tilt" toolbarIcon={StackIcon} site={effectiveSite} product={selected.key} tilt={tilt} angle={scan?.elevationAngle} />
       : <button type="button" className={controls.trigger} aria-label="Site Tilt" aria-description={german && scope === "site" ? "DWD precipitation scans vary their elevation with direction." : scope === "site" && tiltLabel === "Lowest available" ? "This radar provides its lowest available elevation." : "Choose Base Reflectivity, Velocity or Correlation Coefficient to select an elevation. Accumulations and Enhanced Echo Tops use the full volume."} disabled>
-        <Layers className="icon-sm" aria-hidden="true" /><span className={controls.triggerCopy}><span className={controls.name}>Site Tilt</span><strong>{tiltLabel}</strong></span>
+        <StackIcon className="icon-sm" aria-hidden="true" /><span className={controls.triggerCopy}><span className={controls.name}>Site Tilt</span><strong>{tiltLabel}</strong></span>
       </button>}
   </Surface>;
 }

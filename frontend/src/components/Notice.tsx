@@ -2,7 +2,7 @@
 // "floating" makes it its own glass surface (map notices); "flat" sits inside
 // another surface or an opaque workspace.
 
-import { CircleAlert, Info, TriangleAlert, type LucideIcon } from "lucide-react";
+import { WarningCircleIcon, InfoIcon, WarningIcon, type Icon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 import { Surface } from "../ui/Surface";
 import styles from "./Notice.module.css";
@@ -20,7 +20,7 @@ export interface NoticeProps {
   role?: "status" | "alert";
   testId?: string;
   showIcon?: boolean;
-  icon?: LucideIcon;
+  icon?: Icon;
   /** Extra content after the detail line, such as a log path. */
   children?: ReactNode;
 }
@@ -38,7 +38,7 @@ export function Notice({
   icon,
   children,
 }: NoticeProps): ReactNode {
-  const Icon = icon ?? (tone === "danger" ? CircleAlert : tone === "warning" ? TriangleAlert : Info);
+  const Icon = icon ?? (tone === "danger" ? WarningCircleIcon : tone === "warning" ? WarningIcon : InfoIcon);
   const body = (
     <>
       <div className={styles.contentRow}>

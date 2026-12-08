@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
-import { Hand, MousePointer2, PenTool } from "lucide-react";
+import { HandIcon, CursorIcon, PenNibIcon } from "@phosphor-icons/react";
 import { useHoverStore } from "../../map/hover/hoverStore";
 import { useBoxSoundingStore } from "../../stores/boxSoundingStore";
 import { useForecastDrawingStore } from "../../stores/forecastDrawingStore";
@@ -22,7 +22,7 @@ export function MapInteractionControls(): ReactNode {
     {([false, true] as const).map((value) => {
       const label = value ? "Inspect" : "Navigate";
       const description = value ? "Show map hover readouts" : "Pan and zoom without hover readouts";
-      return <IconAction key={label} icon={value ? MousePointer2 : Hand} size="sm" label={label} hintSide="top"
+      return <IconAction key={label} icon={value ? CursorIcon : HandIcon} size="sm" label={label} hintSide="top"
         aria-description={description} aria-pressed={!drawing && !selectingBox && inspecting === value} disabled={saving}
         onClick={() => {
           useForecastDrawingStore.getState().setEnabled(false);
@@ -30,7 +30,7 @@ export function MapInteractionControls(): ReactNode {
           useHoverStore.getState().setInspecting(value);
         }} />;
     })}
-    {live ? null : <IconAction className={styles.drawForecast} icon={PenTool} size="sm" label="Draw Forecast" hintSide="top"
+    {live ? null : <IconAction className={styles.drawForecast} icon={PenNibIcon} size="sm" label="Draw Forecast" hintSide="top"
       hintText={drawUnavailable ? "Draw Forecast needs an interactive map" : "Draw Forecast"}
       aria-description={drawUnavailable ? "Draw Forecast needs an interactive map." : undefined}
       aria-pressed={drawing} disabled={drawUnavailable || saving} onClick={() => { useForecastDrawingStore.getState().setEnabled(!drawing); }} />}

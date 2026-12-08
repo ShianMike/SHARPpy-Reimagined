@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
+import viewExample from "@contracts/public/soundings/view.example.json";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import { createTransport } from "../../lib/backend/fixtureTransport";
 import { registerSoundingMapContext, type SoundingMapContext, type SoundingMapSnapshot } from "../../map/runtime/soundingLocator";
 import type { SoundingSummary } from "../../types/soundings";
-import type { SoundingView } from "../../types/soundingView";
+import type { SoundingView, ViewRequest } from "../../types/soundingView";
 import { useSoundingStore } from "../../stores/soundingStore";
 import { useMapStore } from "../../stores/mapStore";
-import { useSoundingLocator } from "./useSoundingLocator";
+import { renderWithBackend } from "../../test/backendHarness";
+import { SoundingImage } from "./SoundingImage";
+import { useSoundingLocator, useSoundingLocatorSource } from "./useSoundingLocator";
 
 const fixture = vi.hoisted(() => {
   const request = { model: "hrrr", product: "tmp", runTime: "2026-11-15T00:00:00Z", forecastHour: 2 };
@@ -41,14 +45,59 @@ beforeEach(() => {
   fixture.capture.mockResolvedValue(locator);
   fixture.compose.mockImplementation((source: SoundingView) => Promise.resolve({ ...source, image: new Blob(["composed"], { type: "image/png" }) }));
 });
-afterEach(() => { cleanup(); unregisterContext(); queryClient.clear(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); unregisterContext(); queryClient.clear(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
 
+function useFixtureLocator(view: SoundingView) {
+  const source = useSoundingLocatorSource("test", 0);
+  return useSoundingLocator("test", 0, source, view);
+}
+
+it("keeps the ordinary sounding visible until the reserved render is available for composition", async () => {
+  useMapStore.setState({ view: "live" });
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("URL", class extends URL {
+    static override createObjectURL(blob: Blob): string { return `blob:${String(blob.size)}`; }
+    static override revokeObjectURL() {}
+  });
+
+  const png = btoa(String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13));
+  const ordinary = { ...viewExample, width: view.width, height: view.height, image: png, locatorBounds: view.locatorBounds };
+  const reserved = { ...ordinary, width: 4200 };
+  let finishReserved: () => void = () => undefined;
+  const pending = new Promise((resolve) => { finishReserved = () => { resolve(reserved); }; });
+  const render = vi.fn((request: ViewRequest) => request.reserveLocator === true ? pending : Promise.resolve(ordinary));
+  const base = createTransport();
+  renderWithBackend(<SoundingImage soundingId={summary.soundingId} choice="MU" title="Locator test" />, {
+    ...base, call: (command, args) => command === "render_sounding_view" ? render(args?.view as ViewRequest) : base.call(command, args),
+  });
+
+  const displayed = await screen.findByTestId("sounding-image");
+  const ordinaryUrl = displayed.getAttribute("src");
+  expect(render).toHaveBeenNthCalledWith(1, { edits: [] });
+  act(() => { useMapStore.setState({ view: "map" }); });
+  await waitFor(() => { expect(render).toHaveBeenNthCalledWith(2, { edits: [], reserveLocator: true }); });
+  expect(displayed.getAttribute("src")).toBe(ordinaryUrl);
+  expect(fixture.capture).not.toHaveBeenCalled();
+  expect(fixture.compose).not.toHaveBeenCalled();
+
+  act(finishReserved);
+  await waitFor(() => {
+    expect(fixture.compose).toHaveBeenCalledOnce();
+    expect(fixture.compose).toHaveBeenCalledWith(expect.objectContaining({ width: reserved.width }), locator, "Norman, Oklahoma");
+    expect(displayed.getAttribute("src")).not.toBe(ordinaryUrl);
+  });
+  expect(render).toHaveBeenCalledTimes(2);
+  act(() => { useMapStore.setState({ view: "live" }); });
+  expect(screen.getByTestId("sounding-image").getAttribute("src")).toBe(ordinaryUrl);
+  expect(render).toHaveBeenCalledTimes(2);
+});
+
 it("replaces the displayed and exported image only after the matching map is composed", async () => {
-  const hook = renderHook(() => useSoundingLocator("test", 0, view), { wrapper });
+  const hook = renderHook(() => useFixtureLocator(view), { wrapper });
   expect(hook.result.current.view).toBe(view);
   expect(hook.result.current.pending).toBe(true);
   await waitFor(() => { expect(hook.result.current.view?.image).not.toBe(view.image); });
@@ -61,7 +110,7 @@ it("replaces the displayed and exported image only after the matching map is com
 
 it("never attaches an earlier model run to a sounding", async () => {
   useSoundingStore.setState({ open: [{ ...summary, runTime: "2026-11-14T00:00:00Z" }] });
-  const hook = renderHook(() => useSoundingLocator("test", 0, view), { wrapper });
+  const hook = renderHook(() => useFixtureLocator(view), { wrapper });
   await new Promise((resolve) => { setTimeout(resolve, 0); });
   expect(hook.result.current.view).toBe(view);
   expect(fixture.capture).not.toHaveBeenCalled();
@@ -69,7 +118,7 @@ it("never attaches an earlier model run to a sounding", async () => {
 });
 
 it("renders a fresh locator for a higher resolution instead of reusing the small capture", async () => {
-  const hook = renderHook(({ source }) => useSoundingLocator("test", 0, source), { wrapper, initialProps: { source: view } });
+  const hook = renderHook(({ source }) => useFixtureLocator(source), { wrapper, initialProps: { source: view } });
   await waitFor(() => { expect(hook.result.current.pending).toBe(false); });
   expect(fixture.capture).toHaveBeenLastCalledWith(expect.anything(), 35, -97, { width: 450, height: 220 }, expect.any(AbortSignal));
   const larger = { ...view, width: 4200, height: 2800 };
@@ -82,7 +131,7 @@ it("renders a fresh locator for a higher resolution instead of reusing the small
 
 it("omits the locator while the active map is unavailable", async () => {
   useMapStore.setState({ view: "live" });
-  const hook = renderHook(() => useSoundingLocator("test", 0, view), { wrapper });
+  const hook = renderHook(() => useFixtureLocator(view), { wrapper });
   await new Promise((resolve) => { setTimeout(resolve, 0); });
   expect(hook.result.current.view).toBe(view);
   expect(fixture.capture).not.toHaveBeenCalled();
@@ -90,7 +139,7 @@ it("omits the locator while the active map is unavailable", async () => {
 });
 
 it("refreshes the snapshot if a panel publishes a replacement for the same forecast", async () => {
-  const hook = renderHook(() => useSoundingLocator("test", 0, view), { wrapper });
+  const hook = renderHook(() => useFixtureLocator(view), { wrapper });
   await waitFor(() => { expect(fixture.compose).toHaveBeenCalledOnce(); });
   let unregisterReplacement: () => void = () => undefined;
   act(() => { unregisterReplacement = registerSoundingMapContext({ panel: 0, request: fixture.request,

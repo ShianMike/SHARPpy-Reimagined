@@ -1,4 +1,4 @@
-import { LoaderCircle } from "lucide-react";
+import { CircleNotchIcon } from "@phosphor-icons/react";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { Action } from "../../ui/Controls";
 import type { ViewPoint } from "../../types/soundingView";
@@ -38,6 +38,6 @@ export function PointEditor({ point, busy, onApply }: {
     </span></div>
       {invalid.has(field.key) ? <span id={`${id}-${field.key}-error`} className={styles.invalid} role="alert">{values[field.key]?.trim() === "" ? "Enter a value." : `Range: ${String(field.displayMin)} to ${String(field.displayMax)} ${field.displayUnit}.`}</span> : null}
     </label>)}</div>
-    <Action type="submit" tone="accent" disabled={invalid.size > 0 || busy} aria-label="Apply changes" aria-description="Recalculates the profile. Use Undo to revert.">{busy ? <LoaderCircle className="icon-sm" data-loading="true" aria-hidden="true" /> : null}{busy ? "Applying…" : "Apply"}</Action>
+    <Action type="submit" tone="accent" disabled={invalid.size > 0 || busy} aria-label="Apply changes" aria-description="Recalculates the profile. Use Undo to revert.">{busy ? <CircleNotchIcon className="icon-sm" data-loading="true" aria-hidden="true" /> : null}{busy ? "Applying…" : "Apply"}</Action>
   </form>;
 }

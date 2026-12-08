@@ -11,83 +11,20 @@ HODO_ZOOM_KTS = float(os.environ.get("HODO_ZOOM_KTS", "160"))
 
 
 def _install_hodo_0500():
-    """Add a distinct 0-500 m band to the hodograph height coloring.
+    """Wire the native, pressure-limited wind trace into the Qt plot."""
+    import sharppy.viz.hodo as _hodo_mod
+    from sharpmod_rs import draw_hodograph_trace
 
-    The vendored ``plotHodo.draw_hodo`` colors segments at 0-1/1-3/3-6/6-9/9-12
-    km. This overrides it to insert a 500 m boundary so the innermost 0-500 m of
-    the hodograph is drawn in :data:`HODO_0_500_COLOR`, then the usual config
-    band colors. Falls back to the original on any error. Idempotent.
-    """
-    try:
-        import sharppy.viz.hodo as _hodo_mod
-        import sharppy.sharptab as _tab
-        import numpy as _np
-        _cls = _hodo_mod.plotHodo
-        if getattr(_cls, "_sharpmod_0500", False):
-            return
-        _QtGui = _hodo_mod.QtGui
-        _QtCore = _hodo_mod.QtCore
-        try:
-            from qtpy.QtGui import QPainterPath as _QPP
-        except Exception:
-            _QPP = _QtGui.QPainterPath
-        _orig = _cls.draw_hodo
+    _cls = _hodo_mod.plotHodo
+    if getattr(_cls, "_sharpmod_0500", False):
+        return
 
-        def draw_hodo(self, qp, prof, colors, width=2):
-            try:
-                try:
-                    mask = _np.maximum(_np.maximum(prof.u.mask, prof.v.mask),
-                                       prof.hght.mask)
-                    z = _tab.interp.to_agl(prof, prof.hght)[~mask]
-                    u = prof.u[~mask]; v = prof.v[~mask]
-                except Exception:
-                    z = _tab.interp.to_agl(prof, prof.hght)
-                    u = prof.u; v = prof.v
-                xx, yy = self.uv_to_pix(u, v)
-                # Insert a single 500 m boundary into the vendored band edges
-                # (0-3/3-6/6-9/9-12 km). This yields five segments whose colors
-                # line up 1:1 with ``[0-500 m] + colors`` -- the 0-500 m band is
-                # magenta and the remaining bands keep their configured colors
-                # (500 m-3 km, 3-6, 6-9, 9-12). The previous version inserted a
-                # 1000 m edge too, which shifted every band's color and ran the
-                # colors list out of range.
-                seg_bnds = _np.maximum(
-                    [0., 500., 3000., 6000., 9000., 12000.], z.min())
-                c0500 = _semantic_qcolor(
-                    self, "hodo_0500", override=HODO_0_500_COLOR)
-                hcolors = [c0500] + list(colors)   # 0-500 m + the 4 bands
-                seg_x = [_tab.interp.generic_interp_hght(b, z, xx)
-                         for b in seg_bnds if b <= z.max()]
-                seg_y = [_tab.interp.generic_interp_hght(b, z, yy)
-                         for b in seg_bnds if b <= z.max()]
-                seg_idxs = _np.searchsorted(z, seg_bnds)
-                for idx in range(len(seg_x) - 1):
-                    pen = _QtGui.QPen(hcolors[idx], width)
-                    pen.setStyle(_QtCore.Qt.SolidLine)
-                    qp.setPen(pen)
-                    path = _QPP()
-                    path.moveTo(seg_x[idx], seg_y[idx])
-                    for z_idx in range(seg_idxs[idx], seg_idxs[idx + 1]):
-                        path.lineTo(xx[z_idx], yy[z_idx])
-                    path.lineTo(seg_x[idx + 1], seg_y[idx + 1])
-                    qp.drawPath(path)
-                if z.max() < max(seg_bnds):
-                    idx = len(seg_x) - 1
-                    pen = _QtGui.QPen(hcolors[idx], width)
-                    pen.setStyle(_QtCore.Qt.SolidLine)
-                    qp.setPen(pen)
-                    path = _QPP()
-                    path.moveTo(seg_x[idx], seg_y[idx])
-                    for z_idx in range(seg_idxs[idx], len(xx)):
-                        path.lineTo(xx[z_idx], yy[z_idx])
-                    qp.drawPath(path)
-            except Exception:
-                _orig(self, qp, prof, colors, width=width)
+    def draw_hodo(self, qp, prof, colors, width=2):
+        low_color = _semantic_qcolor(self, "hodo_0500", override=HODO_0_500_COLOR)
+        return draw_hodograph_trace(self, qp, prof, colors, low_color, width)
 
-        _cls.draw_hodo = draw_hodo
-        _cls._sharpmod_0500 = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    _cls.draw_hodo = draw_hodo
+    _cls._sharpmod_0500 = True
 
 
 def _install_hodo_zoom():

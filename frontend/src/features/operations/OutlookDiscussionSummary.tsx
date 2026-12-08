@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react";
+import { CaretDownIcon } from "@phosphor-icons/react";
 import { useId, useState, type ReactNode } from "react";
 import { cx } from "../../lib/cx";
 import type { OutlookDiscussion } from "../../types/map";
@@ -71,7 +71,7 @@ export function OutlookDiscussionSummary({ discussion, compact = false }: Outloo
             onClick={() => { setOpen((wasOpen) => !wasOpen); }}
           >
             {open ? "Hide full discussion" : expandLabel}
-            {compact ? null : <ChevronDown className="icon-sm" aria-hidden="true" />}
+            {compact ? null : <CaretDownIcon className="chevron icon-sm" aria-hidden="true" />}
           </button>
         )}
       </div>

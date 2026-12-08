@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { LucideIcon } from "lucide-react";
+import type { Icon } from "@phosphor-icons/react";
 import { useEffect } from "react";
 import { useBackendClient } from "../../lib/backend/BackendProvider";
 import { radarTiltQuery } from "../../map/radarTiltQueries";
@@ -13,7 +13,7 @@ import { SoundingErrorNotice } from "../sounding/SoundingErrorNotice";
 
 /** Both pickers offer confirmed cuts for this site, product and viewing time. */
 export function RadarTiltSelect({ label, site, product, tilt, angle, toolbarIcon }: {
-  label: string; site: string | null; product: string; tilt: RadarTilt; angle?: number | null | undefined; toolbarIcon?: LucideIcon;
+  label: string; site: string | null; product: string; tilt: RadarTilt; angle?: number | null | undefined; toolbarIcon?: Icon;
 }) {
   const client = useBackendClient();
   const panel = useMapStore((state) => state.activePanel);

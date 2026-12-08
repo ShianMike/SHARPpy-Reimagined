@@ -9,7 +9,7 @@
 
 import { useAppStore } from "./appStore";
 import { useGraphicsStore } from "./graphicsStore";
-import { useMapStore } from "./mapStore";
+import { panelLayers, useMapStore } from "./mapStore";
 import { useForecastStore } from "./forecastStore";
 import { useUiStore } from "./uiStore";
 import { DEFAULT_PREFERENCES, parsePreferences, PREFERENCES_KEY, warnPreferences as warn, type Preferences } from "./preferenceValues";
@@ -148,6 +148,10 @@ export function resetLayerSettings(): void {
     layers: initial.layers,
     panels: state.panels.map((panel, index) => ({ ...panel, reportWindowS: initial.reportWindowS,
       reportFilter: initial.reportFilter, layers: initial.panels[index]?.layers ?? initial.layers })),
+    comparisonLayers: state.comparisonLayers?.map((_, panel) => {
+      const layers = panelLayers(initial, panel);
+      return { ...layers, "model-field": { ...layers["model-field"], visible: true } };
+    }) ?? null,
     layerOrder: initial.layerOrder,
     projection: initial.projection,
     radarProduct: initial.radarProduct,

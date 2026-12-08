@@ -16,9 +16,9 @@ it("restores valid forecast export choices and defaults missing or invalid field
     expect(merge({ forecastExport }, state).forecastExport).toEqual(DEFAULT_FORECAST_EXPORT_SETTINGS);
   }
   expect(merge({ forecastExport: { scope: "layout", width: 2560, delay: 500 } }, state).forecastExport)
-    .toEqual({ scope: "layout", width: 2560, delay: 500 });
+    .toEqual({ mode: "animation", scope: "layout", width: 2560, delay: 500 });
   expect(merge({ forecastExport: { scope: "layout", width: 9999, delay: 1000 } }, state).forecastExport)
-    .toEqual({ scope: "layout", width: 1920, delay: 1000 });
+    .toEqual({ mode: "animation", scope: "layout", width: 1920, delay: 1000 });
 });
 
 it("persists forecast export settings and rehydrates them across a fresh UI session", async () => {
@@ -31,7 +31,7 @@ it("persists forecast export settings and rehydrates them across a fresh UI sess
   if (saved === null) throw new Error("Export settings were not saved");
   await storage.setItem("sharppy-workspace-ui", saved);
   await useUiStore.persist.rehydrate();
-  expect(useUiStore.getState().forecastExport).toEqual({ width: 3840, delay: 250, scope: "layout" });
+  expect(useUiStore.getState().forecastExport).toEqual({ mode: "animation", width: 3840, delay: 250, scope: "layout" });
 });
 
 it("validates persisted workspace settings and ignores transient navigation state", () => {

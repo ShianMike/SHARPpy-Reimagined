@@ -1,4 +1,4 @@
-import { Shrink, SquareDashedMousePointer } from "lucide-react";
+import { ArrowsInIcon, SelectionIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 import { failureOf, transportFailed } from "../../lib/backend/errors";
 import { useRestartBackend } from "../../lib/backend/useRestartBackend";
@@ -14,10 +14,10 @@ export function BoxSoundingIssue({ error, onRetry, onRedraw, onDismiss, busy }: 
   // Recognise the native extractor's limit messages; leave other failures intact.
   const limit = failure.code === "INVALID_ARGUMENT"
     ? /(?:more than|exceeds the)\s+(\d+)\s+(native[- ]columns?|square-kilometre)/i.exec(failure.message) : null;
-  if (limit !== null) return <Notice tone="warning" title="Box is too large" icon={Shrink} role="alert" testId="box-error"
+  if (limit !== null) return <Notice tone="warning" title="Box is too large" icon={ArrowsInIcon} role="alert" testId="box-error"
     message={`Maximum ${Number(limit[1]).toLocaleString("en-US")} ${limit[2] === "square-kilometre" ? "km²" : "grid columns"}.`}
     actions={<Action tone="accent" onClick={onRedraw}>
-      <SquareDashedMousePointer className="icon" aria-hidden="true" />Draw a smaller box
+      <SelectionIcon className="icon" aria-hidden="true" />Draw a smaller box
     </Action>} />;
   return <>
     <BackendErrorNotice error={failure} operation="open_sounding" onRetry={onRetry} onRestart={restart}

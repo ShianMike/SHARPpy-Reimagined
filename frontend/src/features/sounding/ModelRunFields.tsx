@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
 import type { ForecastModel } from "../../types/soundings";
 import { IconAction } from "../../ui/Controls";
 import { SourceDate, SourceSelect } from "./SourceFields";
@@ -26,10 +26,10 @@ export function ModelRunFields({ model, run, onChange }: {
     <div className={styles.field}>
       <span>Run date (UTC)</span>
       <div className={styles.runDateRow}>
-        <IconAction icon={ChevronLeft} size="sm" label="Previous run date" disabled={!scheduled || date <= "0001-01-01"}
+        <IconAction icon={CaretLeftIcon} size="sm" label="Previous run date" disabled={!scheduled || date <= "0001-01-01"}
           onClick={() => { chooseDate(addHours(run, -24).slice(0, 10)); }} />
         <SourceDate label="Run date (UTC)" value={date} max={newestDate} disabled={!scheduled} showLabel={false} onChange={chooseDate} />
-        <IconAction icon={ChevronRight} size="sm" label="Next run date" disabled={!scheduled || date >= newestDate}
+        <IconAction icon={CaretRightIcon} size="sm" label="Next run date" disabled={!scheduled || date >= newestDate}
           onClick={() => { chooseDate(addHours(run, 24).slice(0, 10)); }} />
       </div>
     </div>

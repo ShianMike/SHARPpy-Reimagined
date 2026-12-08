@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
 import { captureSoundingMap, mapContextMatchesSounding, soundingMapContext, soundingMapRevision, subscribeSoundingMapContext, type SoundingMapSnapshot } from "../../map/runtime/soundingLocator";
 import { useForecastStore } from "../../stores/forecastStore";
 import { useAppStore } from "../../stores/appStore";
@@ -9,42 +9,42 @@ import { formatCoordinates } from "../../stations/stationFormat";
 import type { SoundingView } from "../../types/soundingView";
 import { composeSoundingLocator } from "./soundingLocatorImage";
 
-/** Capture only an already displayed, matching forecast; the sounding itself never waits on map I/O. */
-export function useSoundingLocator(id: string, timeIndex: number, view: SoundingView | undefined) {
+export function useSoundingLocatorSource(id: string, timeIndex: number) {
   const summary = useSoundingStore((state) => state.open.find((item) => item.soundingId === id));
   const panel = useMapStore((state) => state.activePanel);
   const mapView = useMapStore((state) => state.view);
+  const exporting = useForecastStore((state) => state.exporting);
+  const context = useSyncExternalStore(subscribeSoundingMapContext, () => soundingMapContext(panel), () => null);
+  if (summary?.latitude == null || summary.longitude == null || mapView !== "map" || exporting
+    || context === null || !mapContextMatchesSounding(context, summary, timeIndex)) return null;
+  return { context, latitude: summary.latitude, longitude: summary.longitude, stationName: summary.stationName };
+}
+
+/** Capture the displayed map for the matching render without delaying the sounding image. */
+export function useSoundingLocator(id: string, timeIndex: number, source: ReturnType<typeof useSoundingLocatorSource>,
+  view: SoundingView | undefined, isPlaceholder = false) {
+  const context = source?.context ?? null;
   const projection = useMapStore((state) => state.projection);
-  const layers = useMapStore((state) => panelLayers(state, panel));
+  const layers = useMapStore((state) => context === null ? null : panelLayers(state, context.panel));
   const layerOrder = useMapStore((state) => state.layerOrder);
   const camera = useMapStore((state) => state.cameraSnapshot);
   const point = useAppStore((state) => state.selectedPoint);
   const station = useAppStore((state) => state.selectedStationId);
-  const exporting = useForecastStore((state) => state.exporting);
-  const context = useSyncExternalStore(subscribeSoundingMapContext, () => soundingMapContext(panel), () => null);
-  const bounds = view?.locatorBounds;
-  const location = summary?.stationName?.trim() || bounds?.location || (
-    summary?.latitude != null && summary.longitude != null
-      ? formatCoordinates({ latitude: summary.latitude, longitude: summary.longitude }) : ""
-  );
+  const bounds = isPlaceholder ? undefined : view?.locatorBounds;
+  const location = source?.stationName?.trim() || bounds?.location || (source === null ? "" : formatCoordinates(source));
   const size = bounds === undefined || view === undefined ? undefined : {
     width: Math.ceil((bounds.right - bounds.left) * view.width),
     height: Math.ceil((bounds.bottom - bounds.top) * view.height),
   };
-  const enabled = size !== undefined && summary?.latitude != null && summary.longitude != null
-    && mapView === "map" && !exporting && context !== null
-    && mapContextMatchesSounding(context, summary, timeIndex);
+  const enabled = size !== undefined && source !== null;
   const snapshot = useQuery({
-    queryKey: ["soundings", "locator", id, timeIndex, soundingMapRevision(context), panel, projection, camera, layers, layerOrder, point, station, size],
-    enabled,
+    queryKey: ["soundings", "locator", id, timeIndex, soundingMapRevision(context), context?.panel, projection, camera, layers, layerOrder, point, station, size],
     retry: false,
     staleTime: Infinity,
     refetchOnMount: "always",
     gcTime: 5 * 60_000,
-    queryFn: ({ signal }) => {
-      if (size === undefined || context === null || summary?.latitude == null || summary.longitude == null) return null;
-      return captureSoundingMap(context, summary.latitude, summary.longitude, size, AbortSignal.any([signal, AbortSignal.timeout(8_000)]));
-    },
+    queryFn: enabled ? ({ signal }) => captureSoundingMap(source.context, source.latitude, source.longitude, size,
+      AbortSignal.any([signal, AbortSignal.timeout(8_000)])) : skipToken,
   });
   const [composed, setComposed] = useState<{ view: SoundingView; snapshot: SoundingMapSnapshot; location: string; result: SoundingView } | null>(null);
   const current = enabled && !snapshot.isFetching ? snapshot.data ?? null : null;
@@ -61,5 +61,8 @@ export function useSoundingLocator(id: string, timeIndex: number, view: Sounding
   }, [view, current, location]);
   const finished = view !== undefined && current !== null && composed?.view === view && composed.snapshot === current
     && composed.location === location;
-  return { view: finished ? composed.result : view, pending: enabled && (snapshot.isFetching || current !== null && !finished) };
+  const result = finished ? composed.result : view;
+  const inset = result?.image !== view?.image ? result?.locatorBounds : undefined;
+  const contains = (x: number, y: number): boolean => inset !== undefined && x >= inset.left && x <= inset.right && y >= inset.top && y <= inset.bottom;
+  return { view: result, pending: enabled && (snapshot.isFetching || current !== null && !finished), contains };
 }

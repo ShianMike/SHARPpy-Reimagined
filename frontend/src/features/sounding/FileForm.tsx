@@ -2,7 +2,7 @@
 // the other formats sharpmod's decoders read). The file is read here and sent
 // to the backend, which decides whether it is a sounding.
 import { useRef, useState, type ReactNode } from "react";
-import { FileUp } from "lucide-react";
+import { FileArrowUpIcon } from "@phosphor-icons/react";
 import { Notice } from "../../components/Notice";
 import { Action } from "../../ui/Controls";
 import { SoundingErrorNotice } from "./SoundingErrorNotice";
@@ -62,7 +62,7 @@ function ProfileFileForm(): ReactNode {
   return (
     <div className={styles.form}>
       <div className={styles.fileField}>
-        <FileUp aria-hidden="true" />
+        <FileArrowUpIcon aria-hidden="true" />
         <strong>{file === null ? "Import a sounding" : file.name}</strong>
         <span className={styles.hint}>{file === null ? "Files up to 5 MiB" : `${(file.size / 1024).toFixed(1)} KiB`}</span>
         <Action onClick={() => { input.current?.click(); }}>{file === null ? "Browse files" : "Change file"}</Action>
@@ -95,7 +95,7 @@ function ProfileFileForm(): ReactNode {
         </Action>
         {(reading || open.isPending) && file !== null ? <span className={styles.busy} data-motion="fade" role="status">{`Reading ${file.name}`}</span> : null}
       </div>
-      {problem === null ? null : <Notice tone="warning" role="alert" icon={FileUp} title={file?.size === 0 ? "File is empty" : file !== null && file.size > MAX_FILE_BYTES ? "File is too large" : "File could not be read"}
+      {problem === null ? null : <Notice tone="warning" role="alert" icon={FileArrowUpIcon} title={file?.size === 0 ? "File is empty" : file !== null && file.size > MAX_FILE_BYTES ? "File is too large" : "File could not be read"}
         message={problem} actions={<Action onClick={() => { input.current?.click(); }}>Choose another file</Action>} />}
       {open.isError ? (
         <SoundingErrorNotice

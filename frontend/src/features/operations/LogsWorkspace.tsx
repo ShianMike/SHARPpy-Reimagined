@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Copy, Download, Search, SquareTerminal, Trash2, X } from "lucide-react";
+import { CheckIcon, CaretDownIcon, CopyIcon, DownloadSimpleIcon, MagnifyingGlassIcon, TerminalWindowIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { formatDiagnosticSummary } from "../../lib/diagnostics";
 import { MAX_LOG_ENTRIES, useLogStore, type LogEntry, type LogLevel } from "../../stores/logStore";
@@ -37,28 +37,28 @@ export function LogsWorkspace(): ReactNode {
     } catch { setExportError("The log could not be exported. Try again."); }
   };
   return <div className={styles.page}>
-    <header className={styles.heading}><div><h1>Logs</h1><p>Requests, errors, and connection changes in this session.</p></div><HealthIndicator /><Action onClick={exportLogs} disabled={filtered.length === 0}><Download className="icon-sm" aria-hidden="true" />Export view</Action></header>
+    <header className={styles.heading}><div><h1>Logs</h1><p>Requests, errors, and connection changes in this session.</p></div><HealthIndicator /><Action onClick={exportLogs} disabled={filtered.length === 0}><DownloadSimpleIcon className="icon-sm" aria-hidden="true" />Export view</Action></header>
     <div className={styles.tools}>
       <div className={styles.filters} role="group" aria-label="Log level" data-selection-track="horizontal"
         style={{ "--selection-index": LEVELS.findIndex((item) => item.value === level) } as CSSProperties}>
         {LEVELS.map((item) => <button key={item.value} type="button" aria-pressed={level === item.value} onClick={() => { setLevel(item.value); }}>{item.label}<span aria-hidden="true">{item.value === "all" ? entries.length : entries.filter((entry) => entry.level === item.value).length}</span></button>)}
       </div>
-      <label className={styles.search}><Search className="icon-sm" aria-hidden="true" /><input type="search" aria-label="Search logs" placeholder="Search messages or sources" value={search} onChange={(event) => { setSearch(event.currentTarget.value); }} /></label>
-      <IconAction icon={Trash2} label="Clear session log" disabled={entries.length === 0} onClick={() => { useLogStore.getState().clear(); }} />
+      <label className={styles.search}><MagnifyingGlassIcon className="icon-sm" aria-hidden="true" /><input type="search" aria-label="Search logs" placeholder="Search messages or sources" value={search} onChange={(event) => { setSearch(event.currentTarget.value); }} /></label>
+      <IconAction icon={TrashIcon} label="Clear session log" disabled={entries.length === 0} onClick={() => { useLogStore.getState().clear(); }} />
     </div>
     <div className={styles.feedback}>
-      {exportError ? <Notice tone="danger" role="alert" icon={Download} title="Log export failed" message={exportError}
+      {exportError ? <Notice tone="danger" role="alert" icon={DownloadSimpleIcon} title="Log export failed" message={exportError}
         actions={<Action onClick={exportLogs} disabled={filtered.length === 0}>Export log again</Action>} /> : null}
-      {copyStatus === null ? null : copyStatus.state === "error" ? <Notice tone="danger" role="alert" icon={Copy} title="Diagnostic copy unavailable"
+      {copyStatus === null ? null : copyStatus.state === "error" ? <Notice tone="danger" role="alert" icon={CopyIcon} title="Diagnostic copy unavailable"
         message="Clipboard access was refused. Try copying again or export the log."
         actions={<Action onClick={() => { const entry = entries.find((item) => item.id === copyStatus.entryId); if (entry !== undefined) void copyDiagnostic(entry); }}>Copy again</Action>} />
         : <p role="status" className={styles.copyNotice}>{copyStatus.state === "copying" ? "Copying diagnostic summary…" : "Diagnostic summary copied."}</p>}
     </div>
     <div className={styles.logBody} data-empty={filtered.length === 0}>
-      {filtered.length === 0 ? <EmptyPanel icon={SquareTerminal} title={entries.length === 0 ? "No events yet" : "No matching events"} message={entries.length === 0 ? "New requests and errors will appear here as you use the workspace." : "Try a different log level or search term."}>{entries.length === 0 ? null : <Action onClick={() => { setLevel("all"); setSearch(""); }}><X className="icon-sm" aria-hidden="true" />Reset filters</Action>}</EmptyPanel> :
+      {filtered.length === 0 ? <EmptyPanel icon={TerminalWindowIcon} title={entries.length === 0 ? "No events yet" : "No matching events"} message={entries.length === 0 ? "New requests and errors will appear here as you use the workspace." : "Try a different log level or search term."}>{entries.length === 0 ? null : <Action onClick={() => { setLevel("all"); setSearch(""); }}><XIcon className="icon-sm" aria-hidden="true" />Reset filters</Action>}</EmptyPanel> :
         <table className={styles.table} aria-label="Session events"><thead><tr><th scope="col">Time · UTC</th><th scope="col">Level</th><th scope="col">Source</th><th scope="col">Event</th></tr></thead><tbody>{filtered.map((entry) => <tr key={entry.id} data-level={entry.level}>
           <td><time dateTime={entry.time} title={entry.time}>{entry.time.slice(11, 19)}</time></td><td><span className={styles.level}>{LEVEL_LABELS[entry.level]}</span></td><td className={styles.source}>{entry.source.replaceAll("_", " ")}</td>
-          <td><div className={styles.eventRow}><details className={styles.event} data-motion="details"><summary><span>{entry.message}</span><ChevronDown className="icon-sm" aria-hidden="true" /></summary><div className={styles.detail}><p>{entry.message}</p>{entry.detail ? <p>{entry.detail}</p> : null}<code>{entry.source} · {entry.time}</code></div></details>{entry.level === "info" ? null : <IconAction icon={Copy} alternateIcon={{ icon: Check, active: copyStatus?.entryId === entry.id && copyStatus.state === "copied" }}
+          <td><div className={styles.eventRow}><details className={styles.event} data-motion="details"><summary><span>{entry.message}</span><CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary><div className={styles.detail}><p>{entry.message}</p>{entry.detail ? <p>{entry.detail}</p> : null}<code>{entry.source} · {entry.time}</code></div></details>{entry.level === "info" ? null : <IconAction icon={CopyIcon} alternateIcon={{ icon: CheckIcon, active: copyStatus?.entryId === entry.id && copyStatus.state === "copied" }}
             size="sm" label="Copy diagnostic summary" aria-busy={copyStatus?.entryId === entry.id && copyStatus.state === "copying"}
             disabled={copyStatus?.state === "copying"} onClick={() => { void copyDiagnostic(entry); }} />}</div></td>
         </tr>)}</tbody></table>}

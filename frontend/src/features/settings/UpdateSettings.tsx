@@ -9,7 +9,7 @@ import actionStyles from "../../ui/Controls.module.css";
 import styles from "./SettingsView.module.css";
 import { ReleaseNotes } from "./ReleaseNotes";
 import { Notice } from "../../components/Notice";
-import { Download, ExternalLink } from "lucide-react";
+import { DownloadSimpleIcon, ArrowSquareOutIcon } from "@phosphor-icons/react";
 
 const RELEASES_URL = "https://github.com/ShianMike/SHARPpy-Reimagined/releases";
 type ManualPlatform = "linux" | "macos";
@@ -31,7 +31,7 @@ function ManualUpdates({ platform }: { platform: ManualPlatform }): ReactNode {
           : "Download the macOS .dmg for your Mac from GitHub Releases. Open it and move the app to Applications."}</p>
       </div>
       <a className={actionStyles.action} data-tone="accent" href={RELEASES_URL} target="_blank" rel="noopener noreferrer" onClick={openReleases}>
-        GitHub Releases <ExternalLink className="icon-sm" aria-hidden="true" />
+        GitHub Releases <ArrowSquareOutIcon className="icon-sm" aria-hidden="true" />
       </a>
     </div>
     {openFailed ? <p role="alert" className={styles.wrap}>Couldn’t open GitHub Releases. In your browser, go to {RELEASES_URL}.</p> : null}
@@ -61,7 +61,7 @@ function InAppUpdates({ platform }: { platform: Exclude<AppPlatform, ManualPlatf
     : "Updating keeps saved preferences and disk caches. Saved sounding recovery copies can be restored after reopening. Let recovery finish saving and review unfinished edits before installing.";
 
   return <>
-    {windows && error !== null ? <Notice tone="danger" role="alert" title={update === null ? "Update check failed" : "Update could not be installed"} icon={Download}
+    {windows && error !== null ? <Notice tone="danger" role="alert" title={update === null ? "Update check failed" : "Update could not be installed"} icon={DownloadSimpleIcon}
       message={error} testId="update-error" actions={<>
         <Action disabled={busy} onClick={() => { void check(); }}>Check for updates</Action>
         {update === null ? null : <Action tone="accent" disabled={busy} onClick={install}>Retry update</Action>}

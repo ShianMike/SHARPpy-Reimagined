@@ -5,7 +5,7 @@ import type { GraphicsOverride, GraphicsProfile } from "../../types/graphics";
 import { REDUCED_NOTICES } from "../fallback/ReducedRenderingView";
 import styles from "./SettingsView.module.css";
 import { Notice } from "../../components/Notice";
-import { Map } from "lucide-react";
+import { MapTrifoldIcon } from "@phosphor-icons/react";
 
 const OVERRIDE_OPTIONS: readonly { value: GraphicsOverride; label: string; hint: string }[] = [
   { value: "auto", label: "Automatic", hint: "" },
@@ -47,7 +47,7 @@ export function GraphicsSettings(): ReactNode {
         <span className={styles.graphicsMode}>{override === "auto" ? "Automatic" : override === effective.profile ? "Manual" : `${PROFILE_NAMES[override]} requested`}</span>
         {lowerQuality ? <span className={styles.graphicsLimited}>Reduced quality</span> : null}
       </div>
-      {title === undefined ? probed && override === "auto" ? <p>{effective.reasons.join(" · ")}</p> : null : <Notice tone="warning" role="alert" title={title} message={detail} icon={Map}
+      {title === undefined ? probed && override === "auto" ? <p>{effective.reasons.join(" · ")}</p> : null : <Notice tone="warning" role="alert" title={title} message={detail} icon={MapTrifoldIcon}
         {...(effective.mode === "reduced" ? {} : { actions: <Action onClick={() => { useGraphicsStore.getState().retryMap(); }}>Reload map</Action> })} />}
     </section>
     <div className={styles.graphicsChoices} role="group" aria-label="Graphics profile">

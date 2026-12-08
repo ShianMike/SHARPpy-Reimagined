@@ -8,8 +8,10 @@ import { useModelCatalog } from "../sounding/soundingQueries";
 import { addHours, resolveModelRun } from "../sounding/soundingTime";
 import { minimumMapForecastHour, useMapCatalogSelection, useSelectedForecastProducts } from "../../map/catalogQuery";
 import { useForecastStore, type ForecastState } from "../../stores/forecastStore";
+import { useMapStore } from "../../stores/mapStore";
 import type { MapCatalog } from "../../types/map";
 import type { ForecastModel } from "../../types/soundings";
+import { useComparisonPanel } from "./runComparison";
 
 export interface ForecastContext {
   models: readonly ForecastModel[];
@@ -102,4 +104,23 @@ export function useForecast(): ForecastResolution {
 export function useForecastContext(): ForecastContext | null {
   const forecast = useForecast();
   return forecast.status === "ready" ? forecast.context : null;
+}
+
+/** The run and lead for a sounding opened from the active map panel. */
+export function useActivePanelForecastContext(): ForecastContext | null {
+  const forecast = useActivePanelForecast();
+  return forecast.status === "ready" ? forecast.context : null;
+}
+
+export function useActivePanelForecast(): ForecastResolution | { status: "unavailable" } {
+  const forecast = useForecast();
+  const panel = useMapStore((state) => state.activePanel);
+  const comparison = useComparisonPanel(forecast.status === "ready" ? forecast.context : null, panel);
+  if (forecast.status !== "ready" || comparison === null) return forecast;
+  const { context } = forecast;
+  const target = comparison.target;
+  if (target?.scheduled !== true) return { status: "unavailable" };
+  const limit = context.model.maxForecastHours[new Date(target.runTime).getUTCHours()] ?? 0;
+  return { status: "ready", context: { ...context, run: target.runTime, hour: target.forecastHour,
+    hours: context.model.forecastHours.filter((hour) => hour <= limit) } };
 }

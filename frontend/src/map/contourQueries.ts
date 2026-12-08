@@ -5,6 +5,7 @@
 import { useQuery, useQueryClient, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useBackendClient } from "../lib/backend/BackendProvider";
 import type { BackendClient } from "../lib/backend/client";
+import { requireForecastFrame } from "../lib/contracts/frames";
 import { BASE_QUERY_OPTIONS, mapKeys } from "../lib/backend/queryOptions";
 import type { ContourLines } from "../types/map";
 import { profileSettings } from "../lib/graphics/profileSettings";
@@ -37,11 +38,14 @@ export function useFieldContours(
   forecastHour: number | null,
   enabled: boolean,
   model = "hrrr",
+  exact = false,
 ): UseQueryResult<ContourLines> {
   const client = useBackendClient();
   const queryClient = useQueryClient();
+  const requested = product !== null && runTime !== null && forecastHour !== null;
   return useQuery({
     ...contourQueryOptions(client, queryClient, { product: product ?? "", runTime: runTime ?? "", forecastHour: forecastHour ?? 0, model }),
-    enabled: enabled && product !== null && runTime !== null && forecastHour !== null,
+    enabled: enabled && requested,
+    ...(exact && requested ? { select: (frame: ContourLines) => requireForecastFrame(frame, product, runTime, forecastHour) } : {}),
   });
 }

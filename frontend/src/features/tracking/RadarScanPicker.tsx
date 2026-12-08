@@ -1,4 +1,4 @@
-import { ChevronDown, Clock3, GripHorizontal, Radio, X } from "lucide-react";
+import { CaretDownIcon, ClockIcon, DotsSixIcon, RadioIcon, XIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { Popover } from "../../components/Popover";
 import { cx } from "../../lib/cx";
@@ -31,15 +31,15 @@ export function RadarScanPicker({ onSelect }: { onSelect: (time: number) => void
   return <>
     <button type="button" className={cx(controls.trigger, hints.target)} aria-label="Radar scan time" aria-haspopup="dialog" aria-expanded={open}
       onClick={(event) => { setAnchor(event.currentTarget); setOpen(!open); }}>
-      <Clock3 className="icon-sm" aria-hidden="true" /><span className={controls.triggerCopy}><span className={controls.name}>Radar time</span>
-        <strong>{scan === null || !visible ? selectedTime === null ? "Live" : "History" : `${scan.slice(11, 16)} UTC`}</strong></span><ChevronDown className="icon-sm" aria-hidden="true" />
+      <ClockIcon className="icon-sm" aria-hidden="true" /><span className={controls.triggerCopy}><span className={controls.name}>Radar time</span>
+        <strong>{scan === null || !visible ? selectedTime === null ? "Live" : "History" : `${scan.slice(11, 16)} UTC`}</strong></span><CaretDownIcon className="chevron icon-sm" aria-hidden="true" />
       <span className={hints.hint} data-side="bottom" aria-hidden="true">See the actual radar scan time.</span>
     </button>
     <Popover open={open} anchor={anchor} movable role="dialog" label="Radar time" initialFocus="first" width="content"
       className={controls.picker} onClose={() => { setOpen(false); }}>
       <header className={controls.dialogHeader} data-popover-drag>
-        <IconAction icon={GripHorizontal} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." />
-        <h2>Radar time</h2><span className={controls.badge}>{selectedTime === null ? "Live" : "History"}</span><IconAction icon={X} size="sm" label="Close radar time" onClick={close} />
+        <IconAction icon={DotsSixIcon} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." />
+        <h2>Radar time</h2><span className={controls.badge}>{selectedTime === null ? "Live" : "History"}</span><IconAction icon={XIcon} size="sm" label="Close radar time" onClick={close} />
       </header>
       <div className={controls.selectionSummary}>
         <span><strong>{selectedTime === null ? "Latest scan" : "Displayed scan"}</strong><small>{status}</small></span>
@@ -53,7 +53,7 @@ export function RadarScanPicker({ onSelect }: { onSelect: (time: number) => void
       {selectedTime === null ? null : <footer className={cx(controls.pickerFooter, styles.footer)}>
         <span>Use the timeline to review earlier weather.</span>
         <Action tone="accent" aria-label="Return to Live" onClick={() => { onSelect(now); close(); }}>
-          <Radio className="icon-sm" aria-hidden="true" />Live
+          <RadioIcon className="icon-sm" aria-hidden="true" />Live
         </Action>
       </footer>}
     </Popover>

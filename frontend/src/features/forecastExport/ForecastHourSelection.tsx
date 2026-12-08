@@ -1,5 +1,5 @@
 import { useId, useRef, type ReactNode } from "react";
-import { ListChecks, ListX } from "lucide-react";
+import { ListChecksIcon, EraserIcon } from "@phosphor-icons/react";
 import { Action, IconAction } from "../../ui/Controls";
 import { forecastLabel } from "../sounding/soundingTime";
 import styles from "./ForecastExportDialog.module.css";
@@ -16,8 +16,8 @@ export function ForecastHourSelection({ hours, currentHour, selected, disabled, 
   return <fieldset disabled={disabled} className={styles.hoursSection}>
     <legend>Forecast hours <span>{selection.length} selected</span></legend>
     <div className={styles.hourActions}>
-      <IconAction icon={ListChecks} size="sm" label="Select all" hintText="Select all forecast hours" onClick={() => { choose([...hours]); }} />
-      <IconAction icon={ListX} size="sm" label="Clear" hintText="Clear selected hours" onClick={() => { choose([]); }} />
+      <IconAction icon={ListChecksIcon} size="sm" label="Select all" hintText="Select all forecast hours" onClick={() => { choose([...hours]); }} />
+      <IconAction icon={EraserIcon} size="sm" label="Clear" hintText="Clear selected hours" onClick={() => { choose([]); }} />
       <Action onClick={() => { choose(hours.filter(hour => hour >= currentHour && hour <= currentHour + 6)); }}
         aria-label="Next 6 hours" title="Include the current hour through six hours ahead">Next 6h</Action>
       <Action onClick={() => { choose(hours.filter(hour => hour >= currentHour && hour <= currentHour + 12)); }}

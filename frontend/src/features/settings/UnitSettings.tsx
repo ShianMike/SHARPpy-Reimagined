@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from "react";
-import { RotateCcw } from "lucide-react";
+import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react";
 import { DEFAULT_UNITS, TEMPERATURE_UNITS, WIND_UNITS } from "../../lib/displayUnits";
 import { useUiStore } from "../../stores/uiStore";
 import { Action } from "../../ui/Controls";
@@ -32,6 +32,6 @@ export function UnitSettings(): ReactNode {
         </label>)}</div>
       </fieldset>
     </section>
-    <footer className={cx(styles.unitsFooter, choices.unitsFooter)}><p>Charts keep their units; wind barbs use kt.</p><Action aria-label="Reset units" disabled={!changed} onClick={() => { useUiStore.getState().setUnits(DEFAULT_UNITS); }}><RotateCcw className="icon-sm" aria-hidden="true" />Reset units</Action></footer>
+    <footer className={cx(styles.unitsFooter, choices.unitsFooter)}><p>Charts keep their units; wind barbs use kt.</p><Action aria-label="Reset units" disabled={!changed} onClick={() => { useUiStore.getState().setUnits(DEFAULT_UNITS); }}><ArrowCounterClockwiseIcon className="icon-sm" aria-hidden="true" />Reset units</Action></footer>
   </div>;
 }

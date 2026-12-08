@@ -1,4 +1,4 @@
-import { CloudHail, CloudLightning, CloudRain, ExternalLink, Layers, Percent, RefreshCw, Snowflake, Tornado, Weight, Wind, type LucideIcon } from "lucide-react";
+import { CloudSnowIcon, CloudLightningIcon, CloudRainIcon, ArrowSquareOutIcon, StackIcon, PercentIcon, ArrowsClockwiseIcon, SnowflakeIcon, TornadoIcon, BarbellIcon, WindIcon, type Icon } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import {
   OUTLOOK_DAYS,
@@ -15,25 +15,25 @@ import styles from "./OutlookBriefing.module.css";
 
 export type OutlookBriefingKind = "convective" | "ero" | "winter";
 
-const KINDS: readonly { key: OutlookBriefingKind; label: string; icon: LucideIcon }[] = [
-  { key: "convective", label: "Convective", icon: CloudLightning },
-  { key: "ero", label: "Excessive Rainfall", icon: CloudRain },
-  { key: "winter", label: "Winter Weather", icon: Snowflake },
+const KINDS: readonly { key: OutlookBriefingKind; label: string; icon: Icon }[] = [
+  { key: "convective", label: "Convective", icon: CloudLightningIcon },
+  { key: "ero", label: "Excessive Rainfall", icon: CloudRainIcon },
+  { key: "winter", label: "Winter Weather", icon: SnowflakeIcon },
 ];
 
-const SPC_PRODUCTS: Record<OutlookProductKey, { label: string; icon: LucideIcon }> = {
-  cat: { label: "Categorical", icon: Layers },
-  torn: { label: "Tornado", icon: Tornado },
-  wind: { label: "Wind", icon: Wind },
-  hail: { label: "Hail", icon: CloudHail },
-  prob: { label: "Severe probability", icon: Percent },
+const SPC_PRODUCTS: Record<OutlookProductKey, { label: string; icon: Icon }> = {
+  cat: { label: "Categorical", icon: StackIcon },
+  torn: { label: "Tornado", icon: TornadoIcon },
+  wind: { label: "Wind", icon: WindIcon },
+  hail: { label: "Hail", icon: CloudSnowIcon },
+  prob: { label: "Severe probability", icon: PercentIcon },
 };
-const WINTER_PRODUCT_ICONS: Record<WpcWinterProduct, LucideIcon> = {
-  "winter-overall": Layers,
-  "winter-snow": Snowflake,
-  "winter-snow-load": Weight,
-  "winter-ice": CloudHail,
-  "winter-blowing-snow": Wind,
+const WINTER_PRODUCT_ICONS: Record<WpcWinterProduct, Icon> = {
+  "winter-overall": StackIcon,
+  "winter-snow": SnowflakeIcon,
+  "winter-snow-load": BarbellIcon,
+  "winter-ice": CloudSnowIcon,
+  "winter-blowing-snow": WindIcon,
 };
 const utc = new Intl.DateTimeFormat("en-GB", { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
 const EMPTY_AREAS = [] as const;
@@ -116,7 +116,7 @@ export function OutlookBriefing({ initialKind = "convective" }: { initialKind?: 
         <div className={styles.currentTime}>
           <time dateTime={new Date(now).toISOString()} title="Current time">{utc.format(now)} UTC</time>
           <IconAction
-            icon={RefreshCw}
+            icon={ArrowsClockwiseIcon}
             size="sm"
             label={refreshLabel}
             loading={query.isFetching}
@@ -234,7 +234,7 @@ export function OutlookBriefing({ initialKind = "convective" }: { initialKind?: 
             </span>
           ))}
         </div>
-        <a href={sourceUrl} target="_blank" rel="noopener noreferrer">{agencyShort} <ExternalLink className="icon-sm" aria-hidden="true" /></a>
+        <a href={sourceUrl} target="_blank" rel="noopener noreferrer">{agencyShort} <ArrowSquareOutIcon className="icon-sm" aria-hidden="true" /></a>
       </footer>
     </section>
   );

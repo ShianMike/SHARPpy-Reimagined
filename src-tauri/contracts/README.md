@@ -16,10 +16,10 @@ Field names change in exactly one place, `src-tauri/src/backend/convert.rs`.
 ## Naming
 
 - `bridge/<method>.result.<case>.json` is a success payload; `bridge/error.<CODE>.json`
-  is an error-frame payload. The `error.*` files are exactly the fourteen codes an
-  error frame may carry.
+  is an error-frame payload. The bridge contract test checks coverage of the
+  supported error codes.
 - `public/<dto>.<case>.json` is a DTO; `public/errors/<CODE>.json` holds one
-  `BackendError` per public error code (21).
+  `BackendError` fixture per public error code.
 - `bridge/soundings/` and `public/soundings/` hold the sounding and model
   payloads: the model list, an open summary (one time, and the 49-time BUFKIT
   example), the parameters, and `render.example.png`, the image the

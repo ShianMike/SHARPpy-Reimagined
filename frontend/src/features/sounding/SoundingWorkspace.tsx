@@ -1,5 +1,5 @@
 // Sounding sources and the interactive view drawn by sharpmod's native renderer.
-import { Activity, PanelLeft, PanelLeftClose, RadioTower } from "lucide-react";
+import { PulseIcon, SidebarSimpleIcon, ArrowLineLeftIcon, CellTowerIcon } from "@phosphor-icons/react";
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { Action, EmptyPanel, IconAction } from "../../ui/Controls";
 import { Surface } from "../../ui/Surface";
@@ -27,10 +27,10 @@ function SoundingViewer({ sidebarOpen, onShow, showRef, controlsTarget, controls
       <Surface as="section" className={viewer.viewer} aria-label="Sounding">
         <div className={viewer.stage}>
           <EmptyPanel
-            icon={Activity}
+            icon={PulseIcon}
             title="No sounding open"
             message="Choose a source to open a profile, then explore the sounding and hodograph."
-          >{sidebarOpen ? null : <Action ref={showRef} onClick={onShow} aria-expanded={false} aria-controls="sounding-sources"><PanelLeft className="icon-sm" aria-hidden="true" />{showLabel}</Action>}</EmptyPanel>
+          >{sidebarOpen ? null : <Action ref={showRef} onClick={onShow} aria-expanded={false} aria-controls="sounding-sources"><SidebarSimpleIcon className="icon-sm" aria-hidden="true" />{showLabel}</Action>}</EmptyPanel>
         </div>
       </Surface>
     );
@@ -41,7 +41,7 @@ function SoundingViewer({ sidebarOpen, onShow, showRef, controlsTarget, controls
   return (
     <Surface as="section" className={viewer.viewer} aria-label="Sounding" aria-description={`${active.title}, ${soundingMeta(current)}, ${levels}${times}`} data-testid="sounding-viewer">
       <SoundingImage key={`${active.soundingId}:${String(timeIndex)}`} soundingId={active.soundingId} timeIndex={timeIndex} choice={choice} title={active.title} controlsTarget={controlsTarget}
-        navigation={sidebarOpen ? null : <IconAction ref={showRef} icon={PanelLeft} label={showLabel} aria-expanded={false} aria-controls="sounding-sources" onClick={onShow} />}
+        navigation={sidebarOpen ? null : <IconAction ref={showRef} icon={SidebarSimpleIcon} label={showLabel} aria-expanded={false} aria-controls="sounding-sources" onClick={onShow} />}
         timeControl={active.timeCount < 2 ? null : <SourceSelect label="Sounding time (UTC)" value={timeIndex}
             options={Array.from({ length: active.timeCount }, (_, index) => ({ value: index, label: `${String(index + 1)} · ${formatUtc(active.times?.[index] ?? null)}` }))}
             onChange={(index) => { useSoundingStore.getState().setTimeIndex(active.soundingId, index); }} />} />
@@ -130,7 +130,7 @@ export function SoundingWorkspace(): ReactNode {
                 aria-selected={controls} aria-controls="sounding-controls" tabIndex={controls ? 0 : -1}
                 onClick={() => { setControls(true); }}>Controls</button>
             </div>
-            <IconAction icon={PanelLeftClose} size="sm" label={controls ? "Hide controls" : "Hide sources"}
+            <IconAction icon={ArrowLineLeftIcon} size="sm" label={controls ? "Hide controls" : "Hide sources"}
               onClick={hide} aria-expanded={true} aria-controls="sounding-sources" />
           </header>
           <div className={styles.sidePanels}>
@@ -143,7 +143,7 @@ export function SoundingWorkspace(): ReactNode {
               aria-labelledby="sounding-controls-tab" tabIndex={0} data-motion="disclosure" hidden={!controls} inert={!controls}>
               {active === null ? <section className={styles.controlsGuide} aria-label="Sounding quick start">
                 <div><h2>Start with a sounding</h2><p>Open an observed, model or ERA5 sounding, or import a file.</p></div>
-                <Action tone="accent" onClick={() => { setControls(false); focusPanel(false); }}><RadioTower className="icon-sm" />Choose a source</Action>
+                <Action tone="accent" onClick={() => { setControls(false); focusPanel(false); }}><CellTowerIcon className="icon-sm" />Choose a source</Action>
                 <ol className={styles.guideSteps}>
                   <li><strong>Inspect a level</strong><p>Hover either chart to link a level. Focus a chart and use ↑ / ↓ to move between levels.</p></li>
                   <li><strong>Edit your profile</strong><p>Choose Edit profile, then drag a point or select a level. Compare Original / New values and use Undo history to step back.</p></li>

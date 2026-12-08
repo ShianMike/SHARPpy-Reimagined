@@ -5,6 +5,9 @@
 .header p, .identity p { margin: var(--space-1) 0 0; color: var(--text-secondary); font-size: var(--font-size-small); }
 .body { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); gap: var(--space-5); min-height: 0; padding: var(--space-5); overflow-y: auto; }
 .settings, .previewSection, .choices { display: flex; flex-direction: column; min-width: 0; gap: var(--space-3); }
+.modes { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-1); }
+.modes button { min-height: var(--control-h-md); padding: var(--space-1) var(--space-2); border: var(--hairline) solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--glass-inset-fill); color: var(--text-primary); }
+.modes button[aria-pressed="true"] { border-color: var(--accent-glass-border); background: var(--accent-glass-sheen), var(--accent-subtle); color: var(--accent-bright); box-shadow: var(--accent-glass-shadow); }
 .identity { display: grid; gap: var(--space-1); }
 .identity > span { font-size: var(--font-size-caption); color: var(--text-secondary); }
 .identity strong { font-size: var(--font-size-subhead); }
@@ -31,6 +34,9 @@
 .placeholder strong { color: var(--text-primary); font-size: var(--font-size-subhead); }
 .placeholder p, .help { margin: 0; font-size: var(--font-size-small); color: var(--text-secondary); line-height: var(--line-height-body); }
 .previewCaption { display: flex; justify-content: space-between; font-size: var(--font-size-caption); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.files { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.files a { display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--control-h-sm); padding-inline: var(--space-2); border: var(--hairline) solid var(--border-subtle); border-radius: var(--radius-pill); background: var(--glass-inset-fill); color: var(--text-primary); font-size: var(--font-size-caption); text-decoration: none; }
+.files a:hover { border-color: var(--accent); }
 .stages { display: flex; justify-content: space-between; gap: var(--space-2); padding: var(--space-3) 0; margin: 0; border-block: var(--hairline) solid var(--border-subtle); list-style: none; font-size: var(--font-size-caption); color: var(--text-secondary); }
 .stages li { display: flex; align-items: center; gap: var(--space-1); }
 .stages li > span { display: grid; place-items: center; width: var(--control-h-xs); height: var(--control-h-xs); border-radius: var(--radius-round); background: var(--glass-inset-fill); }

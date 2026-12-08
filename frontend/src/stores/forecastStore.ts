@@ -1,10 +1,14 @@
-// The central forecast time (REQUEST §13): one model, run, and forecast hour
-// for every map panel, the timeline, the SPC outlook time, and "Open model
-// sounding here". Choices only; what exists for them is the backend's answer,
-// resolved against the model list in features/forecast/useForecast.ts.
+// The timeline anchors the model and valid time. In Compare runs, each panel
+// resolves its own forecast lead from that shared valid time.
 
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
+import { useMapStore } from "./mapStore";
+
+export interface RunComparison {
+  primary: string;
+  secondary: string | null;
+}
 
 export interface ForecastState {
   /** Null: the map catalogue's field model (HRRR). */
@@ -13,12 +17,14 @@ export interface ForecastState {
   runTime: string | null;
   /** Null takes the model's default hour. */
   forecastHour: number | null;
+  runComparison: RunComparison | null;
   playing: boolean;
   exporting: boolean;
   /** A new model starts at its suggested run and default hour. */
   setModel: (key: string) => void;
   setRun: (runTime: string) => void;
   setHour: (hour: number) => void;
+  setRunComparison: (comparison: RunComparison | null, forecastHour?: number) => void;
   setPlaying: (playing: boolean) => void;
 }
 
@@ -27,16 +33,22 @@ export const useForecastStore = create<ForecastState>()(
     modelKey: null,
     runTime: null,
     forecastHour: null,
+    runComparison: null,
     playing: false,
     exporting: false,
     setModel: (key) => {
-      set({ modelKey: key, runTime: null, forecastHour: null, playing: false });
+      useMapStore.getState().setComparingRuns(false);
+      set({ modelKey: key, runTime: null, forecastHour: null, runComparison: null, playing: false });
     },
     setRun: (runTime) => {
       set({ runTime });
     },
     setHour: (hour) => {
       set({ forecastHour: hour });
+    },
+    setRunComparison: (runComparison, forecastHour) => {
+      useMapStore.getState().setComparingRuns(runComparison !== null);
+      set({ runComparison, playing: false, ...(forecastHour === undefined ? {} : { forecastHour }) });
     },
     setPlaying: (playing) => {
       set({ playing });

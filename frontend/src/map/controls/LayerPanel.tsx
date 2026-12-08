@@ -1,7 +1,7 @@
 // Enabled weather layers lead in their draw order; the remaining layers can
 // be added below. Settings and live provider controls edit the active panel.
 
-import { ArrowLeft, CloudSun, EyeOff, List, Map as MapIcon, Settings2, X } from "lucide-react";
+import { ArrowLeftIcon, CloudSunIcon, EyeSlashIcon, ListIcon, MapTrifoldIcon as MapIcon, SlidersHorizontalIcon, XIcon } from "@phosphor-icons/react";
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useForecastContext } from "../../features/forecast/useForecast";
 import { useWeatherTime } from "../../features/tracking/useWeatherTime";
@@ -33,8 +33,8 @@ export interface LayerPanelProps {
 
 const ORDERABLE = new Set<string>(ORDERABLE_LAYER_IDS);
 const CATEGORIES = [
-  { id: "weather", label: "Weather", icon: CloudSun },
-  { id: "legend", label: "Legend", icon: List },
+  { id: "weather", label: "Weather", icon: CloudSunIcon },
+  { id: "legend", label: "Legend", icon: ListIcon },
   { id: "map", label: "Map", icon: MapIcon },
 ] as const;
 const PROJECTIONS = ["mercator", "globe"] as const;
@@ -153,7 +153,7 @@ export function LayerPanel({ availabilities }: LayerPanelProps): ReactNode {
           <div className={styles.layerStack} data-motion="fade">
           <section className={styles.layerColumn} aria-label="Active weather layers">
           <div className={styles.stackHeading}><h3 className={styles.group}>On map <span>{active.length} · top first</span></h3>
-            <IconAction icon={EyeOff} size="sm" label="Hide all weather layers" disabled={active.length === 0}
+            <IconAction icon={EyeSlashIcon} size="sm" label="Hide all weather layers" disabled={active.length === 0}
               onClick={() => { setExpandedWeather(null); for (const id of active) useMapStore.getState().setLayerVisible(id, false); }} />
           </div>
           <div className={styles.layerList}>
@@ -179,15 +179,15 @@ export function LayerPanel({ availabilities }: LayerPanelProps): ReactNode {
           </div>
           <section id={editorId} className={styles.layerEditor} aria-label="Layer settings">
             {selectedLayer === undefined || selectedId === null ? <div className={styles.editorEmpty} data-motion="fade">
-              <span className={styles.editorEmptyIcon} aria-hidden="true"><Settings2 className="icon" /></span>
+              <span className={styles.editorEmptyIcon} aria-hidden="true"><SlidersHorizontalIcon className="icon" /></span>
               <h3>Choose a layer</h3>
               <p>Select an on-map layer to adjust its settings.</p>
             </div> : <div key={selectedId} className={styles.editorContent} data-motion="enter">
               <header className={styles.editorHeading}>
-                <Action className={styles.editorBack} onClick={() => { closeEditor(selectedId); }}><ArrowLeft className="icon-sm" aria-hidden="true" />Layers</Action>
+                <Action className={styles.editorBack} onClick={() => { closeEditor(selectedId); }}><ArrowLeftIcon className="icon-sm" aria-hidden="true" />Layers</Action>
                 <span className={styles.editorDot} aria-hidden="true" />
                 <h3 id={`${editorId}-heading`} tabIndex={-1}>{selectedLayer.label}</h3>
-                <IconAction className={styles.editorClose} icon={X} size="sm" label="Close layer settings" onClick={() => { closeEditor(selectedId); }} />
+                <IconAction className={styles.editorClose} icon={XIcon} size="sm" label="Close layer settings" onClick={() => { closeEditor(selectedId); }} />
               </header>
               <div className={styles.editorBody} data-testid={`layer-settings-${selectedId}`}>
                 {selectedLayer.opacityControl ? <OpacityControl label={`${selectedLayer.label} opacity`} value={states[selectedId].opacity} onChange={(opacity) => { useMapStore.getState().setLayerOpacity(selectedId, opacity); }} /> : null}

@@ -1,5 +1,5 @@
 // Layer visibility and ordering stay compact; opacity and provider options open together.
-import { ChevronDown, ChevronRight, ChevronUp, Eye, Plus } from "lucide-react";
+import { CaretDownIcon, CaretRightIcon, CaretUpIcon, EyeIcon, PlusIcon } from "@phosphor-icons/react";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { IconAction } from "../../ui/Controls";
 import { useMapStore } from "../../stores/mapStore";
@@ -36,13 +36,13 @@ export function LayerRow({ layer, state, order, variant = "card", children, disc
         {hasSettings ? <button type="button" className={styles.layerDisclosure} aria-label={`${layer.label} settings`}
           aria-expanded={expanded} aria-controls={detailsId} onClick={() => { setExpanded(!expanded); }}>
           <span>{layer.label}</span>
-          {expanded && !isSideEditor ? <ChevronDown className="icon-sm" aria-hidden="true" /> : <ChevronRight className="icon-sm" aria-hidden="true" />}
+          {expanded && !isSideEditor ? <CaretDownIcon className="chevron icon-sm" aria-hidden="true" /> : <CaretRightIcon className="chevron icon-sm" aria-hidden="true" />}
         </button> : <span className={styles.layerLabel}>{layer.label}</span>}
         {order === undefined ? null : <span className={styles.orderButtons} role="group" aria-label={`${layer.label} draw order`}>
-          <IconAction icon={ChevronUp} size="sm" label={`Move ${layer.label} up`} disabled={order.fromTop === 0} onClick={() => { moveLayer(order.id, 1); }} />
-          <IconAction icon={ChevronDown} size="sm" label={`Move ${layer.label} down`} disabled={order.fromTop === order.count - 1} onClick={() => { moveLayer(order.id, -1); }} />
+          <IconAction icon={CaretUpIcon} size="sm" label={`Move ${layer.label} up`} disabled={order.fromTop === 0} onClick={() => { moveLayer(order.id, 1); }} />
+          <IconAction icon={CaretDownIcon} size="sm" label={`Move ${layer.label} down`} disabled={order.fromTop === order.count - 1} onClick={() => { moveLayer(order.id, -1); }} />
         </span>}
-        <IconAction className={styles.visibility} icon={state.visible ? Eye : Plus} size="sm" label={layer.label}
+        <IconAction className={styles.visibility} icon={state.visible ? EyeIcon : PlusIcon} size="sm" label={layer.label}
           role="switch" aria-checked={state.visible} aria-description={state.visible ? "Visible on map. Activate to hide." : "Hidden. Activate to add to the map."}
           onClick={() => {
             const focused = row.current?.contains(document.activeElement) === true;

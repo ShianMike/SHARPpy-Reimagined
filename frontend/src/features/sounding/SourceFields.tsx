@@ -1,4 +1,4 @@
-import { CalendarDays, Check, ChevronDown, GripHorizontal, Search, X, type LucideIcon } from "lucide-react";
+import { CalendarDotsIcon, CheckIcon, CaretDownIcon, DotsSixIcon, MagnifyingGlassIcon, XIcon, type Icon } from "@phosphor-icons/react";
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Popover } from "../../components/Popover";
 import { cx } from "../../lib/cx";
@@ -10,7 +10,7 @@ import toolbar from "../toolbar/ForecastControls.module.css";
 
 export function SourceSelect<T extends string | number>({ label, value, options: inputOptions, onChange, disabled = false, compact = false, toolbarIcon: ToolbarIcon, popup, searchLabel, placeholder }: {
   label: string; value: T; options: readonly { value: T; label: string; shortLabel?: string; detail?: string | undefined; group?: string }[]; onChange: (value: T) => void; disabled?: boolean; compact?: boolean; placeholder?: string;
-  toolbarIcon?: LucideIcon; popup?: "list" | "grid"; searchLabel?: string;
+  toolbarIcon?: Icon; popup?: "list" | "grid"; searchLabel?: string;
 }): ReactNode {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -52,15 +52,15 @@ export function SourceSelect<T extends string | number>({ label, value, options:
     <button ref={setAnchor} id={id} type="button" value={value} disabled={disabled} role="combobox" aria-label={label} aria-haspopup={popup === undefined ? "listbox" : "dialog"} aria-expanded={open} aria-controls={open ? `${id}-options` : undefined}
       className={ToolbarIcon === undefined ? styles.fieldButton : toolbar.trigger} onClick={() => { if (open) setOpen(false); else show(); }} onKeyDown={(event) => {
         if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); show(); }
-      }}>{ToolbarIcon === undefined ? <span>{selectedLabel}</span> : <><ToolbarIcon className="icon-sm" aria-hidden="true" /><span className={toolbar.triggerCopy}><span className={toolbar.name}>{label}</span><strong>{selectedLabel}</strong></span></>}<ChevronDown className="icon-sm" aria-hidden="true" /></button>
+      }}>{ToolbarIcon === undefined ? <span>{selectedLabel}</span> : <><ToolbarIcon className="icon-sm" aria-hidden="true" /><span className={toolbar.triggerCopy}><span className={toolbar.name}>{label}</span><strong>{selectedLabel}</strong></span></>}<CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></button>
     <Popover open={open} anchor={anchor} onClose={() => { setOpen(false); }} role={popup === undefined ? "listbox" : "dialog"} label={label} id={`${id}-options`} initialFocus="first" width={popup === undefined ? "anchor" : "content"} side={popup === undefined || toolbarPicker ? "bottom" : "right"} movable={toolbarPicker} className={popup === undefined ? styles.sourceMenu : toolbarPicker ? cx(toolbar.picker, toolbar.sourcePicker) : styles.sourcePicker}>
       {popup === undefined ? null : <header className={toolbarPicker ? toolbar.dialogHeader : styles.pickerHeader} data-popover-drag={toolbarPicker ? true : undefined}>
-        {toolbarPicker ? <IconAction icon={GripHorizontal} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." /> : null}
+        {toolbarPicker ? <IconAction icon={DotsSixIcon} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." /> : null}
         <h2>{label}</h2>
-        <IconAction icon={X} size="sm" label={`Close ${label.toLowerCase()} picker`} onClick={() => { setOpen(false); anchor?.focus(); }} />
+        <IconAction icon={XIcon} size="sm" label={`Close ${label.toLowerCase()} picker`} onClick={() => { setOpen(false); anchor?.focus(); }} />
       </header>}
       {searchLabel === undefined ? null : <label className={toolbarPicker ? toolbar.search : styles.pickerSearch}>
-        <Search className="icon-sm" aria-hidden="true" />
+        <MagnifyingGlassIcon className="icon-sm" aria-hidden="true" />
         <input data-autofocus type="search" aria-label={searchLabel} placeholder={searchLabel} value={query} onChange={(event) => { setQuery(event.target.value); setFocused(0); }} onKeyDown={(event) => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           event.preventDefault();
@@ -75,7 +75,7 @@ export function SourceSelect<T extends string | number>({ label, value, options:
             {options.map((option, index) => option.group !== group ? null : <button key={option.value} type="button" value={option.value} disabled={disabled} role="option" aria-label={option.label} aria-description={option.detail} aria-selected={option.value === value} tabIndex={focused === index ? 0 : -1}
               data-autofocus={searchLabel === undefined && selected === index ? true : undefined} className={toolbarPicker ? toolbar.modelChoice : styles.sourceOption} onFocus={() => { setFocused(index); }} onClick={() => { choose(option.value); }}>
               <span className={toolbarPicker ? toolbar.modelIdentity : undefined}>{toolbarPicker ? <strong>{option.shortLabel ?? option.label}</strong> : option.shortLabel ?? option.label}{option.detail === undefined ? null : <small>{option.detail}</small>}</span>
-              {toolbarPicker && option.value === value ? <Check className="icon-sm" aria-hidden="true" /> : null}
+              {toolbarPicker && option.value === value ? <CheckIcon className="icon-sm" aria-hidden="true" /> : null}
             </button>)}
           </div>
         </div>)}
@@ -98,7 +98,7 @@ export function SourceDate({ label = "Date (UTC)", value, min = "0001-01-01", ma
     {showLabel ? <label htmlFor={id}>{label}</label> : null}
     <button ref={setAnchor} id={id} type="button" value={value} disabled={disabled} aria-label={label} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? `${id}-calendar` : undefined}
       className={styles.fieldButton} onClick={() => { setOpen(!open); }}>
-      <CalendarDays className="icon-sm" aria-hidden="true" /><span>{time === null ? "Choose a date" : new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(time))}</span><ChevronDown className="icon-sm" aria-hidden="true" />
+      <CalendarDotsIcon className="icon-sm" aria-hidden="true" /><span>{time === null ? "Choose a date" : new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(time))}</span><CaretDownIcon className="chevron icon-sm" aria-hidden="true" />
     </button>
     <Popover open={open} anchor={anchor} onClose={() => { setOpen(false); }} role="dialog" label={label} id={`${id}-calendar`} initialFocus="first" side="right" className={styles.sourceCalendar}>
       <RunCalendar value={time === null ? max : value} min={min} max={max} label={label} closeLabel="Done" onChange={onChange} onClose={close} />

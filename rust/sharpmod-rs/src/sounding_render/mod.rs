@@ -3,7 +3,7 @@ mod files;
 use files::{Image, ReadError, Staged};
 use pyo3::{
     prelude::*,
-    types::{PyDict, PyList, PyTuple},
+    types::{PyDict, PyTuple},
 };
 use std::{
     collections::HashSet,
@@ -288,23 +288,6 @@ fn prune(renders: &Bound<'_, PyAny>, max_images: usize) -> PyResult<()> {
     Ok(())
 }
 
-fn maximum_visible_wind(metadata: &Bound<'_, PyAny>) -> PyResult<f64> {
-    let levels = metadata
-        .get_item("inspection")?
-        .get_item("levels")?
-        .cast_into::<PyList>()?;
-    let mut maximum: f64 = 0.0;
-    for level in levels {
-        if level.get_item("hodograph")?.is_none() {
-            continue;
-        }
-        if let Some(speed) = level.get_item("windSpeed")?.extract::<Option<f64>>()? {
-            maximum = maximum.max(speed);
-        }
-    }
-    Ok(maximum)
-}
-
 #[pyfunction]
 #[pyo3(signature = (params, max_bytes=MAX_IMAGE_BYTES, max_cached=4))]
 fn render_sounding_view<'py>(
@@ -334,7 +317,7 @@ fn render_sounding_view<'py>(
             let staged = py.detach(|| Staged::new(&request.root))?;
             let metadata = request.render_in_worker(py, &staged, Some(&view), "hd")?;
             let result = PyDict::new(py);
-            result.set_item("maximumWindKt", maximum_visible_wind(&metadata)?)?;
+            result.set_item("maximumWindKt", metadata.get_item("maximumWindKt")?)?;
             Ok(result)
         });
     }

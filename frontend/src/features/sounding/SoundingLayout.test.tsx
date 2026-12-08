@@ -3,14 +3,22 @@ import summaryExample from "@contracts/public/soundings/summary.example.json";
 import viewExample from "@contracts/public/soundings/view.example.json";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTransport } from "../../lib/backend/fixtureTransport";
 import { parseSoundingSummary } from "../../lib/contracts/soundings";
 import { useSoundingStore } from "../../stores/soundingStore";
 import { renderWithBackend } from "../../test/backendHarness";
+import type { ViewRequest } from "../../types/soundingView";
 import { Surface } from "../../ui/Surface";
 import { SoundingWorkspace } from "./SoundingWorkspace";
 
+const renderedSounding = { ...viewExample, width: 3260, height: 2198,
+  image: btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13)) };
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:fixture" });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => undefined });
+});
 afterEach(() => { cleanup(); useSoundingStore.setState(useSoundingStore.getInitialState(), true); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it("switches sidebar views by keyboard and restores focus when reopening the quick start or choosing a source", async () => {
@@ -50,13 +58,9 @@ it("switches sidebar views by keyboard and restores focus when reopening the qui
 });
 
 it("swaps sources and controls without losing a file or draft, with no Info panel", async () => {
-  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:fixture" });
-  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => undefined });
   useSoundingStore.getState().add(parseSoundingSummary(summaryExample));
   const base = createTransport();
-  const render = vi.fn(() => Promise.resolve({ ...viewExample, width: 3260, height: 2198,
-    image: btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13)) }));
+  const render = vi.fn(() => Promise.resolve(renderedSounding));
   renderWithBackend(<Surface><SoundingWorkspace /></Surface>, { ...base,
     call: (command, args) => command === "render_sounding_view" ? render() : base.call(command, args) });
   await screen.findByTestId("sounding-image");
@@ -105,4 +109,75 @@ it("swaps sources and controls without losing a file or draft, with no Info pane
   expect(screen.getByRole("button", { name: "Inspect" }).getAttribute("aria-pressed")).toBe("true");
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Inspect" }));
   expect(screen.getByRole("group", { name: "View controls" }).hasAttribute("open")).toBe(true);
+});
+
+it("sends explicit hodograph choices from Controls and retains them across mode, time, and profile changes", async () => {
+  const user = userEvent.setup();
+  const store = useSoundingStore.getState();
+  const other = parseSoundingSummary(summaryExample);
+  const multi = { ...other, soundingId: "multi-time", title: "Two-time profile", timeCount: 2, times: [other.validTime, "2026-06-26T01:00:00Z"] };
+  store.add(other);
+  store.add(multi);
+  const base = createTransport();
+  const requests: (Readonly<Record<string, unknown>> | undefined)[] = [];
+  const lastRender = () => requests.at(-1) as { soundingId: string; view: ViewRequest } | undefined;
+  renderWithBackend(<SoundingWorkspace />, { ...base, call: (command, args) => {
+    if (command !== "render_sounding_view") return base.call(command, args);
+    requests.push(args);
+    return Promise.resolve(renderedSounding);
+  } });
+  await screen.findByTestId("sounding-image");
+  await user.click(screen.getByRole("tab", { name: "Controls" }));
+
+  const getControl = (name: string) => {
+    const panel = within(screen.getByRole("tabpanel", { name: "Controls" }));
+    return within(panel.getByRole("group", { name: "Hodograph" })).getByRole("combobox", { name });
+  };
+  expect(getControl("Trace top").textContent).toBe("150 mb");
+  expect(getControl("Center and zoom").textContent).toBe("Fit trace");
+  expect(getControl("Wind vectors").textContent).toBe("All vectors");
+  expect(lastRender()?.view).toEqual({ edits: [] });
+
+  const traceTop = getControl("Trace top");
+  await user.click(traceTop);
+  await user.keyboard("{End}{Enter}");
+  expect(document.activeElement).toBe(traceTop);
+  const traceTopRequest = { edits: [], hodograph: { topPressure: 100 } };
+  await waitFor(() => { expect(lastRender()?.view).toEqual(traceTopRequest); });
+  const previous = lastRender()?.view;
+
+  const winter = screen.getByRole<HTMLButtonElement>("button", { name: "Winter" });
+  await waitFor(() => { expect(winter.disabled).toBe(false); });
+  await user.click(winter);
+  expect(getControl("Wind vectors").textContent).toBe("Trace only");
+  await waitFor(() => { expect(lastRender()?.view).toEqual({ ...traceTopRequest, mode: "winter" }); });
+  await user.click(getControl("Center and zoom"));
+  await user.click(screen.getByRole("option", { name: "Right mover (RM)" }));
+  await waitFor(() => {
+    expect(lastRender()?.view).toEqual({ edits: [], mode: "winter", hodograph: { topPressure: 100, frame: "right" } });
+  });
+  await user.click(getControl("Wind vectors"));
+  await user.click(screen.getByRole("option", { name: "Trace only", selected: true }));
+  const selected = { edits: [], hodograph: { topPressure: 100, frame: "right", vectors: "none" } };
+  await waitFor(() => { expect(lastRender()?.view).toEqual({ ...selected, mode: "winter" }); });
+  expect(previous).toEqual(traceTopRequest);
+
+  const severe = screen.getByRole<HTMLButtonElement>("button", { name: "Severe" });
+  await waitFor(() => { expect(severe.disabled).toBe(false); });
+  await user.click(severe);
+  expect(getControl("Wind vectors").textContent).toBe("Trace only");
+  await waitFor(() => { expect(lastRender()?.view).toEqual(selected); });
+  await user.click(screen.getByRole("combobox", { name: "Sounding time (UTC)" }));
+  await user.keyboard("{End}{Enter}");
+  await waitFor(() => { expect(lastRender()?.view).toEqual({ ...selected, timeIndex: 1 }); });
+
+  await user.click(screen.getByRole("tab", { name: "Sources" }));
+  await user.click(screen.getByRole("button", { name: other.title }));
+  await waitFor(() => {
+    expect(lastRender()?.soundingId).toBe(other.soundingId);
+    expect(lastRender()?.view).toEqual(selected);
+  });
+  await user.click(screen.getByRole("button", { name: `Close ${multi.title}` }));
+  expect(screen.queryByRole("dialog", { name: "Discard sounding changes?" })).toBeNull();
+  expect(useSoundingStore.getState().views).toEqual({});
 });

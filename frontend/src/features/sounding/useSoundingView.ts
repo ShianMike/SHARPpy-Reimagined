@@ -8,16 +8,23 @@ import type { ImageMode, RenderChoice, SoundingColorStyle } from "../../types/so
 import type { ViewRequest } from "../../types/soundingView";
 import { appendEdit, INITIAL_VIEW } from "./viewHistory";
 
-export function useSoundingView(id: string, choice: RenderChoice, quality: ImageMode, timeIndex = 0) {
+export function useSoundingView(id: string, choice: RenderChoice, quality: ImageMode, timeIndex = 0, reserveLocator = false) {
   const client = useBackendClient();
   const colorStyle = useUiStore((store) => store.soundingColorStyle);
   const mode = useSoundingStore((store) => store.mode);
+  const hodograph = useSoundingStore((store) => store.hodograph);
   const cache = useQueryClient();
   const viewId = timeIndex === 0 ? id : `${id}:${String(timeIndex)}`;
   const state = useSoundingStore((store) => store.views[viewId] ?? INITIAL_VIEW);
   const setView = useSoundingStore((store) => store.setView);
   const edits = state.history[state.cursor] ?? [];
-  const request: ViewRequest = { ...state.options, edits, ...(mode === "winter" ? { mode } : {}), ...(timeIndex === 0 ? {} : { timeIndex }) };
+  const request: ViewRequest = {
+    ...state.options, edits,
+    ...(mode === "winter" ? { mode } : {}),
+    ...(hodograph === undefined ? {} : { hodograph }),
+    ...(reserveLocator ? { reserveLocator } : {}),
+    ...(timeIndex === 0 ? {} : { timeIndex }),
+  };
   const mutationKey = ["sounding-edit", id, timeIndex] as const;
   const pending = useIsMutating({ mutationKey }) > 0;
   const key = (view: ViewRequest, style = colorStyle) => ["soundings", id, "view", timeIndex, choice, quality, style, view] as const;

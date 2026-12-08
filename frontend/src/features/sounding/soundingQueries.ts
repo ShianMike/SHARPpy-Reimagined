@@ -193,6 +193,22 @@ export function useObjectUrl(blob: Blob | undefined): string | null {
   return url;
 }
 
+/** Object URLs for a list of blobs, revoked together once no mounted view uses them. */
+export function useObjectUrls(blobs: readonly Blob[]): string[] {
+  const urls = blobs.map(blob => objectUrlFor(blob).url);
+  useEffect(() => {
+    for (const blob of blobs) {
+      retainObjectUrl(blob);
+    }
+    return () => {
+      for (const blob of blobs) {
+        releaseObjectUrl(blob);
+      }
+    };
+  }, [blobs]);
+  return urls;
+}
+
 function retainObjectUrl(blob: Blob): void {
   objectUrlFor(blob).users += 1;
 }

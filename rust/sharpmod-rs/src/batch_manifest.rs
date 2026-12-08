@@ -130,6 +130,24 @@ pub(crate) fn file_sha256_hex(path: &Path) -> io::Result<String> {
     Ok(bytes_to_hex(out.as_ref()))
 }
 
+fn python_path(path: &Path, original: &Path) -> String {
+    // Rust canonicalization adds a Windows verbatim prefix even for ordinary
+    // drive paths. Match Python's path representation after containment checks.
+    #[cfg(windows)]
+    let path = if original
+        .as_os_str()
+        .as_encoded_bytes()
+        .starts_with(br"\\?\")
+    {
+        path
+    } else {
+        dunce::simplified(path)
+    };
+    #[cfg(not(windows))]
+    let _ = original;
+    path.to_string_lossy().into_owned()
+}
+
 fn bytes_to_hex(bytes: &[u8]) -> String {
     let mut hex = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -477,11 +495,12 @@ pub(crate) fn parse_manifest_file(
                 .map(|(k, v)| (k.clone(), json_scalar_str(v)))
                 .collect()
         });
+        let original_root = output_dir.unwrap_or(manifest_path);
         items.push((
             request_id.to_string(),
             status,
-            output_path.to_string_lossy().into_owned(),
-            sidecar_path.to_string_lossy().into_owned(),
+            python_path(&output_path, original_root),
+            python_path(&sidecar_path, original_root),
             resumed,
             error_pairs,
         ));
@@ -509,7 +528,7 @@ fn batch_safe_identifier(value: &Bound<'_, PyAny>) -> PyResult<String> {
 fn batch_contained_path(py: Python<'_>, root: PathBuf, relative: &str) -> PyResult<String> {
     let resolved = contained_npz_path(&root, relative)
         .map_err(|msg| batch_error(py, "BatchSpecError", &msg))?;
-    Ok(resolved.to_string_lossy().into_owned())
+    Ok(python_path(&resolved, &root))
 }
 
 #[pyfunction]
@@ -564,7 +583,7 @@ fn batch_load_manifest<'py>(
     }
     let py_manifest = json_to_py_val(py, &parsed.raw_value)?;
     Ok((
-        parsed.manifest_path.to_string_lossy().into_owned(),
+        python_path(&parsed.manifest_path, &manifest_path),
         parsed.job_id,
         parsed.completed,
         parsed.failed,
@@ -602,7 +621,10 @@ mod tests {
         fs::create_dir_all(&root).expect("mkdir");
 
         let ok = contained_npz_path(&root, "sub/test.npz").expect("valid path");
-        assert!(ok.ends_with("test.npz"));
+        assert_eq!(
+            Path::new(&python_path(&ok, &root)),
+            root.join("sub").join("test.npz")
+        );
         assert!(contained_npz_path(&root, "/abs.npz").is_err());
         assert!(contained_npz_path(&root, "../escape.npz").is_err());
         assert!(contained_npz_path(&root, "bad.txt").is_err());

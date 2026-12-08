@@ -49,6 +49,8 @@ Target version: **3.11.1** (not published).
 
 ### Fixed
 
+- Resolve batch export paths consistently on Windows so valid batches can
+  create and reopen their manifests.
 - Redraw Liquid Glass panels as they slide back into the viewport, including
   subpixel movement, and avoid redundant collection for stationary hidden panels.
 - Validate release metadata from the selected source when rebuilding a candidate

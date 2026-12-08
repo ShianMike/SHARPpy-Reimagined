@@ -26,13 +26,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Identify dependency and desktop changes
+      - name: Select dependency and desktop checks
         id: changes
         shell: bash
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}"; then
+          # Main push runs are used as proof for publication.
+          if [[ "$GITHUB_EVENT_NAME" != pull_request || -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}"; then
             echo "npm=true" >> "$GITHUB_OUTPUT"
             echo "desktop=true" >> "$GITHUB_OUTPUT"
             echo "cargo=true" >> "$GITHUB_OUTPUT"

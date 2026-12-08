@@ -124,8 +124,11 @@ def test_release_write_permission_is_isolated_and_actions_are_immutable():
         for permission, value in job.get("permissions", {}).items()
         if value == "write"
     }
-    assert ("publish", "contents") in writers
-    assert all(job == "publish" for job, _ in writers)
+    assert writers == {
+        ("publish", "contents"),
+        ("publish", "attestations"),
+        ("publish", "id-token"),
+    }
 
     action_ref = re.compile(r"^[^@]+@[0-9a-f]{40}$")
     for job in workflow["jobs"].values():

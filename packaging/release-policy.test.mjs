@@ -20,6 +20,6 @@ test("a failed initial upload can resume its draft without touching a published 
 });
 test("drafts and prereleases do not set the stable version floor", () => {
   assert.doesNotThrow(() => validatePublication([
-    ...releases, stable("v3.6.0", { draft: true }), stable("v3.6.0-beta.1", { prerelease: true }),
+    ...releases, stable("v3.6.0", { draft: true }), stable("v3.6.0", { prerelease: true }),
   ], "v3.5.2"));
 });

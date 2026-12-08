@@ -621,10 +621,9 @@ mod tests {
         fs::create_dir_all(&root).expect("mkdir");
 
         let ok = contained_npz_path(&root, "sub/test.npz").expect("valid path");
-        assert_eq!(
-            Path::new(&python_path(&ok, &root)),
-            root.join("sub").join("test.npz")
-        );
+        let canonical_root = fs::canonicalize(&root).expect("canonical root");
+        let expected = canonical_root.join("sub").join("test.npz");
+        assert_eq!(python_path(&ok, &root), python_path(&expected, &root));
         assert!(contained_npz_path(&root, "/abs.npz").is_err());
         assert!(contained_npz_path(&root, "../escape.npz").is_err());
         assert!(contained_npz_path(&root, "bad.txt").is_err());

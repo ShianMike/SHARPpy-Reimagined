@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.live_providers && 'live-providers-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,12 +34,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Identify native and dependency changes
+      - name: Select native and dependency checks
         id: changes
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}"; then
+          if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]] && git cat-file -e "$BASE^{commit}"; then
+            echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          else
+            BASE=
+          fi
+          # Only PR runs may skip checks based on a diff. Publication relies on
+          # the main push run having checked the full source tree.
+          if [[ "$GITHUB_EVENT_NAME" != pull_request || -z "$BASE" ]]; then
             echo "native=true" >> "$GITHUB_OUTPUT"
             echo "dependencies=true" >> "$GITHUB_OUTPUT"
           else
@@ -50,7 +57,6 @@ jobs:
             if grep -Eq '^(constraints/|pyproject\.toml$|scripts/install_sharppy_compat\.py$)' <<< "$paths"; then
               echo "dependencies=true" >> "$GITHUB_OUTPUT"
             fi
-            echo "base=$BASE" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -79,6 +85,10 @@ jobs:
         env:
           NATIVE: ${{ steps.changes.outputs.native }}
           AUDIT: ${{ steps.changes.outputs.dependencies }}
+
+      - name: Check release workflow permissions and pinned actions
+        if: inputs.live_providers != true
+        run: python -m pytest -q sharpmod/tests/test_backend_packaging.py::test_release_write_permission_is_isolated_and_actions_are_immutable
 
       - name: Install the headless Qt runtime libraries
         if: steps.changes.outputs.native == 'true'

@@ -32,6 +32,7 @@ jobs:
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       source_sha: ${{ steps.source.outputs.sha }}
+      linux_supported: ${{ steps.source.outputs.linux_supported }}
     steps:
       - name: Resolve release tag
         id: release
@@ -64,7 +65,18 @@ jobs:
 
       - name: Record release commit
         id: source
-        run: printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish_release }}
+        run: |
+          printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [[ -f src-tauri/tauri.linux.release.conf.json && -f packaging/package_linux_desktop.sh ]]; then
+            echo "linux_supported=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$PUBLISH" == true ]]; then
+            echo "Publication requires Linux packaging support in the release source." >&2
+            exit 1
+          else
+            echo "Skipping the Linux package: this candidate source does not support it."
+          fi
 
       - name: Check publication policy
         if: github.event_name == 'push' || inputs.publish_release
@@ -81,6 +93,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: |
+          # Both workflows validate the current tree on main pushes. Require
+          # success for this exact source rather than accepting another run.
           for workflow in tests.yml frontend.yml; do
             conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
               -f branch=main -f event=push -f head_sha="$SOURCE_SHA" -F per_page=1 \
@@ -389,32 +403,47 @@ jobs:
           Compress-Archive -LiteralPath 'release-staging/SHARPpy-Reimagined' `
             -DestinationPath "release-artifacts/SHARPpy-Reimagined-$env:RELEASE_TAG-windows-x64.zip" -CompressionLevel Fastest
 
-      - name: Clean-install the EXE and unpack the ZIP
+      - name: Verify the clean Windows install
+        if: "!(github.event_name == 'workflow_dispatch' && !inputs.publish_release && inputs.verify_windows_upgrade)"
         timeout-minutes: 8
         shell: pwsh
         env:
           RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
-          CHECK_UPGRADE: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish_release && inputs.verify_windows_upgrade }}
         run: |
           $prefix = "SHARPpy-Reimagined-$env:RELEASE_TAG-windows-x64"
           $installer = (Resolve-Path -LiteralPath "release-artifacts/$prefix-setup.exe").Path
           $sample = 'examples/soundings/hrrr_point_36.68N_95.66W_f018.npz'
           $version = $env:RELEASE_TAG.Substring(1)
-          if ($env:CHECK_UPGRADE -ne 'true') {
-            $installed = Join-Path $env:RUNNER_TEMP 'installed SHARPpy'
-            # NSIS /D comes last and must be unquoted even when the path has spaces.
-            $process = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -ArgumentList "/S /D=$installed"
-            if (-not $process.WaitForExit(180000)) { $process.Kill(); throw 'NSIS install timed out' }
-            if ($process.ExitCode -ne 0) { throw "NSIS install failed: $($process.ExitCode)" }
-            $app = @(Get-ChildItem -LiteralPath $installed -Filter '*.exe' -File | Where-Object Name -NotLike '*uninstall*')
-            if ($app.Count -ne 1) { throw 'Expected one installed app executable' }
-            & packaging/verify_desktop_artifact.ps1 -Executable $app[0].FullName -ExpectedVersion $version `
-              -Sample $sample -Report "$env:RUNNER_TEMP/installed-runtime.json"
-          }
+          $installed = Join-Path $env:RUNNER_TEMP 'installed SHARPpy'
+          # NSIS /D comes last and must be unquoted even when the path has spaces.
+          $process = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -ArgumentList "/S /D=$installed"
+          if (-not $process.WaitForExit(180000)) { $process.Kill(); throw 'NSIS install timed out' }
+          if ($process.ExitCode -ne 0) { throw "NSIS install failed: $($process.ExitCode)" }
+          $app = @(Get-ChildItem -LiteralPath $installed -Filter '*.exe' -File | Where-Object Name -NotLike '*uninstall*')
+          if ($app.Count -ne 1) { throw 'Expected one installed app executable' }
+          & packaging/verify_desktop_artifact.ps1 -Executable $app[0].FullName -ExpectedVersion $version `
+            -Sample $sample -Report "$env:RUNNER_TEMP/installed-runtime.json"
+
+      - name: Extract the portable ZIP
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          $prefix = "SHARPpy-Reimagined-$env:RELEASE_TAG-windows-x64"
           $portable = Join-Path $env:RUNNER_TEMP 'portable SHARPpy'
           Expand-Archive -LiteralPath "release-artifacts/$prefix.zip" -DestinationPath $portable
+
+      - name: Verify the portable Windows package
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          $portable = Join-Path $env:RUNNER_TEMP 'portable SHARPpy'
           & packaging/verify_desktop_artifact.ps1 -Executable "$portable/SHARPpy-Reimagined/SHARPpy-Reimagined.exe" `
-            -ExpectedVersion $version -Sample $sample -Report "$env:RUNNER_TEMP/portable-runtime.json"
+            -ExpectedVersion $env:RELEASE_TAG.Substring(1) -Sample 'examples/soundings/hrrr_point_36.68N_95.66W_f018.npz' `
+            -Report "$env:RUNNER_TEMP/portable-runtime.json"
 
       - name: Verify an in-place upgrade on request
         if: github.event_name == 'workflow_dispatch' && !inputs.publish_release && inputs.verify_windows_upgrade
@@ -480,6 +509,7 @@ jobs:
   build-linux-desktop:
     name: Build Linux download
     needs: resolve-release
+    if: needs.resolve-release.outputs.linux_supported == 'true'
     uses: ./.github/workflows/unix-desktop.yml
     with:
       ref: ${{ needs.resolve-release.outputs.source_sha }}
@@ -560,11 +590,29 @@ jobs:
 
       - name: Publish the completed draft
         working-directory: release-artifacts
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.create-release.outputs.id }}
         run: |
           release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          require_draft() {
+            if ! gh api "$release" | jq -e --arg tag "$RELEASE_TAG" '.draft == true and .tag_name == $tag' >/dev/null; then
+              echo "Expected a draft for $RELEASE_TAG (release $RELEASE_ID)." >&2
+              exit 1
+            fi
+          }
+          require_draft
+          obsolete_ids=$(gh api --paginate --slurp "$release/assets" | jq -r --args '
+            .[][] | select(.name as $name | $ARGS.positional | index($name) == null) | .id
+          ' -- *)
+          if [[ -n "$obsolete_ids" ]]; then
+            while IFS= read -r asset_id; do
+              require_draft
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
+            done <<< "$obsolete_ids"
+          fi
           assets=$(gh api --paginate "$release/assets" --jq '.[].name')
           diff -u <(printf '%s\n' * | LC_ALL=C sort) <(printf '%s\n' "$assets" | LC_ALL=C sort)
+          require_draft
           gh api --method PATCH "$release" -F draft=false -F prerelease=false -f make_latest=true >/dev/null

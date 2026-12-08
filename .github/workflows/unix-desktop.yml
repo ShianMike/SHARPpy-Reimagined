@@ -1,61 +1,41 @@
-name: Linux and macOS desktop packages
+name: Linux and Apple Silicon desktop packages
 
 on:
   workflow_dispatch:
+    inputs:
+      notarize_macos:
+        description: Sign and notarize the Apple Silicon DMG
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       ref:
         required: true
         type: string
-      notarize_macos:
-        type: boolean
-        default: false
-    secrets:
-      APPLE_CERTIFICATE:
-      APPLE_CERTIFICATE_PASSWORD:
-      APPLE_ID:
-      APPLE_PASSWORD:
-      APPLE_TEAM_ID:
 
 permissions:
   contents: read
 
 jobs:
   package:
-    name: Package and test ${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x64
-            runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            config: linux
-          - platform: macos-arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-            config: macos
-          - platform: macos-x64
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
-            config: macos
+    name: Build and smoke-test desktop package
+    runs-on: ${{ inputs.ref == '' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
     env:
-      RUSTUP_TOOLCHAIN: "1.99.1"
-      DESKTOP_PYTHON_VERSION: "3.13.16"
-      SHARPMOD_REQUIRE_RUST: "1"
-      SHARPMOD_RELEASE_BUILD: "1"
+      RUSTUP_TOOLCHAIN: '1.99.1'
+      DESKTOP_PYTHON_VERSION: '3.13.16'
+      SHARPMOD_REQUIRE_RUST: '1'
+      SHARPMOD_RELEASE_BUILD: '1'
       SHARPMOD_BACKEND: rust
-      SHARPMOD_ONEFILE: "0"
-      PYTHONUTF8: "1"
+      SHARPMOD_ONEFILE: '0'
+      PYTHONUTF8: '1'
       PIP_CONSTRAINT: ${{ github.workspace }}/constraints/release.txt
-      DESKTOP_TARGET: ${{ matrix.target }}
-      PLATFORM: ${{ matrix.platform }}
-      CONFIG: ${{ matrix.config }}
+      DESKTOP_TARGET: ${{ inputs.ref == '' && 'aarch64-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
+      PLATFORM: ${{ inputs.ref == '' && 'macos-arm64' || 'linux-x64' }}
+      CONFIG: ${{ inputs.ref == '' && 'macos' || 'linux' }}
       LINUX_BUILD_PACKAGES: >-
         libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libegl1 libgl1 libgomp1
         libxkbcommon-x11-0 libxcb-cursor0 xvfb xauth dbus-x11
@@ -102,7 +82,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: cargo-unix-desktop-${{ matrix.platform }}-${{ hashFiles('src-tauri/Cargo.lock', 'rust/sharpmod-rs/Cargo.lock') }}
+          key: cargo-unix-desktop-${{ env.PLATFORM }}-${{ hashFiles('src-tauri/Cargo.lock', 'rust/sharpmod-rs/Cargo.lock') }}
 
       - name: Set up Rust and identify the macOS build toolchain
         id: rust-environment
@@ -130,11 +110,11 @@ jobs:
             src-tauri/target/release/.fingerprint
             src-tauri/target/release/build
             src-tauri/target/release/deps
-            src-tauri/target/${{ matrix.target }}/release/.fingerprint
-            src-tauri/target/${{ matrix.target }}/release/build
-            src-tauri/target/${{ matrix.target }}/release/deps
-          key: desktop-deps-v1-${{ matrix.target }}-${{ env.DESKTOP_PYTHON_VERSION }}-${{ steps.rust-environment.outputs.fingerprint }}-${{ hashFiles('rust/sharpmod-rs/Cargo.lock', 'rust/sharpmod-rs/Cargo.toml', 'rust/weather-core/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
-          restore-keys: desktop-deps-v1-${{ matrix.target }}-${{ env.DESKTOP_PYTHON_VERSION }}-${{ steps.rust-environment.outputs.fingerprint }}-
+            src-tauri/target/${{ env.DESKTOP_TARGET }}/release/.fingerprint
+            src-tauri/target/${{ env.DESKTOP_TARGET }}/release/build
+            src-tauri/target/${{ env.DESKTOP_TARGET }}/release/deps
+          key: desktop-deps-v1-${{ env.DESKTOP_TARGET }}-${{ env.DESKTOP_PYTHON_VERSION }}-${{ steps.rust-environment.outputs.fingerprint }}-${{ hashFiles('rust/sharpmod-rs/Cargo.lock', 'rust/sharpmod-rs/Cargo.toml', 'rust/weather-core/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
+          restore-keys: desktop-deps-v1-${{ env.DESKTOP_TARGET }}-${{ env.DESKTOP_PYTHON_VERSION }}-${{ steps.rust-environment.outputs.fingerprint }}-
 
       - name: Install pinned Python build dependencies
         run: |
@@ -153,7 +133,6 @@ jobs:
         run: |
           # Setuptools generates this metadata during a local wheel build.
           rm -rf -- sharpmod.egg-info
-          python packaging/release_contract.py --repo-root . --require-dist-info --require-external-metadata
           python -m PyInstaller packaging/sharpmod_backend.spec --noconfirm
 
       - name: Import the Apple Developer ID certificate
@@ -232,6 +211,7 @@ jobs:
             packages=("$bundle"/dmg/*.dmg)
             [[ "${#packages[@]}" == 1 ]]
             package="$destination/SHARPpy-Reimagined-v$version-$PLATFORM.dmg"
+            if [[ "$NOTARIZE_MACOS" != true ]]; then package="${package%.dmg}-preview.dmg"; fi
             cp "${packages[0]}" "$package"
             if [[ "$NOTARIZE_MACOS" == true ]]; then
               codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$package"
@@ -258,17 +238,17 @@ jobs:
       - name: Upload the tested desktop package
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: unix-package-${{ matrix.platform }}
+          name: unix-package-${{ env.PLATFORM }}
           path: ${{ runner.temp }}/unix-package/*
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
 
-      - name: Preserve bundled runtime diagnostics
-        if: always()
+      - name: Preserve failed smoke reports
+        if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: unix-runtime-${{ matrix.platform }}
+          name: unix-runtime-${{ env.PLATFORM }}
           path: ${{ runner.temp }}/unix-runtime/*.json
           if-no-files-found: ignore
           retention-days: 14

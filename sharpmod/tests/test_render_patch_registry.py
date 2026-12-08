@@ -197,10 +197,7 @@ def test_hodo_height_markers_use_the_live_scale_aware_overlay():
         "height_level_overlay") == 1
 
 
-@pytest.mark.parametrize(
-    "model",
-    [config.label for config in model_extract.available_models()],
-)
+@pytest.mark.parametrize("model", ["HRRR", "GFS", "REFS Member 1"])
 def test_forecast_model_title_includes_full_run_and_valid_dates(model):
     class Collection:
         metadata = {

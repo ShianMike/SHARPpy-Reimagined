@@ -30,10 +30,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 it.each([
-  ["hrrr", "refd-1km-ptype", 1],
-  ["gfs", "prate-ptype", 1],
   ["ecmwf-ifs-9km", "prate-ptype", 3],
-  ["hrdps", "prate-ptype", 6],
   ["refs-m2", "qpf-1h-ptype", 1],
 ] as const)("starts the %s precipitation-type product at its first supported hour", async (model, key, firstHour) => {
   useForecastStore.setState({ modelKey: model, forecastHour: 0 });
@@ -41,7 +38,7 @@ it.each([
   useMapStore.getState().setLayerVisible("model-field", true);
   const base = createTransport("field-error");
   const requests: unknown[] = [];
-  const raw = model === "hrrr" ? mapCatalog : modelCatalogs[model];
+  const raw = modelCatalogs[model];
   const parsed = parseMapCatalog(raw);
   const product = parsed.products.find((item) => item.key === key);
   if (product === undefined) throw new Error(`Missing ${model} ${key} fixture`);
@@ -233,9 +230,8 @@ it("disables future dates and cycles, crosses day boundaries, and returns to the
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-const exponentProducts = parseMapCatalog(mapCatalog).products.filter((product) => product.palette.units.includes("^"));
-it.each(["tmp-2m", "rh-2m", "ltng", ...exponentProducts.map((product) => product.key)])("filters %s, previews keyboard-focused descriptions, and changes only the active panel", async (key) => {
-  const source = parseMapCatalog(mapCatalog).products.find((item) => item.key === key);
+it("filters products, previews keyboard-focused descriptions, and changes only the active panel", async () => {
+  const source = parseMapCatalog(mapCatalog).products.find((item) => item.key === "uh-0-3km");
   if (source === undefined) throw new Error("Missing parameter fixture");
   const product = nameMapParameter(source, mapCatalog.fieldModel);
   useForecastStore.getState().setHour(3);

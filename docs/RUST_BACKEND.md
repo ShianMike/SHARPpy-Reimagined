@@ -31,16 +31,14 @@ version. Use `--check` to verify the installed backend without rebuilding.
 For development from the crate directory, `maturin develop --release --locked`
 installs the extension into the active Python environment.
 
-The desktop bundles the extension. Source and Python package installs use a
-separately built native extension. The [Rust workflow](../.github/workflows/rust.yml)
-defines the CPython and platform wheel matrix. Match the wheel to the
-interpreter, platform, and installed sharpmod version.
+The desktop bundles the extension. For source installs, build the local wheel
+with `sharpmod-rust-sync` for your interpreter and platform.
 
 ## Tests and checks
 
 Run Cargo checks in the crate and compare the two backends through the
-installed Python adapters. The [Rust workflow](../.github/workflows/rust.yml)
-owns the CI test selection and NumPy coverage.
+installed Python adapters. The [Tests workflow](../.github/workflows/tests.yml)
+runs the scientific and native contract checks.
 
 ```powershell
 cargo test --manifest-path rust/sharpmod-rs/Cargo.toml --locked

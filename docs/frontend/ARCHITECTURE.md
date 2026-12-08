@@ -47,8 +47,7 @@ environment. Use separate test data for browser previews.
 Use `npm run typecheck`, `npm run lint`, and `npm test` in the frontend
 directory. For browser E2E, run `npm run build:fixture` then `npm run e2e`.
 See the [frontend workflow](../../.github/workflows/frontend.yml) for
-required gates, the [desktop Playwright config](../../frontend/playwright.desktop.config.ts)
-for real-app tests, and the [Tauri config](../../src-tauri/tauri.conf.json) and
+the browser smoke checks, and the [Tauri config](../../src-tauri/tauri.conf.json) and
 [capabilities](../../src-tauri/capabilities/main.json) for the desktop's
 permissions and updater configuration.
 

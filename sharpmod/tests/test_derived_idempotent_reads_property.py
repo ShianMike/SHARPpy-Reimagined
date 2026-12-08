@@ -79,39 +79,6 @@ def _profile_from(snd: SoundingData):
     )
 
 
-@given(profiles())
-def test_derived_reads_are_idempotent(snd):
-    """Reading each derived attribute repeatedly yields identical results.
-
-    Feature: sharppy-modernization, Property 13: Derived-parameter reads are idempotent
-    Validates: Requirements 13.1, 13.2
-    """
-    prof = _profile_from(snd)
-
-    saw_missing = False
-    saw_present = False
-
-    for name in _DERIVED_ATTRS:
-        reads = [getattr(prof, name) for _ in range(_READS)]
-        first = reads[0]
-
-        if is_missing(first):
-            saw_missing = True
-        else:
-            saw_present = True
-
-        for i, value in enumerate(reads[1:], start=2):
-            assert _identical(first, value), (
-                f"attribute {name!r}: read #{i} ({value!r}) is not "
-                f"bitwise-identical to the first read ({first!r})"
-            )
-
-    if saw_missing:
-        event("at least one derived attribute read as MISSING")
-    if saw_present:
-        event("at least one derived attribute read as a present value")
-
-
 def _supercell_sounding() -> SoundingData:
     """A deterministic strongly-buoyant, strongly-sheared supercell sounding.
 

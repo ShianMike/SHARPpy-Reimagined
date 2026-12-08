@@ -31,6 +31,9 @@ Target version: **3.11.1** (not published).
 
 ### Changed
 
+- Run two CI jobs on pull requests and pushes to main. Remove duplicate
+  test matrices and smoke-test installed Windows and Linux release packages.
+  Apple Silicon builds are available through a manual workflow.
 - Check release highlights, published changelog history, and Python source
   growth in CI. Consolidate the developer guides around the typed contracts
   and executable checks. Ignore local working notes and generated validation

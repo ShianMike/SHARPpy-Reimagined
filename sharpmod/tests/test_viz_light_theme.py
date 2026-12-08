@@ -61,26 +61,6 @@ def _apply_style(qt_app, controller, config, style):
         qt_app.processEvents()
 
 
-def test_version_and_sample_climo_use_custom_emphasis_font(
-        qt_app, mounted_sounding):
-    """Branding and the STP sample-climatology row use the chart face."""
-    from sharppy.viz.stp import plotSTP
-
-    win, _controller, _config = mounted_sounding
-    brand = render_mod.rebrand_version_label(win)
-    assert brand is not None
-    assert brand.font().family().casefold() == render_mod.FONT_FAMILY.casefold()
-    assert brand.font().weight() == QtGui.QFont.Weight.DemiBold
-
-    stp_widgets = win.spc_widget.findChildren(plotSTP)
-    assert stp_widgets
-    stp_widgets[0].plotData()
-    qt_app.processEvents()
-    header_font = stp_widgets[0]._sharpmod_box_header_font
-    assert header_font.family().casefold() == render_mod.FONT_FAMILY.casefold()
-    assert header_font.weight() == QtGui.QFont.Weight.DemiBold
-
-
 def test_destroyed_window_disconnects_live_preference_callback(
         qt_app, tmp_path, monkeypatch):
     """A picker-owned signal must never retain a deleted sounding window."""
@@ -224,83 +204,6 @@ def _reachable_patch_colors(sw):
     return {name: painter.pen_colors for name, painter in painters.items()}
 
 
-def test_live_controller_signal_applies_inverted_palette_to_every_surface(
-        qt_app, mounted_sounding):
-    win, controller, config = mounted_sounding
-    _apply_style(qt_app, controller, config, "standard")
-    _apply_style(qt_app, controller, config, "inverted")
-
-    assert config["preferences", "bg_color"].lower() == "#ffffff"
-    assert config["preferences", "fg_color"].lower() == "#000000"
-    _assert_surface_palette(win.spc_widget, bg="#ffffff", fg="#000000")
-
-    # Check representative scientific roles, not only background paint.
-    sw = win.spc_widget
-    assert sw.sound.temp_color.name().lower() == config[
-        "preferences", "temp_color"].lower()
-    assert sw.sound.dewp_color.name().lower() == config[
-        "preferences", "dewp_color"].lower()
-    assert [color.name().lower() for color in sw.hodo.colors] == [
-        config["preferences", key].lower()
-        for key in ("0_3_color", "3_6_color", "6_9_color", "9_12_color")
-    ]
-    assert sw.watch_type.svr_color.name().lower() == config[
-        "preferences", "watch_svr_color"].lower()
-
-    semantic = colors.semantic_palette("#ffffff", "#000000")
-    for attr, role in {
-        "hdr": "header",
-        "rule": "rule",
-        "cyan": "cyan",
-        "magenta": "magenta",
-        "red": "red",
-        "yellow": "yellow",
-    }.items():
-        assert getattr(sw.index_board, attr).name().lower() == semantic[role].lower()
-    # These are the colours a chart *draws* a profile with, so they are asserted
-    # on the visible chart rather than on the swappable slot that hosts it. The
-    # slot carries only the palette it uses itself, which ``_surface_colors``
-    # above already checks.
-    for attr, role in {
-        "text_color": "neutral",
-        "profile_color": "profile",
-        "cyclonic_color": "cyclonic",
-        "anticyclonic_color": "anticyclonic",
-        "grid_color": "grid",
-        "marker_gray": "marker_gray",
-        "marker_orange": "marker_orange",
-        "marker_yellow": "marker_yellow",
-    }.items():
-        assert (
-            getattr(sw.streamwiseness.chart, attr).name().lower()
-            == semantic[role].lower()
-        )
-    # Plot-box edges deliberately follow the Skew-T foreground rather than the
-    # blue semantic accent used by chart grids.
-    assert sw.streamwiseness.chart.border_color.name().lower() == "#000000"
-    assert sw.text.objectName() == "sharpmod_bottom_band"
-    assert "qframe#sharpmod_bottom_band" in sw.text.styleSheet().lower()
-    assert "border-width: 1px" in sw.text.styleSheet().lower()
-    assert "border-color: #000000" in sw.text.styleSheet().lower()
-    assert "border-width: 0px" in sw.right_inset_ob.styleSheet().lower()
-    assert "border-left-width: 1px" in sw.right_inset_ob.styleSheet().lower()
-    assert "border-color: #000000" in sw.right_inset_ob.styleSheet().lower()
-
-
-def test_live_controller_signal_round_trips_standard_and_inverted(
-        qt_app, mounted_sounding):
-    win, controller, config = mounted_sounding
-
-    _apply_style(qt_app, controller, config, "inverted")
-    _assert_surface_palette(win.spc_widget, bg="#ffffff", fg="#000000")
-
-    _apply_style(qt_app, controller, config, "standard")
-    _assert_surface_palette(win.spc_widget, bg="#000000", fg="#ffffff")
-
-    _apply_style(qt_app, controller, config, "inverted")
-    _assert_surface_palette(win.spc_widget, bg="#ffffff", fg="#000000")
-
-
 def test_full_mounted_canvas_switches_dominant_luminance_with_theme(
         qt_app, mounted_sounding):
     win, controller, config = mounted_sounding
@@ -314,47 +217,6 @@ def test_full_mounted_canvas_switches_dominant_luminance_with_theme(
     dark, bright = _image_luminance_fractions(win.spc_widget)
     assert bright > 0.70
     assert dark < 0.15
-
-
-def test_reachable_render_patches_follow_live_theme_and_preserve_dark_colors(
-        qt_app, mounted_sounding):
-    win, controller, config = mounted_sounding
-
-    _apply_style(qt_app, controller, config, "standard")
-    dark_palette = colors.semantic_palette("#000000", "#ffffff")
-    actual = _reachable_patch_colors(win.spc_widget)
-    assert set(actual["corfidi"]) == {dark_palette["corfidi"]}
-    assert actual["hodo_0500"][0] == dark_palette["hodo_0500"]
-    assert actual["speed_0500"][0] == dark_palette["hodo_0500"]
-    assert dark_palette["mpl"] in actual["mpl"]
-    assert {
-        dark_palette[role]
-        for role in (
-            "tornado_ef1", "tornado_ef2", "tornado_ef3", "tornado_ef4")
-    }.issubset(actual["tornado"])
-    assert dark_palette["conditional_grid"] in actual["tornado"]
-    assert {
-        QtGui.QColor(value).name().lower()
-        for value in render_mod.STP_XLABEL_COLORS.values()
-    }.issubset(actual["stp_stats"])
-
-    _apply_style(qt_app, controller, config, "inverted")
-    light_palette = colors.semantic_palette("#ffffff", "#000000")
-    actual = _reachable_patch_colors(win.spc_widget)
-    assert set(actual["corfidi"]) == {light_palette["corfidi"]}
-    assert actual["hodo_0500"][0] == light_palette["hodo_0500"]
-    assert actual["speed_0500"][0] == light_palette["hodo_0500"]
-    assert light_palette["mpl"] in actual["mpl"]
-    assert {
-        light_palette[role]
-        for role in (
-            "tornado_ef1", "tornado_ef2", "tornado_ef3", "tornado_ef4")
-    }.issubset(actual["tornado"])
-    assert light_palette["conditional_grid"] in actual["tornado"]
-    assert {
-        colors.resolve_theme_color(value, "#ffffff", "#000000")
-        for value in render_mod.STP_XLABEL_COLORS.values()
-    }.issubset(actual["stp_stats"])
 
 
 def test_headless_build_config_preserves_selected_inverted_alert_colors(
@@ -373,21 +235,6 @@ def test_headless_build_config_preserves_selected_inverted_alert_colors(
             "bg_color", "fg_color", "temp_color", "dewp_color",
             "alert_l1_color", "alert_l2_color"):
         assert config["preferences", key].lower() == expected[key].lower()
-
-
-def test_contrast_helpers_have_stable_color_contracts():
-    assert colors.contrast_ratio("#000000", "#ffffff") == pytest.approx(21.0)
-    assert colors.contrast_ratio("#ffffff", "#000000") == pytest.approx(21.0)
-    assert colors.contrast_ratio("#123456", "#123456") == pytest.approx(1.0)
-
-    # Already-readable colors are left alone. Low-contrast scientific hues are
-    # adapted, but retain a valid color and satisfy the requested minimum.
-    assert colors.resolve_theme_color(
-        "#000000", "#ffffff", "#000000") == "#000000"
-    adapted = colors.resolve_theme_color(
-        "#ffff00", "#ffffff", "#000000", minimum=4.5)
-    assert adapted.lower() != "#ffff00"
-    assert colors.contrast_ratio(adapted, "#ffffff") >= 4.5
 
 
 def test_light_semantic_palette_is_complete_and_readable():

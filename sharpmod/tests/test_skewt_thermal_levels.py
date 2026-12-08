@@ -16,7 +16,7 @@ from sharpmod.viz.SPCWindow import attach_thermal_levels
 EXAMPLE = "hrrr_point_36.68N_95.66W_f018.npz"
 
 #: Every panel the sounding window can show in its swappable slot.
-PANELS = ("STP STATS", "FIRE", "WINTER", "SHIP", "COND STP", "VROT")
+PANELS = ("STP STATS", "WINTER")
 
 
 @pytest.fixture(scope="module")

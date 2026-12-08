@@ -1,570 +1,166 @@
 name: Tests
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
-  schedule:
-    # Weekly live-provider drift check. Deterministic lanes still run on every
-    # push/PR; this lane exercises current public schemas and terrain.
-    - cron: "17 10 * * 2"
-  workflow_call:
-    inputs:
-      ref:
-        description: Exact commit or ref to test
-        required: false
-        default: ""
-        type: string
-      run_live_providers:
-        description: Run opt-in public-provider contracts
-        required: false
-        default: false
-        type: boolean
-      run_serial_release:
-        description: Run the complete parallel offline release gate
-        required: false
-        default: false
-        type: boolean
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
-      run_native_acceptance:
-        description: Verify installed Windows preferences and restarts
-        required: false
-        default: false
+      live_providers:
+        description: Check current public-provider contracts
         type: boolean
-      native_candidate_run:
-        description: Successful candidate-only Release run containing the signed installer for this source version
-        required: false
-        default: ""
-        type: string
-      native_public_update:
-        description: Exercise the interactive updater after the candidate version is published
-        required: false
         default: false
-        type: boolean
-      native_memory_diagnostic:
-        description: Include the opt-in 15-minute renderer heap diagnostic
-        required: false
-        default: false
-        type: boolean
-      ref:
-        description: Commit or ref to test (blank uses the selected ref)
-        required: false
-        default: ""
-        type: string
-      run_live_providers:
-        description: Run timeout-bounded public-provider contracts
-        required: false
-        default: false
-        type: boolean
-      run_serial_release:
-        description: Run the complete parallel offline release gate
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  QT_QPA_PLATFORM: offscreen
-  SHARPMOD_TEST_WORKERS: "4"
-
 jobs:
-  native-acceptance:
-    name: ${{ inputs.native_memory_diagnostic && 'Installed Windows memory diagnostic' || 'Installed Windows acceptance' }}
-    if: ${{ inputs.run_native_acceptance == true }}
-    runs-on: windows-latest
-    timeout-minutes: 35
-    permissions:
-      contents: read
-      actions: read
+  science:
+    name: Science, parsers, and native contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      QT_QPA_PLATFORM: offscreen
+      SHARPMOD_HYPOTHESIS_PROFILE: fast
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rust/sharpmod-rs/target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: "24.12.0", cache: npm, cache-dependency-path: frontend/package-lock.json }
-      - run: npm ci
-        working-directory: frontend
-      - name: Resolve native acceptance versions
-        id: candidate
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CANDIDATE_RUN: ${{ inputs.native_candidate_run }}
-          PUBLIC_UPDATE: ${{ inputs.native_public_update }}
-        run: |
-          if ($env:CANDIDATE_RUN -notmatch '^\d+$') { throw 'A successful candidate Release run ID is required' }
-          $candidate = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CANDIDATE_RUN" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw 'Candidate run lookup failed' }
-          $version = (Get-Content -LiteralPath 'frontend/package.json' -Raw | ConvertFrom-Json).version
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Native acceptance requires a stable source version' }
-          $source = (& git rev-parse HEAD).Trim()
-          if ($env:PUBLIC_UPDATE -eq 'true') {
-            # The public updater installs the published tag; its test harness can advance.
-            $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/v$version" | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0 -or $tag.object.type -ne 'commit') { throw 'Published release source lookup failed' }
-            $source = $tag.object.sha
-          }
-          if ($candidate.status -ne 'completed' -or $candidate.conclusion -ne 'success' -or
-              $candidate.path -ne '.github/workflows/release.yml' -or $candidate.head_sha -ne $source) {
-            throw 'Native acceptance requires a successful Release run for the exact checked-out source or published tag'
-          }
-          $tags = @(gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-          if ($LASTEXITCODE -ne 0) { throw 'Previous stable release lookup failed' }
-          $previous = @($tags | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' -and [version]$_.Substring(1) -lt [version]$version } |
-            Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1)
-          if ($previous.Count -ne 1) { throw 'No stable release precedes the candidate' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "previous=$($previous[0].Substring(1))" >> $env:GITHUB_OUTPUT
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-release-v${{ steps.candidate.outputs.version }}
-          run-id: ${{ inputs.native_candidate_run }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/native-candidate
-      - name: Exercise the actual installed desktop
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PUBLIC_UPDATE: ${{ inputs.native_public_update }}
-          MEMORY_DIAGNOSTIC: ${{ inputs.native_memory_diagnostic }}
-          PREVIOUS_VERSION: ${{ steps.candidate.outputs.previous }}
-          EXPECTED_VERSION: ${{ steps.candidate.outputs.version }}
-        run: |
-          & packaging/verify_native_acceptance.ps1 -Artifacts "$env:RUNNER_TEMP/native-candidate" `
-            -PreviousVersion $env:PREVIOUS_VERSION -ExpectedVersion $env:EXPECTED_VERSION `
-            -ReportDirectory "$env:RUNNER_TEMP/native-acceptance" -PublicUpdate:($env:PUBLIC_UPDATE -eq 'true') `
-            -ProfileMemory:($env:MEMORY_DIAGNOSTIC -eq 'true')
-      - name: Preserve native acceptance evidence
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: native-windows-acceptance
-          path: |
-            ${{ runner.temp }}/native-acceptance/*.json
-            ${{ runner.temp }}/native-acceptance/*.ndjson
-            ${{ runner.temp }}/native-acceptance/*.csv
-            ${{ runner.temp }}/native-acceptance/*.png
-            ${{ runner.temp }}/native-acceptance/*.log
-            ${{ runner.temp }}/native-acceptance/*.heapsnapshot
-            frontend/test-results/desktop/**
-          retention-days: 14
-          if-no-files-found: error
-  compatibility:
-    name: Compatibility smoke (Python ${{ matrix.python-version }})
-    if: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12"]
-
-    steps:
-      - name: Check out tested source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - &install_qt
-        name: Install Qt runtime libraries
+      - name: Identify native and dependency changes
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libegl1 \
-            libgl1 \
-            libxkbcommon-x11-0 \
-            libxcb-cursor0 \
-            libxcb-icccm4 \
-            libxcb-image0 \
-            libxcb-keysyms1 \
-            libxcb-randr0 \
-            libxcb-render-util0 \
-            libxcb-xinerama0 \
-            libxcb-xinput0
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}"; then
+            echo "native=true" >> "$GITHUB_OUTPUT"
+            echo "dependencies=true" >> "$GITHUB_OUTPUT"
+          else
+            paths=$(git diff --name-only "$BASE" HEAD)
+            if grep -Eq '^(sharpmod/|rust/(sharpmod-rs|weather-core)/|src-tauri/|packaging/|constraints/|pyproject\.toml$|scripts/install_sharppy_compat\.py$|\.github/workflows/tests\.yml$)' <<< "$paths"; then
+              echo "native=true" >> "$GITHUB_OUTPUT"
+            fi
+            if grep -Eq '^(constraints/|pyproject\.toml$|scripts/install_sharppy_compat\.py$)' <<< "$paths"; then
+              echo "dependencies=true" >> "$GITHUB_OUTPUT"
+            fi
+            echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: '3.13'
           cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            constraints/release.txt
 
-      - name: Install package and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,era5,wrf,render]"
-          python scripts/install_sharppy_compat.py --sharppy-only
-          python -m pip check
-
-      - &install_rust_backend
-        name: Build and install the Rust backend
-        # Weather providers are native; the compatibility lane still selects Python science kernels.
-        shell: bash
-        run: |
-          python -m pip install "maturin>=1.15,<2"
-          (cd rust/sharpmod-rs && python -m maturin build --release --locked --interpreter python --out dist)
-          python -m pip install --force-reinstall --no-deps rust/sharpmod-rs/dist/*.whl
-          python -c "from sharpmod.backends import backend_info; info = backend_info(); assert info['active_backend'] == 'rust', info; assert info['rust_installed'] is True, info; print('backend:', info)"
-
-      - name: Run bounded all-offline compatibility smoke
+      - name: Check repository change policy
+        if: inputs.live_providers != true
         env:
-          SHARPMOD_BACKEND: python
-          PYTHONFAULTHANDLER: "1"
-          PYTEST_ADDOPTS: "--capture=sys"
-        # A standard hosted runner has two cores. Four CPU-heavy workers made
-        # the same render smoke vary from 7.65s to 14.36s and occasionally trip
-        # its unchanged 14s regression cap despite every assertion passing.
-        run: python scripts/run_test_lane.py compatibility --workers 2
-
-      - name: Upload compatibility timing artifacts
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: test-timing-compatibility-python-${{ matrix.python-version }}
-          path: .test-results/compatibility*
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 14
-
-  fast:
-    name: Deterministic and coverage (Python 3.13)
-    # The complete offline gate includes deterministic tests and owns coverage
-    # when requested. Weekly runs only check live providers and dependency drift.
-    if: ${{ github.event_name != 'schedule' && !(inputs.run_serial_release == true || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/'))) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    steps:
-      - name: Check out tested source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-
-      - *install_qt
-
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
-          cache: pip
-
-      - name: Install package and coverage dependencies
+          BASE: ${{ steps.changes.outputs.base }}
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,quality,era5,wrf,render]"
+          node --test packaging/change-policy.test.mjs packaging/release-policy.test.mjs
+          node packaging/change-policy.mjs "$BASE" "$PWD"
+
+      - name: Install test dependencies
+        run: |
+          extras=dev,render
+          if [[ "$NATIVE" == true ]]; then extras+=,era5,wrf,rust-build; fi
+          if [[ "$AUDIT" == true ]]; then extras+=,quality; fi
+          python -m pip install --no-compile -c constraints/release.txt -e ".[$extras]" ruff==0.17.6
           python scripts/install_sharppy_compat.py --sharppy-only
-          python -m pip check
-
-      - *install_rust_backend
-
-      - name: Run grouped deterministic lane with coverage
         env:
-          SHARPMOD_BACKEND: rust
-        run: >-
-          python scripts/run_test_lane.py fast
-          --workers 4
-          --coverage
-          --coverage-xml coverage.xml
+          NATIVE: ${{ steps.changes.outputs.native }}
+          AUDIT: ${{ steps.changes.outputs.dependencies }}
 
-      - name: Upload coverage and timing reports
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: coverage-and-timing-python-3.13
-          path: |
-            coverage.xml
-            .test-results/fast*
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 14
+      - name: Install the headless Qt runtime libraries
+        if: steps.changes.outputs.native == 'true'
+        run: sudo apt-get install -y --no-install-recommends libegl1 libgl1
 
-  property:
-    name: Full properties (${{ matrix.backend }}, Python 3.13)
-    if: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-
-    strategy:
-      fail-fast: false
-      matrix:
-        # The >=100-example scientific contract has to hold on both compute
-        # scientific paths that ship: the Rust extension and the Python
-        # numerical backend. Provider and decoder operations still use Rust.
-        #
-        # Running only one of them would leave a real hole. The compatibility
-        # matrix covers the fallback across the whole suite but at ten
-        # examples, so a fallback-only disagreement that needs deeper search to
-        # surface would otherwise reach a release unseen. Both legs finish well
-        # inside the serial gate, so this costs no critical path.
-        include:
-          # Match both CPU-heavy backends to the two cores on a standard hosted
-          # runner. Four Rust workers passed correctness but inflated the
-          # physical-range property to 101-129s in two hosted runs, past its
-          # 100s regression budget; two workers avoid measuring scheduler
-          # contention as backend performance.
-          - backend: python
-            workers: 2
-          - backend: rust
-            workers: 2
-
-    steps:
-      - name: Check out tested source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-
-      - *install_qt
-
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
-          cache: pip
-
-      - name: Install full property-test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,era5,wrf,render]"
-          python scripts/install_sharppy_compat.py --sharppy-only
-          python -m pip check
-
-      # Both scientific backends share native provider and decoder operations.
-      - name: Build and install the Rust backend
-        env:
-          SHARPMOD_BACKEND: ${{ matrix.backend }}
-        run: |
-          python -m pip install "maturin>=1.15,<2"
-          (cd rust/sharpmod-rs && python -m maturin build --release --locked --interpreter python --out dist)
-          python -m pip install --force-reinstall --no-deps rust/sharpmod-rs/dist/*.whl
-          python -c "import os; from sharpmod.backends import backend_info; info = backend_info(); assert info['active_backend'] == os.environ['SHARPMOD_BACKEND'], info; assert info['rust_installed'] is True, info; print('backend:', info)"
-
-      - name: Run full property lane
-        env:
-          SHARPMOD_BACKEND: ${{ matrix.backend }}
-        run: python scripts/run_test_lane.py property --workers ${{ matrix.workers }}
-
-      - name: Upload property timing artifacts
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: test-timing-property-${{ matrix.backend }}-python-3.13
-          path: .test-results/property*
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 14
-
-  serial-release:
-    name: Complete offline release gate (Python 3.13)
-    # Includes deterministic coverage, so the fast lane need not repeat it.
-    if: ${{ inputs.run_serial_release == true || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')) }}
-    runs-on: ubuntu-latest
-    # The pre-optimization v1.1.0 lane completed in 34.6 minutes. Keep bounded
-    # headroom while preventing a regression from consuming the former 75-minute
-    # allowance before GitHub can stop it.
-    timeout-minutes: 45
-
-    steps:
-      - name: Check out tested source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-
-      - *install_qt
-
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
-          cache: pip
-
-      - name: Install complete offline test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,quality,era5,wrf,render]"
-          python scripts/install_sharppy_compat.py --sharppy-only
-          python -m pip check
-
-      - *install_rust_backend
-
-      - name: Run every offline test across bounded workers
-        env:
-          SHARPMOD_BACKEND: rust
-        # Match compatibility/property lanes to keep CPU contention out of render timings.
-        run: >-
-          python scripts/run_test_lane.py serial-release --workers 2
-          -- --cov=sharpmod --cov-report=term-missing:skip-covered
-          --cov-report=xml:coverage.xml
-
-      - name: Upload offline release timing artifacts
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: test-timing-serial-release-python-3.13
-          path: |
-            coverage.xml
-            .test-results/serial-release*
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 14
-
-  windows-wrf:
-    name: Windows WRF runtime
-    if: ${{ github.event_name != 'schedule' }}
-    runs-on: windows-latest
-    timeout-minutes: 25
-
-    steps:
-      - name: Check out tested source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
-          cache: pip
-
-      - name: Install WRF and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,wrf,render]"
-          python scripts/install_sharppy_compat.py --sharppy-only
-
-      - *install_rust_backend
-
-      - name: Exercise a real NetCDF4 WRF file
-        run: python scripts/run_test_lane.py windows-wrf
-
-      - name: Upload Windows WRF timing artifacts
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: test-timing-windows-wrf-python-3.13
-          path: .test-results/windows-wrf*
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 14
-
-  quality:
-    name: Static quality and dependency audit
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    steps:
-      - name: Check out tested source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-          fetch-depth: 2
-
-      - name: Check out change policy for a separate source ref
-        id: workflow-policy
-        if: inputs.ref != '' && inputs.ref != github.sha
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: .workflow-policy
-          sparse-checkout: |
-            /packaging/change-policy.mjs
-            /packaging/change-policy.test.mjs
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.12.0"
-
-      - name: Check change and release metadata policy
-        env:
-          CHANGE_BASE: ${{ !inputs.ref && github.event.pull_request.base.sha || '' }}
-          POLICY_DIR: ${{ steps.workflow-policy.outcome == 'success' && '.workflow-policy/packaging' || 'packaging' }}
-        run: |
-          node --test "$POLICY_DIR/change-policy.test.mjs"
-          node "$POLICY_DIR/change-policy.mjs" "$CHANGE_BASE" "$PWD"
-
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
-          cache: pip
-
-      - name: Install audited dependency surface
-        run: |
-          python -m pip install --upgrade \
-            --constraint constraints/release.txt \
-            pip setuptools wheel
-          python -m pip install --constraint constraints/release.txt -e ".[quality,era5,wrf,render]"
-          python scripts/install_sharppy_compat.py --sharppy-only
-          python -m pip check
-
-      - name: Run repository correctness lint
+      - name: Lint maintained Python code
+        if: inputs.live_providers != true
         run: python -m ruff check sharpmod scripts packaging
 
-      - name: Run focused maintainability lint
-        run: >-
-          python -m ruff check
-          sharpmod/io/portable_sounding.py
-          sharpmod/models/model_disk_cache.py
-          sharpmod/models/model_sources.py
-          --select E,F,I,UP,B,SIM
+      - name: Cache native test build
+        if: steps.changes.outputs.native == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/sharpmod-rs/target/debug/.fingerprint
+            rust/sharpmod-rs/target/debug/build
+            rust/sharpmod-rs/target/debug/deps
+          key: science-dev-v1-${{ runner.os }}-${{ runner.arch }}-rust1.99.1-${{ env.pythonLocation }}-${{ hashFiles('rust/sharpmod-rs/Cargo.lock', 'rust/weather-core/Cargo.lock') }}
 
-      - name: Audit installed dependencies
+      - name: Build and install native test wheel
+        if: steps.changes.outputs.native == 'true'
+        env:
+          RUSTUP_TOOLCHAIN: '1.99.1'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
+          python -m maturin build --locked --manifest-path rust/sharpmod-rs/Cargo.toml \
+            --interpreter python --out "$RUNNER_TEMP/wheels"
+          python -m pip install --no-deps "$RUNNER_TEMP"/wheels/*.whl
+          python -m pip check
+
+      - name: Check reference backend kernels
+        if: inputs.live_providers != true
+        env:
+          SHARPMOD_BACKEND: python
+        run: python -m pytest -q sharpmod/tests/test_python_backend.py
+
+      - name: Check meteorological reference values and sounding parsers
+        if: steps.changes.outputs.native == 'true' && inputs.live_providers != true
+        env:
+          SHARPMOD_BACKEND: python
+        run: >-
+          python -m pytest -q -n 2 --dist=loadfile
+          sharpmod/tests/test_reference_agreement_property.py
+          sharpmod/tests/test_profile_parcel_backend.py
+          sharpmod/tests/test_profile_kinematics_backend.py
+          sharpmod/tests/test_ecape_property.py
+          sharpmod/tests/test_winds_sfc500m_property.py
+          sharpmod/tests/test_decoders.py
+          sharpmod/tests/test_decoder_security.py
+
+      - name: Check native science, real fixtures, and bridge contracts
+        if: steps.changes.outputs.native == 'true' && inputs.live_providers != true
+        env:
+          RUSTUP_TOOLCHAIN: '1.99.1'
+          SHARPMOD_BACKEND: rust
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          cargo fmt --manifest-path rust/sharpmod-rs/Cargo.toml --all -- --check
+          cargo test --locked --manifest-path rust/sharpmod-rs/Cargo.toml --lib --tests
+          cargo test --locked --manifest-path rust/weather-core/Cargo.toml
+          python -m pytest -q -n 2 --dist=loadfile \
+            sharpmod/tests/test_backend_equivalence.py \
+            sharpmod/tests/test_grib_backend_equivalence.py \
+            sharpmod/tests/test_igra2_reader.py \
+            sharpmod/tests/test_batch_extract.py \
+            sharpmod/tests/test_wrf_workflow.py \
+            sharpmod/tests/test_bridge_protocol.py \
+            sharpmod/tests/test_bridge_contract.py \
+            sharpmod/tests/test_bridge_process.py::test_bridge_process_serves_every_method_and_exits_cleanly \
+            sharpmod/tests/test_scalar_pressure_merge.py
+
+      - name: Audit changed Python dependencies
+        if: steps.changes.outputs.dependencies == 'true' && inputs.live_providers != true
         run: python -m pip_audit --skip-editable
 
-  live-provider:
-    name: Live provider contracts
-    if: ${{ inputs.run_live_providers == true || github.event_name == 'schedule' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    steps:
-      - name: Check out tested source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-
-      - *install_qt
-
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
-          cache: pip
-
-      - name: Install provider runtime
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,era5,render]"
-          python scripts/install_sharppy_compat.py --sharppy-only
-
-      - *install_rust_backend
-
-      - name: Run current public-provider contracts
-        run: python scripts/run_test_lane.py live-provider
-
-      - name: Upload live-provider timing artifacts
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: test-timing-live-provider-python-3.13
-          path: .test-results/live-provider*
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 14
+      - name: Probe current public providers
+        if: inputs.live_providers == true
+        env:
+          SHARPMOD_RUN_LIVE_PROVIDER_TESTS: '1'
+          SHARPMOD_BACKEND: rust
+        run: python -m pytest -q -m live_provider --timeout=180 sharpmod/tests/test_live_provider_contracts.py

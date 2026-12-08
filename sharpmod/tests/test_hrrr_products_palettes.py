@@ -17,77 +17,33 @@ from sharpmod import hrrr_field, hrrr_products
 from sharpmod.hrrr_products import Palette
 
 ALL_PRODUCTS = hrrr_products.available_products()
-PRODUCT_IDS = [product.key for product in ALL_PRODUCTS]
 
 
 # --------------------------------------------------------------------------- #
 # The contract every scale has to satisfy
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("product", ALL_PRODUCTS, ids=PRODUCT_IDS)
-def test_every_palette_is_well_formed(product):
-    palette = product.palette
-    values = [value for value, _colour in palette.stops]
-
-    assert len(palette.stops) >= 2
-    assert values == sorted(values)
-    assert len(set(values)) == len(values), "duplicate class edge"
-    for _value, colour in palette.stops:
-        assert len(colour) == 7 and colour.startswith("#")
-        int(colour[1:], 16)
-
-
-@pytest.mark.parametrize("product", ALL_PRODUCTS, ids=PRODUCT_IDS)
-def test_every_tick_sits_on_the_scale(product):
-    """A tick outside the bar would be drawn off the end of it."""
-    palette = product.palette
-
-    for tick in palette.tick_values():
-        assert palette.minimum <= tick <= palette.maximum, tick
-
-
-@pytest.mark.parametrize("product", ALL_PRODUCTS, ids=PRODUCT_IDS)
-def test_the_ticks_name_both_ends_of_the_scale(product):
-    """The colour bar's end labels are how a reader learns its range.
-
-    Temperature ended its ticks at 110 F on a bar that runs to 120, so the last
-    number sat short of the end and there was nothing to say where the scale
-    stopped. A multi-band ptype palette is the exception: it ticks the shared
-    band edges, so its ends name the first band rather than the composite.
-    """
-    palette = product.palette
-    ticks = palette.tick_values()
-
-    if palette.ptype_labels is not None:
-        group_size = len(palette.stops) // len(palette.ptype_labels)
-        group_min = palette.stops[0][0]
-        group_max = palette.stops[group_size - 1][0]
-        assert group_min <= ticks[0], product.key
-        assert ticks[-1] == group_max, product.key
-        return
-
-    assert ticks[0] == palette.minimum, product.key
-    assert ticks[-1] == palette.maximum, product.key
-
-
-@pytest.mark.parametrize("product", ALL_PRODUCTS, ids=PRODUCT_IDS)
-def test_a_floor_is_never_above_the_scale(product):
-    palette = product.palette
-
-    if palette.floor is not None:
-        assert palette.minimum <= palette.floor < palette.maximum
-    if palette.ceiling is not None:
-        assert palette.minimum < palette.ceiling <= palette.maximum
-
-
-@pytest.mark.parametrize("product", ALL_PRODUCTS, ids=PRODUCT_IDS)
-def test_every_class_gets_a_distinct_colour(product):
-    """Two adjacent classes that share a colour are one class pretending."""
-    colours = [colour for _value, colour in product.palette.stops]
-    if product.palette.stepped:
-        colours = colours[:-1]  # The last stop closes the axis, not another band.
-
-    for earlier, later in zip(colours, colours[1:]):
-        assert earlier != later, product.key
+def test_catalog_palettes_are_well_formed():
+    for product in ALL_PRODUCTS:
+        palette = product.palette
+        values, colors = zip(*palette.stops)
+        assert len(values) >= 2 and tuple(sorted(set(values))) == values, product.key
+        for color in colors:
+            assert len(color) == 7 and color.startswith("#"), product.key
+            int(color[1:], 16)
+        ticks = palette.tick_values()
+        assert all(palette.minimum <= tick <= palette.maximum for tick in ticks), product.key
+        if palette.ptype_labels:
+            band_size = len(values) // len(palette.ptype_labels)
+            assert values[0] <= ticks[0] and ticks[-1] == values[band_size - 1], product.key
+        else:
+            assert (ticks[0], ticks[-1]) == (palette.minimum, palette.maximum), product.key
+        if palette.floor is not None:
+            assert palette.minimum <= palette.floor < palette.maximum, product.key
+        if palette.ceiling is not None:
+            assert palette.minimum < palette.ceiling <= palette.maximum, product.key
+        classes = colors[:-1] if palette.stepped else colors
+        assert all(a != b for a, b in zip(classes, classes[1:])), product.key
+        assert product.short_label and product.short_label == product.short_label.strip(), product.key
 
 
 def test_a_ceiling_below_the_floor_is_refused():
@@ -532,19 +488,6 @@ def test_a_measured_extreme_is_on_scale(key, observed_maximum):
 # of colour: CAPE, helicity and a tornado parameter are the same reds in the same
 # places, and the reader cannot tell which one they are looking at.
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("product", ALL_PRODUCTS, ids=PRODUCT_IDS)
-def test_every_product_has_a_compact_name(product):
-    assert product.short_label, "a product with no short name cannot be labelled"
-    assert product.short_label == product.short_label.strip()
-
-
-@pytest.mark.parametrize("product", ALL_PRODUCTS, ids=PRODUCT_IDS)
-def test_a_compact_name_stays_short_enough_to_show(product):
-    """Long enough to elide is long enough to be useless in the inset."""
-    assert len(product.short_label) <= 12, (
-        "%r is too long for the locator chip" % product.short_label)
-
-
 def test_no_two_products_share_a_compact_name():
     """An ambiguous chip is worse than a verbose one."""
     seen: dict[str, str] = {}

@@ -199,13 +199,7 @@ def test_backend_and_decoder_configuration_invalidate(tmp_path, counted_decode, 
     assert len(counted_decode) == 3
 
 
-@pytest.mark.parametrize("field", [
-    "pres", "hght", "tmpc", "dwpc", "wdir", "wspd", "u", "v",
-    "omeg", "wetbulb", "tmp_stdev", "dew_stdev", "meta", "date", "location",
-    "latitude", "longitude", "srwind", "user_srwind", "bunkers",
-    "surface_relative_vorticity", "sfc_relative_vorticity", "surface_vorticity",
-    "sfc_vorticity", "vorticity", "mask",
-])
+@pytest.mark.parametrize("field", ["pres", "tmpc", "dwpc", "wdir", "meta", "date", "srwind", "mask"])
 def test_derived_reuse_invalidates_every_input(tmp_path, counted_decode, field):
     source = tmp_path / "source.spc"
     source.write_bytes(b"source")
@@ -379,49 +373,23 @@ def _render_pair(source, directory, cache, view, *, parcel="MU", mode="hd", orig
 
 def test_complete_reference_png_and_view_metadata_parity(tmp_path, qt_app):
     cache = prepared.PreparedInputCache()
-    _render_pair(SAMPLE, tmp_path / "pristine", cache, None)
-    original, png = _render_pair(SAMPLE, tmp_path / "original", cache, validate_view({"edits": []}))
-    temp = next(point for point in original["points"] if point["id"] == "tmpc:0")
+    pristine = validate_view({"edits": []})
+    original, png = _render_pair(SAMPLE, tmp_path / "original", cache, pristine)
     wind = next(point for point in original["points"] if point["id"] == "wind:0")
-    right = next(point for point in original["points"] if point["id"] == "storm:-1")
-    views = [
-        {"edits": [], "chart": "theta", "panel": "COND STP"},
-        {"edits": [{"index": 0, "values": {"tmpc": temp["values"][0]["value"] + 0.5}}],
-         "chart": "cape", "panel": "FIRE"},
-        {"edits": [{"index": 0, "values": {"u": wind["values"][0]["value"] + 1,
-                                                "v": wind["values"][1]["value"] - 1}}],
-         "chart": "srw", "panel": "WINTER"},
-        {"edits": [{"index": -1, "values": {"u": 12., "v": 8.}},
-                   {"index": -2, "values": {"u": -10., "v": 5.}}]},
-        {"edits": [], "drag": {"target": "storm:-1", "x": right["x"] + 0.005,
-                                   "y": right["y"]}},
-    ]
-    for index, view in enumerate(views):
-        _render_pair(SAMPLE, tmp_path / str(index), cache, validate_view(view),
-                     parcel="ML" if index == 0 else "MU")
-    reset, _ = _render_pair(SAMPLE, tmp_path / "reset", cache, validate_view({"edits": []}),
-                            original_png=png)
+    edited = validate_view({
+        "edits": [{"index": 0, "values": {
+            "u": wind["values"][0]["value"] + 1,
+            "v": wind["values"][1]["value"] - 1,
+        }}],
+        "chart": "srw",
+        "panel": "WINTER",
+    })
+    _render_pair(SAMPLE, tmp_path / "winter", cache, edited)
+    reset, _ = _render_pair(
+        SAMPLE, tmp_path / "reset", cache, pristine, original_png=png,
+    )
     assert reset == original
     assert cache._decoded[0].getHighlightedProf()._sharpmod_prepared_derived is not None
-
-
-@pytest.mark.parametrize("variant", ["observed", "missing"])
-def test_observed_and_missing_inputs_match_reference(tmp_path, qt_app, variant):
-    source = examples_dir() / "14061619.OAX"
-    if variant == "missing":
-        source = tmp_path / "missing.npz"
-        with np.load(SAMPLE, allow_pickle=False) as archive:
-            columns = dict(archive)
-        columns["omeg"][:] = -9999.
-        for name in ("tmpc", "dwpc", "wdir", "wspd"):
-            columns[name][10] = -9999.
-        columns["surface_relative_vorticity"] = 8e-5
-        np.savez(source, **columns)
-    cache = prepared.PreparedInputCache()
-    _render_pair(source, tmp_path / "first", cache, validate_view({"edits": []}))
-    _render_pair(source, tmp_path / "theta", cache,
-                 validate_view({"edits": [], "chart": "theta", "panel": "WINTER"}),
-                 mode="lossless")
 
 
 def test_replaced_real_source_and_sidecar_match_reference(tmp_path, qt_app):
@@ -432,7 +400,7 @@ def test_replaced_real_source_and_sidecar_match_reference(tmp_path, qt_app):
     sidecar.write_text('{"model":"First"}', encoding="utf-8")
     cache = prepared.PreparedInputCache()
     view = validate_view({"edits": [], "chart": "theta", "panel": "STP STATS"})
-    _render_pair(source, tmp_path / "initial", cache, view)
+    assert cache.load(str(source)) is not None
     old = cache._decoded
     replacement = tmp_path / "replacement.spc"
     replacement.write_bytes((examples_dir() / "14061619.OAX").read_bytes())

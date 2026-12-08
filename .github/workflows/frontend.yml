@@ -1,188 +1,138 @@
-name: Frontend and desktop bridge
+name: Frontend
+
 on:
-  push:
-    branches: [main]
-    paths: ["frontend/**", "src-tauri/**", "rust/sharpmod-rs/**", "rust/weather-core/**", "sharpmod/bridge/**", "sharpmod/resources/basemap.json", "pyproject.toml", "constraints/release.txt", "scripts/install_sharppy_compat.py", ".github/workflows/frontend.yml"]
   pull_request:
     branches: [main]
-    paths: ["frontend/**", "src-tauri/**", "rust/sharpmod-rs/**", "rust/weather-core/**", "sharpmod/bridge/**", "sharpmod/resources/basemap.json", "pyproject.toml", "constraints/release.txt", "scripts/install_sharppy_compat.py", ".github/workflows/frontend.yml"]
-  workflow_dispatch:
-    inputs:
-      unix_packages:
-        description: Build and test Linux and macOS desktop packages
-        type: boolean
-        default: false
-  workflow_call:
-    inputs:
-      ref:
-        required: true
-        type: string
+  push:
+    branches: [main]
+
 permissions:
   contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-frontend-${{ github.ref }}-${{ inputs.unix_packages && 'unix' || 'checks' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
 jobs:
-  unix-packages:
-    if: inputs.unix_packages
-    uses: ./.github/workflows/unix-desktop.yml
-    with:
-      ref: ${{ github.sha }}
-  frontend-checks:
-    if: ${{ !inputs.unix_packages }}
+  frontend:
+    name: Frontend checks and browser smoke
     runs-on: windows-latest
     timeout-minutes: 20
-    defaults: { run: { working-directory: frontend } }
+    defaults:
+      run:
+        working-directory: frontend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: { ref: "${{ inputs.ref || github.sha }}", persist-credentials: false }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: "24.12.0", cache: npm, cache-dependency-path: frontend/package-lock.json }
-      - run: npm ci
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with: { python-version: "3.13", cache: pip }
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/sharpmod-rs/target
-          key: sharpmod-rs-bridge-${{ runner.os }}-${{ hashFiles('rust/sharpmod-rs/Cargo.lock') }}
-          restore-keys: sharpmod-rs-bridge-${{ runner.os }}-
-      - name: Install Python bridge for browser lifecycle checks
-        working-directory: .
-        shell: pwsh
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Identify dependency and desktop changes
+        id: changes
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          python -m pip install --constraint constraints/release.txt -e ".[render]"
-          if ($LASTEXITCODE -ne 0) { throw "Sidecar dependencies failed" }
-          python scripts/install_sharppy_compat.py --sharppy-only
-          if ($LASTEXITCODE -ne 0) { throw "SHARPpy compatibility install failed" }
-          python -m pip install "maturin==1.16.0"
-          if ($LASTEXITCODE -ne 0) { throw "Native sidecar build tool install failed" }
-          $nativeDirectory = Join-Path $env:RUNNER_TEMP 'sidecar-native-wheel'
-          python -m maturin build --locked --manifest-path rust/sharpmod-rs/Cargo.toml --interpreter python --out $nativeDirectory
-          if ($LASTEXITCODE -ne 0) { throw "Native sidecar backend build failed" }
-          $nativeWheel = @(Get-ChildItem -LiteralPath $nativeDirectory -Filter '*.whl' -File)
-          if ($nativeWheel.Count -ne 1) { throw "Native sidecar backend wheel is not unique" }
-          python -m pip install --no-deps $nativeWheel[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Native sidecar backend install failed" }
-          "SHARPPY_PYTHON=$((Get-Command python).Source)" >> $env:GITHUB_ENV
-      - run: npm run build
-      - run: npm run lint
-      - name: Audit production frontend dependencies
-        run: npm audit --omit=dev
-      - run: npm test
-      - run: npm run build:browser
-      - run: npm run build:fixture
-  browser:
-    if: ${{ !inputs.unix_packages && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')) }}
-    runs-on: windows-latest
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    defaults: { run: { working-directory: frontend } }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: { ref: "${{ inputs.ref || github.sha }}", persist-credentials: false }
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}"; then
+            echo "npm=true" >> "$GITHUB_OUTPUT"
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+            echo "cargo=true" >> "$GITHUB_OUTPUT"
+          else
+            paths=$(git diff --name-only "$BASE" HEAD)
+            if grep -Eq '^(frontend/package(-lock)?\.json|\.github/workflows/frontend.yml)$' <<< "$paths"; then
+              echo "npm=true" >> "$GITHUB_OUTPUT"
+            fi
+            if grep -Eq '^(src-tauri/|packaging/installer_cleanup[./]|rust/weather-core/|\.github/workflows/frontend\.yml$)' <<< "$paths"; then
+              echo "desktop=true" >> "$GITHUB_OUTPUT"
+            fi
+            if grep -Eq '^(src-tauri|rust/(sharpmod-rs|weather-core))/Cargo\.(lock|toml)$' <<< "$paths"; then
+              echo "cargo=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: "24.12.0", cache: npm, cache-dependency-path: frontend/package-lock.json }
+        with:
+          node-version: "24.12.0"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - name: Audit changed frontend dependencies
+        if: steps.changes.outputs.npm == 'true'
+        run: npm audit --omit=dev
+      - name: Check frontend contracts and forecast and sounding regressions
+        run: >-
+          npm exec -- vitest run
+          src/lib/contracts
+          src/app/Shell.motion.test.tsx
+          src/features/errors/BackendErrorNotice.test.tsx
+          src/features/forecast
+          src/features/forecastExport
+          src/features/sounding/ModelForm.test.tsx
+          src/features/sounding/SoundingImage.test.tsx
+          src/features/sounding/HodographControls.test.tsx
+          src/features/sounding/soundingAnimation.test.ts
+          src/features/timeline/TimelineRegion.test.tsx
+          src/features/toolbar/ForecastPickers.test.tsx
+          src/map/catalogQuery.test.tsx
+          src/map/mapQueries.test.tsx
+          src/stores/logStore.test.ts
       - run: npm run build:fixture
-      - name: Test browser workflows against the desktop CSP
-        run: npm run e2e -- --shard=${{ matrix.shard }}/4
+      - name: Boot the app, render a sounding, and check reduced rendering
+        run: npm run e2e
         env:
           E2E_SWIFTSHADER: "1"
-          E2E_SCREENSHOT_DIR: ${{ runner.temp }}/e2e-screenshots
-      - name: Upload browser failure diagnostics
+      - name: Preserve browser failure output
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: browser-failure-diagnostics-${{ matrix.shard }}
-          path: |
-            frontend/test-results
-            ${{ runner.temp }}/e2e-screenshots
+          name: browser-smoke-failure
+          path: frontend/test-results
           if-no-files-found: ignore
           retention-days: 7
-  frontend:
-    needs: [frontend-checks, browser]
-    if: ${{ always() && !inputs.unix_packages }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require every frontend check and browser shard
-        env:
-          CHECKS_RESULT: ${{ needs.frontend-checks.result }}
-          BROWSER_RESULT: ${{ needs.browser.result }}
-          EXPECTED_BROWSER_RESULT: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/') && 'skipped' || 'success' }}
-        run: |
-          test "$CHECKS_RESULT" = success
-          test "$BROWSER_RESULT" = "$EXPECTED_BROWSER_RESULT"
-  desktop-bridge:
-    if: ${{ !inputs.unix_packages }}
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults: { run: { working-directory: src-tauri } }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: { ref: "${{ inputs.ref || github.sha }}", persist-credentials: false }
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache desktop test build
+        if: steps.changes.outputs.desktop == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: tauri-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-      - run: rustup update stable --no-self-update && rustup default stable
-      - run: rustup component add rustfmt clippy
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: |
-          cargo test --locked
-          if ($LASTEXITCODE -ne 0) { throw 'Desktop tests failed' }
-          $cleanupTests = Join-Path $env:RUNNER_TEMP 'installer-cleanup-tests.exe'
-          rustc --edition 2021 --test ../packaging/installer_cleanup.rs -o $cleanupTests
-          if ($LASTEXITCODE -ne 0) { throw 'Installer cleanup tests did not compile' }
-          & $cleanupTests
-          if ($LASTEXITCODE -ne 0) { throw 'Installer cleanup tests failed' }
-      - name: Cache cargo-audit
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            src-tauri/target/debug/.fingerprint
+            src-tauri/target/debug/build
+            src-tauri/target/debug/deps
+          key: desktop-test-v1-${{ runner.os }}-${{ runner.arch }}-rust1.99.1-${{ hashFiles('src-tauri/Cargo.lock') }}
+      - name: Check desktop protocol and installer cleanup
+        if: steps.changes.outputs.desktop == 'true'
+        working-directory: .
+        env:
+          RUSTUP_TOOLCHAIN: '1.99.1'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --test contracts --test supervisor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cleanup = Join-Path $env:RUNNER_TEMP 'installer-cleanup-tests.exe'
+          rustc --edition 2021 --test packaging/installer_cleanup.rs -o $cleanup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $cleanup
+      - name: Cache Cargo audit executable
+        if: steps.changes.outputs.cargo == 'true'
         id: cargo-audit
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-audit.exe
           key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.22.2
-      - name: Install cargo-audit on cache miss
-        if: steps.cargo-audit.outputs.cache-hit != 'true'
-        run: |
-          cargo install cargo-audit --version 0.22.2 --locked
-          if ($LASTEXITCODE -ne 0) { throw "Dependency audit tool install failed" }
-      - name: Audit locked desktop and scientific dependencies
-        run: |
-          cargo audit --file Cargo.lock
-          if ($LASTEXITCODE -ne 0) { throw "Desktop dependency audit failed" }
-          cargo audit --file ../rust/sharpmod-rs/Cargo.lock
-          if ($LASTEXITCODE -ne 0) { throw "Scientific dependency audit failed" }
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with: { python-version: "3.13", cache: pip }
-      - name: Install the real sidecar for lifecycle checks
-        working-directory: .
-        shell: pwsh
+      - name: Audit changed Rust dependencies
+        if: steps.changes.outputs.cargo == 'true'
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
+          AUDIT_CACHE_HIT: ${{ steps.cargo-audit.outputs.cache-hit }}
+        working-directory: .
         run: |
-          python -m pip install --constraint constraints/release.txt -e ".[render]"
-          if ($LASTEXITCODE -ne 0) { throw "Sidecar dependencies failed" }
-          python scripts/install_sharppy_compat.py --sharppy-only
-          if ($LASTEXITCODE -ne 0) { throw "SHARPpy compatibility install failed" }
-          python -m pip install "maturin==1.16.0"
-          if ($LASTEXITCODE -ne 0) { throw "Native sidecar build tool install failed" }
-          $nativeDirectory = Join-Path $env:RUNNER_TEMP 'sidecar-native-wheel'
-          python -m maturin build --locked --manifest-path rust/sharpmod-rs/Cargo.toml --interpreter python --out $nativeDirectory
-          if ($LASTEXITCODE -ne 0) { throw "Native sidecar backend build failed" }
-          $nativeWheel = @(Get-ChildItem -LiteralPath $nativeDirectory -Filter '*.whl' -File)
-          if ($nativeWheel.Count -ne 1) { throw "Native sidecar backend wheel is not unique" }
-          python -m pip install --no-deps $nativeWheel[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Native sidecar backend install failed" }
-          "SHARPPY_PYTHON=$((Get-Command python).Source)" >> $env:GITHUB_ENV
-      - name: Require normal and forced sidecar cleanup
-        run: cargo test --locked --test python_sidecar -- --ignored --test-threads=1
+          if ($env:AUDIT_CACHE_HIT -ne 'true') {
+            cargo install cargo-audit --version 0.22.2 --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($lock in @('src-tauri/Cargo.lock', 'rust/sharpmod-rs/Cargo.lock', 'rust/weather-core/Cargo.lock')) {
+            cargo audit --file $lock
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

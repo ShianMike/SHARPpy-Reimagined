@@ -1,0 +1,91 @@
+import { join } from "node:path";
+import type { Locator } from "@playwright/test";
+import { nextFrames, projectPoint, stubNoWebgl2, waitForMapDrawn, waitForMark } from "./support/app";
+import { expect, test } from "./support/test";
+import { turnOn } from "./support/ui";
+
+async function expectRenderedImage(image: Locator): Promise<void> {
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
+}
+
+test("opens the forecast map and renders a sounding at the selected point", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: "Model Viewer" }).click();
+  await waitForMapDrawn(page);
+  await turnOn(page, "model-field");
+  await page.getByRole("button", { name: "Close layers", exact: true }).click();
+
+  const point = await projectPoint(page, -108, 36);
+  if (point === null) throw new Error("Forecast point was outside the map");
+  await page.mouse.click(point.x, point.y);
+  const inspector = page.getByRole("complementary", { name: "Inspector" });
+  await expect(inspector.getByTestId("point-forecast")).toContainText("F000");
+  await expect(inspector.getByTestId("point-value-1")).toContainText("dBZ");
+  await inspector.getByRole("button", { name: "Open HRRR sounding here" }).click();
+
+  const latitude = page.getByRole("textbox", { name: "Latitude", exact: true });
+  const longitude = page.getByRole("textbox", { name: "Longitude", exact: true });
+  await expect.poll(async () => Math.abs(Number.parseFloat(await latitude.inputValue()) - 36)).toBeLessThan(0.05);
+  await expect.poll(async () => Math.abs(Number.parseFloat(await longitude.inputValue()) + 108)).toBeLessThan(0.05);
+  await page.getByRole("button", { name: "Open sounding", exact: true }).click();
+  await expectRenderedImage(page.getByTestId("sounding-image"));
+});
+
+test("loads the last BUFKIT profile and fits it in a fractional viewport", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: "Soundings" }).click();
+  await page.getByRole("tab", { name: "File" }).click();
+  await page.locator('input[type="file"]').setInputFiles(join(import.meta.dirname, "..", "..", "examples", "soundings", "hrrr_kbvo_20260625_06z.buf"));
+  await page.getByTestId("open-file").click();
+  const stage = page.getByTestId("sounding-stage");
+  await expectRenderedImage(stage.getByTestId("sounding-image"));
+  await page.getByRole("tab", { name: "Controls", exact: true }).click();
+
+  const time = page.getByRole("combobox", { name: "Sounding time (UTC)" });
+  await time.click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(time).toHaveAttribute("value", "48");
+  await expect(page.getByTestId("sounding-viewer")).toHaveAttribute("aria-description", /2026-06-27 06Z.*time 49 of 49/u);
+  await expectRenderedImage(stage.getByTestId("sounding-image"));
+
+  await page.getByRole("button", { name: "Fit sounding to view", exact: true }).click();
+  await stage.evaluate((element) => {
+    const image = element.querySelector("img");
+    if (image === null) throw new Error("Sounding image missing");
+    const height = 500.5;
+    element.style.flex = "none";
+    element.style.height = String(height) + "px";
+    element.style.width = String((height - 24) * image.naturalWidth / image.naturalHeight + 24.25) + "px";
+  });
+  for (let frame = 0; frame < 10; frame++) await nextFrames(page);
+  const fit = await stage.evaluate((element) => {
+    const viewport = element.firstElementChild;
+    const image = element.querySelector("img");
+    if (viewport === null || image === null) throw new Error("Sounding viewport missing");
+    const box = viewport.getBoundingClientRect();
+    const drawn = image.getBoundingClientRect();
+    return { width: box.width - drawn.width, height: box.height - drawn.height };
+  });
+  expect(fit.width).toBeGreaterThanOrEqual(24);
+  expect(fit.height).toBeGreaterThanOrEqual(24);
+});
+
+test("selects a station by keyboard when WebGL2 is unavailable", async ({ page }) => {
+  await stubNoWebgl2(page);
+  await page.goto("/");
+  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: "Model Viewer" }).click();
+  await waitForMark(page, "sharppy:catalog-received");
+  await expect(page.getByTestId("reduced-notice")).toBeVisible();
+  const list = page.getByRole("listbox", { name: "Stations" });
+  await list.focus();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  const selected = list.getByRole("option", { selected: true });
+  await expect(selected).toHaveCount(1);
+  const station = (await selected.innerText()).trim().split(/\s/u)[0];
+  if (!station) throw new Error("Selected station ID missing");
+  await expect(page.getByRole("complementary", { name: "Inspector" })).toContainText(station);
+});

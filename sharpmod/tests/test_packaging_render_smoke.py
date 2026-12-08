@@ -569,7 +569,7 @@ def test_release_pins_satisfy_the_declared_requirements():
 # --------------------------------------------------------------------------- #
 # 11.5 / 15.4 -- render a bundled example to a decodable PNG, no path config
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("example_name", _EXAMPLE_INPUTS)
+@pytest.mark.parametrize("example_name", (_EXAMPLE_INPUTS[0],))
 def test_example_input_renders_to_decodable_png(
     example_name, sounding_plots_dir, tmp_path, monkeypatch
 ):

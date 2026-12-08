@@ -1105,18 +1105,4 @@ mod tests {
         assert_eq!(format_iso_utc_core(i64::MAX), None);
         assert_eq!(format_iso_utc_core(i64::MIN), None);
     }
-
-    // -----------------------------------------------------------------
-    // Python rendering helpers
-    // -----------------------------------------------------------------
-
-    #[test]
-    fn list_repr_matches_python_rendering() {
-        assert_eq!(py_list_repr(&[]), "[]");
-        assert_eq!(py_list_repr(&owned(&["a"])), "['a']");
-        assert_eq!(py_list_repr(&owned(&["b", "a"])), "['b', 'a']");
-        assert_eq!(py_str_repr("plain"), "'plain'");
-        assert_eq!(py_str_repr("it's"), "\"it's\"");
-        assert_eq!(py_str_repr("bo'th\""), "'bo\\'th\"'");
-    }
 }

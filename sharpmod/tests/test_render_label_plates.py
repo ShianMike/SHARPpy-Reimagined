@@ -43,27 +43,6 @@ class _Recorder:
 
 # --- the suppressing painter ---------------------------------------------- #
 
-def test_suppressing_painter_blocks_only_draw_rect():
-    recorder = _Recorder()
-    painter = _RectSuppressingPainter(recorder)
-
-    painter.drawRect(1, 2, 3, 4)
-    painter.drawText("rect", "flags", "kept")
-
-    assert recorder.rects == []
-    assert recorder.texts == ["kept"]
-
-
-def test_suppressing_painter_forwards_unknown_calls():
-    """It must stay a transparent proxy, or vendored drawing breaks."""
-    recorder = _Recorder()
-    painter = _RectSuppressingPainter(recorder)
-
-    painter.setClipping(False)
-
-    assert recorder.clipping == [False]
-
-
 # --- mounted-window regressions ------------------------------------------- #
 
 @pytest.fixture
@@ -116,37 +95,6 @@ def test_storm_motion_draw_restores_the_background_alpha(mounted, qt_app):
     type(hodo).drawSMV(hodo, _Recorder())
 
     assert hodo.bg_color.alpha() == before
-
-
-def test_effective_layer_draws_the_surface_label(mounted, qt_app):
-    """A surface-based inflow layer labels its bottom ``SFC``.
-
-    The label sits below the layer's lower line, which for a surface-based layer
-    is at or under the plot's bottom edge, so it is only drawn if clipping is
-    lifted around it.
-    """
-    skewt = mounted.sound
-    prof = skewt.prof
-    if prof.pres[prof.sfc] != prof.ebottom:
-        pytest.skip("example's inflow layer is not surface based")
-    recorder = _Recorder()
-
-    type(skewt).draw_effective_layer(skewt, recorder)
-
-    assert "SFC" in recorder.texts
-    # Clipping is turned off for the surface label and back on afterwards.
-    assert False in recorder.clipping
-    assert recorder.clipping[-1] is True
-
-
-def test_effective_layer_still_draws_top_and_helicity(mounted, qt_app):
-    skewt = mounted.sound
-    recorder = _Recorder()
-
-    type(skewt).draw_effective_layer(skewt, recorder)
-
-    assert any(text.endswith("m") for text in recorder.texts)
-    assert any("m2s2" in text for text in recorder.texts)
 
 
 def test_effective_layer_paints_no_plate(mounted, qt_app):

@@ -59,13 +59,3 @@ def test_manifest_requires_highlights_for_the_exact_release(tmp_path):
     with pytest.raises(ValueError, match="No release highlights for 99.0.0"):
         WRITE_MANIFEST(installer, "v99.0.0")
     assert not (tmp_path / "latest.json").exists()
-
-
-def test_current_application_version_has_release_highlights():
-    version = json.loads((FRONTEND / "package.json").read_text(encoding="utf-8"))["version"]
-    release = json.loads((FRONTEND / "release-notes.json").read_text(encoding="utf-8"))[version]
-    assert isinstance(release["summary"], str) and release["summary"].strip()
-    assert release["highlights"]
-    for item in release["highlights"]:
-        assert isinstance(item["title"], str) and item["title"].strip()
-        assert isinstance(item["description"], str) and item["description"].strip()

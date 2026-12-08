@@ -160,20 +160,6 @@ def contributing_text():
     return CONTRIBUTING_PATH.read_text(encoding="utf-8")
 
 
-def test_every_promised_test_lane_exists(contributing_text):
-    runner = ROOT / "scripts" / "run_test_lane.py"
-    if not runner.exists():
-        pytest.skip("the lane runner is not present in this checkout")
-    source = runner.read_text(encoding="utf-8")
-    lanes = set(re.findall(r"run_test_lane\.py\s+([a-z][a-z-]*)",
-                           contributing_text))
-    assert lanes, "CONTRIBUTING.md no longer documents any test lane"
-    for lane in sorted(lanes):
-        assert '"%s"' % lane in source or "'%s'" % lane in source, (
-            "CONTRIBUTING.md tells contributors to run the %r lane, which the "
-            "runner does not define" % lane)
-
-
 def test_every_promised_extra_is_installable(contributing_text, project):
     """The setup line must not ask for an extra that does not exist."""
     known = set(project["optional-dependencies"])

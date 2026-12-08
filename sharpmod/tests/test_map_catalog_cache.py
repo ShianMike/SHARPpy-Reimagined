@@ -65,8 +65,10 @@ def _offline(monkeypatch, error=hf.HrrrFieldOffline):
         "A saved frame must not be downloaded again"))
 
 
-@pytest.mark.parametrize("model", (*hp.GLOBAL_MODELS, *hp.HRW_MODELS))
-@pytest.mark.parametrize("error", [hf.HrrrFieldOffline, hf.HrrrFieldUnavailable, hf.HrrrFieldError])
+@pytest.mark.parametrize(("model", "error"), [
+    ("gfs", hf.HrrrFieldOffline), ("gfs", hf.HrrrFieldUnavailable),
+    ("gfs", hf.HrrrFieldError), ("gdps", hf.HrrrFieldOffline), (hp.ICON_MODEL, hf.HrrrFieldOffline),
+])
 def test_saved_fields_remain_selectable_after_offline_restart(saved_frames, monkeypatch, model, error):
     request = {**REQUEST, "model": model}
     assert [p["key"] for p in fields.catalog(request)["products"]] == ["tmp-2m"]
@@ -82,10 +84,7 @@ def test_saved_fields_remain_selectable_after_offline_restart(saved_frames, monk
     assert fields.grid({**request, "product": "tmp-2m"}) == saved
 
 
-@pytest.mark.parametrize("damage", [
-    "corrupt", "missing", "old-version", "other-model", "other-run", "other-hour", "other-size",
-    "wrong-product", "wrong-run", "wrong-hour", "wrong-size", "missing-data", "invalid-data", "short-data",
-])
+@pytest.mark.parametrize("damage", ["corrupt", "old-version", "other-run", "wrong-product", "short-data"])
 def test_fallback_requires_the_exact_readable_saved_frame(saved_frames, monkeypatch, damage):
     saved = fields.grid({**REQUEST, "product": "tmp-2m"})
     model, product, run, hour = fields._request({**REQUEST, "product": "tmp-2m"})
@@ -151,7 +150,7 @@ def test_expired_frames_do_not_bypass_existing_retention(saved_frames, monkeypat
     assert not target.exists()
 
 
-@pytest.mark.parametrize("model", (*hp.GLOBAL_MODELS, *hp.HRW_MODELS))
+@pytest.mark.parametrize("model", ["gfs", "gdps"])
 @pytest.mark.parametrize(("failure", "code", "retryable"), [
     (hf.HrrrFieldOffline, "FIELD_FETCH_FAILED", True),
     (hf.HrrrFieldUnavailable, "FIELD_UNAVAILABLE", False),

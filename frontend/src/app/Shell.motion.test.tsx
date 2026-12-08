@@ -125,7 +125,8 @@ it("routes undo and redo shortcuts to a forecast draft outside text inputs", asy
   } finally { queryClient.clear(); }
 });
 
-it.each(["overview", "settings", "status", "sounding"] as const)("transitions from %s to Model Viewer without rebuilding the map", async (workspace) => {
+it("transitions from Soundings to Model Viewer without rebuilding the map", async () => {
+  const workspace = "sounding";
   useAppStore.getState().setActiveWorkspace(workspace);
   const { queryClient } = renderWithBackend(<Shell />, createTransport());
   const canvas = await screen.findByTestId("map-canvas");

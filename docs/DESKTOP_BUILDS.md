@@ -3,8 +3,7 @@
 | Platform | Package | System |
 | --- | --- | --- |
 | Linux x64 | `*-linux-x64.deb` | Ubuntu 24.04 x64 |
-| Mac with Apple Silicon | `*-macos-arm64.dmg` or `*-macos-arm64-preview.dmg` | macOS 15 Sequoia or later |
-| Intel Mac | `*-macos-x64.dmg` or `*-macos-x64-preview.dmg` | macOS 15 Sequoia or later |
+| Mac with Apple Silicon | Manual `*-macos-arm64.dmg` or `*-macos-arm64-preview.dmg` | macOS 15 Sequoia or later |
 
 Each installer includes Python, the Rust scientific extension, Qt rendering,
 and the model and WRF libraries. Match the download to your computer. On
@@ -15,9 +14,9 @@ Reimagined** into Applications. Use **Settings → Updates → GitHub Releases**
 to download a newer build and install it. Native GIF clipboard copying is
 available on Windows. The Save GIF action works on Linux and macOS.
 
-Find published installers on the
+Find published Linux installers and historical Mac builds on the
 [releases page](https://github.com/ShianMike/SHARPpy-Reimagined/releases).
-Ubuntu and Mac candidates are also available from GitHub Actions. Mac packages
+Download new Apple Silicon builds from the corresponding Actions run. Packages
 labeled `preview` use ad-hoc signatures. macOS may prompt for approval when
 opening a preview build. Verify the origin before using
 **Privacy & Security → Open Anyway**.
@@ -45,14 +44,11 @@ npm --prefix frontend run tauri -- dev
 
 ## Validate and package a release
 
-Run **Linux and macOS desktop packages** in GitHub Actions. For a branch that
-adds the workflow, run **Frontend and desktop bridge** with
-`unix_packages=true`. The job builds on Ubuntu 24.04 x64 and on both macOS 15
-architectures. It installs the `.deb` or mounts the `.dmg` and runs the
-desktop executable against the backend from that package. The report checks
-the exact runtime versions, ecCodes/WRF imports, and Severe and Winter PNG
-dimensions. Download `unix-package-*` for the builds and `unix-runtime-*`
-for the reports.
+The **Release** workflow builds and installs the Ubuntu 24.04 x64 DEB.
+For an Apple Silicon build, dispatch **Linux and Apple Silicon desktop
+packages** directly. It mounts and copies the DMG for the smoke check.
+Both checks import one bundled sounding and render it in Winter mode with
+the packaged backend. Download the tested package from `unix-package-*`.
 
 Actions caches Ubuntu package downloads by the current APT install plan and
 macOS Cargo dependencies by architecture, Rust compiler, Xcode SDK, Python
@@ -92,8 +88,7 @@ bash packaging/package_linux_desktop.sh \
   "SHARPpy-Reimagined-v$version-linux-x64.deb"
 ```
 
-On macOS, set `target` to `aarch64-apple-darwin` or `x86_64-apple-darwin`
-on the matching architecture, then run:
+On Apple Silicon, set `target=aarch64-apple-darwin` and run:
 
 ```bash
 export APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
@@ -102,12 +97,10 @@ npm --prefix frontend run tauri -- build --target "$target" \
   --config src-tauri/tauri.macos.release.conf.json -- --locked
 ```
 
-The Release workflow includes the tested Linux package and both Mac packages
-in the release, checksums, and GitHub build attestations. Enable
-`notarize_macos` when dispatching Release to publish Developer ID packages.
-The repository needs
+For a Developer ID Apple Silicon build, enable `notarize_macos` on the manual
+desktop packages workflow. The repository needs
 `APPLE_CERTIFICATE` (a base64 Developer ID Application `.p12`),
 `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_PASSWORD` (an app-specific
 password), and `APPLE_TEAM_ID`. The workflow signs, notarizes, and verifies
-both packages before publication.
+the resulting DMG.
 [Tauri's macOS signing documentation](https://v2.tauri.app/distribute/sign/macos/)

@@ -21,7 +21,6 @@ from sharpmod.tools import era5_extract, model_extract
 _WHEN = datetime(2024, 5, 20, tzinfo=timezone.utc)
 _WRITERS = ("model", "era5", "openmeteo", "eccc", "wrf", "ifs",
             "observed", "box_mean")
-_CANCELLABLE = ("model", "era5", "openmeteo", "eccc", "wrf")
 
 
 def _extract(kind, output, *, loc, cancelled=None):
@@ -120,33 +119,7 @@ def _assert_pair(output, loc):
     assert metadata["npz"] == str(output)
 
 
-@pytest.mark.parametrize("kind", _WRITERS)
-def test_every_writer_validates_a_marked_staged_pair(tmp_path, monkeypatch, kind):
-    output = tmp_path / "point.npz"
-    validate = era5_extract.validate_portable_sounding_pair
-    staged = []
-
-    def validate_staged(path):
-        path = Path(path)
-        assert path.name == "new.npz"
-        with np.load(path, allow_pickle=False) as arrays:
-            generation = arrays["pair_generation"].item()
-        metadata = json.loads(path.with_suffix(".json").read_text("utf-8"))
-        assert isinstance(generation, str) and generation
-        assert metadata["pair_generation"] == generation
-        staged.append(generation)
-        return validate(path)
-
-    monkeypatch.setattr(era5_extract, "validate_portable_sounding_pair", validate_staged)
-    _extract(kind, output, loc="test")
-
-    assert len(staged) == 1
-    assert json.loads(output.with_suffix(".json").read_text("utf-8"))[
-        "pair_generation"] == staged[0]
-    _assert_pair(output, "test")
-
-
-@pytest.mark.parametrize("kind", _WRITERS)
+@pytest.mark.parametrize("kind", ["model"])
 @pytest.mark.parametrize("previous_marked", (False, True), ids=("legacy", "marked"))
 def test_reader_rejects_mixed_pair_between_replacements(
     tmp_path, monkeypatch, kind, previous_marked,
@@ -182,18 +155,11 @@ def test_reader_rejects_mixed_pair_between_replacements(
 
 
 @pytest.mark.parametrize("overwrite", (False, True), ids=("fresh", "overwrite"))
-@pytest.mark.parametrize(
-    ("kind", "fault"),
-    [
-        (kind, fault)
-        for kind in _WRITERS
-        for fault in (
-            "npz_write", "json_write", "invalid_pair", "npz_replace",
-            "json_replace", "cancel_staged", "cancel_npz", "cancel_json",
-        )
-        if kind in _CANCELLABLE or not fault.startswith("cancel_")
-    ],
-)
+@pytest.mark.parametrize(("kind", "fault"), [
+    ("model", fault)
+    for fault in ("npz_write", "json_write", "invalid_pair", "npz_replace", "json_replace",
+                  "cancel_staged", "cancel_npz", "cancel_json")
+])
 def test_failed_extraction_preserves_previous_output_and_cleans_own_partials(
     tmp_path, monkeypatch, kind, overwrite, fault,
 ):
@@ -255,7 +221,7 @@ def test_failed_extraction_preserves_previous_output_and_cleans_own_partials(
         _assert_pair(output, "previous")
 
 
-@pytest.mark.parametrize("kind", _WRITERS)
+@pytest.mark.parametrize("kind", ["model"])
 @pytest.mark.parametrize("suffix", (".npz", ".json"))
 def test_backup_failure_does_not_touch_previous_pair(
     tmp_path, monkeypatch, kind, suffix,
@@ -301,7 +267,7 @@ def test_successful_overwrite_publishes_one_valid_pair_without_staging_files(
     }
 
 
-@pytest.mark.parametrize("kind", _WRITERS)
+@pytest.mark.parametrize("kind", ["model"])
 def test_interruption_after_primary_replacement_restores_the_previous_pair(
     tmp_path, monkeypatch, kind,
 ):

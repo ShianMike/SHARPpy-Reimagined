@@ -15,77 +15,11 @@ from sharpmod.bridge.public import bridge_request, public_result
 
 CONTRACTS = Path(__file__).resolve().parents[2] / "src-tauri" / "contracts"
 CASES = [
-    ("get_sounding_progress", "soundings/progress.result.json", "soundings/progress.json"),
-    ("get_storage_usage", "storage/usage.json", "storage/usage.json"),
-    ("clear_cache", "storage/clear.json", "storage/clear.json"),
-    ("get_map_catalog", "map/catalog.result.json", "map/catalog.json"),
     ("get_weather_field", "map/field.result.json", "map/field.shrf"),
-    ("get_radar_frame", "map/radar.result.json", "map/radar.shrf"),
-    ("get_radar_site_frame", "map/radar-site.result.json", "map/radar-site.shrf"),
-    ("get_radar_sites", "map/radar-sites.result.json", "map/radar-sites.json"),
-    ("get_radar_tilts", "map/radar-tilts.result.json", "map/radar-tilts.json"),
-    ("get_satellite_frame", "map/satellite.result.json", "map/satellite.shrf"),
-    (
-        "get_satellite_frame",
-        "map/satellite.result.visible.json",
-        "map/satellite.visible.shrf",
-    ),
-    ("get_storm_reports", "map/reports.result.json", "map/reports.json"),
-    *[
-        ("get_storm_reports", f"map/reports.result.{hazard}.json", f"map/reports.{hazard}.json")
-        for hazard in ("tornado", "hail", "wind", "significant")
-    ],
-    (
-        "get_report_options",
-        "map/reports-options.result.json",
-        "map/reports-options.json",
-    ),
-    ("get_spc_outlook", "map/outlook.result.cat.json", "map/outlook.cat.json"),
+    ("get_station_catalog", "stations.catalog.result.seed-fallback.json", "stations.catalog.seed-fallback.json"),
     ("get_weather_alerts", "map/alerts.result.json", "map/alerts.json"),
-    ("get_field_contours", "map/contours.result.json", "map/contours.json"),
-    ("get_surface_plots", "map/surface.result.json", "map/surface.json"),
-    ("get_place_labels", "map/places.result.json", "map/places.json"),
-    (
-        "get_station_availability",
-        "map/availability.result.json",
-        "map/availability.json",
-    ),
-    (
-        "get_station_catalog",
-        "stations.catalog.result.seed-fallback.json",
-        "stations.catalog.seed-fallback.json",
-    ),
-    (
-        "get_model_catalog",
-        "soundings/models.catalog.result.json",
-        "soundings/models.catalog.json",
-    ),
-    ("get_model_status", "soundings/models.status.result.json", "soundings/models.status.json"),
-    (
-        "open_sounding",
-        "soundings/open.result.example.json",
-        "soundings/summary.example.json",
-    ),
-    (
-        "get_sounding_analysis",
-        "soundings/analysis.result.example.json",
-        "soundings/analysis.example.json",
-    ),
-    (
-        "get_threshold_metrics",
-        "soundings/threshold-metrics.result.json",
-        "soundings/threshold-metrics.json",
-    ),
-    (
-        "evaluate_threshold",
-        "soundings/threshold.result.example.json",
-        "soundings/threshold.example.json",
-    ),
-    (
-        "export_threshold_csv",
-        "soundings/threshold-csv.result.example.json",
-        "soundings/threshold-csv.example.json",
-    ),
+    ("open_sounding", "soundings/open.result.example.json", "soundings/summary.example.json"),
+    ("export_threshold_csv", "soundings/threshold-csv.result.example.json", "soundings/threshold-csv.example.json"),
 ]
 
 

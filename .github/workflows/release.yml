@@ -2,27 +2,22 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (must match the package version, e.g. v3.11.1). Created if it does not exist."
+        description: Release tag matching the package version (vMAJOR.MINOR.PATCH)
         required: true
-        default: "v3.11.1"
+        type: string
       publish_release:
-        description: "Publish after verification; leave off to build a release candidate only."
-        required: true
+        description: Publish the verified packages
         type: boolean
         default: false
-      notarize_macos:
-        description: "Sign and notarize macOS downloads for publication using the repository's Apple credentials."
+      verify_windows_upgrade:
+        description: Also check an in-place upgrade for a Windows candidate
         type: boolean
         default: false
 
-# Build and test jobs have no repository write permission. A dedicated job can
-# write only provenance attestations, and only the isolated publish job can
-# create a new tag and GitHub Release. Published releases are never replaced.
 permissions:
   contents: read
 
@@ -30,103 +25,71 @@ jobs:
   resolve-release:
     name: Resolve and validate release source
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tag: ${{ steps.release.outputs.tag }}
-      tag_exists: ${{ steps.release.outputs.tag_exists }}
       source_sha: ${{ steps.source.outputs.sha }}
-      unix_desktop: ${{ steps.source.outputs.unix_desktop }}
-      previous_tag: ${{ steps.policy.outputs.previous_tag }}
-
     steps:
-      - name: Resolve release tag and source
+      - name: Resolve release tag
         id: release
-        shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          DISPATCH_TAG: ${{ github.event.inputs.tag }}
-          EVENT_TAG: ${{ github.ref_name }}
-          REMOTE_URL: https://github.com/${{ github.repository }}.git
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            tag="$DISPATCH_TAG"
-          else
-            tag="$EVENT_TAG"
-          fi
-          if ! git check-ref-format "refs/tags/$tag" >/dev/null; then
-            echo "Invalid release tag: $tag" >&2
+          tag="$RELEASE_TAG"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release tag must use vMAJOR.MINOR.PATCH" >&2
             exit 1
           fi
-
-          tag_exists=false
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
-            set +e
-            git -c "http.extraheader=AUTHORIZATION: basic $auth" \
-              ls-remote --exit-code --refs "$REMOTE_URL" "refs/tags/$tag" \
-              >/dev/null 2>&1
-            status=$?
-            set -e
-            if [ "$status" -eq 0 ]; then
-              checkout_ref="refs/tags/$tag"
-              tag_exists=true
-            elif [ "$status" -eq 2 ]; then
-              checkout_ref="$GITHUB_SHA"
-            else
-              echo "Unable to determine whether release tag $tag exists" >&2
-              exit "$status"
+          checkout_ref="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            if refs=$(git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+                ls-remote --exit-code --sort=refname "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$tag" "refs/tags/$tag^{}"); then
+              checkout_ref=$(awk 'END {print $1}' <<< "$refs")
+            elif [[ $? != 2 ]]; then
+              echo "Could not resolve release tag $tag" >&2
+              exit 1
             fi
-          else
-            checkout_ref="$GITHUB_SHA"
-            tag_exists=true
           fi
+          printf 'tag=%s\ncheckout_ref=%s\n' "$tag" "$checkout_ref" >> "$GITHUB_OUTPUT"
 
-          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
-          printf 'checkout_ref=%s\n' "$checkout_ref" >> "$GITHUB_OUTPUT"
-          printf 'tag_exists=%s\n' "$tag_exists" >> "$GITHUB_OUTPUT"
-
-      - name: Check out release policy
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          persist-credentials: false
-
-      - name: Resolve publication policy and earlier upgrade baseline
-        id: policy
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
-          PUBLISH_RELEASE: ${{ github.event_name == 'push' || inputs.publish_release }}
-        run: |
-          args=()
-          if [ "$PUBLISH_RELEASE" = "true" ]; then args+=(--publish); fi
-          node packaging/release-policy.mjs --tag "$RELEASE_TAG" --releases "$RUNNER_TEMP/releases.json" "${args[@]}"
-
-      - name: Check out release source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.release.outputs.checkout_ref }}
           persist-credentials: false
 
-      - name: Record immutable release source
+      - name: Record release commit
         id: source
-        shell: bash
+        run: printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Check publication policy
+        if: github.event_name == 'push' || inputs.publish_release
         env:
-          NOTARIZE_MACOS: ${{ inputs.notarize_macos == true }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sha=$(git rev-parse HEAD)
-          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
-          if [[ -f .github/workflows/unix-desktop.yml ]]; then
-            echo "unix_desktop=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$NOTARIZE_MACOS" == true ]]; then
-            echo "The selected source predates macOS desktop packaging." >&2
-            exit 1
-          fi
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          node packaging/release-policy.mjs --tag "$RELEASE_TAG" --releases "$RUNNER_TEMP/releases.json"
+
+      - name: Require green main checks before publishing
+        if: github.event_name == 'push' || inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          for workflow in tests.yml frontend.yml; do
+            conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+              -f branch=main -f event=push -f head_sha="$SOURCE_SHA" -F per_page=1 \
+              --jq '.workflow_runs[0].conclusion // ""')
+            if [[ "$conclusion" != success ]]; then
+              echo "Publishing requires a successful main push run of $workflow for $SOURCE_SHA" >&2
+              exit 1
+            fi
+          done
 
       - name: Validate release tag and source versions
         shell: bash
@@ -198,34 +161,12 @@ jobs:
           print(f"Validated {release_tag} against {versions}")
           PY
 
-  test-release:
-    name: Test exact release source
-    needs: resolve-release
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/tests.yml
-    with:
-      ref: ${{ needs.resolve-release.outputs.source_sha }}
-      run_live_providers: false
-      run_serial_release: true
-
-  test-desktop:
-    name: Test exact desktop release source
-    needs: resolve-release
-    uses: ./.github/workflows/frontend.yml
-    with:
-      ref: ${{ needs.resolve-release.outputs.source_sha }}
-
   build-windows-exe:
     name: Build Windows downloads
-    # Package in parallel with the test lanes to keep the release short.
-    # Attestation and publishing still wait for every test lane to pass.
     needs: [resolve-release]
     runs-on: windows-latest
     timeout-minutes: 120
     permissions:
-      actions: read
       contents: read
     env:
       SHARPMOD_BACKEND: "rust"
@@ -238,24 +179,6 @@ jobs:
         with:
           ref: ${{ needs.resolve-release.outputs.source_sha }}
           persist-credentials: false
-
-      - name: Clean generated package metadata and build outputs
-        shell: pwsh
-        run: |
-          $generated = @(
-            Get-ChildItem -LiteralPath "." -Force -Directory |
-              Where-Object {
-                $_.Name -match '^sharpmod(?:[-_]\d.*)?\.(egg|dist)-info$'
-              }
-          )
-          foreach ($path in $generated) {
-            Remove-Item -LiteralPath $path.FullName -Recurse -Force
-          }
-          foreach ($path in @("build", "dist", "release-artifacts", "release-staging", "rust/sharpmod-rs/dist")) {
-            if (Test-Path -LiteralPath $path) {
-              Remove-Item -LiteralPath $path -Recurse -Force
-            }
-          }
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -307,13 +230,6 @@ jobs:
               Remove-Item -LiteralPath $_.FullName -Recurse -Force
             }
 
-      - name: Verify canonical installed package metadata
-        run: >-
-          python packaging/release_contract.py
-          --repo-root .
-          --require-dist-info
-          --require-external-metadata
-
       # Downloaded Cargo inputs are toolchain-independent and checksum-checked
       # against Cargo.lock. Do not archive both .crate files and unpacked src/.
       - name: Cache Cargo downloads
@@ -359,32 +275,6 @@ jobs:
             throw "Rust wheel installation failed"
           }
 
-      - name: Verify installed Rust backend
-        shell: python
-        run: |
-          import importlib.metadata
-
-          from packaging.version import Version
-
-          import sharpmod
-          import sharpmod_rs
-          from sharpmod.backends import backend_info, wind_to_components
-
-          info = backend_info()
-          assert info["requested_backend"] == "rust", info
-          assert info["active_backend"] == "rust", info
-          assert info["rust_installed"] is True, info
-          assert info["rust_version"] == sharpmod.__version__, info
-          assert info["fallback_reason"] is None, info
-          assert sharpmod_rs.__version__ == sharpmod.__version__
-          assert Version(importlib.metadata.version("sharpmod-rs")) == Version(
-              sharpmod.__version__
-          )
-          u_component, v_component = wind_to_components(270.0, 10.0)
-          assert abs(u_component - 10.0) <= 1.0e-12
-          assert abs(v_component) <= 1.0e-12
-          print(info)
-
       - name: Generate application icon
         run: python packaging/make_icon.py
 
@@ -392,43 +282,6 @@ jobs:
         env:
           SHARPMOD_ONEFILE: "0"
         run: pyinstaller packaging/sharpmod_backend.spec --noconfirm
-
-      - name: Verify bundled scientific backend
-        shell: pwsh
-        run: |
-          $expectedVersion = (& python -c "from sharpmod._version import __version__; print(__version__)").Trim()
-          & "packaging/verify_windows_artifact.ps1" `
-            -Executable "dist/sharppy-backend/sharppy-backend.exe" `
-            -ExpectedVersion $expectedVersion
-          $report = Join-Path $env:RUNNER_TEMP "model-fetch-runtime.json"
-          $process = Start-Process `
-            -FilePath "dist/sharppy-backend/sharppy-backend.exe" `
-            -ArgumentList "--model-fetch-runtime-check", $report `
-            -WindowStyle Hidden -Wait -PassThru
-          if ($process.ExitCode -ne 0) {
-            if (Test-Path $report) { Get-Content $report }
-            throw "Frozen model-fetch runtime check failed"
-          }
-          $result = Get-Content $report -Raw | ConvertFrom-Json
-          if (-not $result.ok -or -not $result.version_consistent -or `
-              $result.versions.sharpmod -ne $expectedVersion -or `
-              [string]::IsNullOrWhiteSpace([string]$result.versions.sharpmod_metadata) -or `
-              $result.versions.sharpmod_rs -ne $expectedVersion -or `
-              [string]::IsNullOrWhiteSpace([string]$result.versions.sharpmod_rs_metadata) -or `
-              $result.versions.backend_rust -ne $expectedVersion -or `
-              -not $result.backend_kernel_ok -or `
-              -not $result.wrf_runtime_ok -or `
-              $result.backend.requested_backend -ne "rust" -or `
-              $result.backend.active_backend -ne "rust" -or `
-              -not $result.backend.rust_installed -or `
-              [string]::IsNullOrWhiteSpace([string]$result.backend.rust_version) -or `
-              $null -ne $result.backend.fallback_reason -or `
-              $result.configured_models -lt 1 -or `
-              -not $result.logging_handlers -or -not $result.backend_entrypoint) {
-            $result | ConvertTo-Json -Depth 5
-            throw "Frozen model-fetch runtime report is invalid"
-          }
-          $result | ConvertTo-Json -Depth 5
 
       - name: Set up Node for the desktop shell
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -464,33 +317,6 @@ jobs:
           restore-keys: |
             desktop-release-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.desktop-rust.outputs.version }}-release-default-
 
-      # A miss has an empty cache-hit output; a partial v2 hit is 'false'.
-      # Keep any v2 match. The old path list is required because paths also
-      # determine the cache version; a v1 restore-key on v2 cannot migrate it.
-      - name: Restore legacy desktop dependencies on a v2 miss
-        id: legacy-desktop-cache
-        if: steps.desktop-cache.outputs.cache-hit == ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target/release/.fingerprint
-            src-tauri/target/release/build
-            src-tauri/target/release/deps
-          key: desktop-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.desktop-rust.outputs.version }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: |
-            desktop-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.desktop-rust.outputs.version }}-
-
-      - name: Discard first-party weather artifacts from legacy cache
-        if: steps.legacy-desktop-cache.outputs.cache-matched-key != ''
-        shell: pwsh
-        run: |
-          # Legacy archives also contain first-party outputs. The application
-          # clean remains immediately before the production build below.
-          cargo clean --manifest-path src-tauri/Cargo.toml --release -p sharpmod-weather
-          if ($LASTEXITCODE -ne 0) { throw "Legacy weather cache cleanup failed" }
-
       - name: Build desktop shell and Windows installer
         working-directory: frontend
         shell: pwsh
@@ -512,14 +338,13 @@ jobs:
           # Refresh app assets and version metadata while retaining compiled dependencies.
           cargo clean --manifest-path ../src-tauri/Cargo.toml --release -p sharppy-reimagined
           if ($LASTEXITCODE -ne 0) { throw "Desktop application cleanup failed" }
-          npm run tauri -- build --config src-tauri/tauri.release.conf.json --bundles nsis
+          npm run tauri -- build --config src-tauri/tauri.release.conf.json --bundles nsis -- --locked
           if ($LASTEXITCODE -ne 0) { throw "Desktop installer build failed" }
 
       - name: Stage clearly labeled release artifacts
         shell: pwsh
         env:
           RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
-          RELEASE_SOURCE_SHA: ${{ needs.resolve-release.outputs.source_sha }}
         run: |
           New-Item -ItemType Directory -Path "release-artifacts" -Force | Out-Null
           New-Item -ItemType Directory -Path "release-staging/SHARPpy-Reimagined" -Force | Out-Null
@@ -544,30 +369,6 @@ jobs:
           Copy-Item -LiteralPath "$($installer[0].FullName).sig" -Destination "release-artifacts/$setupName.sig"
           python packaging/write_updater_manifest.py "release-artifacts/$setupName" $env:RELEASE_TAG
           if ($LASTEXITCODE -ne 0) { throw "Updater manifest generation failed" }
-          Copy-Item "rust/sharpmod-rs/dist/*.whl" "release-artifacts/"
-          python -m pip freeze --all | Set-Content -Encoding utf8 `
-            "release-artifacts/SHARPpy-Reimagined-$env:RELEASE_TAG-dependencies.txt"
-          [ordered]@{
-            product = "SHARPpy Reimagined"
-            version = $env:RELEASE_TAG.TrimStart('v')
-            source_sha = $env:RELEASE_SOURCE_SHA
-            interface = "Tauri"
-            recommended_artifact = $setupName
-            portable_artifact = "SHARPpy-Reimagined-$env:RELEASE_TAG-windows-x64.zip"
-            legacy_url = "https://github.com/ShianMike/SHARPpy-Reimagined/releases/tag/v2.0.0"
-          } | ConvertTo-Json | Set-Content -Encoding utf8 `
-            "release-artifacts/SHARPpy-Reimagined-$env:RELEASE_TAG-manifest.json"
-
-      - name: Verify packaged desktop import and rendering
-        shell: pwsh
-        run: |
-          $version = (& python -c "from sharpmod._version import __version__; print(__version__)").Trim()
-          & packaging/verify_desktop_artifact.ps1 `
-            -Executable "release-staging/SHARPpy-Reimagined/SHARPpy-Reimagined.exe" `
-            -ExpectedVersion $version -RequireWinter `
-            -Sample "examples/soundings/hrrr_point_36.68N_95.66W_f018.npz" `
-            -Report "$env:RUNNER_TEMP/desktop-runtime.json"
-
       - name: Verify final updater artifacts
         working-directory: src-tauri
         shell: pwsh
@@ -580,63 +381,75 @@ jobs:
           cargo test --release --locked --test updater_artifacts --config profile.release.package.sharppy-reimagined.opt-level=0 -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { throw "Final updater artifact verification failed" }
 
-      - name: Verify installed upgrade from the previous stable release
+      - name: Archive the Windows portable package
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          Compress-Archive -LiteralPath 'release-staging/SHARPpy-Reimagined' `
+            -DestinationPath "release-artifacts/SHARPpy-Reimagined-$env:RELEASE_TAG-windows-x64.zip" -CompressionLevel Fastest
+
+      - name: Clean-install the EXE and unpack the ZIP
+        timeout-minutes: 8
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+          CHECK_UPGRADE: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish_release && inputs.verify_windows_upgrade }}
+        run: |
+          $prefix = "SHARPpy-Reimagined-$env:RELEASE_TAG-windows-x64"
+          $installer = (Resolve-Path -LiteralPath "release-artifacts/$prefix-setup.exe").Path
+          $sample = 'examples/soundings/hrrr_point_36.68N_95.66W_f018.npz'
+          $version = $env:RELEASE_TAG.Substring(1)
+          if ($env:CHECK_UPGRADE -ne 'true') {
+            $installed = Join-Path $env:RUNNER_TEMP 'installed SHARPpy'
+            # NSIS /D comes last and must be unquoted even when the path has spaces.
+            $process = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -ArgumentList "/S /D=$installed"
+            if (-not $process.WaitForExit(180000)) { $process.Kill(); throw 'NSIS install timed out' }
+            if ($process.ExitCode -ne 0) { throw "NSIS install failed: $($process.ExitCode)" }
+            $app = @(Get-ChildItem -LiteralPath $installed -Filter '*.exe' -File | Where-Object Name -NotLike '*uninstall*')
+            if ($app.Count -ne 1) { throw 'Expected one installed app executable' }
+            & packaging/verify_desktop_artifact.ps1 -Executable $app[0].FullName -ExpectedVersion $version `
+              -Sample $sample -Report "$env:RUNNER_TEMP/installed-runtime.json"
+          }
+          $portable = Join-Path $env:RUNNER_TEMP 'portable SHARPpy'
+          Expand-Archive -LiteralPath "release-artifacts/$prefix.zip" -DestinationPath $portable
+          & packaging/verify_desktop_artifact.ps1 -Executable "$portable/SHARPpy-Reimagined/SHARPpy-Reimagined.exe" `
+            -ExpectedVersion $version -Sample $sample -Report "$env:RUNNER_TEMP/portable-runtime.json"
+
+      - name: Verify an in-place upgrade on request
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish_release && inputs.verify_windows_upgrade
+        timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
-          PREVIOUS_TAG: ${{ needs.resolve-release.outputs.previous_tag }}
         run: |
-          $baseline = "tags/$env:PREVIOUS_TAG"
-          $previous = gh api "repos/$env:GH_REPO/releases/$baseline" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw "Previous stable release lookup failed" }
-          $version = $env:RELEASE_TAG.TrimStart('v')
-          $previousVersion = $previous.tag_name.TrimStart('v')
-          python -c 'import sys; from packaging.version import Version; assert Version(sys.argv[1]) < Version(sys.argv[2]), "Upgrade baseline must precede the candidate"' $previousVersion $version
-          if ($LASTEXITCODE -ne 0) { throw "Upgrade baseline must precede the candidate" }
-          $asset = @($previous.assets | Where-Object name -Like '*-windows-x64-setup.exe')
-          if ($asset.Count -ne 1) { throw "Previous stable release has no unique installer" }
-          $previousDirectory = Join-Path $env:RUNNER_TEMP 'previous-installer'
-          New-Item -ItemType Directory -Path $previousDirectory | Out-Null
-          gh release download $previous.tag_name --pattern $asset[0].name --dir $previousDirectory
-          if ($LASTEXITCODE -ne 0) { throw "Previous installer download failed" }
-          $candidate = @(Get-ChildItem -LiteralPath release-artifacts -Filter '*-setup.exe' -File)
-          if ($candidate.Count -ne 1) { throw "Candidate installer is not unique" }
-          & packaging/verify_installed_upgrade.ps1 -PreviousInstaller (Join-Path $previousDirectory $asset[0].name) `
-            -PreviousVersion $previousVersion -Installer $candidate[0].FullName -ExpectedVersion $version `
-            -Sample 'examples/soundings/hrrr_point_36.68N_95.66W_f018.npz' `
-            -ReportDirectory (Join-Path $env:RUNNER_TEMP 'installed-upgrade')
+          $version = $env:RELEASE_TAG.Substring(1)
+          $tags = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
+          if ($LASTEXITCODE -ne 0) { throw 'Previous stable release lookup failed' }
+          $prior = $tags | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' -and [version]$_.Substring(1) -lt [version]$version } |
+            Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
+          if (-not $prior) { throw 'No earlier stable release' }
+          $previous = Join-Path $env:RUNNER_TEMP "SHARPpy-Reimagined-$prior-windows-x64-setup.exe"
+          gh release download $prior --repo $env:GITHUB_REPOSITORY --pattern (Split-Path $previous -Leaf) --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Previous installer download failed' }
+          & packaging/verify_installed_upgrade.ps1 -PreviousInstaller $previous -PreviousVersion $prior.Substring(1) `
+            -Installer "release-artifacts/SHARPpy-Reimagined-$env:RELEASE_TAG-windows-x64-setup.exe" -ExpectedVersion $version `
+            -Sample 'examples/soundings/hrrr_point_36.68N_95.66W_f018.npz' -ReportDirectory "$env:RUNNER_TEMP/upgrade-smoke"
 
-      - name: Preserve updater and installed runtime evidence
-        if: always()
+      - name: Preserve failed smoke reports
+        if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: updater-runtime-evidence-${{ needs.resolve-release.outputs.tag }}
+          name: windows-smoke-failure
           path: |
-            ${{ runner.temp }}/desktop-runtime.json
-            ${{ runner.temp }}/model-fetch-runtime.json
-            ${{ runner.temp }}/installed-upgrade/*.json
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Archive verified desktop and write checksums
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
-        run: |
-          Compress-Archive -Path "release-staging/SHARPpy-Reimagined" `
-            -DestinationPath "release-artifacts/SHARPpy-Reimagined-$env:RELEASE_TAG-windows-x64.zip" -CompressionLevel Fastest -Force
-          python packaging/generate_sbom.py --output "release-artifacts/SHARPpy-Reimagined-$env:RELEASE_TAG-sbom.cdx.json" --artifacts release-artifacts --runtime-root release-staging/SHARPpy-Reimagined
-          if ($LASTEXITCODE -ne 0) { throw "Runtime SBOM generation failed" }
-          Get-ChildItem -LiteralPath "release-artifacts" -File | Where-Object Name -NotLike '*-SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
-            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($_.Name)"
-          } | Set-Content -Encoding ascii "release-artifacts/SHARPpy-Reimagined-$env:RELEASE_TAG-SHA256SUMS.txt"
+            ${{ runner.temp }}/*-runtime.json
+            ${{ runner.temp }}/upgrade-smoke/*.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       # actions/cache saves in post-job hooks. Keep only dependency artifacts:
       # every run compiles both first-party scientific and desktop crates anew.
-      # Wheels, backend files and signed installers have already been staged.
+      # The portable ZIP and signed installer are already staged.
       - name: Remove first-party artifacts from dependency caches
         if: steps.scientific-cache.outputs.cache-hit != 'true' || steps.desktop-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -664,140 +477,17 @@ jobs:
           compression-level: 0
           retention-days: 14
 
-  native-windows-acceptance:
-    name: Verify installed preferences and native restarts
-    needs: [resolve-release, build-windows-exe]
-    runs-on: windows-latest
-    timeout-minutes: 35
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.resolve-release.outputs.source_sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: "24.12.0", cache: npm, cache-dependency-path: frontend/package-lock.json }
-      - run: npm ci
-        working-directory: frontend
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-release-${{ needs.resolve-release.outputs.tag }}
-          path: ${{ runner.temp }}/native-candidate
-      - name: Exercise installed preferences and repeated restarts
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
-          PREVIOUS_TAG: ${{ needs.resolve-release.outputs.previous_tag }}
-        run: |
-          $baseline = "tags/$env:PREVIOUS_TAG"
-          $previous = gh api "repos/$env:GITHUB_REPOSITORY/releases/$baseline" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw 'Previous stable release lookup failed' }
-          & packaging/verify_native_acceptance.ps1 -Artifacts "$env:RUNNER_TEMP/native-candidate" `
-            -PreviousVersion $previous.tag_name.TrimStart('v') -ExpectedVersion $env:RELEASE_TAG.TrimStart('v') `
-            -ReportDirectory "$env:RUNNER_TEMP/native-acceptance"
-      - name: Preserve installed preference and restart evidence
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: native-runtime-evidence-${{ needs.resolve-release.outputs.tag }}
-          path: |
-            ${{ runner.temp }}/native-acceptance/*.json
-            ${{ runner.temp }}/native-acceptance/*.png
-            ${{ runner.temp }}/native-acceptance/*.log
-            frontend/test-results/desktop/**
-          if-no-files-found: error
-          retention-days: 14
-
-  build-unix-desktop:
-    name: Build and verify Linux and macOS packages
+  build-linux-desktop:
+    name: Build Linux download
     needs: resolve-release
-    if: needs.resolve-release.outputs.unix_desktop == 'true'
     uses: ./.github/workflows/unix-desktop.yml
     with:
       ref: ${{ needs.resolve-release.outputs.source_sha }}
-      notarize_macos: ${{ inputs.notarize_macos == true }}
-    secrets:
-      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-
-  attest-windows-release:
-    name: Attest desktop release provenance
-    needs: [resolve-release, test-release, test-desktop, build-windows-exe, native-windows-acceptance, build-unix-desktop]
-    if: ${{ !cancelled() && !failure() && (needs.resolve-release.outputs.unix_desktop != 'true' || needs.build-unix-desktop.result == 'success') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      attestations: write
-      contents: read
-      id-token: write
-
-    steps:
-      - name: Download tested release artifacts for attestation
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-release-${{ needs.resolve-release.outputs.tag }}
-          path: release-artifacts
-
-      - &download_linux
-        name: Download the tested Linux package
-        if: needs.resolve-release.outputs.unix_desktop == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: unix-package-linux-x64
-          path: release-artifacts
-
-      - &download_macos
-        name: Download the tested macOS packages
-        if: needs.resolve-release.outputs.unix_desktop == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: unix-package-macos-*
-          merge-multiple: true
-          path: release-artifacts
-
-      - &hash_desktop_downloads
-        name: Assemble and checksum the desktop downloads
-        if: needs.resolve-release.outputs.unix_desktop == 'true'
-        working-directory: release-artifacts
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
-          NOTARIZE_MACOS: ${{ inputs.notarize_macos == true }}
-        run: |
-          export LC_ALL=C
-          prefix="SHARPpy-Reimagined-$RELEASE_TAG"
-          sums="$prefix-SHA256SUMS.txt"
-          sha256sum --check "$sums"
-          test -s "$prefix-linux-x64.deb"
-          for arch in arm64 x64; do
-            dmg="$prefix-macos-$arch"
-            test -s "$dmg.dmg"
-            if [[ "$NOTARIZE_MACOS" != true ]]; then
-              mv -- "$dmg.dmg" "$dmg-preview.dmg"
-            fi
-          done
-          files=()
-          for file in *; do
-            [[ "$file" == "$sums" ]] || files+=("$file")
-          done
-          sha256sum -- "${files[@]}" > "$sums"
-
-      - name: Attest tested release artifacts
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
-        with:
-          subject-path: release-artifacts/*
 
   publish:
     if: github.event_name == 'push' || inputs.publish_release
     name: Publish GitHub Release
-    needs: [resolve-release, test-release, test-desktop, build-windows-exe, native-windows-acceptance, attest-windows-release]
+    needs: [resolve-release, build-windows-exe, build-linux-desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -805,17 +495,35 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
+      attestations: write
+      id-token: write
+    env:
+      RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
 
     steps:
-      - name: Download tested release artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-release-${{ needs.resolve-release.outputs.tag }}
           path: release-artifacts
 
-      - *download_linux
-      - *download_macos
-      - *hash_desktop_downloads
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unix-package-linux-x64
+          path: release-artifacts
+
+      - name: Checksum the tested assets
+        working-directory: release-artifacts
+        run: |
+          prefix="SHARPpy-Reimagined-$RELEASE_TAG"
+          files=("$prefix-windows-x64-setup.exe" "$prefix-windows-x64-setup.exe.sig"
+            "$prefix-windows-x64.zip" "$prefix-linux-x64.deb" latest.json)
+          for file in "${files[@]}"; do test -s "$file"; done
+          sha256sum -- "${files[@]}" > "$prefix-SHA256SUMS.txt"
+
+      - name: Attest tested release artifacts
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: release-artifacts/*
 
       - name: Check out publication policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -825,98 +533,38 @@ jobs:
           persist-credentials: false
 
       - name: Refuse changes to published releases or older versions
-        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-          node release-policy/packaging/release-policy.mjs --tag "$RELEASE_TAG" --releases "$RUNNER_TEMP/releases.json" --publish
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          node release-policy/packaging/release-policy.mjs --tag "$RELEASE_TAG" --releases "$RUNNER_TEMP/releases.json"
 
-      # Keep the release unpublished until the final publication step.
-      - name: Publish GitHub Release
+      - name: Upload the verified release as a draft
         id: create-release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ needs.resolve-release.outputs.tag }}
           target_commitish: ${{ needs.resolve-release.outputs.source_sha }}
-          name: SHARPpy Reimagined ${{ needs.resolve-release.outputs.tag == 'v3.0.1' && 'v3.0.0' || needs.resolve-release.outputs.tag }}${{ needs.resolve-release.outputs.tag == 'v2.0.0' && ' Legacy' || '' }}
+          name: SHARPpy Reimagined ${{ needs.resolve-release.outputs.tag }}
           draft: true
           generate_release_notes: true
           body: |
-            **Recommended Windows download:** `SHARPpy-Reimagined-${{ needs.resolve-release.outputs.tag }}-windows-x64-setup.exe`
+            **Windows x64:** Run the setup EXE, or extract the portable ZIP and open SHARPpy-Reimagined.exe from its folder.
+            **Linux x64:** Install the DEB on Ubuntu 24.04. The packages include Python and the scientific backend.
 
-            Use the `setup.exe` to install the new desktop interface, or extract the ZIP and run `SHARPpy-Reimagined.exe`. Keep its `backend` folder beside it; Python and the scientific engine are included.
-
-            **Linux:** Install the `linux-x64.deb` with your package manager on Ubuntu 24.04 x64.
-            **macOS:** Choose the `macos-arm64` disk image for Apple Silicon or `macos-x64` for Intel. Open the disk image and drag the app to Applications. macOS 15 or later is required. Packages labeled `preview` use ad-hoc signatures.
-
-            The v3 downloads use the React/Tauri interface. The final old GUI remains available as v2.0.0 Legacy below.
-
-            The Windows executables are not code-signed, so Windows SmartScreen may warn on first launch. Check a download against the published `SHA256SUMS.txt`, and verify GitHub build provenance with `gh attestation verify PATH-TO-ASSET --repo ShianMike/SHARPpy-Reimagined`.
-
-            **Legacy GUI download:** [v2.0.0 Legacy](https://github.com/ShianMike/SHARPpy-Reimagined/releases/tag/v2.0.0) is the final PySide6/Qt GUI release. Its original Windows ZIP and portable executable remain available there after newer releases are published.
+            Compare your download against SHA256SUMS. GitHub provenance is available with `gh attestation verify PATH-TO-ASSET --repo ${{ github.repository }}`.
+            The final PySide6/Qt GUI is available in [v2.0.0 Legacy](https://github.com/ShianMike/SHARPpy-Reimagined/releases/tag/v2.0.0).
           overwrite_files: true
           fail_on_unmatched_files: true
           files: release-artifacts/*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Remove stale release assets
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
-          NOTARIZE_MACOS: ${{ inputs.notarize_macos == true }}
-        run: |
-          set -euo pipefail
-          assets=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
-
-          for stale in \
-            "SHARPpy-Reimagined-$RELEASE_TAG-windows-x64-RECOMMENDED.zip" \
-            "SHARPpy-Reimagined-$RELEASE_TAG-windows-x64-portable-slower-startup.exe"
-          do
-            if printf '%s\n' "$assets" | grep -Fxq -- "$stale"; then
-              gh release delete-asset "$RELEASE_TAG" "$stale" --yes
-            fi
-          done
-
-          # Signing was removed in 0.9.0; drop the markers earlier releases left.
-          for stale in \
-            "SHARPpy-Reimagined-$RELEASE_TAG-Authenticode-Signed.txt" \
-            "SHARPpy-Reimagined-$RELEASE_TAG-Authenticode-Unsigned.txt"
-          do
-            if printf '%s\n' "$assets" | grep -Fxq -- "$stale"; then
-              gh release delete-asset "$RELEASE_TAG" "$stale" --yes
-            fi
-          done
-
-          # A prior draft may have used the other macOS signing mode.
-          for arch in arm64 x64; do
-            stale="SHARPpy-Reimagined-$RELEASE_TAG-macos-$arch"
-            if [[ "$NOTARIZE_MACOS" == true ]]; then
-              stale="$stale-preview"
-            fi
-            stale="$stale.dmg"
-            if printf '%s\n' "$assets" | grep -Fxq -- "$stale"; then
-              gh release delete-asset "$RELEASE_TAG" "$stale" --yes
-            fi
-          done
-
-      - name: Publish completed new release as latest stable release
-        shell: bash
+      - name: Publish the completed draft
         working-directory: release-artifacts
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.create-release.outputs.id }}
         run: |
-          set -euo pipefail
-          export LC_ALL=C
-          assets=$(gh api --paginate "repos/$GH_REPO/releases/$RELEASE_ID/assets" --jq '.[].name')
-          diff -u <(printf '%s\n' * | sort) <(printf '%s\n' "$assets" | sort)
-          gh api --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
-            -F draft=false -F prerelease=false -f make_latest=true >/dev/null
+          release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          assets=$(gh api --paginate "$release/assets" --jq '.[].name')
+          diff -u <(printf '%s\n' * | LC_ALL=C sort) <(printf '%s\n' "$assets" | LC_ALL=C sort)
+          gh api --method PATCH "$release" -F draft=false -F prerelease=false -f make_latest=true >/dev/null

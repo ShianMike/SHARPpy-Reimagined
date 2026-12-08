@@ -1,6 +1,6 @@
 <div align="center">
 
-# SHARPpy Reimagined · v3.11.1
+# SHARPpy Reimagined
 
 **Forecast maps, live weather and sounding analysis in one desktop workspace.**
 
@@ -10,13 +10,16 @@
 ![Python 3.11–3.13 + Rust](https://img.shields.io/badge/Analysis-Python_+_Rust-3776AB)
 [![BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue)](LICENSE)
 
-[Screenshots](#screenshots) · [Downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3111---2026-12-08)
+[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3111---2026-12-08)
 
 If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of this GitHub page to support the project.
 
 </div>
 
 ## What's new in 3.11.1
+
+The [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
+shows the version available to download. These changes are in 3.11.1.
 
 - **Hodograph controls.** Plot winds to 200, 150, or 100 mb, with 150 mb as the
   default. Choose which storm movers appear and automatically fit the trace
@@ -108,12 +111,13 @@ See also the [Winter sounding from an observed profile at Barrow, Alaska](docs/i
 
 ## Get started
 
-Download the Windows x64 installer, Windows x64 portable ZIP, or Linux x64 DEB
-from the [latest GitHub release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest).
-The packages include the analysis backend and Python. Extract the complete
-portable folder before launching it. Existing Windows installations can check
-**Settings → Updates**. Downloads include checksums and build provenance. The
-Windows executables do not have an Authenticode signature.
+GitHub lists the version and available packages on the
+[latest release page](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest).
+Windows x64 installers, portable ZIPs, and Linux x64 DEBs include the analysis
+backend and Python. Extract the complete portable folder before launching it.
+Existing Windows installations can check **Settings → Updates**. Downloads
+include checksums and build provenance. Windows SmartScreen may warn when you
+run the installer.
 
 See [Linux and macOS desktop builds](docs/DESKTOP_BUILDS.md) for platform
 requirements, source setup, and installer availability.

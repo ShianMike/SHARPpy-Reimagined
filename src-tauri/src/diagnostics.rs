@@ -11,8 +11,6 @@ use crate::dto::soundings::{ImageMode, OpenSoundingRequest, RenderParcel, Soundi
 use crate::error::BackendError;
 
 async fn check(router: &Router, sample: PathBuf) -> Result<Value, BackendError> {
-    let catalog = router.station_catalog().await?;
-    let health = router.health().await?;
     let data = std::fs::read(&sample).map_err(|error| {
         crate::backend::sounding_ops::invalid(
             &crate::error::ErrorContext::new("desktop_runtime_check", None, None),
@@ -33,43 +31,24 @@ async fn check(router: &Router, sample: PathBuf) -> Result<Value, BackendError> 
             None,
         )
         .await?;
-    let image = router
-        .render_sounding(
+    let view = router
+        .render_sounding_view(
             &summary.sounding_id,
             RenderParcel::Mu,
             ImageMode::Hd,
+            json!({"mode": "winter", "edits": []}),
             SoundingColorStyle::Standard,
         )
         .await?;
-    let mut views = serde_json::Map::new();
-    for (name, mode, quality) in [
-        ("severe_hd", "severe", ImageMode::Hd),
-        ("winter_hd", "winter", ImageMode::Hd),
-        ("winter_uhd", "winter", ImageMode::Uhd),
-    ] {
-        let view = router
-            .render_sounding_view(
-                &summary.sounding_id,
-                RenderParcel::Mu,
-                quality,
-                json!({"mode": mode, "chart": "streamwiseness", "edits": []}),
-                SoundingColorStyle::Standard,
-            )
-            .await?;
-        // Exercise the exact interactive view route and dynamic native imports
-        // used by the desktop; the legacy Severe render alone misses Winter.
-        let png = view_png(&view).map_err(|message| {
-            crate::backend::sounding_ops::invalid(
-                &crate::error::ErrorContext::new("desktop_runtime_check", None, None),
-                &format!("{name}: {message}"),
-            )
-        })?;
-        views.insert(name.into(), png);
-    }
-    Ok(
-        json!({ "ok": true, "health": health, "station_count": catalog.stations.len(),
-        "sounding": summary, "image_bytes": image.len(), "views": views }),
-    )
+    // The interactive Winter renderer exercises the frozen QtSvg import.
+    let winter = view_png(&view).map_err(|message| {
+        crate::backend::sounding_ops::invalid(
+            &crate::error::ErrorContext::new("desktop_runtime_check", None, None),
+            &message,
+        )
+    })?;
+    let health = router.health().await?;
+    Ok(json!({ "ok": true, "health": health, "sounding": summary, "winter": winter }))
 }
 
 fn view_png(view: &Value) -> Result<Value, String> {

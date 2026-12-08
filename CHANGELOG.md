@@ -31,6 +31,9 @@ Target version: **3.11.1** (not published).
 
 ### Changed
 
+- Run two CI jobs on pull requests and pushes to main. Remove duplicate
+  test matrices and smoke-test installed Windows and Linux release packages.
+  Apple Silicon builds are available through a manual workflow.
 - Check release highlights, published changelog history, and Python source
   growth in CI. Consolidate the developer guides around the typed contracts
   and executable checks. Ignore local working notes and generated validation
@@ -49,6 +52,10 @@ Target version: **3.11.1** (not published).
 
 ### Fixed
 
+- Refresh the frontend dependency audit on every publish attempt. Stop draft
+  retries on unexpected attachments before removing any legacy build assets.
+- Resolve batch export paths consistently on Windows so valid batches can
+  create and reopen their manifests.
 - Redraw Liquid Glass panels as they slide back into the viewport, including
   subpixel movement, and avoid redundant collection for stationary hidden panels.
 - Validate release metadata from the selected source when rebuilding a candidate

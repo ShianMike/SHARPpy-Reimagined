@@ -23,7 +23,6 @@
     "tooling",
     "scripts",
     "e2e",
-    "playwright.config.ts",
-    "playwright.desktop.config.ts"
+    "playwright.config.ts"
   ]
 }

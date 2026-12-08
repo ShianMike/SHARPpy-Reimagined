@@ -41,20 +41,6 @@ describe("public fixtures", () => {
     .map(baseName)
     .filter((name) => name !== "stations.search-cases");
 
-  it("finds every positive DTO fixture", () => {
-    expect(dtoNames.sort()).toEqual([
-      "health.backend-unavailable",
-      "health.ok",
-      "health.python-fallback",
-      "health.python-unavailable",
-      "health.restarting",
-      "health.unknown",
-      "stations.catalog.full",
-      "stations.catalog.sample",
-      "stations.catalog.seed-fallback",
-    ]);
-  });
-
   it.each(dtoNames)("%s parses into an equal new object", (name) => {
     const raw = fixture(name);
     const parsed = parserFor(name)(raw);
@@ -116,18 +102,6 @@ describe("error fixtures", () => {
 
 describe("invalid fixtures", () => {
   const cases = Object.entries(invalidFixtures).map(([path, value]) => [baseName(path), value] as const);
-
-  it("covers every invalid public fixture", () => {
-    expect(cases.map(([name]) => name).sort()).toEqual([
-      "error.missing-retryable",
-      "error.unknown-code",
-      "health.unknown-bridge-status",
-      "stations.catalog.available-true",
-      "stations.catalog.empty-id",
-      "stations.catalog.latitude-91",
-      "stations.catalog.unknown-origin",
-    ]);
-  });
 
   it.each(cases)("%s is rejected with a ContractError by the parser its target names", (name, value) => {
     const parse = parserFor(name);

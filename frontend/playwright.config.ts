@@ -1,11 +1,4 @@
-// Browser end-to-end tests (DESIGN-tooling T3): the installed Microsoft Edge
-// (nothing is downloaded) against `vite preview` of the fixture build, which
-// serves the app under the same CSP as the desktop app.
-//
-// Environment, set in the verification shell only:
-// - E2E_SCREENSHOT_DIR: where the specs save their screenshots;
-// - E2E_SWIFTSHADER=1: start Edge with --enable-unsafe-swiftshader, for hosts
-//   where headless WebGL does not start. Headed runs use the --headed flag.
+// Smoke the fixture build in the installed Edge using the desktop CSP.
 import { defineConfig } from "@playwright/test";
 
 const swiftshader = process.env.E2E_SWIFTSHADER === "1";
@@ -14,12 +7,8 @@ const benchmarkChromium = gifBenchmark ? process.env.SHARPPY_GIF_BENCHMARK_CHROM
 
 export default defineConfig({
   testDir: "e2e",
-  // The desktop harness connects to the real app; playwright.desktop.config.ts runs it.
-  // Anchored at e2e/: a bare "desktop/**" also matches a Desktop folder in the checkout path.
-  testIgnore: ["**/e2e/desktop/**", ...(gifBenchmark ? [] : ["**/e2e/forecast-export-benchmark.spec.ts"])],
+  testIgnore: gifBenchmark ? [] : ["**/e2e/forecast-export-benchmark.spec.ts"],
   outputDir: "test-results",
-  // Balance individual tests across CI machines; one browser per machine avoids GPU contention.
-  fullyParallel: true,
   workers: 1,
   retries: 0,
   reporter: [["list"]],

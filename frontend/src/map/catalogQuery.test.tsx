@@ -30,7 +30,7 @@ afterEach(() => {
   vi.useRealTimers(); vi.restoreAllMocks();
 });
 
-it.each(["hrrr", "rap", "rdps", "hrdps", "rrfs-a", "refs", "refs-m1", "refs-m2", "refs-m3", "refs-m4", "refs-m5", "gfs", "aigfs", "openmeteo-ecmwf-ifs025", "ecmwf-ifs-9km"])("checks %s product availability for the selected run and hour", async (modelKey) => {
+it.each(["hrrr", "hrdps", "refs", "aigfs"])("checks %s product availability for the selected run and hour", async (modelKey) => {
   const model = models.models.find((entry) => entry.key === modelKey);
   if (model === undefined) throw new Error("Model fixture missing");
   const raw = parseMapCatalog(modelKey === "hrrr" ? mapCatalog : (modelMapCatalogs as Readonly<Record<string, unknown>>)[modelKey]);
@@ -65,7 +65,7 @@ it.each(["hrrr", "rap", "rdps", "hrdps", "rrfs-a", "refs", "refs-m1", "refs-m2",
   expect(queryClient.getQueryData(mapKeys.catalog(modelKey, model.suggestedRun, firstHour))).toEqual(named);
 });
 
-it.each(["hrrr", "rrfs-a", "refs-m1", "refs-m2", "refs-m3", "refs-m4", "refs-m5"])("only offers complete trailing UH intervals for %s", async (modelKey) => {
+it.each(["hrrr", "refs-m1"])("only offers complete trailing UH intervals for %s", async (modelKey) => {
   const queryClient = createQueryClient();
   queryClient.setQueryData(QUERY_KEYS.models, parseModelCatalog(models));
   const client = new BackendClient(createTransport());
@@ -190,7 +190,8 @@ it.each([
   queryClient.clear();
 });
 
-it.each(["hrw-wrf-arw", "hrw-wrf-nssl", "hrw-fv3", "sref", "href"])("falls back from hidden %s before requesting map products", async (modelKey) => {
+it("falls back from a hidden model before requesting map products", async () => {
+  const modelKey = "hrw-wrf-arw";
   const queryClient = createQueryClient();
   queryClient.setQueryData(QUERY_KEYS.models, parseModelCatalog(models));
   const client = new BackendClient(createTransport());

@@ -25,6 +25,10 @@
       {
         "title": "Clearer map controls and glass transitions",
         "description": "Map tools sit below the lower-left panel title in four-panel layouts. Controls use bold Phosphor icons, and Liquid Glass panels redraw as they slide back into view."
+      },
+      {
+        "title": "Reliable batch exports on Windows",
+        "description": "Batch exports can write and reopen their saved manifests when Windows resolves the output folder to a drive path."
       }
     ]
   },

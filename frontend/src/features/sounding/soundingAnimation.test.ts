@@ -88,15 +88,16 @@ it("resolves legacy model keys and raw catalog labels as exact case-insensitive 
   expect(resolveSoundingAnimationModel({ ...summary, kind: "file" }, catalog)).toBeUndefined();
 });
 
-it.each(catalog.map((model) => ({ model, key: model.key })))("lists only $key's forecast hours for each UTC cycle", ({ model }) => {
-  for (const [cycle, limit] of model.maxForecastHours.entries()) {
-    const runTime = `2026-10-03T${String(cycle).padStart(2, "0")}:00:00Z`;
-    const summary = modelSounding(model, { runTime });
-    const choices = soundingFrameChoices(summary, resolveSoundingAnimationModel(summary, catalog));
-    const expected = model.soundingsAvailable && model.cycles.includes(cycle)
-      ? model.forecastHours.filter((hour) => hour <= limit) : [];
-    expect(choices.map((item) => item.value), runTime).toEqual(expected);
-  }
+it.each([
+  ["hrrr", "2026-10-03T01:00:00Z", [0, 1, 2, 3], 18],
+  ["hrrr", "2026-10-03T06:00:00Z", [0, 1, 2, 3], 48],
+  ["gdps", "2026-10-03T12:00:00Z", [0, 3, 6, 9], 240],
+  ["gdps", "2026-10-03T01:00:00Z", [], undefined],
+] as const)("applies the %s forecast schedule for %s", (key, runTime, firstHours, lastHour) => {
+  const model = catalogModel(key);
+  const choices = soundingFrameChoices(modelSounding(model, { runTime }), model);
+  expect(choices.slice(0, 4).map((choice) => choice.value)).toEqual(firstHours);
+  expect(choices.at(-1)?.value).toBe(lastHour);
 });
 
 it.each<Partial<SoundingSummary>>([

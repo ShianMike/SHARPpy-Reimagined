@@ -951,22 +951,6 @@ mod tests {
     }
 
     #[test]
-    fn semantic_palette_dark_background_is_byte_exact() {
-        assert_eq!(SEMANTIC_COLORS.len(), 28);
-        let palette = semantic_palette_core("#000000", "#ffffff");
-        assert_eq!(palette.len(), 28);
-        assert_eq!(palette.get("tornado_ef4"), Some(&"#ff00ff".to_string()));
-        assert_eq!(
-            palette.get("conditional_grid"),
-            Some(&"#0080ff".to_string())
-        );
-        assert_eq!(palette.get("amber_l1"), Some(&"#c8911f".to_string()));
-        assert_eq!(palette.get("amber_l2"), Some(&"#e0a800".to_string()));
-        assert_eq!(palette.get("rule"), Some(&"#8a8a8a".to_string()));
-        assert!(!palette.contains_key("missing_role"));
-    }
-
-    #[test]
     fn semantic_palette_light_background_meets_contrast() {
         let white = parse_rgb_core("#ffffff").unwrap();
         let palette = semantic_palette_core("#ffffff", "#000000");

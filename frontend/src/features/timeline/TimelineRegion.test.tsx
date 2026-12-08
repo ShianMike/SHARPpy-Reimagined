@@ -62,7 +62,8 @@ it("lists the supported map models in the forecast picker", async () => {
   expect(within(within(dialog).getByRole("group", { name: "Regional" })).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Choose RAP", "Choose RDPS", "Choose HRDPS"]);
 });
 
-it.each(["gefs", "hrw-wrf-arw", "hrw-wrf-nssl", "hrw-fv3", "sref", "href"])("falls back to HRRR for the removed model %s", async (modelKey) => {
+it("falls back to HRRR for a removed model", async () => {
+  const modelKey = "gefs";
   useForecastStore.getState().setModel(modelKey);
   useSoundingStore.getState().setModel({ modelKey, latitude: "35", longitude: "-97" });
   const transport = createTransport();
@@ -217,7 +218,8 @@ it("changes shared playback speed and loop settings", async () => {
   expect(mode.getAttribute("aria-pressed")).toBe("true");
 });
 
-it.each([mapKeys.field, mapKeys.contours])("only marks the displayed frame as loading", async (key) => {
+it("only marks the displayed frame as loading", async () => {
+  const key = mapKeys.field;
   const run = "2026-10-04T12:00:00Z";
   useForecastStore.setState({ modelKey: "hrrr", runTime: run, forecastHour: 0 });
   const { view, queryClient } = renderWithBackend(<TimelineRegion />, createTransport());

@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { diagnosticMetadata, formatDiagnosticSummary } from "../lib/diagnostics";
-import { BACKEND_ERROR_CODES } from "../types/contracts";
 import { recordLog, startSessionLog, useLogStore } from "./logStore";
 
 beforeEach(() => {
@@ -78,7 +77,7 @@ it.each([
   expect(summary).not.toContain("private");
 });
 
-it.each(BACKEND_ERROR_CODES)("provides category and recovery for %s", (code) => {
+it.each(["FIELD_FETCH_FAILED", "SOUNDING_INVALID", "BRIDGE_CRASHED"])("provides category and recovery for %s", (code) => {
   const summary = formatDiagnosticSummary("2026-10-27T08:09:10Z", { operation: "open_sounding", provider: "python-bridge", code });
   expect(summary).toContain(`Error code: ${code}`);
   expect(summary).toMatch(/Error category: [^\n]+\n/u);

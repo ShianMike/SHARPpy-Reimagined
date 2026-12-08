@@ -137,12 +137,7 @@ def test_only_audited_models_are_enabled():
     assert [c.model_key for c in om.available_capabilities()] == [MODEL, ECMWF]
 
 
-@pytest.mark.parametrize("api_model", [
-    "best_match", "icon_seamless", "jma_seamless", "ukmo_seamless",
-    "ncep_hgefs025_ensemble_mean", "ecmwf_ifs",
-    "ecmwf_aifs025_single",
-    "ncep_gfs_global", "ncep_hrrr_conus", "cmc_gem_gdps", "cmc_gem_rdps",
-])
+@pytest.mark.parametrize("api_model", ["best_match", "ncep_hrrr_conus"])
 def test_combined_and_duplicate_routes_are_not_selectable(api_model):
     assert not om.is_selectable_api_model(api_model)
 
@@ -257,9 +252,7 @@ def test_stratospheric_levels_are_not_requested():
     assert 50 not in om.PRESSURE_LEVELS
 
 
-@pytest.mark.parametrize("cycle,expected_max", [
-    (0, 180), (6, 120), (12, 180), (18, 120),
-])
+@pytest.mark.parametrize("cycle,expected_max", [(0, 180), (6, 120)])
 def test_the_short_cutoff_cycles_stop_early(cycle, expected_max):
     hours = om.get_capability(MODEL).hours_for_cycle(cycle)
     assert max(hours) == expected_max

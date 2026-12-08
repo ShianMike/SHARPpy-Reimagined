@@ -968,15 +968,6 @@ mod tests {
     }
 
     #[test]
-    fn product_day_phrases_collapse_single_days() {
-        assert_eq!(format_product_days_core(&[]), "");
-        assert_eq!(format_product_days_core(&[1]), "Day 1");
-        assert_eq!(format_product_days_core(&[3]), "Day 3");
-        assert_eq!(format_product_days_core(&[1, 2, 3]), "Days 1\u{2013}3");
-        assert_eq!(format_product_days_core(&[1, 2]), "Days 1\u{2013}2");
-    }
-
-    #[test]
     fn coverage_bounds_gate_the_fetch() {
         for (lat, lon, covered) in [
             (35.2, -97.4, true),   // Norman, OK

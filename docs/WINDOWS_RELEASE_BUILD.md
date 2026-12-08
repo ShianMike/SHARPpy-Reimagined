@@ -1,9 +1,8 @@
 # Windows release builds
 
-The release workflow resolves one immutable source commit, builds Windows
-downloads alongside the scientific and desktop test lanes, and waits for all
-required checks before attestation or publication. Caches are build inputs;
-they do not replace source validation, runtime checks or signed-artifact tests.
+The release workflow resolves one immutable source commit and builds the
+Windows and Linux downloads in parallel. Publishing requires successful
+main checks for that commit and verified package downloads.
 
 ## Cache ownership and invalidation
 
@@ -35,19 +34,6 @@ entry size when reviewing dependency updates. Bump the cache namespace when
 changing toolchain policy, ABI, release features, LTO, codegen units, target
 architecture or cache contents.
 
-Keep the populated desktop v2 namespace. Only when it has no exact or partial
-match, a restore-only action tries v1 with its original five paths, including
-the Cargo registry and Git directories. Cache paths contribute to GitHub's
-cache version, so adding a v1 restore-key to the v2 action would not migrate
-the old archive. The fallback remains inside the same OS, architecture and
-compiler namespace. It cleans the legacy first-party weather crate; the
-application clean still runs immediately before the production build. Only
-the dependency-only v2 archive is saved after successful verification.
-
-If both generations miss, the ordinary full build remains available. Do not
-hide migration costs in warm-build comparisons or broaden compatibility
-prefixes to accept a previously built application.
-
 ## Frozen scientific backend
 
 Keep the default one-folder layout and the CPython 3.13.16 Windows x64 ABI.
@@ -76,38 +62,22 @@ the native Rust extension, PSF/OpenSSL license files and the hermetic Windows
 DLL search path. The workflow obtains the OpenSSL license from the pinned
 CPython dependency source. A missing license remains a build error.
 
-## Verification and scheduling
+## Verification
 
-The desktop package clean remains before the production Tauri build. Removing
-it requires controlled executable and installer checks for source, backend,
-version, configuration, icons/resources, features and lockfile changes.
-Successful unchanged-source builds alone do not establish that safety.
+The Windows release job builds the updater-signed NSIS installer and portable
+ZIP. It verifies the installer signature against the updater manifest using the
+release-mode Tauri updater, then clean-installs the EXE and extracts the ZIP.
+Each runs the bundled sample through the real Winter renderer to check the
+scientific backend and QtSvg. The final publication job computes checksums and
+attests the packaged assets.
 
-`npm ci` runs before the step that receives the updater signing key. Preserve
-the key's existing scope for the Tauri installer/signature operation. Never
-cache it or provide it to dependency installation for convenience.
+Dependency installation runs before the Tauri build receives its updater key.
+The build packages the pinned Python/TLS runtime and validates wheel metadata
+before freezing. Failure reports attach to the Windows job.
 
-The final updater test runs after the optimized desktop and signed installer
-have been copied into release staging. Only that test invocation overrides
-`profile.release.package.sharppy-reimagined.opt-level=0`, avoiding a second
-optimization pass over the unused application library and test harness. Its
-Tauri/updater dependencies retain their release profile; the shipped desktop,
-scientific libraries and installer build do not receive the override. The test
-still verifies actual installer bytes with the installed updater plugin and
-rejects corruption and signed-version substitution. Do not move artifact
-staging after this command or package its test-only executable as the desktop.
-
-Preserve the frozen model-fetch check, PE versions, native numerical checks,
-packaged desktop import/render check, installed upgrade, installed preferences
-and restart acceptance, updater corruption/version-substitution checks, SBOM,
-checksums, provenance and published-release immutability. Do not serialize
-the Windows build behind the already parallel scientific and desktop lanes.
-
-For performance comparisons, record fresh and warm target/analysis caches
-separately, include archive restore/save time, and distinguish hosted job time
-from total workflow time. Keep raw diagnostics outside the repository. A local
-unsigned executable or a prior release's signed installer does not establish
-that a new signed NSIS release or installed upgrade has passed.
+For installer changes, dispatch **Release** with `verify_windows_upgrade`
+enabled and `publish_release` off. The candidate run checks an in-place upgrade
+from the previous stable installer, stale runtime cleanup, and saved files.
 
 ## Release #72 / #73 regression
 

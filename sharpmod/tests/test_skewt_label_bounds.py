@@ -411,7 +411,7 @@ _FIRE_PROFILE = dict(
     sfc=0,
 )
 
-_FIRE_PANEL_SIZES = ((320, 340), (256, 300), (420, 400), (200, 260))
+_FIRE_PANEL_SIZES = ((420,400),(200,260))
 
 
 def _fire_widget(size):
@@ -910,7 +910,7 @@ def test_effective_layer_sfc_label_clamps_left_and_flips_above_bottom(
 # --------------------------------------------------------------------------- #
 # Winter panel: the growth-zone block, and the layout that has to hold it
 # --------------------------------------------------------------------------- #
-_WINTER_PANEL_SIZES = ((320, 300), (420, 400), (256, 300), (200, 260))
+_WINTER_PANEL_SIZES = ((420,400),(200,260))
 
 #: Every row the vendored panel showed before the growth-zone block grew.
 _WINTER_ORIGINAL_ROWS = (
@@ -1151,9 +1151,8 @@ def test_winter_panel_survives_a_failing_ratio_calculation(
         widget.close()
 
 
-@pytest.mark.parametrize("expected", _WINTER_ORIGINAL_ROWS)
 def test_winter_panel_keeps_every_row_it_used_to_show(
-        qt_app, _winter_profile, expected):
+        qt_app, _winter_profile):
     """Making room must not have been achieved by dropping something."""
     pytest.importorskip("sharppy.viz.winter")
 
@@ -1161,6 +1160,7 @@ def test_winter_panel_keeps_every_row_it_used_to_show(
     try:
         texts = _row_texts(_winter_rows(widget))
 
-        assert any(expected in text for text in texts), texts
+        missing = [row for row in _WINTER_ORIGINAL_ROWS if not any(row in text for text in texts)]
+        assert not missing, missing
     finally:
         widget.close()

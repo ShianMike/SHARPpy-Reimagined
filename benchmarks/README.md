@@ -2,8 +2,7 @@
 
 Use the released `v3.8.0` source and matching native wheel as the reference for
 new comparisons. Run the same workload, inputs and environment on both builds;
-keep the raw samples and output checks with the summary. A manual benchmark is
-separate from the [active pytest budgets](../constraints/test-performance-baseline.json).
+keep the raw samples and output checks with the summary.
 
 The [2026-11-15 v3.8.0 baseline](results/2026-11-15-v3.8.0-baseline/README.md)
 includes five renders per Severe/Winter HD/UHD configuration and three validated
@@ -70,11 +69,8 @@ cancellation regressions during normal testing. Its timing experiment remains
 opt-in: set `SHARPPY_FIELD_BENCHMARK=1` and run
 `npm test -- src/map/fieldImages.performance.test.tsx --maxWorkers=1`.
 
-Historical results under `results/` are measurement evidence, not test inputs
-or active CI budgets. Keep their original environment and limitations attached;
-older Qt application timings do not describe the current Tauri frontend.
-Active pytest regression budgets live in
-`constraints/test-performance-baseline.json`.
+Historical results under `results/` retain their original workloads,
+environments, and limitations.
 
 ## Headless sounding renders
 

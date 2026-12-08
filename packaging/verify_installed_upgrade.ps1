@@ -41,7 +41,7 @@ function Install-Candidate([string] $Path, [string] $Version, [string] $Phase) {
     }
     & "$PSScriptRoot/verify_desktop_artifact.ps1" -Executable $executable -ExpectedVersion $Version `
         -Sample $savedFile -Report (Join-Path $reportRoot "$Phase-runtime.json") `
-        -RequireWinter:($Phase -eq 'upgraded') | Out-Host
+        -AllowLegacyRender:($Phase -eq 'previous') | Out-Host
     return $executable
 }
 
@@ -77,5 +77,4 @@ if ($cleanup.ok -ne $true -or $cleanup.version -ne $ExpectedVersion -or $cleanup
     preserved_user_file = $true
     obsolete_runtime_removed = $true
     cleanup = $cleanup
-    limitation = 'Checks silent NSIS in-place upgrade, frozen runtime, rendering and saved files; browser preference migration and interactive updater restart still require the desktop acceptance run.'
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $reportRoot 'upgrade.json') -Encoding utf8

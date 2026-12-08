@@ -563,11 +563,42 @@ jobs:
           persist-credentials: false
 
       - name: Refuse changes to published releases or older versions
+        working-directory: release-artifacts
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-          node release-policy/packaging/release-policy.mjs --tag "$RELEASE_TAG" --releases "$RUNNER_TEMP/releases.json"
+          node ../release-policy/packaging/release-policy.mjs --tag "$RELEASE_TAG" --releases "$RUNNER_TEMP/releases.json"
+          draft_id=$(jq -r --arg tag "$RELEASE_TAG" '.[][] | select(.draft and .tag_name == $tag) | .id' "$RUNNER_TEMP/releases.json")
+          if [[ -n "$draft_id" ]]; then
+            # The upload action replaces by label as well as by filename.
+            aliases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$draft_id/assets" | jq -r --args '
+              .[][] | select(.label as $label | $label != .name and any($ARGS.positional[]; . == $label)) | .name
+            ' -- *)
+            if [[ -n "$aliases" ]]; then
+              printf 'Draft attachments use a staged filename as a label:\n%s\n' "$aliases" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Check out the release frontend lockfile
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve-release.outputs.source_sha }}
+          path: release-source
+          persist-credentials: false
+          sparse-checkout: |
+            /frontend/package.json
+            /frontend/package-lock.json
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "24.12.0" }
+
+      - name: Audit production frontend dependencies before upload
+        working-directory: release-source/frontend
+        run: npm audit --omit=dev --package-lock-only --ignore-scripts --prefer-online
 
       - name: Upload the verified release as a draft
         id: create-release
@@ -595,6 +626,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.create-release.outputs.id }}
         run: |
+          export LC_ALL=C
           release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
           require_draft() {
             if ! gh api "$release" | jq -e --arg tag "$RELEASE_TAG" '.draft == true and .tag_name == $tag' >/dev/null; then
@@ -603,16 +635,36 @@ jobs:
             fi
           }
           require_draft
-          obsolete_ids=$(gh api --paginate --slurp "$release/assets" | jq -r --args '
-            .[][] | select(.name as $name | $ARGS.positional | index($name) == null) | .id
-          ' -- *)
-          if [[ -n "$obsolete_ids" ]]; then
-            while IFS= read -r asset_id; do
-              require_draft
-              gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
-            done <<< "$obsolete_ids"
-          fi
+          expected=$(printf '%s\n' * | sort)
+          assets=$(gh api --paginate "$release/assets" --jq '.[] | [.id, .name] | @tsv')
+          prefix="SHARPpy-Reimagined-$RELEASE_TAG"
+          current=()
+          obsolete_ids=()
+          while IFS=$'\t' read -r asset_id name; do
+            [[ -n "$asset_id" ]] || continue
+            if grep -Fxq -- "$name" <<< "$expected"; then
+              current+=("$name")
+              continue
+            fi
+            case "$name" in
+              "$prefix"-macos-arm64.dmg|"$prefix"-macos-arm64-preview.dmg|\
+              "$prefix"-macos-x64.dmg|"$prefix"-macos-x64-preview.dmg|\
+              "$prefix"-dependencies.txt|"$prefix"-manifest.json|"$prefix"-sbom.cdx.json|\
+              "sharpmod_rs-${RELEASE_TAG#v}-cp313-cp313-win_amd64.whl"|\
+              "$prefix"-windows-x64-RECOMMENDED.zip|"$prefix"-windows-x64-portable-slower-startup.exe|\
+              "$prefix"-Authenticode-Signed.txt|"$prefix"-Authenticode-Unsigned.txt)
+                obsolete_ids+=("$asset_id") ;;
+              *)
+                printf 'Unexpected attachment on draft %s: %s\n' "$RELEASE_TAG" "$name" >&2
+                exit 1 ;;
+            esac
+          done <<< "$assets"
+          diff -u --label staged --label draft <(printf '%s\n' "$expected") <(printf '%s\n' "${current[@]}" | sort)
+          for asset_id in "${obsolete_ids[@]}"; do
+            require_draft
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
+          done
           assets=$(gh api --paginate "$release/assets" --jq '.[].name')
-          diff -u <(printf '%s\n' * | LC_ALL=C sort) <(printf '%s\n' "$assets" | LC_ALL=C sort)
+          diff -u --label staged --label draft <(printf '%s\n' "$expected") <(printf '%s\n' "$assets" | sort)
           require_draft
           gh api --method PATCH "$release" -F draft=false -F prerelease=false -f make_latest=true >/dev/null

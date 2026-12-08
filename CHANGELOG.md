@@ -52,6 +52,8 @@ Target version: **3.11.1** (not published).
 
 ### Fixed
 
+- Refresh the frontend dependency audit on every publish attempt. Stop draft
+  retries on unexpected attachments before removing any legacy build assets.
 - Resolve batch export paths consistently on Windows so valid batches can
   create and reopen their manifests.
 - Redraw Liquid Glass panels as they slide back into the viewport, including

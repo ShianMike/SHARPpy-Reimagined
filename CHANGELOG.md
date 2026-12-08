@@ -7,7 +7,7 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Target version: **3.11.1** (not published).
+## [v3.11.1] - 2026-12-08
 
 ### Added
 

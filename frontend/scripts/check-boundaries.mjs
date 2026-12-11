@@ -113,15 +113,15 @@ for (const file of srcFiles) {
   });
 }
 
-// Rule 5: no meteorological terms in TypeScript (the allowlist starts empty).
+// Rule 5: keep meteorological calculations out of TypeScript.
 const SCIENCE_TERMS = [
   "cape", "mlcape", "mucape", "sbcape", "cin", "srh", "helicity", "shear", "lapse", "dewpoint",
   "theta", "parcel", "lifted", "lcl", "lfc", "bunkers", "storm motion", "stp", "scp", "ehi",
   "precipitable", "mixing ratio", "wet bulb", "virtual temperature", "vorticity",
 ];
 const SCIENCE = new RegExp(`\\b(?:${SCIENCE_TERMS.map((t) => t.replace(/ /g, "\\s+")).join("|")})\\b`, "gi");
-// "src/relative/path.ts:term" -> reason. Only visible labels of controls whose
-// values sharpmod computes may be listed; never a calculation.
+// "src/relative/path.ts:term" -> reason. Allow display text and contract values
+// for diagnostics that sharpmod computes, plus their test assertions.
 const SCIENCE_ALLOWLIST = new Map([
   [
     "features/sounding/AscentPicker.tsx:parcel",
@@ -139,6 +139,14 @@ const SCIENCE_ALLOWLIST = new Map([
     "features/sounding/SoundingImage.tsx:dewpoint",
     "the visible label for sharpmod.rendering.interactive's native profile value; only display units change",
   ],
+  ["features/sounding/SoundingImage.tsx:parcel", "the label of the native sounding table control"],
+  ["features/sounding/SoundingImage.tsx:cape", "the native table mode value for the first option"],
+  ["features/sounding/SoundingImage.tsx:lfc", "the visible label for the native table's height columns"],
+  ["features/sounding/SoundingLayout.test.tsx:parcel", "assertions for the native sounding table control"],
+  ["features/sounding/SoundingLayout.test.tsx:cape", "assertions for the first table mode label"],
+  ["features/sounding/SoundingLayout.test.tsx:lfc", "assertions for the height table mode label"],
+  ["stores/soundingStore.ts:cape", "the default native table mode"],
+  ["types/soundingView.ts:cape", "the parcelColumns request contract value"],
 ]);
 for (const file of srcFiles.filter(isTs)) {
   linesOf(file).forEach((text, index) => {

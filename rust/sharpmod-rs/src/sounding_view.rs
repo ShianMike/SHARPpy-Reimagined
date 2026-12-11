@@ -114,12 +114,17 @@ pub(crate) fn validate_sounding_view<'py>(
             "animationRange",
             "measureWind",
             "hodograph",
+            "parcelColumns",
             "reserveLocator",
         ],
     )?;
     let view = PyDict::new(py);
     let mode = choice(&input, "mode", &["severe", "winter"])?;
     view.set_item("mode", &mode)?;
+    let parcel_columns = choice(&input, "parcelColumns", &["cape", "levels"])?;
+    if mode == "severe" && parcel_columns == "levels" {
+        view.set_item("parcelColumns", parcel_columns)?;
+    }
     if let Some(value) = input.get_item("reserveLocator")? {
         let reserve = value
             .cast::<PyBool>()

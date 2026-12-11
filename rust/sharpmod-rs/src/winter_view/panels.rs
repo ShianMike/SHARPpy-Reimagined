@@ -3,6 +3,8 @@ use super::*;
 
 use std::fmt::Write;
 
+const FONT_FAMILY: &str = "Space Grotesk";
+
 pub(super) struct Palette {
     pub bg: String,
     pub fg: String,
@@ -35,7 +37,7 @@ pub(super) fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 pub(super) fn canvas(w: i32, h: i32, p: &Palette) -> String {
-    format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\"><rect width=\"{w}\" height=\"{h}\" fill=\"{}\"/><g font-family=\"Space Grotesk, sans-serif\" fill=\"{}\">", p.bg, p.fg)
+    format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\"><rect width=\"{w}\" height=\"{h}\" fill=\"{}\"/><g font-family=\"{FONT_FAMILY}\" fill=\"{}\">", p.bg, p.fg)
 }
 pub(super) fn text(svg: &mut String, x: f64, y: f64, size: i32, value: &str, color: &str) {
     let _ = write!(
@@ -46,6 +48,54 @@ pub(super) fn text(svg: &mut String, x: f64, y: f64, size: i32, value: &str, col
 }
 pub(super) fn line(svg: &mut String, x: f64, y: f64, xx: f64, yy: f64, color: &str, opacity: f64) {
     let _ = write!(svg, "<path d=\"M{x:.1} {y:.1}L{xx:.1} {yy:.1}\" fill=\"none\" stroke=\"{color}\" opacity=\"{opacity}\"/>");
+}
+pub(super) fn heading_band(svg: &mut String, x: f64, y: f64, width: f64, height: f64, p: &Palette) {
+    let _ = write!(
+        svg,
+        "<rect x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\" fill=\"{}\" fill-opacity=\"0.09\"/>",
+        p.fg
+    );
+    line(svg, x, y + height, x + width, y + height, &p.fg, 0.25);
+}
+pub(super) fn wrap_svg_text(
+    renderer: &Bound<'_, PyAny>,
+    label: &str,
+    width: f64,
+    size: i32,
+    bold: bool,
+) -> PyResult<Vec<String>> {
+    let py = renderer.py();
+    let byte_array = PyModule::import(py, "qtpy.QtCore")?.getattr("QByteArray")?;
+    let weight = if bold { "bold" } else { "normal" };
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in label.split_whitespace() {
+        if current.is_empty() {
+            current = word.to_owned();
+            continue;
+        }
+        let candidate = format!("{current} {word}");
+        // Measure with the SVG renderer so glyph widths and fallback match the capture.
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><text id=\"label\" font-family=\"{FONT_FAMILY}\" font-size=\"{size}\" font-weight=\"{weight}\">{}</text></svg>",
+            escape(&candidate)
+        );
+        let bytes = byte_array.call1((pyo3::types::PyBytes::new(py, svg.as_bytes()),))?;
+        renderer.call_method1("load", (bytes,))?;
+        let measured: f64 = renderer
+            .call_method1("boundsOnElement", ("label",))?
+            .call_method0("width")?
+            .extract()?;
+        if measured > width {
+            lines.push(std::mem::replace(&mut current, word.to_owned()));
+        } else {
+            current = candidate;
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    Ok(lines)
 }
 pub(super) fn number(v: f64, digits: usize, unit: &str) -> String {
     if v.is_finite() {

@@ -67,68 +67,13 @@ pub(super) fn winter_markers(
                 let left = annotation_left(sound)?;
                 let scale: f64 = sound.getattr("scale")?.extract()?;
                 let origin: f64 = sound.getattr("originy")?.extract()?;
-                let origin_x: f64 = sound.getattr("originx")?.extract()?;
-                let bottom_pressure: f64 = sound.getattr("pmax")?.extract()?;
                 let top: f64 = sound.getattr("tpad")?.extract()?;
                 let bottom: f64 = sound.getattr("bry")?.extract()?;
-                let metrics = gui.getattr("QFontMetricsF")?.call1((&font,))?;
-                let text_height: f64 = metrics.call_method0("height")?.extract()?;
-                let align_center = core.getattr("Qt")?.getattr("AlignCenter")?;
                 let y = |p: f64| -> PyResult<f64> {
                     Ok((origin
                         + sound.call_method1("pres_to_pix", (p,))?.extract::<f64>()? / scale)
                         .clamp(top, bottom))
                 };
-                // Match the bottom-axis temperature ticks, keeping fixed vertical
-                // columns clear of the environmental traces and omega meter.
-                for (label, layers, temperature, side, color) in [
-                    ("CLOUD", &d.clouds, 20., -1., "#aaaaaa"),
-                    ("ICING", &data.icing, 30., 1., "#d994c5"),
-                ] {
-                    let x = origin_x
-                        + sound
-                            .call_method1("tmpc_to_pix", (temperature, bottom_pressure))?
-                            .extract::<f64>()?
-                            / scale;
-                    let text_width: f64 = metrics
-                        .call_method1("horizontalAdvance", (label,))?
-                        .extract()?;
-                    let pen = gui
-                        .getattr("QPen")?
-                        .call1((gui.getattr("QColor")?.call1((color,))?,))?;
-                    pen.call_method1("setWidthF", (3.,))?;
-                    qp.call_method1("setPen", (pen,))?;
-                    for l in layers {
-                        let a = y(l.top.p)?;
-                        let b = y(l.bottom.p)?;
-                        qp.call_method1(
-                            "drawLine",
-                            (core.getattr("QLineF")?.call1((x, a, x, b))?,),
-                        )?;
-                        if b - a >= text_width + 6. {
-                            qp.call_method0("save")?;
-                            qp.call_method1(
-                                "translate",
-                                (x + side * (text_height * 0.5 + 5.), (a + b) * 0.5),
-                            )?;
-                            qp.call_method1("rotate", (-90.,))?;
-                            qp.call_method1(
-                                "drawText",
-                                (
-                                    core.getattr("QRectF")?.call1((
-                                        (a - b) * 0.5,
-                                        -text_height * 0.5,
-                                        b - a,
-                                        text_height,
-                                    ))?,
-                                    &align_center,
-                                    label,
-                                ),
-                            )?;
-                            qp.call_method0("restore")?;
-                        }
-                    }
-                }
                 for (label, level, color) in [
                     ("PBL", d.pbl, "#eab566"),
                     ("FRZ", data.freezing.first().copied(), "#70b9ec"),
@@ -157,77 +102,108 @@ pub(super) fn winter_markers(
     Ok(())
 }
 
-pub(super) fn skew_layers(sound: &Bound<'_, PyAny>, data: &WinterProfile) -> PyResult<()> {
-    let py = sound.py();
-    let gui = PyModule::import(py, "qtpy.QtGui")?;
-    let core = PyModule::import(py, "qtpy.QtCore")?;
-    let painter = gui
+pub(super) fn skew_layers(
+    sound: &Bound<'_, PyAny>,
+    data: &WinterProfile,
+    diagnostics: &WinterDiagnostics,
+) -> PyResult<()> {
+    let painter = PyModule::import(sound.py(), "qtpy.QtGui")?
         .getattr("QPainter")?
         .call1((sound.getattr("plotBitMap")?,))?;
-    let result = (|| -> PyResult<()> {
-        let left: f64 = sound.getattr("lpad")?.extract()?;
-        let right: f64 = sound.getattr("brx")?.extract()?;
-        let scale: f64 = sound.getattr("scale")?.extract()?;
-        let origin: f64 = sound.getattr("originy")?.extract()?;
-        let marker_x = temperature_column(sound, -35.0, scale)?;
-        let top: f64 = sound.getattr("tpad")?.extract()?;
-        let bottom: f64 = sound.getattr("bry")?.extract()?;
-        let y = |p: f64| -> PyResult<f64> {
-            Ok(
-                (origin + sound.call_method1("pres_to_pix", (p,))?.extract::<f64>()? / scale)
-                    .clamp(top, bottom),
-            )
-        };
-        painter.call_method1(
-            "setClipRect",
-            (core
-                .getattr("QRectF")?
-                .call1((left, top, right - left, bottom - top))?,),
-        )?;
-        let fill = gui.getattr("QColor")?.call1(("#70b9ec",))?;
-        fill.call_method1("setAlpha", (26,))?;
-        let mut bands = Vec::with_capacity(data.dgz.len());
-        for layer in &data.dgz {
-            let a = y(layer.top.p)?;
-            let b = y(layer.bottom.p)?;
-            if b <= a {
-                continue;
-            }
-            bands.push((a, b));
-            painter.call_method1(
-                "fillRect",
-                (
-                    core.getattr("QRectF")?
-                        .call1((left, a, right - left, b - a))?,
-                    &fill,
-                ),
-            )?;
-        }
-        if !bands.is_empty() && (left..=right).contains(&marker_x) {
-            let color = growth_zone_color(sound)?;
-            for (a, b) in bands {
-                draw_layer_bracket(sound, &painter, (marker_x, a, b), "DGZ", &color, false)?;
-            }
-        }
-        // Highlight warm layers with a slim marker beside the wind barbs.
-        let pen = gui
-            .getattr("QPen")?
-            .call1((gui.getattr("QColor")?.call1(("#f2a45e",))?,))?;
-        pen.call_method1("setWidthF", (3.,))?;
-        painter.call_method1("setPen", (pen,))?;
-        for layer in data.warm.iter().filter(|l| l.bottom.z < 5000.) {
-            painter.call_method1(
-                "drawLine",
-                (core.getattr("QLineF")?.call1((
-                    right - 8.,
-                    y(layer.bottom.p)?,
-                    right - 8.,
-                    y(layer.top.p)?,
-                ))?,),
-            )?;
-        }
-        Ok(())
-    })();
+    let result = paint_skew_layers(sound, &painter, data, diagnostics);
     painter.call_method0("end")?;
     result
+}
+
+pub(super) fn paint_skew_layers(
+    sound: &Bound<'_, PyAny>,
+    painter: &Bound<'_, PyAny>,
+    data: &WinterProfile,
+    diagnostics: &WinterDiagnostics,
+) -> PyResult<()> {
+    let py = sound.py();
+    let qcolor = PyModule::import(py, "qtpy.QtGui")?.getattr("QColor")?;
+    let rect = PyModule::import(py, "qtpy.QtCore")?.getattr("QRectF")?;
+    let left: f64 = sound.getattr("lpad")?.extract()?;
+    let right: f64 = sound.getattr("brx")?.extract()?;
+    let scale: f64 = sound.getattr("scale")?.extract()?;
+    let origin: f64 = sound.getattr("originy")?.extract()?;
+    let marker_x = temperature_column(sound, -35.0, scale)?;
+    let top: f64 = sound.getattr("tpad")?.extract()?;
+    let bottom: f64 = sound.getattr("bry")?.extract()?;
+    let y = |p: f64| -> PyResult<f64> {
+        Ok(
+            (origin + sound.call_method1("pres_to_pix", (p,))?.extract::<f64>()? / scale)
+                .clamp(top, bottom),
+        )
+    };
+    painter.call_method1(
+        "setClipRect",
+        (rect.call1((left, top, right - left, bottom - top))?,),
+    )?;
+    let fill = qcolor.call1(("#70b9ec",))?;
+    fill.call_method1("setAlpha", (26,))?;
+    let mut bands = Vec::with_capacity(data.dgz.len());
+    for layer in &data.dgz {
+        let a = y(layer.top.p)?;
+        let b = y(layer.bottom.p)?;
+        if b <= a {
+            continue;
+        }
+        bands.push((a, b));
+        painter.call_method1(
+            "fillRect",
+            (rect.call1((left, a, right - left, b - a))?, &fill),
+        )?;
+    }
+    if !bands.is_empty() && (left..=right).contains(&marker_x) {
+        let color = growth_zone_color(sound)?;
+        for (a, b) in bands {
+            draw_layer_bracket(
+                sound,
+                painter,
+                (marker_x, a, b),
+                Some(("DGZ", f64::NEG_INFINITY)),
+                &color,
+                false,
+            )?;
+        }
+    }
+    let resolve = PyModule::import(py, "sharpmod.viz.colors")?.getattr("resolve_theme_color")?;
+    let bg = sound.getattr("bg_color")?.call_method0("name")?;
+    let fg = sound.getattr("fg_color")?.call_method0("name")?;
+    // Cloud and icing keep their temperature columns. Warm layers sit
+    // beside the wind barbs, with room for the end caps and horizontal title.
+    for (label, layers, x, color, max_base) in [
+        (
+            "CLOUD",
+            &diagnostics.clouds,
+            temperature_column(sound, 20., scale)?,
+            "#aaaaaa",
+            f64::INFINITY,
+        ),
+        (
+            "ICING",
+            &data.icing,
+            temperature_column(sound, 30., scale)?,
+            "#d994c5",
+            f64::INFINITY,
+        ),
+        ("WARM", &data.warm, right - 34., "#f2a45e", 5000.),
+    ] {
+        if layers.is_empty() || !(left + 10. ..=right - 10.).contains(&x) {
+            continue;
+        }
+        let color = qcolor.call1((resolve.call1((color, &bg, &fg))?,))?;
+        let mut title = Some((label, top + 2.));
+        // Layers are resolved from the ground up. Label the uppermost
+        // visible segment once, leaving all gaps between segments visible.
+        for layer in layers.iter().rev().filter(|l| l.bottom.z < max_base) {
+            let (a, b) = (y(layer.top.p)?, y(layer.bottom.p)?);
+            if a < b {
+                draw_layer_bracket(sound, painter, (x, a, b), title.take(), &color, false)?;
+            }
+        }
+    }
+    Ok(())
 }

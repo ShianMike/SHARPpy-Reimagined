@@ -105,6 +105,12 @@ def configure_view(win, view, app, original, edits=None):
         if view.get("drag") is not None:
             _drag(sw, view["drag"], edits)
             configure_hodograph_view(sw, view)
+        if view.get("parcelColumns") == "levels" and getattr(sw, "index_board", None) is not None:
+            board = sw.index_board
+            board.parcel_columns = "levels"
+            board.clearData()
+            board.plotData()
+            board.update()
     points = targets(sw)
     for point in points:
         kind, index = point["id"].split(":")

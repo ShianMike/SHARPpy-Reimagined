@@ -7,6 +7,22 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v3.11.2] - 2026-12-11
+
+### Changed
+
+- Show ECAPE, 3CAPE, and 6CAPE next to CAPE for the SFC, ML, FCST, and MU parcels
+  in the severe sounding table. Equal-width columns leave room for five-digit
+  values. The CAPE view groups the mixed-layer EL, LFC, and MPL at lower right
+  and puts NSTP and WBZ below the parcel table. The **LFC / EL / MPL** table
+  option brings the lower ECAPE, 3CAPE, and 6CAPE readouts back. Unavailable
+  values display as `--`.
+- Clarify Winter sounding images with larger precipitation estimates and source
+  heights, clearer diagnostic headings, a more legible thermal-layer table,
+  freezing levels beside the thermal layers, and aligned freezing-fog and
+  drizzle checklists. Use DGZ-style brackets for cloud, icing, and warm layers,
+  with one title for each diagnostic across separated segments.
+
 ## [v3.11.1] - 2026-12-08
 
 ### Added

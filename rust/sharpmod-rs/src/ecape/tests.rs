@@ -159,3 +159,66 @@ fn sparse_and_duplicate_pressure_profiles_do_not_panic() {
         let _ = building_blocks(clipped).unwrap();
     }
 }
+
+#[test]
+fn ecape_uses_each_parcels_ascent_and_preserves_missing_values() {
+    let fixture = fixtures();
+    let case = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "unstable")
+        .unwrap();
+    let data = columns(case);
+    let parcels = [
+        ParcelBounds {
+            cape: 2000.,
+            lfc_agl: 900.,
+            el_agl: 9000.,
+        },
+        ParcelBounds {
+            cape: 1700.,
+            lfc_agl: 900.,
+            el_agl: 9000.,
+        },
+        ParcelBounds {
+            cape: 2300.,
+            lfc_agl: 800.,
+            el_agl: 10000.,
+        },
+        ParcelBounds {
+            cape: 2000.,
+            lfc_agl: 1700.,
+            el_agl: 10000.,
+        },
+        ParcelBounds {
+            cape: 0.,
+            lfc_agl: f64::NAN,
+            el_agl: f64::NAN,
+        },
+        ParcelBounds {
+            cape: 1000.,
+            lfc_agl: 700.,
+            el_agl: f64::NAN,
+        },
+        ParcelBounds {
+            cape: 1000.,
+            lfc_agl: 700.,
+            el_agl: 100000.,
+        },
+    ];
+    let values = parcel_values(data.each_ref().map(Vec::as_slice), 0, -9999., &parcels);
+    for (value, parcel) in values[..4].iter().zip(&parcels) {
+        assert!(
+            value.is_some_and(|value| value > 0. && value <= parcel.cape),
+            "{values:?}"
+        );
+    }
+    assert!(values[0] > values[1] && values[2] > values[3]);
+    assert_ne!(values[0], values[3]);
+    assert_eq!(&values[4..], &[Some(0.), None, None]);
+
+    let shallow = data.map(|column| column.into_iter().take(4).collect::<Vec<_>>());
+    let values = parcel_values(shallow.each_ref().map(Vec::as_slice), 0, -9999., &parcels);
+    assert_eq!(values, [None, None, None, None, Some(0.), None, None]);
+}

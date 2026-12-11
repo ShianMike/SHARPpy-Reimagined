@@ -7,7 +7,7 @@ import { hasLocalWork, type ViewState } from "../features/sounding/viewHistory";
 import { subscribeWithSelector } from "zustand/middleware";
 import { latestRelease, utcDate } from "../features/sounding/soundingTime";
 import type { ObservedProvider, RenderChoice, SoundingSummary } from "../types/soundings";
-import type { HodographOptions, SoundingMode } from "../types/soundingView";
+import type { HodographOptions, ParcelColumns, SoundingMode } from "../types/soundingView";
 
 export type SoundingSource = "observed" | "model" | "era5" | "file";
 /** Unedited soundings drop off first; discarding local work requires confirmation. */
@@ -44,6 +44,8 @@ export interface Era5Inputs {
 export interface SoundingState {
   mode: SoundingMode;
   setMode: (mode: SoundingMode) => void;
+  parcelColumns: ParcelColumns;
+  setParcelColumns: (columns: ParcelColumns) => void;
   /** Only choices explicitly made in Controls are stored. */
   hodograph: HodographOptions | undefined;
   setHodograph: (patch: HodographOptions) => void;
@@ -124,6 +126,8 @@ export const useSoundingStore = create<SoundingState>()(
   subscribeWithSelector((set) => ({
     mode: "severe",
     setMode: (mode) => { set({ mode }); },
+    parcelColumns: "cape",
+    setParcelColumns: (parcelColumns) => { set({ parcelColumns }); },
     hodograph: undefined,
     setHodograph: (patch) => { set((state) => ({ hodograph: { ...state.hodograph, ...patch } })); },
     open: [],

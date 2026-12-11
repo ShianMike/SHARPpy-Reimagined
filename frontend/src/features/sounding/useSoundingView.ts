@@ -12,6 +12,7 @@ export function useSoundingView(id: string, choice: RenderChoice, quality: Image
   const client = useBackendClient();
   const colorStyle = useUiStore((store) => store.soundingColorStyle);
   const mode = useSoundingStore((store) => store.mode);
+  const parcelColumns = useSoundingStore((store) => store.parcelColumns);
   const hodograph = useSoundingStore((store) => store.hodograph);
   const cache = useQueryClient();
   const viewId = timeIndex === 0 ? id : `${id}:${String(timeIndex)}`;
@@ -21,6 +22,7 @@ export function useSoundingView(id: string, choice: RenderChoice, quality: Image
   const request: ViewRequest = {
     ...state.options, edits,
     ...(mode === "winter" ? { mode } : {}),
+    ...(mode === "severe" && parcelColumns === "levels" ? { parcelColumns } : {}),
     ...(hodograph === undefined ? {} : { hodograph }),
     ...(reserveLocator ? { reserveLocator } : {}),
     ...(timeIndex === 0 ? {} : { timeIndex }),

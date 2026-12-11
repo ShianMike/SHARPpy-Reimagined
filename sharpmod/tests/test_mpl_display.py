@@ -42,6 +42,7 @@ class _Painter:
 
 def test_index_board_parcel_table_includes_mpl_height(qt_app):
     board = IndexBoard()
+    board.parcel_columns = "levels"
     board.pcl_types = ["SFC"]
     board.sp = SimpleNamespace(
         sfcpcl=SimpleNamespace(

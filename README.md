@@ -10,16 +10,25 @@
 ![Python 3.11–3.13 + Rust](https://img.shields.io/badge/Analysis-Python_+_Rust-3776AB)
 [![BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue)](LICENSE)
 
-[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3111---2026-12-08)
+[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3112---2026-12-11)
 
 If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of this GitHub page to support the project.
 
 </div>
 
-## What's new in 3.11.1
+## What's new in 3.11.2
 
 The [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
-shows the version available to download. These changes are in 3.11.1.
+shows the version available to download.
+
+- **Parcel table columns.** Compare ECAPE, 3CAPE, and 6CAPE across the surface,
+  mixed-layer, forecast, and most-unstable parcels. Choose **LFC / EL / MPL**
+  in Soundings Controls to see the parcel heights.
+- **Winter soundings.** Read larger precipitation estimates and a clearer
+  thermal-layer table. Cloud, icing, and warm layers share the DGZ bracket
+  style, with one label per diagnostic across separated segments.
+
+**Highlights from the published 3.11.1 release**
 
 - **Hodograph controls.** Plot winds to 200, 150, or 100 mb, with 150 mb as the
   default. Choose which storm movers appear and automatically fit the trace

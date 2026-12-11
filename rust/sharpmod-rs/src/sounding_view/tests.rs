@@ -202,6 +202,38 @@ fn validates_hodograph_pressure_framing_and_vectors() {
 }
 
 #[test]
+fn parcel_columns_are_optional_and_only_change_severe_views() {
+    Python::initialize();
+    Python::attach(|py| {
+        for (input, expected) in [
+            (r#"{"edits": []}"#, None),
+            (r#"{"edits": [], "parcelColumns": "cape"}"#, None),
+            (
+                r#"{"edits": [], "parcelColumns": "levels"}"#,
+                Some("levels"),
+            ),
+            (
+                r#"{"edits": [], "mode": "winter", "parcelColumns": "levels"}"#,
+                None,
+            ),
+        ] {
+            let view = validate_sounding_view(py, &request(py, input)).unwrap();
+            let actual = view.get_item("parcelColumns").unwrap();
+            assert_eq!(
+                actual.map(|value| value.extract::<String>().unwrap()),
+                expected.map(str::to_owned)
+            );
+        }
+        for value in ["null", "true", "2", r#""heights""#] {
+            rejected(
+                py,
+                &request(py, &format!(r#"{{"edits": [], "parcelColumns": {value}}}"#)),
+            );
+        }
+    });
+}
+
+#[test]
 fn wind_measurement_validates_and_normalizes_the_view() {
     Python::initialize();
     Python::attach(|py| {

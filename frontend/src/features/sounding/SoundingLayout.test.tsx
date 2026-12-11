@@ -181,3 +181,65 @@ it("sends explicit hodograph choices from Controls and retains them across mode,
   expect(screen.queryByRole("dialog", { name: "Discard sounding changes?" })).toBeNull();
   expect(useSoundingStore.getState().views).toEqual({});
 });
+
+it("keeps the parcel table column choice across severe soundings and times", async () => {
+  const user = userEvent.setup();
+  const store = useSoundingStore.getState();
+  const other = parseSoundingSummary(summaryExample);
+  const multi = { ...other, soundingId: "multi-time", title: "Two-time profile", timeCount: 2, times: [other.validTime, "2026-06-26T01:00:00Z"] };
+  store.add(other);
+  store.add(multi);
+  const base = createTransport();
+  const requests: { soundingId: string; view: ViewRequest }[] = [];
+  renderWithBackend(<SoundingWorkspace />, { ...base, call: (command, args) => {
+    if (command !== "render_sounding_view") return base.call(command, args);
+    requests.push(args as { soundingId: string; view: ViewRequest });
+    return Promise.resolve(renderedSounding);
+  } });
+  await screen.findByTestId("sounding-image");
+  await user.click(screen.getByRole("tab", { name: "Controls" }));
+
+  const cape = "ECAPE / 3CAPE / 6CAPE";
+  const levels = "LFC / EL / MPL";
+  const getColumns = () => within(screen.getByRole("region", { name: "Chart panels" }))
+    .getByRole("combobox", { name: "Parcel table columns" });
+  const columns = getColumns();
+  expect(columns.textContent).toBe(cape);
+  expect(requests.at(-1)?.view).toStrictEqual({ edits: [] });
+
+  columns.focus();
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(screen.getByRole("option", { name: cape, selected: true }));
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(document.activeElement).toBe(columns);
+  expect(columns.textContent).toBe(levels);
+  const levelsView = { edits: [], parcelColumns: "levels" };
+  await waitFor(() => { expect(requests.at(-1)?.view).toStrictEqual(levelsView); });
+
+  const winter = screen.getByRole<HTMLButtonElement>("button", { name: "Winter" });
+  await waitFor(() => { expect(winter.disabled).toBe(false); });
+  await user.click(winter);
+  expect(screen.queryByRole("combobox", { name: "Parcel table columns" })).toBeNull();
+  await waitFor(() => { expect(requests.at(-1)?.view).toStrictEqual({ edits: [], mode: "winter" }); });
+
+  const severe = screen.getByRole<HTMLButtonElement>("button", { name: "Severe" });
+  await waitFor(() => { expect(severe.disabled).toBe(false); });
+  await user.click(severe);
+  expect(getColumns().textContent).toBe(levels);
+  await user.click(screen.getByRole("combobox", { name: "Sounding time (UTC)" }));
+  await user.keyboard("{End}{Enter}");
+  await waitFor(() => { expect(requests.at(-1)?.view).toStrictEqual({ ...levelsView, timeIndex: 1 }); });
+
+  await user.click(screen.getByRole("tab", { name: "Sources" }));
+  await user.click(screen.getByRole("button", { name: other.title }));
+  await waitFor(() => {
+    expect(requests.at(-1)).toMatchObject({ soundingId: other.soundingId });
+    expect(requests.at(-1)?.view).toStrictEqual(levelsView);
+  });
+  await user.click(screen.getByRole("tab", { name: "Controls" }));
+  expect(getColumns().textContent).toBe(levels);
+  await user.click(getColumns());
+  await user.click(screen.getByRole("option", { name: cape }));
+  expect(getColumns().textContent).toBe(cape);
+  await waitFor(() => { expect(requests.at(-1)?.view).toStrictEqual({ edits: [] }); });
+});

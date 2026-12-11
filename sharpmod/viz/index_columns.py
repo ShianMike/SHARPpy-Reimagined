@@ -15,33 +15,33 @@ class IndexColumnsMixin:
 
     def _col_conv(self, qp, R, rh):
         x, y, w = R.x(), R.y(), R.width()
-        cols = ["PCL", "CAPE", "CINH", "LCL", "LI", "LFC", "EL", "MPL"]
-        cw = w / len(cols)
+        levels = self.parcel_columns == "levels"
+        cols = ["PCL", "CAPE", "CINH", "LCL", "LI"]
+        if levels:
+            cols.extend(("LFC", "EL", "MPL"))
+        else:
+            cols[2:2] = ["ECAPE", "3CAPE", "6CAPE"]
+
+        # Keep column centers fixed as the number of digits changes.
+        column_count = len(cols)
+        edges = [x + max(0, w) * i // column_count for i in range(column_count + 1)]
+        positions = [(left, right - left) for left, right in zip(edges, edges[1:])]
         qp.setFont(self.hf)
-        for i, c in enumerate(cols):
-            self._text(qp, QRect(int(x + i * cw), y, int(cw), rh), c,
-                       self.hdr, Qt.AlignHCenter)
+        for (left, width), label in zip(positions, cols):
+            self._text(qp, QRect(left, y, width, rh), label, self.hdr, Qt.AlignHCenter)
         qp.setFont(self.rf)
         y += rh + 1
-        # Distribute leftover vertical space across the two section dividers so
-        # the column fills its height instead of clustering at the top. Content
-        # below the header = 4 parcel + 6 stats + 5 lapse = 15 rows.
+        # Share the remaining height between the two section dividers.
         per_div = max(6, int((R.height() - 16 * rh - 1) / 2))
-        # Remember the parcel column's screen rect so a double-click here opens
-        # the "Show Parcels" selector (wired by the interactive GUI).
-        self._conv_rect = QRect(int(x), int(R.y()), int(w), int(R.height()))
+        self._conv_rect = QRect(x, R.y(), w, R.height())
         self._parcel_rows = []
         for name in list(self.pcl_types)[:4]:
             attr = PCL_ATTR.get(name, "sfcpcl")
-            self._parcel_rows.append(
-                (name, QRect(int(x), int(y), int(w), int(rh))))
+            self._parcel_rows.append((name, QRect(x, y, w, rh)))
             cape = self._p(attr, "bplus")
             cin = self._p(attr, "bminus")
             lcl = self._p(attr, "lclhght")
             li = self._p(attr, "li5")
-            lfc = self._p(attr, "lfchght")
-            el = self._p(attr, "elhght")
-            mpl = self._p(attr, "mplhght")
             has_cape = cape is not None and cape > 0
             # Color CAPE/CINH/LCL/LI on a white -> yellow -> red -> pink
             # intensity scale (brighter = more significant), only when the
@@ -62,13 +62,21 @@ class IndexColumnsMixin:
                 (i0(cin), cinh_c),
                 (i0(lcl), lcl_c),
                 (i0(li), li_c),
-                (i0(lfc), self.fg),
-                (i0(el), self.fg),
-                (i0(mpl), self.fg),
             ]
-            for i, (v, c) in enumerate(cells):
-                self._text(qp, QRect(int(x + i * cw), y, int(cw), rh), v,
-                           c, Qt.AlignHCenter)
+            if levels:
+                cells.extend((i0(self._p(attr, field)), self.fg)
+                             for field in ("lfchght", "elhght", "mplhght"))
+            else:
+                ecape = self._parcel_ecape.get(attr)
+                cape3 = self._p(attr, "b3km")
+                cape6 = self._p(attr, "b6km")
+                cells[2:2] = [
+                    (i0(ecape), self._wyrp(ecape, 1000, 2500, 4000, higher=True)),
+                    (i0(cape3), self._cape3_color(cape3)),
+                    (i0(cape6), self._cape3_color(cape6)),
+                ]
+            for (left, width), (value, color) in zip(positions, cells):
+                self._text(qp, QRect(left, y, width, rh), value, color, Qt.AlignHCenter)
             y += rh
         y += per_div // 2
         qp.setPen(QtGui.QPen(self.rule, 1)); qp.drawLine(x, y, x + w, y)
@@ -88,11 +96,21 @@ class IndexColumnsMixin:
                 ("ConvT", self._temp(self._sf("convT"))),
                 ("MaxT", self._temp(self._sf("maxT"))),
                 ("ESP", f1(self._sf("esp"))), ("MMP", f2(self._sf("mmp")))]
-        b3 = self._p("mlpcl", "b3km")
-        b6 = self._p("mlpcl", "b6km")
-        col3 = [("WNDG", f1(self._sf("wndg"))), ("TEI", i0(self._sf("tei"))),
+        if levels:
+            b3 = self._p("mlpcl", "b3km")
+            b6 = self._p("mlpcl", "b6km")
+            parcel_stats = (
                 ("3CAPE", i0(b3), self._cape3_color(b3)),
                 ("6CAPE", i0(b6), self._cape3_color(b6)),
+            )
+        else:
+            nstp = self._d("nstp")
+            parcel_stats = (
+                ("NSTP", f1(nstp), self._wyrp(nstp, 1.0, 2.0, 4.0, higher=True)),
+                ("WBZ", suf(i0(self._d("wbz_height")), " m AGL")),
+            )
+        col3 = [("WNDG", f1(self._sf("wndg"))), ("TEI", i0(self._sf("tei"))),
+                *parcel_stats,
                 ("MBURST", i0(self._sf("mburst"))),
                 ("SigSvr", suf(i0(self._sf("sig_severe")), " m\u00b3/s\u00b3"))]
         fm = QtGui.QFontMetrics(self.rf)
@@ -196,7 +214,7 @@ class IndexColumnsMixin:
         y -= 3                          # nudge the lapse / severe block up a
                                         # touch (both columns move together)
         sec_top = y
-        # Match the bottom baseline used by the ECAPE row in the neighboring
+        # Match the bottom baseline used by the parcel readout in the neighboring
         # composite column, so the paired lapse/severe block has no extra gap.
         section_bottom = int(R.y() + R.height())
 
@@ -331,7 +349,7 @@ class IndexColumnsMixin:
         fm_k = QtGui.QFontMetrics(self.rf)
         bottom_pad = 0
         # BRN(2) + storm header(1) + storm(4). The final storm-motion row shares
-        # the ECAPE bottom baseline rather than reserving a separate gap.
+        # the parcel readout baseline rather than reserving a separate gap.
         remaining = 7 * rh + 4 + bottom_pad
         kg = max(4, int((R.y() + R.height() - y - remaining) / 2))
         y += 4
@@ -407,6 +425,7 @@ class IndexColumnsMixin:
 
     def _col_comp(self, qp, R, rh):
         x, y, w = R.x(), R.y(), R.width()
+        levels = self.parcel_columns == "levels"
         qp.setFont(self.rf)
         fm = QtGui.QFontMetrics(self.rf)
 
@@ -429,7 +448,6 @@ class IndexColumnsMixin:
         lscp = self._d("lscp")
         if lscp is None:
             lscp = self._sf("left_scp")
-        nstp = self._d("nstp")
         mshe = self._d("modified_sherbe")
         lrgh = self._d("lrghail")
         swt = self._sweat()
@@ -443,26 +461,31 @@ class IndexColumnsMixin:
                ("LRGHAIL", f1(lrgh), self._lrghail_color(lrgh))]
         hgz = self._d("hgz_cape")
         ncape = self._d("ncape")
-        wbz = self._d("wbz_height")
-        ecape = self._d("ecape")
-        # CAPE-energy rows use the white->yellow->red->pink scale; WBZ is neutral.
-        bot = [(("HGZ CAPE", i0(hgz), " J/kg",
-                 self._wyrp(hgz, 1000, 2500, 4000, higher=True)),
-                ("NSTP", f1(nstp), "",
-                 self._wyrp(nstp, 1.0, 2.0, 4.0, higher=True))),
-               (("NCAPE", f2(ncape), " J/kg/m",
-                 self._wyrp(ncape, 0.1, 0.2, 0.3, higher=True)),
-               ("ECAPE", i0(ecape), " J/kg",
-                 self._wyrp(ecape, 1000, 2500, 4000, higher=True))),
-               (("LSCP", f1(lscp), "",
-                 self._wyrp(lscp, -1.0, -4.0, -8.0, higher=False)),
-                ("WBZ", i0(wbz), " m AGL", self.fg))]
+        if levels:
+            nstp = self._d("nstp")
+            ecape = self._d("ecape")
+            bottom_right = (
+                ("NSTP", f1(nstp), "", self._wyrp(nstp, 1.0, 2.0, 4.0, higher=True)),
+                ("ECAPE", i0(ecape), " J/kg", self._wyrp(ecape, 1000, 2500, 4000, higher=True)),
+                ("WBZ", i0(self._d("wbz_height")), " m AGL", self.fg),
+            )
+        else:
+            bottom_right = (
+                ("ML EL", i0(self._p("mlpcl", "elhght")), " m AGL", self.fg),
+                ("ML LFC", i0(self._p("mlpcl", "lfchght")), " m AGL", self.fg),
+                ("ML MPL", i0(self._p("mlpcl", "mplhght")), " m AGL", self.fg),
+            )
+        bottom_left = (
+            ("HGZ CAPE", i0(hgz), " J/kg", self._wyrp(hgz, 1000, 2500, 4000, higher=True)),
+            ("NCAPE", f2(ncape), " J/kg/m", self._wyrp(ncape, 0.1, 0.2, 0.3, higher=True)),
+            ("LSCP", f1(lscp), "", self._wyrp(lscp, -1.0, -4.0, -8.0, higher=False)),
+        )
         # SHIP box-and-whisker chart at the TOP (above the EHI indices), then
         # the indices, then the CAPE block pushed to the bottom.
         # The composite indices are laid out in two columns, so they only take
         # ceil(len/2) rows -- freeing vertical space for a taller SHIP chart.
         top_rows = (len(top) + 1) // 2
-        n_rows = top_rows + len(bot)
+        n_rows = top_rows + len(bottom_left)
         slack = max(0, R.height() - n_rows * rh)
         # Fixed divider gaps that match the small spacing used elsewhere, so all
         # the vertical space freed by the two-column indices feeds the SHIP
@@ -485,9 +508,14 @@ class IndexColumnsMixin:
             y += CHART_DIV - 2
         # Restore the normal row font (the SHIP chart set the small header font).
         qp.setFont(self.rf)
-        # Keep a compact right readout column for NSTP, ECAPE and WBZ.
+        # Keep the right-side parcel heights and units within the panel.
         col_gutter = 6
         min_right_w = max(60, int(w * 0.32))
+        if not levels:
+            for label, value, suffix, _ in bottom_right:
+                text = value + suffix if value != MISS else MISS
+                readout_width = fm.horizontalAdvance(label + " = ") + value_unit_width(self.rf, text)
+                min_right_w = max(min_right_w, readout_width + 4)
         right_x = x + int(w * 0.54)
         right_x = min(right_x, x + w - min_right_w)
         left_w = max(1, right_x - x - col_gutter)
@@ -502,7 +530,7 @@ class IndexColumnsMixin:
         y += mid_gap // 2
         qp.setPen(QtGui.QPen(self.rule, 1)); qp.drawLine(x, y, x + w, y)
         y += mid_gap - mid_gap // 2
-        for left, right in bot:
+        for left, right in zip(bottom_left, bottom_right):
             label, value, suffix, color = left
             row_at(x, left_w, y, label, value + suffix if value != MISS else MISS, color)
             label, value, suffix, color = right

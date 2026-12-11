@@ -17,9 +17,12 @@ pub(super) fn render(
     let w = f64::from(width);
     let h = f64::from(height);
     let slot = w / 4.;
-    let hazard_top = h - 50.;
-    let value_y = (58. + (h - 70.) / 2.).min(hazard_top - 14.);
+    let header_height = 34.;
+    let hazard_top = h - 54.;
+    let phase_center = (63. + h - 26.) / 2.;
+    let source_center = (header_height + hazard_top) / 2.;
     let mut svg = canvas(width, height, p);
+    heading_band(&mut svg, 0., 0., w, header_height, p);
     let _ = write!(
         svg,
         "<rect x=\"0.5\" y=\"0.5\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"{}\"/>",
@@ -27,10 +30,24 @@ pub(super) fn render(
         height - 1,
         p.fg
     );
-    line(&mut svg, slot, 32., slot, h, &p.fg, 1.);
-    line(&mut svg, slot * 2., 0., slot * 2., h, &p.fg, 1.);
-    line(&mut svg, 0., 32., w, 32., &p.fg, 0.6);
-    centered(&mut svg, slot, 20., 13, "Estimated SFC PTYPE", &p.fg);
+    line(&mut svg, slot, header_height, slot, h, &p.fg, 0.4);
+    line(&mut svg, slot * 2., 0., slot * 2., h, &p.fg, 0.6);
+    svg.push_str("<g font-weight=\"bold\">");
+    centered(
+        &mut svg,
+        slot,
+        23.,
+        16,
+        "Estimated Surface Precipitation",
+        &p.fg,
+    );
+    centered(&mut svg, slot * 3., 23., 16, "Precipitation Source", &p.fg);
+    svg.push_str("</g>");
+    let py = prof.py();
+    let renderer = PyModule::import(py, "qtpy.QtSvg")?
+        .getattr("QSvgRenderer")?
+        .call0()?;
+    let resolve = PyModule::import(py, "sharpmod.viz.colors")?.getattr("resolve_theme_color")?;
     let spc: String = prof.getattr("precip_type")?.extract()?;
     for (i, (method, value)) in [
         ("Bourgouin/Birk", d.ptype),
@@ -40,7 +57,7 @@ pub(super) fn render(
     .enumerate()
     {
         let x = slot * (i as f64 + 0.5);
-        centered(&mut svg, x, 49., 11, method, &p.fg);
+        centered(&mut svg, x, 55., 14, method, &p.fg);
         let lower = value.to_lowercase();
         let color = if lower.contains("freezing") {
             "#e274c5"
@@ -51,82 +68,58 @@ pub(super) fn render(
         } else {
             p.fg.as_str()
         };
-        // Break long guidance into readable lines inside its own single slot.
-        let mut lines = vec![String::new()];
-        for word in value.to_uppercase().split_whitespace() {
-            if !lines.last().unwrap().is_empty()
-                && lines.last().unwrap().len() + word.len() + 1 > 18
-            {
-                lines.push(String::new());
-            }
-            let line = lines.last_mut().unwrap();
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
-        }
+        let color: String = resolve.call1((color, &p.bg, &p.fg))?.extract()?;
+        let label = value.to_uppercase().replace('/', " / ");
+        let size = 22;
+        let lines = wrap_svg_text(&renderer, &label, slot - 24., size, true)?;
+        svg.push_str("<g font-weight=\"bold\">");
         for (j, label) in lines.iter().enumerate() {
-            let y = value_y + (j as f64 - (lines.len() - 1) as f64 / 2.) * 20.;
-            centered(&mut svg, x, y, 15, label, color);
+            let y = phase_center + 8. + (j as f64 - (lines.len() - 1) as f64 / 2.) * 25.;
+            centered(&mut svg, x, y, size, label, &color);
         }
+        svg.push_str("</g>");
         if i == 0 {
-            centered(&mut svg, x, h - 9., 9, "Experimental layer method", &p.fg);
+            svg.push_str("<g fill-opacity=\"0.78\">");
+            centered(&mut svg, x, h - 12., 11, "Experimental layer method", &p.fg);
+            svg.push_str("</g>");
         }
     }
-    centered(&mut svg, slot * 3., 20., 13, "SOURCE", &p.fg);
+    let x = slot * 3.;
+    if let Some(source) = d.source {
+        let color: String = resolve.call1(("#c58ce7", &p.bg, &p.fg))?.extract()?;
+        svg.push_str("<g font-weight=\"bold\">");
+        centered(
+            &mut svg,
+            x,
+            source_center - 2.,
+            22,
+            &format!("{:.2} km AGL", source.z / 1000.),
+            &color,
+        );
+        svg.push_str("</g>");
+        centered(
+            &mut svg,
+            x,
+            source_center + 21.,
+            15,
+            &format!("{:.0} hPa · {:.1} °C", source.p, source.t),
+            &p.fg,
+        );
+    } else {
+        centered(&mut svg, x, source_center + 6., 17, "Not identified", &p.fg);
+    }
+    line(&mut svg, slot * 2., hazard_top, w, hazard_top, &p.fg, 0.4);
     centered(
         &mut svg,
-        slot * 3.,
-        49.,
-        11,
-        "Precipitation Source · Height AGL",
+        x,
+        hazard_top + 19.,
+        13,
+        "Severe Weather Possible Hazard Type",
         &p.fg,
     );
-    let label = d.source.map_or_else(
-        || "Not identified".into(),
-        |l| format!("{:.0} hPa · {:.2} km · {:.1} °C", l.p, l.z / 1000., l.t),
-    );
-    // Center within the source's own content area, which ends at the hazard
-    // divider. Use Qt SVG's actual text bounds, including glyph bearings.
-    let hazard_heading = "Severe Weather Possible Hazard Type";
-    let measure = format!(
-        "{}<text id=\"source-value\" x=\"0\" y=\"0\" font-size=\"17\">{}</text><text id=\"hazard-heading\" x=\"0\" y=\"0\" font-size=\"10\">{}</text></g></svg>",
-        canvas(width, height, p),
-        escape(&label),
-        escape(hazard_heading),
-    );
-    let py = prof.py();
-    let bytes = PyModule::import(py, "qtpy.QtCore")?
-        .getattr("QByteArray")?
-        .call1((pyo3::types::PyBytes::new(py, measure.as_bytes()),))?;
-    let renderer = PyModule::import(py, "qtpy.QtSvg")?
-        .getattr("QSvgRenderer")?
-        .call1((bytes,))?;
-    let bounds = renderer.call_method1("boundsOnElement", ("source-value",))?;
-    let center = bounds.call_method0("center")?;
-    let x = slot * 3. - center.call_method0("x")?.extract::<f64>()?;
-    let y = (58. + hazard_top) / 2. - center.call_method0("y")?.extract::<f64>()?;
-    text(&mut svg, x, y, 17, &label, "#c58ce7");
-    line(&mut svg, slot * 2., hazard_top, w, hazard_top, &p.fg, 0.6);
-    let heading_width: f64 = renderer
-        .call_method1("boundsOnElement", ("hazard-heading",))?
-        .call_method0("width")?
-        .extract()?;
-    let available = (slot * 2. - 16.).max(1.);
-    let heading_size = if heading_width > available {
-        9. * available / heading_width
-    } else {
-        10.
-    };
-    let _ = write!(
-        svg,
-        "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{heading_size:.3}\" text-anchor=\"middle\" fill=\"{}\">{}</text>",
-        slot * 3.,
-        hazard_top + 16.,
-        p.fg,
-        escape(hazard_heading),
-    );
-    centered(&mut svg, slot * 3., h - 12., 15, hazard, hazard_color);
+    svg.push_str("<g font-weight=\"bold\">");
+    centered(&mut svg, x, h - 11., 19, hazard, hazard_color);
+    svg.push_str("</g>");
     svg.push_str("</g></svg>");
     Ok(svg)
 }

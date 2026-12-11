@@ -150,7 +150,7 @@ fn configure_winter_view<'py>(
             let prof = sound.getattr("prof")?;
             let data = profile(&prof)?;
             let diagnostics = data.diagnostics(panels::scalar(&prof, "plevel")?);
-            plots::skew_layers(&sound, &data)?;
+            plots::skew_layers(&sound, &data, &diagnostics)?;
             plots::winter_markers(
                 &sound,
                 winter_hodo.bind(args.py()),

@@ -5,7 +5,7 @@ fixed-column panels). The vendored Effective Layer STP graphic is kept as the
 4th column alongside this board.
 
 Columns:
-  1. Convective  -- parcel table (PCL/CAPE/CINH/LCL/LI/LFC/EL/MPL for SFC/ML/FCST/MU),
+  1. Convective  -- parcel table (CAPE diagnostics or parcel levels for SFC/ML/FCST/MU),
      the thermo stats block (3 sub-columns), and the lapse-rate box (SFC-1km LR
      first -- a SHARPpy Reimagined-derived addition).
   2. Kinematics  -- SRH/Shear/MnWind/SRW table (SFC-500m first -- derived),
@@ -15,8 +15,8 @@ Columns:
      VGP, Peskov, MCS, HGZ CAPE / NCAPE / WBZ Height / ECAPE.
 
 Existing values are read from the analyzed SHARPpy convective profile; the new
-ones from the SHARPpy Reimagined derived Profile. Nothing is recomputed (Req 13.3);
-unavailable values render ``--``.
+ones from the SHARPpy Reimagined derived Profile. Parcel ECAPE comes from the
+native workspace when the analyzed profile changes. Unavailable values render ``--``.
 """
 
 from __future__ import annotations
@@ -118,6 +118,8 @@ class IndexBoard(IndexColumnsMixin, QFrame):
         #: ``plotText`` selection; updated when the user picks via "Show
         #: Parcels"). Defaults keep the headless PNG render unchanged.
         self.pcl_types = ["SFC", "ML", "FCST", "MU"]
+        self.parcel_columns = "cape"
+        self._parcel_ecape = {}
         #: Screen rect of the parcel (convective) column, set during paint so a
         #: double-click there can raise the parcel selector.
         self._conv_rect = QRect()
@@ -188,7 +190,10 @@ class IndexBoard(IndexColumnsMixin, QFrame):
             color, self.bg.name(), self.fg.name(), minimum=minimum))
 
     def setData(self, sp, dp):
+        from sharpmod_rs import parcel_table_ecape
+
         self.sp, self.dp = sp, dp
+        self._parcel_ecape = parcel_table_ecape(sp, tuple(PCL_ATTR.values()))
         self._sweat_cache = "unset"
         self.clearData(); self.plotData(); self.update()
 

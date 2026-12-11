@@ -47,26 +47,28 @@ fn winter_value_colors_stay_readable_on_dark_and_light_backgrounds() {
 #[test]
 #[ignore = "requires the pinned SHARPpy, NumPy and offscreen Qt environment"]
 fn winter_render_keeps_edit_targets_and_severe_render_is_unchanged() {
-    // End-to-end native composition on Qt's offscreen platform, including a
-    // warm nose, snow-growth zone and dry upper levels. No provider required.
+    // Two warm noses and a dry gap give warm, icing, and cloud layers
+    // multiple segments. The profile also has a snow-growth zone aloft.
     std::env::set_var("QT_QPA_PLATFORM", "offscreen");
     pyo3::Python::initialize();
     let dir = std::env::temp_dir().join(format!("sharpmod-winter-native-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let input = dir.join("winter.spc");
+    let input = dir.join("split-winter.spc");
     let mut fixture = "%TITLE%\n WINTER 261114/1200\n\n%RAW%\n".to_owned();
     for i in 0..=18 {
         let p = 1000. - i as f64 * 50.;
         let z = 8000. * (1000. / p).ln();
-        let t = if i < 3 {
-            -4. + i as f64 * 3.5
-        } else {
-            (3. - (i - 2) as f64 * 5.).max(-65.)
+        let t = match i {
+            0 => -4.,
+            1 => -0.5,
+            2 | 4 => 3.,
+            3 => -4.,
+            _ => (3. - (i - 2) as f64 * 5.).max(-65.),
         };
+        let td = t - if i == 3 { 10. } else { 1. };
         writeln!(
             fixture,
-            "{p:.2}, {z:.2}, {t:.2}, {:.2}, {}, {}",
-            t - 1.,
+            "{p:.2}, {z:.2}, {t:.2}, {td:.2}, {}, {}",
             180 + i * 4,
             8 + i * 3
         )
@@ -136,6 +138,7 @@ fn winter_render_keeps_edit_targets_and_severe_render_is_unchanged() {
                 assert_eq!(bracket_pixel(-35., 725.)?, severe_hgz);
                 assert_ne!(bracket_pixel(-40., 725.)?, severe_hgz);
                 assert_ne!(bracket_pixel(-35., 650.)?, severe_hgz);
+                verify_split_layer_brackets(&sound, &sw.getattr("default_prof")?)?;
                 assert!(hodo.getattr("scale")?.extract::<f64>()? > 0.);
                 let after = center()?;
                 assert!((before.0 - after.0).abs() < 1e-9);
@@ -227,4 +230,55 @@ fn winter_render_keeps_edit_targets_and_severe_render_is_unchanged() {
         Ok(())
     })
     .unwrap();
+}
+
+fn verify_split_layer_brackets(sound: &Bound<'_, PyAny>, prof: &Bound<'_, PyAny>) -> PyResult<()> {
+    let data = profile(prof)?;
+    let diagnostics = data.diagnostics(panels::scalar(prof, "plevel")?);
+    let recorder = PyModule::import(sound.py(), "unittest.mock")?
+        .getattr("Mock")?
+        .call0()?;
+    plots::paint_skew_layers(sound, &recorder, &data, &diagnostics)?;
+    let calls = |method| recorder.getattr(method)?.getattr("call_args_list");
+    let labels = calls("drawText")?
+        .try_iter()?
+        .map(|call| call?.get_item(0)?.get_item(2)?.extract::<String>())
+        .collect::<PyResult<Vec<_>>>()?;
+    let lines = calls("drawLine")?
+        .try_iter()?
+        .map(|call| call?.get_item(0)?.extract::<(f64, f64, f64, f64)>())
+        .collect::<PyResult<Vec<_>>>()?;
+    let scale = sound.getattr("scale")?.extract::<f64>()?;
+    let right = sound.getattr("brx")?.extract::<f64>()?;
+    for (label, x) in [
+        (
+            "CLOUD",
+            crate::skewt_annotations::temperature_column(sound, 20., scale)?,
+        ),
+        (
+            "ICING",
+            crate::skewt_annotations::temperature_column(sound, 30., scale)?,
+        ),
+        ("WARM", right - 34.),
+    ] {
+        assert_eq!(
+            labels.iter().filter(|text| *text == label).count(),
+            1,
+            "{label}"
+        );
+        let segments: Vec<_> = lines
+            .iter()
+            .filter_map(|&(x1, bottom, x2, top)| (x1 == x && x2 == x).then_some((top, bottom)))
+            .collect();
+        assert!(segments.len() >= 2, "fixture must split {label}");
+        for (top, bottom) in &segments {
+            for y in [*top, *bottom] {
+                assert!(lines.contains(&(x - 10., y, x + 10., y)), "{label} cap");
+            }
+        }
+        for pair in segments.windows(2) {
+            assert!(pair[0].1 < pair[1].0, "{label} gap");
+        }
+    }
+    Ok(())
 }

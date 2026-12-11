@@ -442,6 +442,7 @@ def test_composite_places_wbz_directly_below_ecape(qt_app):
     from sharpmod.viz.index_board import IndexBoard
 
     board = IndexBoard()
+    board.parcel_columns = "levels"
     board.sp = SimpleNamespace()
     board.dp = SimpleNamespace(
         hgz_cape=638.0,

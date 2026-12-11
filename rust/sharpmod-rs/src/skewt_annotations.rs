@@ -111,7 +111,7 @@ fn draw_fixed_lapse_layer(
         widget,
         painter,
         (x, top, bottom),
-        &format!("{rate:.1} °C/km"),
+        Some((&format!("{rate:.1} °C/km"), f64::NEG_INFINITY)),
         &color,
         true,
     );
@@ -146,7 +146,14 @@ fn draw_fixed_hgz_layer(
     painter.call_method0("save")?;
     let result = (|| {
         painter.call_method1("setClipRect", (plot_rect,))?;
-        draw_layer_bracket(widget, painter, (x, top, bottom), "HGZ", &color, false)
+        draw_layer_bracket(
+            widget,
+            painter,
+            (x, top, bottom),
+            Some(("HGZ", f64::NEG_INFINITY)),
+            &color,
+            false,
+        )
     })();
     painter.call_method0("restore")?;
     result?;
@@ -172,7 +179,7 @@ pub(crate) fn draw_layer_bracket(
     widget: &Bound<'_, PyAny>,
     painter: &Bound<'_, PyAny>,
     (x, top, bottom): (f64, f64, f64),
-    text: &str,
+    label: Option<(&str, f64)>,
     color: &Bound<'_, PyAny>,
     emphasize_label: bool,
 ) -> PyResult<()> {
@@ -180,6 +187,21 @@ pub(crate) fn draw_layer_bracket(
     let core = PyModule::import(py, "qtpy.QtCore")?;
     let gui = PyModule::import(py, "qtpy.QtGui")?;
     let qt = core.getattr("Qt")?;
+    let pen_type = gui.getattr("QPen")?;
+    let line = qt.getattr("SolidLine")?;
+    let pen = pen_type.call1((color, if emphasize_label { 2.0 } else { 1.5 }, &line))?;
+    painter.call_method1("setClipping", (true,))?;
+    painter.call_method1("setPen", (&pen,))?;
+    for coords in [
+        (x - 10., bottom, x + 10., bottom),
+        (x - 10., top, x + 10., top),
+        (x, bottom, x, top),
+    ] {
+        painter.call_method1("drawLine", coords)?;
+    }
+    let Some((text, label_top_limit)) = label else {
+        return Ok(());
+    };
     let mut font = widget.getattr("esrh_font")?;
     if emphasize_label {
         font = gui.getattr("QFont")?.call1((&font,))?;
@@ -195,22 +217,16 @@ pub(crate) fn draw_layer_bracket(
         .getattr("esrh_height")?
         .extract::<f64>()?
         .max(font_height + 2.0);
+    // A layer that reaches the top edge has room beside its bracket.
+    let (label_x, label_y) = if top - height < label_top_limit {
+        (x - width - 13., label_top_limit)
+    } else {
+        (x - width / 2., top - height)
+    };
     let rect = core
         .getattr("QRectF")?
-        .call1((x - width / 2., top - height, width, height))?;
-    let pen_type = gui.getattr("QPen")?;
-    let line = qt.getattr("SolidLine")?;
-    let pen = pen_type.call1((color, if emphasize_label { 2.0 } else { 1.5 }, &line))?;
-    painter.call_method1("setClipping", (true,))?;
-    painter.call_method1("setPen", (&pen,))?;
+        .call1((label_x, label_y, width, height))?;
     painter.call_method1("setFont", (&font,))?;
-    for coords in [
-        (x - 10., bottom, x + 10., bottom),
-        (x - 10., top, x + 10., top),
-        (x, bottom, x, top),
-    ] {
-        painter.call_method1("drawLine", coords)?;
-    }
     let flags: i32 = ["TextDontClip", "AlignHCenter", "AlignVCenter"]
         .iter()
         .map(|name| qt.getattr(*name)?.extract::<i32>())

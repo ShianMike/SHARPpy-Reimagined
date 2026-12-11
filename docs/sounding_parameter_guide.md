@@ -77,7 +77,9 @@ precipitation guidance and ingredient checks retain their existing calculations.
   trapezoidal integration. Layers shallower than 50 m and below 1 J/kg are
   omitted from the experimental phase trace. Missing source or coverage does
   not create a default 5 km source. The table shows up to eight layers and
-  explicitly counts additional resolved layers.
+  explicitly counts additional resolved layers. FRZ and WB0 appear above
+  those layers and show the lowest resolved freezing and wet-bulb zero
+  crossings. An entirely subfreezing profile has no resolved crossing.
 - **Precipitation type/source:** SPC/SHARPpy guidance remains separate from the
   experimental layer-by-layer Bourgouin/Birk method in
   [SounderPy's reference implementation](https://github.com/kylejgillett/sounderpy/blob/3d9843390536f160023021bf9e3bcd550f20c24c/src/sounderpy/calc_winter.py).
@@ -103,8 +105,7 @@ precipitation guidance and ingredient checks retain their existing calculations.
   warmest temperature between the surface and the interpolated 500 hPa level; unavailable
   when the profile does not cover that layer. It excludes riming, aggregation,
   ground temperature and compaction. It is shown only if the experimental
-  surface precipitation type includes snow. FRZ/WB0 show the lowest resolved
-  crossings; an entirely subfreezing profile has no resolved crossing.
+  surface precipitation type includes snow.
 - **Wind chill:** the [NWS formula](https://www.weather.gov/safety/cold-wind-chill-chart)
   applies at or below 50 °F with winds over 3 mph. Wind is interpolated to 10 m
   from the profile without extrapolation; it is an estimate, not a separate
@@ -122,7 +123,10 @@ precipitation guidance and ingredient checks retain their existing calculations.
   implementation. Missing coverage gives N/A, not zero.
 - **Cloud/icing screens:** cloud candidates have RHi ≥90%, at least 200 m
   depth and base below 8 km. Icing candidates have −15 to 0 °C and water RH
-  ≥90%. These do not measure liquid water or icing severity.
+  ≥90%. These do not measure liquid water or icing severity. The Skew-T shows
+  cloud, icing, and warm-layer segments with capped brackets and one label for
+  each diagnostic. Orange brackets mark warm wet-bulb layers with a base below
+  5 km AGL.
 - **Freezing-fog ingredients:** surface T <0 °C, RH ≥95%, interpolated 10 m
   wind ≤6 kt, and a temperature increase >0.5 °C within the lowest 1.5 km.
   The inversion's strength and height are reported.
@@ -254,7 +258,7 @@ parcel's accumulated negative buoyancy has consumed the positive energy gained
 below the EL. In the upstream parcel integration, the search continues above
 the EL until the integrated negative area equals the parcel's CAPE. The result
 is stored as `mplpres` and `mplhght`; the GUI shows MPL both beside the Skew-T
-and in the main parcel table. MPL can be missing when the sounding does not
+and in the parcel table's **LFC / EL / MPL** view. MPL can be missing when the sounding does not
 extend high enough for the energy balance to be reached.
 
 ### Lifted Index
@@ -374,11 +378,13 @@ It is zero unless total MLCAPE is at least 250 J/kg and the 0–3-km lapse rate 
 
 Mean wind speed is in m/s. The value is zero when the 0–3-km lapse rate is below 7 degrees Celsius per km. MLCIN more negative than -50 J/kg is clamped to -50 J/kg.
 
-### 3CAPE and the two 6CAPE values
+### 3CAPE and 6CAPE
 
 The application contains two similarly labeled values that must not be conflated:
 
-- The main parcel board uses the upstream mixed-layer parcel values `mlpcl.b3km` and `mlpcl.b6km`.
+- The severe parcel table reads each row's `b3km` and `b6km` for positive
+  buoyancy through 3 and 6 km AGL. When the table shows parcel heights,
+  the thermodynamic summary uses the mixed-layer parcel for both CAPE readouts.
 - The parameter board's custom `cape_0_6km`, also labeled `6CAPE`, integrates positive buoyancy of a **surface-based** parcel from the surface to 6 km AGL.
 
 Both use positive-buoyancy energy only:
@@ -733,7 +739,7 @@ Both are reported in J/kg/m. NCIN remains negative.
 
 ### Entraining CAPE (ECAPE)
 
-The displayed ECAPE calculation uses the Peters-style analytic expression:
+ECAPE uses the analytic expression from [Peters et al. (2023)](https://doi.org/10.1175/JAS-D-23-0003.1):
 
 ```math
 a=\frac{\psi}{V_{SR}^{2}},
@@ -752,7 +758,13 @@ Here $N$ is the moist-static-energy dilution integral computed through MetPy, in
 {4\,Pr\,\sigma^2z_{EL,MSL}},
 ```
 
-with $k^2=0.18$, $\alpha=0.8$, $L_{mix}=120$ m, $Pr=1/3$, and $\sigma=1.6$. The result is clamped to the range from zero to the undiluted SHARPpy MUCAPE. It is zero when MUCAPE is zero and missing when required inputs cannot be resolved.
+with $k^2=0.18$, $\alpha=0.8$, $L_{mix}=120$ m, $Pr=1/3$, and $\sigma=1.6$.
+For the severe parcel table, Rust takes the undiluted CAPE and LFC–EL layer
+from each row's SHARPpy ascent and clamps ECAPE between zero and that
+parcel's CAPE. It reports zero when the undiluted CAPE is zero. Positive
+CAPE requires a resolved LFC–EL layer and wind coverage from the surface
+through 6 km AGL for ECAPE to be available. When the table shows parcel heights,
+the composite ECAPE readout uses the MetPy-compatible most-unstable calculation.
 
 ### Left-moving Supercell Composite (LSCP)
 
@@ -795,8 +807,9 @@ Colors are presentation cues, not additional scientific thresholds. Missing valu
 | CAPE | White below 1000; yellow at 1000; red at 2500; pink at 4000 J/kg. Requires positive CAPE. |
 | CIN | Green at -50 J/kg or greater; orange from -100 to less than -50; red below -100. |
 | LCL | Neutral white; the available generic LCL helper is not called by this table. |
-| LFC / EL / MPL | Neutral white heights; missing levels display as `--`. |
+| LFC / EL / MPL | Neutral white heights in the alternate table view. |
 | LI | White above -4; yellow at -4 or lower; red at -7 or lower; pink at -10 or lower. Requires positive CAPE. |
+| ECAPE | White below 1000; yellow at 1000; red at 2500; pink at 4000 J/kg. |
 | 3CAPE / 6CAPE | Green above 25; yellow above 50; orange above 75; red above 100; magenta above 125 J/kg. |
 
 The generic `cinh_color` helper has a separate CAPE-context-dependent alert scale, but it is not the scale used by the main parcel table. A parameter-board CIN call without that CAPE context remains neutral.

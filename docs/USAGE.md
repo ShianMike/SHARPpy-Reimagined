@@ -337,6 +337,14 @@ Submit the form to load the profile. Provider or input errors appear beside the
 form with a retry action. Use **Hide sources** to give the image more room;
 **Show sources** brings the form back. The open-sounding list switches between
 profiles already loaded during the current backend session.
+In Severe mode, the parcel table shows ECAPE, 3CAPE, and 6CAPE next to CAPE in
+J/kg. The mixed-layer EL, LFC, and MPL appear together at lower right in
+metres AGL, with NSTP and WBZ below the parcel table. To see the heights in
+the table, open **Controls → Chart panels → Parcel table columns** and
+select **LFC / EL / MPL**. That selection brings the lower CAPE readouts back.
+It carries across profiles and times during the session and applies to
+sounding exports.
+
 **Stop download** cancels a model request and removes
 that attempt's temporary files after its I/O stops. Provider calls stop at
 their cancellation checkpoints; an already-running decoder may need to finish.

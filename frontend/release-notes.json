@@ -1,4 +1,17 @@
 {
+  "3.11.2": {
+    "summary": "Compare ECAPE, 3CAPE, and 6CAPE across the four severe sounding parcels.",
+    "highlights": [
+      {
+        "title": "Compare parcel instability",
+        "description": "ECAPE, 3CAPE, and 6CAPE sit next to CAPE for SFC, ML, FCST, and MU. Mixed-layer heights are grouped at lower right, with NSTP and WBZ below the table. Change Parcel table columns under Chart panels to swap which diagnostics appear in the table."
+      },
+      {
+        "title": "Read Winter soundings more easily",
+        "description": "Larger precipitation estimates and source heights stand out below the hodograph. The thermal-layer table and freezing-fog and drizzle checks are easier to scan. Cloud, icing, and warm layers use DGZ-style brackets with a single title across split segments."
+      }
+    ]
+  },
   "3.11.1": {
     "summary": "Customize the hodograph, compare forecast runs at the same valid time, and export selected forecast hours as PNGs.",
     "highlights": [

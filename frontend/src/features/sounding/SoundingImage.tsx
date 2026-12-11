@@ -26,6 +26,8 @@ import styles from "./Viewer.module.css";
 export function SoundingImage({ soundingId, choice, title, timeControl, navigation, controlsTarget, timeIndex = 0 }: { soundingId: string; choice: RenderChoice; title: string; timeControl?: ReactNode; navigation?: ReactNode; controlsTarget?: HTMLDivElement | null; timeIndex?: number }): ReactNode {
   const units = useUiStore((state) => state.units);
   const mode = useSoundingStore((state) => state.mode);
+  const parcelColumns = useSoundingStore((state) => state.parcelColumns);
+  const setParcelColumns = useSoundingStore((state) => state.setParcelColumns);
   const [quality, setQuality] = useState<ImageMode>("uhd");
   const [editing, setEditing] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -200,7 +202,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
       {!editing || data === undefined ? null : <LevelEditor points={data.points} selected={selected} edited={editedLevels} busy={unavailable} onSelect={setSelected}
         onApply={(point, values) => { edit.mutate({ ...request, edits: replaceValues(edits, Number(point.id.split(":")[1]), values) }); }}
         onDone={() => { setEditing(false); setSelected(null); inspectButton.current?.focus(); }} />}
-      {data === undefined || mode === "winter" ? null : <section className={styles.panelPicker} aria-label="Chart panels">
+      {mode !== "severe" || !data?.options.length ? null : <section className={styles.panelPicker} aria-label="Chart panels">
         <h2 className={styles.panelHeading}>Chart panels</h2>
         <div className={styles.options}>
           {data.options.map((group) => <SourceSelect key={group.key} label={group.label} disabled={busy}
@@ -216,6 +218,10 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
               update({ ...state, options });
             }} />)}
         </div>
+        <SourceSelect label="Parcel table columns" value={parcelColumns} options={[
+          { value: "cape", label: "ECAPE / 3CAPE / 6CAPE" },
+          { value: "levels", label: "LFC / EL / MPL" },
+        ]} onChange={setParcelColumns} />
       </section>}
       <HodographControls mode={mode} />
       <SoundingViewControls open={!editing} scale={scale} ratio={ratio} fitted={zoom === null} fitWidth={fitWidth}

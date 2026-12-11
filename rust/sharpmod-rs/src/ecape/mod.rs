@@ -3,11 +3,16 @@
 
 mod buoyancy;
 mod inflow;
+mod parcel;
 #[cfg(test)]
 mod tests;
 pub(crate) mod thermodynamics;
 
 use thermodynamics::{dewpoint_from_humidity, parcel_profile, specific_humidity, CP, G, LV};
+
+pub(crate) use parcel::{parcel_values, ParcelBounds};
+
+const KNOTS_PER_MPS: f64 = 1.9438444924406046;
 
 #[derive(Debug)]
 pub(crate) struct Blocks {
@@ -46,7 +51,7 @@ pub(crate) fn building_blocks(columns: [Vec<f64>; 6]) -> Result<Option<Blocks>, 
         td[i] = dewpoint_from_humidity(p[i], humidity[i]);
     }
     for value in u.iter_mut().chain(&mut v) {
-        *value /= 1.9438444924406046;
+        *value /= KNOTS_PER_MPS;
     }
     let Some(start) = buoyancy::most_unstable(&p, &t, &td) else {
         return Ok(None);
@@ -74,14 +79,13 @@ pub(crate) fn building_blocks(columns: [Vec<f64>; 6]) -> Result<Option<Blocks>, 
     let Some(el_idx) = p.iter().rposition(|&p| p > el) else {
         return Ok(None);
     };
-    let mut mse_sum = 0.;
-    let mut integral = Vec::with_capacity(el_idx + 1);
     // Do not evaluate liquid saturation in the unused upper stratosphere.
-    for i in 0..=el_idx {
-        mse_sum += CP * t[i] + G * z[i] + LV * humidity[i];
-        let saturated = CP * t[i] + G * z[i] + LV * thermodynamics::mixing_ratio(p[i], t[i]);
-        integral.push(-G / (CP * t[i]) * (mse_sum / (i + 1) as f64 - saturated));
-    }
+    let integral = dilution_profile(
+        &p[..=el_idx],
+        &z[..=el_idx],
+        &t[..=el_idx],
+        &humidity[..=el_idx],
+    );
     let ncape = if el_idx <= lfc_idx {
         0.
     } else {
@@ -98,4 +102,15 @@ pub(crate) fn building_blocks(columns: [Vec<f64>; 6]) -> Result<Option<Blocks>, 
         sr_wind: Some(sr_wind),
         el_z: Some(z[el_idx]),
     }))
+}
+
+fn dilution_profile(p: &[f64], z: &[f64], t: &[f64], humidity: &[f64]) -> Vec<f64> {
+    let mut mse_sum = 0.;
+    (0..p.len())
+        .map(|i| {
+            mse_sum += CP * t[i] + G * z[i] + LV * humidity[i];
+            let saturated = CP * t[i] + G * z[i] + LV * thermodynamics::mixing_ratio(p[i], t[i]);
+            -G / (CP * t[i]) * (mse_sum / (i + 1) as f64 - saturated)
+        })
+        .collect()
 }

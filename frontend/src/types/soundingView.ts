@@ -8,6 +8,7 @@ export interface InspectionLevel {
 }
 export interface ViewOptions { chart?: string; panel?: string }
 export type SoundingMode = "severe" | "winter";
+export type ParcelColumns = "cape" | "levels";
 export interface HodographOptions {
   readonly topPressure?: 200 | 150 | 100;
   readonly frame?: "fit" | "right" | "left" | "mean" | "origin";
@@ -15,6 +16,7 @@ export interface HodographOptions {
 }
 export interface ViewRequest extends ViewOptions {
   mode?: SoundingMode;
+  parcelColumns?: ParcelColumns;
   hodograph?: HodographOptions;
   reserveLocator?: boolean;
   timeIndex?: number;

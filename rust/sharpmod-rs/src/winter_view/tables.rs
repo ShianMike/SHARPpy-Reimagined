@@ -5,6 +5,20 @@ use crate::winter::{diagnostics::WinterDiagnostics, wind_chill, Layer, Level};
 use std::fmt::Write;
 
 const HEIGHT: i32 = 430;
+const LABEL_SIZE: i32 = 14;
+const VALUE_SIZE: i32 = 15;
+const THERMAL_DIVIDER: f64 = 380.;
+const DGZ_DIVIDER: f64 = 606.;
+const THERMAL_RIGHT: f64 = THERMAL_DIVIDER - 10.;
+const DGZ_LEFT: f64 = THERMAL_DIVIDER + 10.;
+const DGZ_RIGHT: f64 = DGZ_DIVIDER - 10.;
+const PBL_LEFT: f64 = DGZ_DIVIDER + 10.;
+
+fn heading(svg: &mut String, x: f64, y: f64, label: &str, p: &Palette) {
+    svg.push_str("<g font-weight=\"bold\">");
+    text(svg, x, y, 17, label, &p.fg);
+    svg.push_str("</g>");
+}
 
 fn row(
     svg: &mut String,
@@ -15,8 +29,8 @@ fn row(
     (value, color): (&str, &str),
     p: &Palette,
 ) {
-    text(svg, x, y, 13, label, &p.fg);
-    let _ = write!(svg, "<text x=\"{right}\" y=\"{y}\" font-size=\"13\" text-anchor=\"end\" font-weight=\"600\" fill=\"{color}\">{}</text>", escape(value));
+    text(svg, x, y, LABEL_SIZE, label, &p.fg);
+    let _ = write!(svg, "<text x=\"{right}\" y=\"{y}\" font-size=\"{VALUE_SIZE}\" text-anchor=\"end\" font-weight=\"600\" fill=\"{color}\">{}</text>", escape(value));
 }
 fn split_row(
     svg: &mut String,
@@ -26,13 +40,13 @@ fn split_row(
     p: &Palette,
     renderer: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    text(svg, x, y, 13, label, &p.fg);
+    text(svg, x, y, LABEL_SIZE, label, &p.fg);
     // Qt's SVG renderer collapses whitespace at colored span boundaries.
     // Measure with that renderer too, so font fallback and weight match the
     // captured image. Keep an explicit gap on both sides of each separator.
     let mut measure = canvas(1200, HEIGHT, p);
     for (i, (value, _)) in parts.iter().enumerate() {
-        let _ = write!(measure, "<text id=\"part{i}\" x=\"0\" y=\"20\" font-size=\"13\" text-anchor=\"end\" font-weight=\"600\">{}</text>", escape(value));
+        let _ = write!(measure, "<text id=\"part{i}\" x=\"0\" y=\"20\" font-size=\"{VALUE_SIZE}\" text-anchor=\"end\" font-weight=\"600\">{}</text>", escape(value));
     }
     measure.push_str("</g></svg>");
     let py = renderer.py();
@@ -42,7 +56,7 @@ fn split_row(
     renderer.call_method1("load", (bytes,))?;
     let mut end = right;
     for (i, (value, color)) in parts.iter().enumerate().rev() {
-        let _ = write!(svg, "<text x=\"{end}\" y=\"{y}\" font-size=\"13\" text-anchor=\"end\" font-weight=\"600\" fill=\"{color}\">{}</text>", escape(value));
+        let _ = write!(svg, "<text x=\"{end}\" y=\"{y}\" font-size=\"{VALUE_SIZE}\" text-anchor=\"end\" font-weight=\"600\" fill=\"{color}\">{}</text>", escape(value));
         end -= renderer
             .call_method1("boundsOnElement", (format!("part{i}"),))?
             .call_method0("width")?
@@ -85,7 +99,7 @@ fn count(checks: &[Option<bool>]) -> String {
     let known = checks.iter().filter(|x| x.is_some()).count();
     let met = checks.iter().filter(|x| **x == Some(true)).count();
     if known == checks.len() {
-        format!("{met}/{} ingredients met", checks.len())
+        format!("{met}/{} met", checks.len())
     } else {
         format!("{met} met · {} unavailable", checks.len() - known)
     }
@@ -99,22 +113,22 @@ fn check(
     p: &Palette,
     colors: &ValueColors,
 ) {
-    text(svg, 860., y, 12, label, &p.fg);
+    text(svg, 860., y, LABEL_SIZE, label, &p.fg);
     let status = match state {
         Some(true) => "Met",
         Some(false) => "Not met",
         None => "N/A",
     };
     let color = colors.check_color(state);
-    let _ = write!(svg, "<text x=\"1125\" y=\"{y}\" font-size=\"12\" text-anchor=\"end\" fill=\"{color}\">{}</text>", escape(value));
-    let _ = write!(svg, "<text x=\"1190\" y=\"{y}\" font-size=\"11\" text-anchor=\"end\" fill=\"{color}\">{status}</text>");
+    let _ = write!(svg, "<text x=\"1115\" y=\"{y}\" font-size=\"{LABEL_SIZE}\" text-anchor=\"end\" fill=\"{color}\">{}</text>", escape(value));
+    let _ = write!(svg, "<text x=\"1190\" y=\"{y}\" font-size=\"{LABEL_SIZE}\" text-anchor=\"end\" font-weight=\"600\" fill=\"{color}\">{status}</text>");
 }
 
 fn footer(svg: &mut String, p: &Palette, renderer: &Bound<'_, PyAny>) -> PyResult<()> {
     let notes: [(f64, f64, f64, &[&str]); 4] = [
         (
             10.,
-            300.,
+            THERMAL_RIGHT,
             1.,
             &[
                 "Base / top / depth: m AGL; Tw: °C",
@@ -123,8 +137,8 @@ fn footer(svg: &mut String, p: &Palette, renderer: &Bound<'_, PyAny>) -> PyResul
             ],
         ),
         (
-            320.,
-            550.,
+            DGZ_LEFT,
+            DGZ_RIGHT,
             1.,
             &[
                 "DGZ: −12 to −18 °C",
@@ -133,7 +147,7 @@ fn footer(svg: &mut String, p: &Palette, renderer: &Bound<'_, PyAny>) -> PyResul
             ],
         ),
         (
-            570.,
+            PBL_LEFT,
             840.,
             0.72,
             &[
@@ -151,42 +165,11 @@ fn footer(svg: &mut String, p: &Palette, renderer: &Bound<'_, PyAny>) -> PyResul
             ],
         ),
     ];
-    let py = renderer.py();
-    let byte_array = PyModule::import(py, "qtpy.QtCore")?.getattr("QByteArray")?;
+    let size = 11;
     for (column, (left, right, opacity, notes)) in notes.into_iter().enumerate() {
         let mut lines = Vec::new();
         for note in notes {
-            let mut current = String::new();
-            for word in note.split_whitespace() {
-                let candidate = if current.is_empty() {
-                    word.to_owned()
-                } else {
-                    format!("{current} {word}")
-                };
-                // Use the same SVG family, size and Qt font fallback as the
-                // capture. Character counts miss proportional glyph widths.
-                let mut measure = canvas(1200, HEIGHT, p);
-                let _ = write!(
-                    measure,
-                    "<text id=\"note\" x=\"0\" y=\"20\" font-size=\"11\">{}</text></g></svg>",
-                    escape(&candidate)
-                );
-                let bytes =
-                    byte_array.call1((pyo3::types::PyBytes::new(py, measure.as_bytes()),))?;
-                renderer.call_method1("load", (bytes,))?;
-                let width: f64 = renderer
-                    .call_method1("boundsOnElement", ("note",))?
-                    .call_method0("width")?
-                    .extract()?;
-                // Both text edges stay 10 SVG units inside their column.
-                if !current.is_empty() && width > right - left {
-                    lines.push(current);
-                    current = word.to_owned();
-                } else {
-                    current = candidate;
-                }
-            }
-            lines.push(current);
+            lines.extend(wrap_svg_text(renderer, note, right - left, size, false)?);
         }
         // Fill opacity preserves vector glyphs at capture resolution. Each
         // column ends on the same baseline, regardless of its wrapped height.
@@ -196,7 +179,7 @@ fn footer(svg: &mut String, p: &Palette, renderer: &Bound<'_, PyAny>) -> PyResul
         );
         let first = f64::from(HEIGHT) - 12. - 18. * (lines.len() - 1) as f64;
         for (i, label) in lines.iter().enumerate() {
-            text(svg, left, first + i as f64 * 18., 11, label, &p.fg);
+            text(svg, left, first + i as f64 * 18., size, label, &p.fg);
         }
         svg.push_str("</g>");
     }
@@ -214,6 +197,8 @@ pub(super) fn diagnostics(
         .getattr("QSvgRenderer")?
         .call0()?;
     let mut svg = canvas(1200, HEIGHT, p);
+    heading_band(&mut svg, 0., 0., 1200., 34., p);
+    heading_band(&mut svg, 850., 169., 350., 34., p);
     // The adjacent height chart owns the right-hand divider. Do not add a
     // second outline beside it when the vector and native panels touch.
     let _ = write!(
@@ -222,38 +207,55 @@ pub(super) fn diagnostics(
         f64::from(HEIGHT) - 0.5,
         p.fg
     );
-    for x in [310., 560., 850.] {
-        line(&mut svg, x, 0., x, f64::from(HEIGHT), &p.fg, 0.6);
+    for x in [THERMAL_DIVIDER, DGZ_DIVIDER, 850.] {
+        line(&mut svg, x, 0., x, f64::from(HEIGHT), &p.fg, 0.4);
     }
     for (x, title) in [
-        (10., "THERMAL LAYERS"),
-        (320., "SNOW GROWTH · DGZ"),
-        (570., "COLD & PBL"),
-        (860., "FREEZING FOG"),
+        (10., "Thermal Layers"),
+        (DGZ_LEFT, "Snow Growth · DGZ"),
+        (PBL_LEFT, "Cold & PBL"),
+        (860., "Freezing Fog"),
     ] {
-        text(&mut svg, x, 25., 14, title, &p.fg);
+        heading(&mut svg, x, 23., title, p);
     }
-    text(
-        &mut svg,
-        10.,
-        48.,
-        12,
-        "Wet-bulb Melting / Refreezing",
-        &p.fg,
-    );
-    text(&mut svg, 10., 76., 12, "Layer", &p.fg);
+    let sfc = data.levels[0];
+    for (y, label, levels, surface) in [
+        (56., "Freezing Level (FRZ)", &data.freezing, sfc.t),
+        (82., "Wet-Bulb Zero (WB0)", &data.wet_zero, sfc.tw),
+    ] {
+        row(
+            &mut svg,
+            10.,
+            THERMAL_RIGHT,
+            y,
+            label,
+            (&zero(levels, surface), &p.fg),
+            p,
+        );
+    }
+    line(&mut svg, 10., 95., THERMAL_RIGHT, 95., &p.fg, 0.25);
+    heading(&mut svg, 10., 117., "Wet-bulb Melting / Refreezing", p);
     // Share right edges between headings and values, leaving wider cells for
     // signed wet-bulb temperatures and energies.
-    let numeric_right = [122., 163., 204., 252., 300.];
+    let numeric_right = [142., 194., 248., 309., THERMAL_RIGHT];
+    let _ = write!(
+        svg,
+        "<g font-size=\"{VALUE_SIZE}\" font-weight=\"bold\"><text x=\"10\" y=\"141\">Layer</text>"
+    );
     for (right, label) in numeric_right
         .into_iter()
         .zip(["Base", "Top", "Depth", "Tw", "J/kg"])
     {
-        let _ = write!(svg, "<text x=\"{right}\" y=\"76\" font-size=\"11\" font-family=\"JetBrains Mono, monospace\" text-anchor=\"end\">{label}</text>");
+        let _ = write!(
+            svg,
+            "<text x=\"{right}\" y=\"141\" text-anchor=\"end\">{label}</text>"
+        );
     }
-    line(&mut svg, 10., 86., 300., 86., &p.fg, 0.3);
+    svg.push_str("</g>");
+    line(&mut svg, 10., 150., THERMAL_RIGHT, 150., &p.fg, 0.25);
+    svg.push_str("<g font-weight=\"600\">");
     for (i, layer) in d.thermal.iter().take(8).enumerate() {
-        let y = 106. + i as f64 * 29.;
+        let y = 171. + i as f64 * 24.;
         let warm = layer.energy > 0.;
         let label = match (warm, layer.bottom.z <= 1.) {
             (true, true) => "SFC Warm",
@@ -265,7 +267,7 @@ pub(super) fn diagnostics(
             &mut svg,
             10.,
             y,
-            12,
+            LABEL_SIZE,
             label,
             &colors.color(Scale::Energy, layer.energy),
         );
@@ -292,15 +294,16 @@ pub(super) fn diagnostics(
                 colors.color(Scale::Energy, layer.energy),
             ),
         ]) {
-            let _ = write!(svg, "<text x=\"{right}\" y=\"{y}\" font-size=\"11\" font-family=\"JetBrains Mono, monospace\" text-anchor=\"end\" fill=\"{color}\">{}</text>", escape(&value));
+            let _ = write!(svg, "<text x=\"{right}\" y=\"{y}\" font-size=\"{VALUE_SIZE}\" font-family=\"JetBrains Mono\" text-anchor=\"end\" fill=\"{color}\">{}</text>", escape(&value));
         }
     }
+    svg.push_str("</g>");
     if d.thermal.is_empty() {
         text(
             &mut svg,
             10.,
-            106.,
-            12,
+            171.,
+            LABEL_SIZE,
             "No source layers / missing data",
             &p.fg,
         );
@@ -309,13 +312,12 @@ pub(super) fn diagnostics(
         text(
             &mut svg,
             10.,
-            335.,
-            12,
+            363.,
+            LABEL_SIZE,
             &format!("{} more resolved layers", d.thermal.len() - 8),
             &p.fg,
         );
     }
-    let sfc = data.levels[0];
     let [rh, rhi, omega] = data.dgz_means();
     let dgz_depth = data.dgz.iter().map(Layer::depth).sum::<f64>();
     let bounds = data.dgz.first().map_or_else(
@@ -370,15 +372,13 @@ pub(super) fn diagnostics(
             number(column_pw, 2, " in"),
             colors.color(Scale::ColumnWater, column_pw),
         ),
-        ("FRZ", zero(&data.freezing, sfc.t), p.fg.clone()),
-        ("WB0", zero(&data.wet_zero, sfc.tw), p.fg.clone()),
     ];
     for (i, (label, value, color)) in dgz_rows.iter().enumerate() {
         row(
             &mut svg,
-            320.,
-            550.,
-            53. + (i + usize::from(i >= 2)) as f64 * 27.,
+            DGZ_LEFT,
+            DGZ_RIGHT,
+            56. + (i + usize::from(i >= 2)) as f64 * 27.,
             label,
             (value, color),
             p,
@@ -386,7 +386,7 @@ pub(super) fn diagnostics(
     }
     split_row(
         &mut svg,
-        [320., 550., 107.],
+        [DGZ_LEFT, DGZ_RIGHT, 110.],
         "RH / RHi",
         &[
             (number(rh, 0, "%"), colors.color(Scale::Humidity, rh)),
@@ -410,7 +410,7 @@ pub(super) fn diagnostics(
     let lapse = d.pbl.map_or(f64::NAN, |l| (sfc.t - l.t) / l.z * 1000.);
     split_row(
         &mut svg,
-        [570., 840., 53.],
+        [PBL_LEFT, 840., 56.],
         "Surface T / TW",
         &[
             (
@@ -458,16 +458,16 @@ pub(super) fn diagnostics(
     {
         row(
             &mut svg,
-            570.,
+            PBL_LEFT,
             840.,
-            77. + i as f64 * 24.,
+            80. + i as f64 * 24.,
             label,
             (value, color),
             p,
         );
     }
-    line(&mut svg, 570., 191., 840., 191., &p.fg, 0.25);
-    text(&mut svg, 570., 214., 14, "WINDS · GROUND RELATIVE", &p.fg);
+    line(&mut svg, PBL_LEFT, 191., 840., 191., &p.fg, 0.25);
+    heading(&mut svg, PBL_LEFT, 212., "Ground-Relative Winds", p);
     let winds = [
         (
             "10 m (interp.)",
@@ -493,9 +493,9 @@ pub(super) fn diagnostics(
     for (i, (label, value, color)) in winds.iter().enumerate() {
         row(
             &mut svg,
-            570.,
+            PBL_LEFT,
             840.,
-            241. + i as f64 * 24.,
+            233. + i as f64 * 24.,
             label,
             (value, color),
             p,
@@ -508,7 +508,7 @@ pub(super) fn diagnostics(
         );
         split_row(
             &mut svg,
-            [570., 840., 337. + i as f64 * 24.],
+            [PBL_LEFT, 840., 329. + i as f64 * 24.],
             &format!("{level:.0} hPa"),
             &[
                 (wind_text, colors.color(Scale::Wind, speed)),
@@ -523,27 +523,34 @@ pub(super) fn diagnostics(
         )?;
     }
 
-    text(&mut svg, 860., 48., 13, &count(&d.fog), &p.fg);
+    heading(&mut svg, 860., 192., "Freezing Drizzle", p);
+    for (y, checks) in [(23., d.fog.as_slice()), (192., d.drizzle.as_slice())] {
+        let _ = write!(
+            svg,
+            "<text x=\"1190\" y=\"{y}\" font-size=\"13\" text-anchor=\"end\">{}</text>",
+            escape(&count(checks))
+        );
+    }
     let inv = d.inversion.map_or_else(
         || "N/A".into(),
         |(t, z)| format!("+{t:.1}° / {:.2} km", z / 1000.),
     );
     for (i, (label, value)) in [
         ("Surface T < 0 °C", number(sfc.t, 1, " °C")),
-        ("Surface RH ≥95%", number(sfc.rh, 0, "%")),
+        ("Surface RH ≥ 95%", number(sfc.rh, 0, "%")),
         (
-            "10m Wind ≤6 kt",
+            "10 m Wind ≤ 6 kt",
             d.wind10
                 .map_or_else(|| "N/A".into(), |l| number(l.speed(), 0, " kt")),
         ),
-        ("SFC IVRN > 0.5 °C", inv),
+        ("SFC Inversion > 0.5 °C", inv),
     ]
     .iter()
     .enumerate()
     {
         check(
             &mut svg,
-            77. + i as f64 * 25.,
+            56. + i as f64 * 25.,
             label,
             value,
             d.fog[i],
@@ -555,15 +562,12 @@ pub(super) fn diagnostics(
     text(
         &mut svg,
         860.,
-        168.,
-        10,
+        154.,
+        11,
         "Fog context: Gultepe et al. (2007)",
         &p.fg,
     );
     svg.push_str("</g>");
-    line(&mut svg, 860., 174., 1190., 174., &p.fg, 0.25);
-    text(&mut svg, 860., 200., 15, "FREEZING DRIZZLE", &p.fg);
-    text(&mut svg, 860., 225., 13, &count(&d.drizzle), &p.fg);
     let cloud = d.clouds.iter().find(|l| l.bottom.z <= 2000.);
     for (i, (label, value)) in [
         ("Surface TW ≤ 0 °C", number(sfc.tw, 1, " °C")),
@@ -571,22 +575,19 @@ pub(super) fn diagnostics(
             "Cloud Top > −10 °C",
             cloud.map_or_else(|| "N/A".into(), |l| number(l.top.t, 1, " °C")),
         ),
-        ("1km Above: RHi ≤75%", number(d.rh_above, 0, "%")),
+        ("RHi 1 km Above ≤ 75%", number(d.rh_above, 0, "%")),
         (
-            "Cloud Depth ≥500 m",
+            "Cloud Depth ≥ 500 m",
             cloud.map_or_else(|| "N/A".into(), |l| number(l.depth(), 0, " m")),
         ),
-        (
-            "Lift in Cloud: Omega < 0",
-            number(d.cloud_omega, 1, " µbar/s"),
-        ),
+        ("In-Cloud Omega < 0", number(d.cloud_omega, 1, " µbar/s")),
     ]
     .iter()
     .enumerate()
     {
         check(
             &mut svg,
-            252. + i as f64 * 25.,
+            226. + i as f64 * 25.,
             label,
             value,
             d.drizzle[i],
@@ -598,7 +599,7 @@ pub(super) fn diagnostics(
         &mut svg,
         860.,
         1190.,
-        380.,
+        371.,
         "Icing Screen",
         (
             &format!(
@@ -650,9 +651,14 @@ mod tests {
                 .getattr("QByteArray")?
                 .call1((pyo3::types::PyBytes::new(py, svg.as_bytes()),))?;
             assert!(renderer.call_method1("load", (bytes,))?.extract::<bool>()?);
-            for (column, (left, right)) in [(10., 300.), (320., 550.), (570., 840.), (860., 1190.)]
-                .into_iter()
-                .enumerate()
+            for (column, (left, right)) in [
+                (10., THERMAL_RIGHT),
+                (DGZ_LEFT, DGZ_RIGHT),
+                (PBL_LEFT, 840.),
+                (860., 1190.),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let bounds = renderer
                     .call_method1("boundsOnElement", (format!("winter-footer-{column}"),))?;

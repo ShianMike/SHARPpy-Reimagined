@@ -32,39 +32,51 @@ struct ParcelEnvironment {
     inflow: f64,
 }
 
-impl ParcelEnvironment {
-    fn new(columns: [&[f64]; 6], surface: usize, missing: f64) -> Option<Self> {
-        let surface_height = *columns[1].get(surface)?;
-        if columns
-            .iter()
-            .any(|column| column.len() != columns[0].len())
-        {
-            return None;
-        }
-        let mut clean: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::new());
-        for index in surface..columns[0].len() {
-            let row = columns.map(|column| column[index]);
-            if row[0] > 0. && row.iter().all(|v| v.is_finite() && *v != missing) {
-                for (column, value) in clean.iter_mut().zip(row) {
-                    column.push(value);
-                }
+fn clean_surface_profile(
+    columns: [&[f64]; 4],
+    surface: usize,
+    surface_height: f64,
+    missing: f64,
+) -> Option<[Vec<f64>; 4]> {
+    let mut clean: [Vec<f64>; 4] = std::array::from_fn(|_| Vec::new());
+    for index in surface..columns[0].len() {
+        let row = columns.map(|column| column[index]);
+        if row[0] > 0. && row.iter().all(|v| v.is_finite() && *v != missing) {
+            for (column, value) in clean.iter_mut().zip(row) {
+                column.push(value);
             }
         }
-        let [p, height, mut t, mut td, mut u, mut v] = clean;
-        if height.len() < 3
-            || height[0] != surface_height
-            || height.windows(2).any(|pair| pair[0] > pair[1])
-            || p.windows(2).any(|pair| pair[0] < pair[1])
-        {
+    }
+    let [p, height, ..] = &clean;
+    if height.len() < 3
+        || height[0] != surface_height
+        || height.windows(2).any(|pair| pair[0] > pair[1])
+        || p.windows(2).any(|pair| pair[0] < pair[1])
+    {
+        return None;
+    }
+    Some(clean)
+}
+
+impl ParcelEnvironment {
+    fn new(columns: [&[f64]; 6], surface: usize, missing: f64) -> Option<Self> {
+        let [p, z, t, td, u, v] = columns;
+        let surface_height = *z.get(surface)?;
+        if columns.iter().any(|column| column.len() != p.len()) {
             return None;
         }
-        for value in t.iter_mut().chain(&mut td) {
-            *value += 273.15;
-        }
+        let [wind_p, wind_z, mut u, mut v] =
+            clean_surface_profile([p, z, u, v], surface, surface_height, missing)?;
         for value in u.iter_mut().chain(&mut v) {
             *value /= KNOTS_PER_MPS;
         }
-        let inflow = inflow::storm_relative(&p, &height, &u, &v)?;
+        let inflow = inflow::storm_relative(&wind_p, &wind_z, &u, &v)?;
+
+        let [p, height, mut t, mut td] =
+            clean_surface_profile([p, z, t, td], surface, surface_height, missing)?;
+        for value in t.iter_mut().chain(&mut td) {
+            *value += 273.15;
+        }
         let humidity: Vec<_> = p
             .iter()
             .zip(td)

@@ -186,6 +186,40 @@ fn missing_terminal_temperature_keeps_the_last_usable_cape_layer() {
 }
 
 #[test]
+fn partial_cape_includes_a_profile_top_at_the_requested_height() {
+    let (pressure, mut height, temperature, dewpoint) = unstable_profile();
+    // Verify the diagnostic is relative to the surface even over elevated terrain.
+    for z in &mut height {
+        *z += 375.;
+    }
+    let full = profile_parcels(&pressure, &height, &temperature, &dewpoint, 0, None).unwrap();
+    for (top, diagnostic) in [(3, 12), (6, 13)] {
+        let to_top = |height: &[f64]| {
+            profile_parcels(
+                &pressure[..=top],
+                &height[..=top],
+                &temperature[..=top],
+                &dewpoint[..=top],
+                0,
+                None,
+            )
+            .unwrap()[0][diagnostic]
+        };
+        let full_cape = full[0][diagnostic];
+        assert!(full_cape > 0.);
+        let cape_at_top = to_top(&height);
+        assert!(
+            (cape_at_top - full_cape).abs() < 1e-8,
+            "{top} km: {cape_at_top} != {full_cape}"
+        );
+
+        let mut short_height = height.clone();
+        short_height[top] -= 1.;
+        assert!(to_top(&short_height).is_nan());
+    }
+}
+
+#[test]
 fn unstable_profile_produces_three_finite_parcels() {
     let (pressure, height, temperature, dewpoint) = unstable_profile();
     let result = profile_parcels(&pressure, &height, &temperature, &dewpoint, 0, None).unwrap();

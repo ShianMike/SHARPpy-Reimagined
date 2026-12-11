@@ -218,6 +218,37 @@ fn ecape_uses_each_parcels_ascent_and_preserves_missing_values() {
     assert_ne!(values[0], values[3]);
     assert_eq!(&values[4..], &[Some(0.), None, None]);
 
+    let mut missing_upper_winds = data.clone();
+    for (index, &height) in data[1].iter().enumerate() {
+        if height - data[1][0] > 7000. {
+            missing_upper_winds[4][index] = -9999.;
+            missing_upper_winds[5][index] = f64::NAN;
+        }
+    }
+    let without_upper_winds = parcel_values(
+        missing_upper_winds.each_ref().map(Vec::as_slice),
+        0,
+        -9999.,
+        &parcels,
+    );
+    assert_eq!(without_upper_winds, values);
+
+    for (index, &height) in data[1].iter().enumerate() {
+        if height - data[1][0] > 5000. {
+            missing_upper_winds[4][index] = -9999.;
+        }
+    }
+    let without_deep_winds = parcel_values(
+        missing_upper_winds.each_ref().map(Vec::as_slice),
+        0,
+        -9999.,
+        &parcels,
+    );
+    assert_eq!(
+        without_deep_winds,
+        [None, None, None, None, Some(0.), None, None]
+    );
+
     let shallow = data.map(|column| column.into_iter().take(4).collect::<Vec<_>>());
     let values = parcel_values(shallow.each_ref().map(Vec::as_slice), 0, -9999., &parcels);
     assert_eq!(values, [None, None, None, None, Some(0.), None, None]);

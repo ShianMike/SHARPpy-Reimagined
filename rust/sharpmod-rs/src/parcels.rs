@@ -478,21 +478,22 @@ fn partial_positive_energy(
     previous_parcel_temperature: f64,
     target_height: f64,
 ) -> f64 {
-    let height_pairs: Vec<(f64, f64)> = profile
+    let upper = profile
         .levels
-        .iter()
-        .map(|level| (level.height, level.pressure.log10()))
-        .collect();
-    if height_pairs.len() < 2 {
+        .partition_point(|level| level.height <= target_height);
+    if upper == 0 {
         return f64::NAN;
     }
-    let upper = height_pairs.partition_point(|pair| pair.0 <= target_height);
-    if upper == 0 || upper == height_pairs.len() {
+    let lower = profile.levels[upper - 1];
+    let target_pressure = if lower.height == target_height {
+        lower.pressure
+    } else if let Some(upper) = profile.levels.get(upper) {
+        let log_p = lower.pressure.log10();
+        let weight = (target_height - lower.height) / (upper.height - lower.height);
+        10.0_f64.powf(log_p + weight * (upper.pressure.log10() - log_p))
+    } else {
         return f64::NAN;
-    }
-    let (h0, p0) = height_pairs[upper - 1];
-    let (h1, p1) = height_pairs[upper];
-    let target_pressure = 10.0_f64.powf(p0 + ((target_height - h0) / (h1 - h0)) * (p1 - p0));
+    };
     let target_parcel_temperature = wet_lift(
         previous.pressure,
         previous_parcel_temperature,

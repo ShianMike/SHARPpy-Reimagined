@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up GREFS probability maps by projecting each target latitude and
+  longitude once per frame.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

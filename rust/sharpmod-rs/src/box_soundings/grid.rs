@@ -61,13 +61,22 @@ impl Lambert {
         })
     }
 
-    pub fn project(self, longitude: f64, latitude: f64) -> Coordinate {
-        let rho = self.radius * self.factor
+    pub(crate) fn projected_radius(self, latitude: f64) -> f64 {
+        self.radius * self.factor
             / (std::f64::consts::FRAC_PI_4 + latitude.to_radians() / 2.0)
                 .tan()
-                .powf(self.n);
+                .powf(self.n)
+    }
+
+    pub(crate) fn longitude_sin_cos(self, longitude: f64) -> (f64, f64) {
         let angle = self.n * normalize_longitude(longitude - self.central_longitude).to_radians();
-        (rho * angle.sin(), -rho * angle.cos())
+        (angle.sin(), angle.cos())
+    }
+
+    pub fn project(self, longitude: f64, latitude: f64) -> Coordinate {
+        let rho = self.projected_radius(latitude);
+        let (sin, cos) = self.longitude_sin_cos(longitude);
+        (rho * sin, -rho * cos)
     }
 
     pub fn unproject(self, x: f64, y: f64) -> Coordinate {

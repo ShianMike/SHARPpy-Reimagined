@@ -22,15 +22,21 @@ impl ProbabilityGrid {
         // This smaller frame still oversamples SPC's roughly 40 km grid.
         let (width, height) = (720, 360);
         let (west, east, south, north) = bounds;
+        // Each target column has one cone angle, and each row has one radius.
+        let angles: Vec<_> = (0..width)
+            .map(|column| {
+                let longitude = west + (column as f64 + 0.5) * (east - west) / width as f64;
+                self.projection.longitude_sin_cos(longitude)
+            })
+            .collect();
         let mut x = Vec::with_capacity(width * height);
         let mut y = Vec::with_capacity(width * height);
         for row in 0..height {
             let latitude = north - (row as f64 + 0.5) * (north - south) / height as f64;
-            for column in 0..width {
-                let longitude = west + (column as f64 + 0.5) * (east - west) / width as f64;
-                let (gx, gy) = self.projection.project(longitude, latitude);
-                x.push((gx - self.origin.0) / self.dx);
-                y.push((gy - self.origin.1) / self.dy);
+            let rho = self.projection.projected_radius(latitude);
+            for &(sin, cos) in &angles {
+                x.push((rho * sin - self.origin.0) / self.dx);
+                y.push((-rho * cos - self.origin.1) / self.dy);
             }
         }
         reproject::regional(
@@ -144,4 +150,45 @@ pub(crate) fn decode(
     Err(GribError::new(
         "requested probability record is absent from GREFS file",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_matches_individually_projected_pixel_centres() {
+        let projection = Lambert::new(-95., 25., 25., 6_371_229.).unwrap();
+        let origin = projection.project(-133.459, 12.19);
+        let grid = ProbabilityGrid {
+            values: Array2::from_shape_fn((NY, NX), |(y, x)| ((x + 5 * y) % 101) as f32),
+            projection,
+            origin,
+            dx: 40635.,
+            dy: 40635.,
+        };
+        let points = [(0, 0), (61, 103), (180, 360), (315, 613), (359, 719)];
+        let (x, y): (Vec<_>, Vec<_>) = points
+            .iter()
+            .map(|&(row, col)| {
+                let lon = -130. + (col as f64 + 0.5) * 65. / 720.;
+                let lat = 55. - (row as f64 + 0.5) * 33. / 360.;
+                let (gx, gy) = projection.project(lon, lat);
+                ((gx - origin.0) / grid.dx, (gy - origin.1) / grid.dy)
+            })
+            .unzip();
+        let expected = reproject::regional(
+            grid.values.view(),
+            Array1::from_vec(x).view(),
+            Array1::from_vec(y).view(),
+            (points.len(), 1),
+        )
+        .unwrap();
+        let frame = grid.reproject((-130., -65., 22., 55.)).unwrap();
+        assert_eq!(frame.dim(), (360, 720));
+        assert!(frame[[180, 360]].is_finite());
+        for ((row, col), &value) in points.into_iter().zip(&expected) {
+            assert_eq!(frame[[row, col]].to_bits(), value.to_bits());
+        }
+    }
 }

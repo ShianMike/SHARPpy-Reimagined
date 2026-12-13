@@ -28,11 +28,8 @@ fn slice_or_vec<'a>(arr: &'a PyReadonlyArray1<'_, f64>) -> Cow<'a, [f64]> {
 /// Resolve `(pressure hPa, height m MSL)` of the first `temp_c` isotherm crossing.
 ///
 /// Levels whose temperature, log-pressure, or height entry is non-finite are
-/// dropped before the scan, matching the Python masked-array filtering. Order
-/// of operations matches the Python source exactly: exact reported-level hits
-/// win, then the "never crossed" guard, then the first bracketing pair with
-/// linear interpolation of both `log10(pressure)` and height against
-/// temperature.
+/// skipped. Exact reported-level hits win over the first bracketing pair.
+/// Interpolate both `log10(pressure)` and height against temperature.
 pub(crate) fn compute_isotherm_pres_and_hght(
     tmpc: &[f64],
     logp: &[f64],
@@ -43,54 +40,36 @@ pub(crate) fn compute_isotherm_pres_and_hght(
         return Err("tmpc, logp, and hght columns must have matching lengths".to_string());
     }
 
-    let mut temps: Vec<f64> = Vec::with_capacity(tmpc.len());
-    let mut logs: Vec<f64> = Vec::with_capacity(tmpc.len());
-    let mut heights: Vec<f64> = Vec::with_capacity(tmpc.len());
-    for ((&t, &l), &h) in tmpc.iter().zip(logp.iter()).zip(hght.iter()) {
-        if t.is_finite() && l.is_finite() && h.is_finite() {
-            temps.push(t);
-            logs.push(l);
-            heights.push(h);
-        }
-    }
-    if temps.len() < 2 {
+    if !temp_c.is_finite() {
         return Ok(None);
     }
 
-    let diff: Vec<f64> = temps.iter().map(|&value| value - temp_c).collect();
-
-    // Exact hit on a reported level: return it directly (first occurrence).
-    for (i, &delta) in diff.iter().enumerate() {
-        if delta == 0.0 {
-            return Ok(Some((10.0_f64.powf(logs[i]), heights[i])));
-        }
-    }
-
-    // Isotherm never crossed: all temperatures strictly above or strictly
-    // below (a non-finite target makes every delta NaN, so it lands here too).
-    if !temp_c.is_finite()
-        || diff.iter().all(|&delta| delta > 0.0)
-        || diff.iter().all(|&delta| delta < 0.0)
-    {
-        return Ok(None);
-    }
-
-    // First index whose bracketing pair straddles the isotherm.
-    let Some(i) = diff
-        .windows(2)
-        .position(|window| window[0] * window[1] < 0.0)
-    else {
+    let usable = |&i: &usize| tmpc[i].is_finite() && logp[i].is_finite() && hght[i].is_finite();
+    let mut levels = (0..tmpc.len()).filter(usable);
+    let (Some(mut lower), Some(second)) = (levels.next(), levels.next()) else {
         return Ok(None);
     };
+    if tmpc[lower] == temp_c {
+        return Ok(Some((10.0_f64.powf(logp[lower]), hght[lower])));
+    }
+    let mut bracket = None;
+    for upper in std::iter::once(second).chain(levels) {
+        // A later exact observation takes precedence over an earlier crossing.
+        if tmpc[upper] == temp_c {
+            return Ok(Some((10.0_f64.powf(logp[upper]), hght[upper])));
+        }
+        if bracket.is_none() && (tmpc[lower] - temp_c) * (tmpc[upper] - temp_c) < 0.0 {
+            bracket = Some((lower, upper));
+        }
+        lower = upper;
+    }
 
-    // np.interp against [t_next, t_curr]: with exactly two points the result
-    // is the straight line through them regardless of the x ordering, so one
-    // linear formula covers both the normal and the inverted crossing.
-    let t_curr = temps[i];
-    let t_next = temps[i + 1];
-    let weight = (temp_c - t_next) / (t_curr - t_next);
-    let logp_i = logs[i + 1] + weight * (logs[i] - logs[i + 1]);
-    let hght_i = heights[i + 1] + weight * (heights[i] - heights[i + 1]);
+    let Some((i, j)) = bracket else {
+        return Ok(None);
+    };
+    let weight = (temp_c - tmpc[j]) / (tmpc[i] - tmpc[j]);
+    let logp_i = logp[j] + weight * (logp[i] - logp[j]);
+    let hght_i = hght[j] + weight * (hght[i] - hght[j]);
     Ok(Some((10.0_f64.powf(logp_i), hght_i)))
 }
 
@@ -142,12 +121,23 @@ pub(crate) fn compute_prepare_interpolator(
     max_gap_m: f64,
 ) -> NativeVerticalInterpolator {
     let size = heights.len().min(values.len());
-    let mut pairs: Vec<(f64, f64)> = heights[..size]
+    let heights = &heights[..size];
+    let values = &values[..size];
+    let finite = heights
         .iter()
-        .zip(&values[..size])
-        .filter(|(&h, v): &(&f64, &f64)| h.is_finite() && v.is_finite())
-        .map(|(&h, &v)| (h, v))
-        .collect();
+        .copied()
+        .zip(values.iter().copied())
+        .filter(|(h, v)| h.is_finite() && v.is_finite());
+    if heights.is_sorted_by(|a, b| a < b) {
+        let mut x = Vec::with_capacity(size);
+        let mut y = Vec::with_capacity(size);
+        for (h, v) in finite {
+            x.push(h);
+            y.push(v);
+        }
+        return NativeVerticalInterpolator { x, y, max_gap_m };
+    }
+    let mut pairs: Vec<_> = finite.collect();
     // Stable ascending order so duplicate heights keep the first value seen.
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
     pairs.dedup_by(|a, b| a.0 == b.0);
@@ -188,6 +178,22 @@ pub(crate) fn compute_native_six_km_cape_eligible(
     let sfc_h = hght[idx];
     if !sfc_h.is_finite() {
         return false;
+    }
+    if hght.is_sorted() {
+        // Levels below the surface index cannot contribute a positive AGL
+        // height. Stop at the cap, retaining the gap to the cap itself.
+        let mut previous = 0.0;
+        for &h in &hght[idx + 1..] {
+            let agl = h - sfc_h;
+            if agl >= 6000.0 {
+                break;
+            }
+            if agl - previous > max_gap_m {
+                return false;
+            }
+            previous = agl;
+        }
+        return 6000.0 - previous <= max_gap_m;
     }
     let mut levels: Vec<f64> = Vec::with_capacity(n + 2);
     levels.push(0.0);
@@ -260,6 +266,34 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() <= 1e-9
+    }
+
+    #[test]
+    fn a_later_exact_temperature_beats_an_earlier_crossing() {
+        let logp = [3.0, 2.9, f64::NAN, 2.0];
+        let heights = [0., 500., 600., 750.];
+        let hit = compute_isotherm_pres_and_hght(&[1., -1., 0., 0.], &logp, &heights, 0.).unwrap();
+        assert_eq!(hit, Some((100., 750.)));
+        assert_eq!(
+            compute_isotherm_pres_and_hght(&[0., 1.], &[3., f64::NAN], &[0., 1.], 0.).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn ascending_profiles_keep_finite_pairs_and_the_final_gap() {
+        let heights = [-100., 0., 2000., 4000., 6100.];
+        let interp = compute_prepare_interpolator(&heights, &[f64::NAN, 10., 6., 2.], 2500.);
+        assert_eq!(interp.x, [0., 2000., 4000.]);
+        assert_eq!(interp.y, [10., 6., 2.]);
+        assert!(compute_native_six_km_cape_eligible(&heights, 1, 2000.));
+        assert!(!compute_native_six_km_cape_eligible(&heights, 1, 1999.));
+        // An out-of-order level can fill what initially looks like a gap.
+        assert!(compute_native_six_km_cape_eligible(
+            &[0., 4000., 2000.],
+            0,
+            2000.
+        ));
     }
 
     #[test]

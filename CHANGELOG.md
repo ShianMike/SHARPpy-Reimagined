@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up GOES sampling by reusing longitude angles and checking each
+  estimated source interval against the original fixed-grid coordinates.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

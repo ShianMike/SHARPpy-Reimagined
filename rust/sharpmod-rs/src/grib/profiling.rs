@@ -53,14 +53,25 @@ fn profile_configured_point_extraction() {
         "geometry_evicted",
         "geometry_reuse_3",
     ] {
-        if label == "geometry_evicted" {
-            inventory_cache().grid_points.clear();
+        // Exercise geometry itself even when the final column would be a hit.
+        if matches!(label, "geometry_evicted" | "geometry_reuse_3") {
+            let mut cache = inventory_cache();
+            cache.decoded_points.clear();
+            if label == "geometry_evicted" {
+                cache.grid_points.clear();
+            }
         }
         TIMINGS.with(|timings| *timings.borrow_mut() = Some(BTreeMap::new()));
         let started = Instant::now();
         let result = decode_grib_point(&fixture, &library, 35.18, -97.44, Some(-9999.0)).unwrap();
         let elapsed = started.elapsed();
         let timings = TIMINGS.with(|timings| timings.borrow_mut().take().unwrap());
+        if label.starts_with("inventory_reuse_") && result.matrix.len() <= point_cache::MAX_VALUES {
+            assert!(
+                !timings.contains_key("values_unpack_extract"),
+                "{label} unpacked a cached column"
+            );
+        }
         let output = serde_json::json!({
             "matrix_bits": result.matrix.iter().map(|value| value.to_bits()).collect::<Vec<_>>(),
             "levels": result.level_count,

@@ -1696,13 +1696,13 @@ pub fn decode_grib_points(
     }
 
     let (_file, mapping, identity) = open_grib_mapping(grib_path)?;
-    let generation = if coordinates.len() == 1 && mapping.len() >= point_cache::MIN_FILE_BYTES {
+    let generation = if coordinates.len() == 1 {
         let cache = inventory_cache();
         cache.enabled.then_some(cache.generation)
     } else {
         None
     };
-    // Large packed grids can take seconds to unpack. Hash the current bytes
+    // Even small packed grids can take seconds to unpack. Hash the current bytes
     // outside the ecCodes lock so repeat requests can skip decompression safely.
     let content = generation.map(|_| point_cache::fingerprint(&mapping));
     let point_key = content.map(|content| point_cache::Key::new(content, coordinates[0], missing));
@@ -1715,7 +1715,13 @@ pub fn decode_grib_points(
         }
         Some(inventory)
     });
-    if let Some(key) = &point_key {
+    // Rebuild compact inventories after replacement, even for identical bytes.
+    // Only a streaming download can seed a column without an inventory.
+    let may_stream = mapping.len() as u64 >= streaming::Request::MIN_BYTES;
+    if let Some(key) = point_key
+        .as_ref()
+        .filter(|_| cached_inventory.is_some() || may_stream)
+    {
         let point = {
             let mut cache = inventory_cache();
             (cache.enabled && generation == Some(cache.generation))
@@ -2078,16 +2084,31 @@ mod tests {
         };
         let fixture = Path::new(&fixture);
         let library = Path::new(&library);
-        let requests = [(35.18, -97.44), (35.18, -97.44), (35.23, -97.39)];
+        let requests = [
+            (35.18, -97.44),
+            (35.18, -97.44),
+            (35.18001, -97.44001),
+            (35.23, -97.39),
+            (36.18, -98.44),
+        ];
 
         clear_grib_inventory_cache(true);
         set_grib_inventory_cache_enabled(true);
         let scalars = requests
             .iter()
             .map(|(latitude, longitude)| {
-                decode_grib_point(fixture, library, *latitude, *longitude, Some(-9999.0))
+                let started = std::time::Instant::now();
+                let point =
+                    decode_grib_point(fixture, library, *latitude, *longitude, Some(-9999.0))?;
+                eprintln!(
+                    "{latitude},{longitude} -> {},{} in {:.3} ms",
+                    point.selected_latitude,
+                    point.selected_longitude,
+                    started.elapsed().as_secs_f64() * 1000.0,
+                );
+                Ok(point)
             })
-            .collect::<Result<Vec<_>, _>>()
+            .collect::<Result<Vec<_>, GribError>>()
             .unwrap();
         let decoded = decode_grib_points(fixture, library, &requests, Some(-9999.0)).unwrap();
 

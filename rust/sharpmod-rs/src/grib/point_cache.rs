@@ -3,9 +3,8 @@
 use super::{DecodedPoint, COLUMN_COUNT};
 use std::collections::VecDeque;
 
-pub(super) const MIN_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_POINTS: usize = 16;
-const MAX_VALUES: usize = COLUMN_COUNT * 512;
+pub(super) const MAX_VALUES: usize = COLUMN_COUNT * 512;
 
 pub(super) type Fingerprint = [u8; 32];
 

@@ -11,7 +11,7 @@ mod surface_wind;
 
 use numpy::{
     ndarray::{ArrayD, ArrayViewD},
-    AllowTypeChange, IntoPyArray, PyArrayDyn, PyArrayLikeDyn,
+    AllowTypeChange, IntoPyArray, PyArrayDyn, PyArrayLikeDyn, PyUntypedArrayMethods,
 };
 use pyo3::{
     exceptions::PyKeyError,

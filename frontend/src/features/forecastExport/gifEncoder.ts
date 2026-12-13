@@ -34,7 +34,7 @@ export function createGifEncoder() {
 
   let screenWidth = 0, screenHeight = 0, minCodeSize = 2, transparentIndex = 0;
   let paletteR: Int16Array | undefined, paletteG: Int16Array | undefined, paletteB: Int16Array | undefined;
-  let displayed: Uint8Array | undefined, indicesBuf: Uint8Array | undefined, unchangedBuf: Uint8Array | undefined;
+  let displayed: Uint8Array | undefined, indicesBuf: Uint8Array | undefined;
 
   return (frame: GifFrame): Uint8Array<ArrayBuffer> => {
     const { width, height, delay } = frame;
@@ -58,28 +58,28 @@ export function createGifEncoder() {
         paletteR[i] = palette[i]?.[0] ?? 0; paletteG[i] = palette[i]?.[1] ?? 0; paletteB[i] = palette[i]?.[2] ?? 0;
       }
       indicesBuf = new Uint8Array(pixelCount);
-      unchangedBuf = new Uint8Array(pixelCount);
       writeGifHeader(out, width, height, palette, gctBits);
     } else if (width !== screenWidth || height !== screenHeight) {
       throw new Error("All GIF frames must share the same dimensions.");
     }
 
-    if (!paletteR || !paletteG || !paletteB || !indicesBuf || !unchangedBuf) {
+    if (!paletteR || !paletteG || !paletteB || !indicesBuf) {
       throw new Error("The GIF palette could not be prepared.");
     }
 
     const indices = indicesBuf;
+    const pixels = new DataView(frame.rgba);
 
     for (let p = 0; p < pixelCount; p++) {
-      const o = p * 4, r = rgba[o] ?? 0, g = rgba[o + 1] ?? 0, b = rgba[o + 2] ?? 0;
-      const rgb = (r << 16) | (g << 8) | b;
+      // Big-endian RGBA lets the cache ignore alpha with one shift.
+      const rgb = pixels.getUint32(p * 4) >>> 8;
       const slot = Math.imul(rgb, 0x9e3779b1) >>> 16;
       // Store the full RGB key with the index so hash collisions leave color matching deterministic.
       const cached = rgbCache[slot] ?? -1;
       if (cached !== -1 && (cached >>> 8) === rgb) {
         indices[p] = cached & 0xff;
       } else {
-        const index = nearestPaletteIndex(r, g, b, paletteR, paletteG, paletteB);
+        const index = nearestPaletteIndex(rgb >>> 16, (rgb >>> 8) & 255, rgb & 255, paletteR, paletteG, paletteB);
         rgbCache[slot] = (rgb << 8) | index;
         indices[p] = index;
       }
@@ -91,9 +91,9 @@ export function createGifEncoder() {
       lzw.writeFrame(out, {
         ...sharedFrame, left: 0, top: 0, width, height, transparent: false, indices, unchanged: null,
       });
-      displayed = new Uint8Array(indices);
     } else {
-      const unchanged = unchangedBuf;
+      // Each previous index is read once. Replace it with its transparency flag.
+      const unchanged = displayed;
       let minX = width, minY = height, maxX = -1, maxY = -1;
 
       for (let y = 0; y < height; y++) {
@@ -134,12 +134,12 @@ export function createGifEncoder() {
           ...sharedFrame, left: minX, top: minY, width: subW, height: subH, transparent: true,
           indices: subIdx, unchanged: subUnch,
         });
-
-        if (fullRect) displayed.set(subIdx);
-        else for (let sy = 0; sy < subH; sy++) displayed.set(subIdx.subarray(sy * subW, (sy + 1) * subW), (minY + sy) * width + minX);
       }
     }
 
+    // Keep the full indexed image even when only a rectangle was written.
+    indicesBuf = displayed ?? new Uint8Array(pixelCount);
+    displayed = indices;
     const bytes = out.bytes();
     out.reset();
     return bytes;

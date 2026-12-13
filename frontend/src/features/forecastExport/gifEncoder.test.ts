@@ -244,6 +244,24 @@ it("keeps dark basemap texture and low-contrast changes across composited frames
   expect(frames[3]).toMatchObject({ left: 28, top: 20, width: 6, height: 6, transparent: true });
 });
 
+it("keeps the full indexed image across crops, repeats and reversals", () => {
+  const encode = createGifEncoder();
+  const red = [255, 0, 0, 255], blue = [0, 0, 255, 255];
+  const start = Uint8Array.of(...red, ...blue, ...red, ...blue);
+  const left = Uint8Array.of(...blue, ...blue, ...red, ...blue);
+  const right = Uint8Array.of(...blue, ...blue, ...red, ...red);
+  const expected = [start, left, left, right, start, start];
+  const chunks = expected.map((pixels, i) => {
+    const source = pixels.slice();
+    if (i === 2) source[3] = 0; // Alpha does not participate in RGB palette lookup.
+    return encode({ rgba: source.buffer, width: 2, height: 2, delay: 200 });
+  });
+  const { frames } = decodeGifAnimation(Buffer.concat([...chunks, Uint8Array.of(0x3b)]));
+  expect(frames.map((frame) => frame.rgba)).toEqual(expected);
+  expect(frames[3]).toMatchObject({ left: 1, top: 1, width: 1, height: 1 });
+  expect(frames[4]).toMatchObject({ width: 2, height: 2 });
+});
+
 it("retains nearby dark shades when the global palette has room", () => {
   const width = 32, height = 2;
   const dark = [32, 40, 48, 255], lighter = [40, 44, 52, 255];

@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Smooth pressure contours in parallel row bands with bounded intermediate
+  storage while preserving the original mask and weights.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

@@ -6,6 +6,46 @@ use super::{
 use super::{ParcelProfile, PressureSeries};
 
 #[test]
+fn sampled_log_pressures_keep_masked_brackets_ties_and_endpoint_tolerance() {
+    let pressures = [1000., 925., 850., 850., 700., 500.];
+    let temperature = PressureSeries::new(&pressures, &[27., 20., 17., 16., 12., -9.], None);
+    let dewpoint = PressureSeries::new(&pressures, &[19., -9999., 10., 8., 3., -20.], Some(-9999.));
+    let mut temp_at = temperature.log_sampler();
+    let mut dew_at = dewpoint.log_sampler();
+    for p in [
+        1010.0_f64,
+        1000.001,
+        949.,
+        948.,
+        925.,
+        924.,
+        850.,
+        850.,
+        849.,
+        701.,
+        500.,
+        490.,
+        0.,
+        f64::NAN,
+        700.,
+        851.,
+        999.,
+    ] {
+        let logp = p.log10();
+        for (sampled, expected) in [
+            (temp_at(logp), temperature.at(p)),
+            (dew_at(logp), dewpoint.at(p)),
+        ] {
+            assert!(
+                (sampled.is_nan() && expected.is_nan()) || sampled.to_bits() == expected.to_bits()
+            );
+        }
+    }
+    assert_eq!(temp_at(850.0_f64.log10()), 16.);
+    assert_eq!(dew_at(850.0_f64.log10()), 8.);
+}
+
+#[test]
 fn bundled_soundings_preserve_thermodynamic_diagnostics() {
     for (name, text) in [
         (

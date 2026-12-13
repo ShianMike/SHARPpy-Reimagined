@@ -167,6 +167,34 @@ pub(crate) fn clear_cache() {
         .clear();
 }
 
+// Reflect only pixel centres with exactly opposite longitude differences.
+// Within half the site's absolute longitude, both subtractions are exact
+// (Sterbenz's lemma). Leave near-zero angles and other pairs independent.
+fn projection_columns(
+    site_lon: f64,
+    bounds: Bounds,
+    width: usize,
+) -> Vec<(usize, f64, Option<usize>)> {
+    let step = (bounds.east - bounds.west) / width as f64;
+    let longitude = |i: usize| bounds.west + (i as f64 + 0.5) * step;
+    let mut columns = Vec::with_capacity(width);
+    for left in 0..width.div_ceil(2) {
+        let right = width - 1 - left;
+        let west = longitude(left);
+        let east = longitude(right);
+        let delta = site_lon - west;
+        if delta > 1e-9 && delta < site_lon.abs() * 0.5 && delta == east - site_lon {
+            columns.push((left, west, Some(right)));
+        } else {
+            columns.push((left, west, None));
+            if right != left {
+                columns.push((right, east, None));
+            }
+        }
+    }
+    columns
+}
+
 fn projection(site: &RadarSite, bounds: Bounds, width: usize, height: usize) -> Arc<Projection> {
     let key = ProjectionKey {
         site_lat: site.lat.to_bits(),
@@ -197,7 +225,8 @@ fn projection(site: &RadarSite, bounds: Bounds, width: usize, height: usize) -> 
     };
     let rows_per_chunk = height.div_ceil(workers).max(1);
     let lat_step = (bounds.north - bounds.south) / height as f64;
-    let lon_step = (bounds.east - bounds.west) / width as f64;
+    let columns = projection_columns(site.lon, bounds, width);
+    let columns = columns.as_slice();
     std::thread::scope(|scope| {
         let mut bearing_chunks = bearings.chunks_mut(rows_per_chunk * width);
         let mut range_chunks = ranges.chunks_mut(rows_per_chunk * width);
@@ -210,12 +239,16 @@ fn projection(site: &RadarSite, bounds: Bounds, width: usize, height: usize) -> 
                     let row = first_row + local_row;
                     let latitude = bounds.north - (row as f64 + 0.5) * lat_step;
                     let row_start = local_row * width;
-                    for column in 0..width {
-                        let longitude = bounds.west + (column as f64 + 0.5) * lon_step;
+                    for &(column, longitude, mirror) in columns {
                         let (distance, bearing, _, _): (f64, f64, f64, f64) =
                             earth.inverse(site.lat, site.lon, latitude, longitude);
                         b_chunk[row_start + column] = bearing.rem_euclid(360.0) as f32;
                         r_chunk[row_start + column] = distance as f32;
+                        if let Some(other) = mirror {
+                            // Reflect the signed WGS84 bearing before rounding to f32.
+                            b_chunk[row_start + other] = (-bearing).rem_euclid(360.0) as f32;
+                            r_chunk[row_start + other] = distance as f32;
+                        }
                     }
                 }
             });
@@ -664,6 +697,64 @@ pub(crate) fn colour(value: f64, palette: &Palette) -> Result<[u8; 3], String> {
 #[cfg(test)]
 mod projection_cache_tests {
     use super::*;
+
+    #[test]
+    fn pair_only_exactly_reflected_pixel_centres() {
+        let bounds = Bounds {
+            west: -99.,
+            east: -95.,
+            south: 33.,
+            north: 37.,
+        };
+        let columns = projection_columns(-97., bounds, 8);
+        assert_eq!(columns.len(), 4);
+        assert_eq!(columns[0], (0, -98.75, Some(7)));
+        assert_eq!(projection_columns(-97., bounds, 5).len(), 3);
+        assert_eq!(projection_columns(-97.25, bounds, 8).len(), 8);
+        let shifted = Bounds {
+            east: bounds.east.next_up(),
+            ..bounds
+        };
+        assert!(projection_columns(-97., shifted, 8).len() > 4);
+    }
+
+    #[test]
+    fn reflected_ranges_and_bearings_match_independent_wgs84_inverses() {
+        let earth = Geodesic::wgs84();
+        let mut site = crate::radar_sites::sites()[0].clone();
+        for (lat, lon) in [(35., -97.), (-22.27611, 166.45278), (0., 8.), (53., 0.)] {
+            site.lat = lat;
+            site.lon = lon;
+            for (width, east) in [(64, lon + 2.), (59, lon + 2.), (32, lon + 1.83)] {
+                let bounds = Bounds {
+                    west: lon - 2.,
+                    east,
+                    south: lat - 2.,
+                    north: lat + 2.,
+                };
+                let height = 27;
+                let result = projection(&site, bounds, width, height);
+                let dx = (east - bounds.west) / width as f64;
+                let dy = (bounds.north - bounds.south) / height as f64;
+                for row in 0..height {
+                    for col in 0..width {
+                        let (distance, bearing, _, _): (f64, f64, f64, f64) = earth.inverse(
+                            lat,
+                            lon,
+                            bounds.north - (row as f64 + 0.5) * dy,
+                            bounds.west + (col as f64 + 0.5) * dx,
+                        );
+                        let i = row * width + col;
+                        assert_eq!(result.ranges[i].to_bits(), (distance as f32).to_bits());
+                        assert_eq!(
+                            result.bearings[i].to_bits(),
+                            (bearing.rem_euclid(360.) as f32).to_bits()
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     fn key(pixels: usize) -> ProjectionKey {
         ProjectionKey {

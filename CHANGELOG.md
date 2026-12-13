@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reduce CPU time spent preparing Smooth forecast map layers by reusing the
+  packed pixel values for each 16-bit cell code.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

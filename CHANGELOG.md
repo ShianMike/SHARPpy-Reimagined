@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reuse exact neighboring contour level ranges and avoid repeated gap scans
+  when simplifying dense, fully finite fields.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

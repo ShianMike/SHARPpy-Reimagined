@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Check embedded radar legend signatures without copying the complete legend
+  into a second image buffer.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

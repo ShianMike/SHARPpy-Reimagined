@@ -82,7 +82,10 @@ describe("map contracts", () => {
     const frame = parseShrf(bytes(radarShrf));
     const encoded = btoa(String.fromCharCode(...frame.body.slice(0, 8)));
     expect(parseRadarFrame(encodeShrf({ ...frame.header, legendPngBase64: encoded }, frame.body)).legendPng).toBe(`data:image/png;base64,${encoded}`);
-    for (const legendPngBase64 of ["not base64!", btoa("<svg/>"), "A".repeat(175001)]) {
+    const truncated = atob(encoded).slice(0, 7);
+    for (const legendPngBase64 of [
+      "not base64!", btoa("<svg/>"), "A".repeat(175001), btoa(truncated), btoa(truncated + "x"), encoded + "!",
+    ]) {
       expect(() => parseRadarFrame(encodeShrf({ ...frame.header, legendPngBase64 }, frame.body))).toThrow(ContractError);
     }
     const site = parseShrf(bytes(radarSiteShrf));

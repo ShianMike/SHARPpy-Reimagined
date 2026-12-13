@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reduce time and memory used by ERA5 distance calculations and nearest-cell
+  searches on two-dimensional latitude and longitude grids.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

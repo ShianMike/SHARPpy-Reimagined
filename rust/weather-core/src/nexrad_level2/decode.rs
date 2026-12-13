@@ -41,7 +41,7 @@ impl MomentKind {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(PartialEq)]
 struct MomentGeometry {
     num_gates: usize,
     first_gate_m: f64,
@@ -160,12 +160,12 @@ pub(super) fn decode_volume(
 
     let mut cuts: HashMap<(MomentKind, &'static str), DecodedCut> = HashMap::new();
     for moment_kind in [MomentKind::Reflectivity, MomentKind::CorrelationCoefficient] {
-        for (sweep_index, sweep_rays) in sweeps.iter().enumerate() {
+        for (sweep_index, sweep_rays) in sweeps.iter_mut().enumerate() {
             let mut rays: Vec<MomentRay> = Vec::new();
             for ray in sweep_rays {
                 let chosen = match moment_kind {
-                    MomentKind::Reflectivity => ray.ref_moment.as_ref(),
-                    MomentKind::CorrelationCoefficient => ray.rho_moment.as_ref(),
+                    MomentKind::Reflectivity => ray.ref_moment.take(),
+                    MomentKind::CorrelationCoefficient => ray.rho_moment.take(),
                 };
                 let Some((geometry, values)) = chosen else {
                     continue;
@@ -180,8 +180,8 @@ pub(super) fn decode_volume(
                     time: ray.time,
                     lat,
                     lon,
-                    geometry: geometry.clone(),
-                    values: values.clone(),
+                    geometry,
+                    values,
                 });
             }
             if rays.is_empty() {
@@ -440,22 +440,30 @@ fn read_ray(bytes: &[u8], site: &[u8]) -> Result<ParsedRadial, String> {
                 if !valid_geometry(&geometry) {
                     return Err("unsupported Level II moment geometry".into());
                 }
-                let mut values = Vec::with_capacity(gates);
-                for &raw in &block[28..28 + gates] {
-                    let value = match raw {
-                        0 => f32::NAN,
-                        1 if is_ref => f32::INFINITY,
-                        1 => f32::NAN,
-                        _ => {
-                            let value = (f32::from(raw) - offset) / scale;
-                            if !value.is_finite() {
+                let raw = &block[28..28 + gates];
+                let calibrate = |code: u8| match code {
+                    0 => f32::NAN,
+                    1 if is_ref => f32::INFINITY,
+                    1 => f32::NAN,
+                    _ => (f32::from(code) - offset) / scale,
+                };
+                // With positive scale the finite codes are monotone. If an
+                // endpoint overflows, reject only overflows actually present.
+                let values =
+                    if gates >= 256 && calibrate(2).is_finite() && calibrate(255).is_finite() {
+                        let table: [f32; 256] = std::array::from_fn(|i| calibrate(i as u8));
+                        raw.iter().map(|&code| table[usize::from(code)]).collect()
+                    } else {
+                        let mut values = Vec::with_capacity(gates);
+                        for &code in raw {
+                            let value = calibrate(code);
+                            if code > 1 && !value.is_finite() {
                                 return Err("non-finite calibrated Archive II moment".into());
                             }
-                            value
+                            values.push(value);
                         }
+                        values
                     };
-                    values.push(value);
-                }
                 if is_ref {
                     if ref_moment.is_some() {
                         return Err("duplicate REF moment in radial".into());

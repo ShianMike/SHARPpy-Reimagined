@@ -182,9 +182,11 @@ it("crops later frames to their changed bounding box with transparency and shrin
   expect(bytes.length).toBeLessThan(naive.bytes().length + 1);
 });
 
-it("emits a 1x1 transparent frame for identical consecutive frames without losing timing", () => {
+it.each([255, 0])("preserves timing when consecutive RGB values match and the next alpha is %i", (alpha) => {
   const width = 40, height = 30, f0 = makePatternFrame(width, height, 8, 8), encode = createGifEncoder();
-  const bytes = Buffer.concat([encode({ rgba: f0.slice().buffer, width, height, delay: 750 }), encode({ rgba: f0.slice().buffer, width, height, delay: 250 }), new Uint8Array([0x3b])]);
+  const repeat = f0.slice();
+  repeat[3] = alpha;
+  const bytes = Buffer.concat([encode({ rgba: f0.slice().buffer, width, height, delay: 750 }), encode({ rgba: repeat.buffer, width, height, delay: 250 }), new Uint8Array([0x3b])]);
   const decoded = decodeGifAnimation(bytes);
   expect(decoded.frames).toHaveLength(2);
   expect(decoded.frames[1]).toMatchObject({ left: 0, top: 0, width: 1, height: 1, delay: 250, transparent: true });
@@ -221,7 +223,7 @@ it("keeps dark basemap texture and low-contrast changes across composited frames
   const paletteSample = new Uint8Array(first.length + updated.length);
   paletteSample.set(first);
   paletteSample.set(updated, first.length);
-  const sourceFrames = [first, updated, updated, first];
+  const sourceFrames = [first, updated, updated, first, first, updated];
   const encode = createGifEncoder();
   const chunks = sourceFrames.map((rgba, index) => encode({
     rgba: rgba.buffer, width, height, delay: 500, ...(index === 0 ? { paletteSample } : {}),
@@ -238,28 +240,10 @@ it("keeps dark basemap texture and low-contrast changes across composited frames
     }
     return count;
   });
-  expect(wrongPixels).toEqual([0, 0, 0, 0]);
+  expect(wrongPixels).toEqual([0, 0, 0, 0, 0, 0]);
   expect(frames[1]).toMatchObject({ left: 28, top: 20, width: 6, height: 6, transparent: true });
   expect(frames[2]).toMatchObject({ width: 1, height: 1, delay: 500, transparent: true });
   expect(frames[3]).toMatchObject({ left: 28, top: 20, width: 6, height: 6, transparent: true });
-});
-
-it("keeps the full indexed image across crops, repeats and reversals", () => {
-  const encode = createGifEncoder();
-  const red = [255, 0, 0, 255], blue = [0, 0, 255, 255];
-  const start = Uint8Array.of(...red, ...blue, ...red, ...blue);
-  const left = Uint8Array.of(...blue, ...blue, ...red, ...blue);
-  const right = Uint8Array.of(...blue, ...blue, ...red, ...red);
-  const expected = [start, left, left, right, start, start];
-  const chunks = expected.map((pixels, i) => {
-    const source = pixels.slice();
-    if (i === 2) source[3] = 0; // Alpha does not participate in RGB palette lookup.
-    return encode({ rgba: source.buffer, width: 2, height: 2, delay: 200 });
-  });
-  const { frames } = decodeGifAnimation(Buffer.concat([...chunks, Uint8Array.of(0x3b)]));
-  expect(frames.map((frame) => frame.rgba)).toEqual(expected);
-  expect(frames[3]).toMatchObject({ left: 1, top: 1, width: 1, height: 1 });
-  expect(frames[4]).toMatchObject({ width: 2, height: 2 });
 });
 
 it("retains nearby dark shades when the global palette has room", () => {

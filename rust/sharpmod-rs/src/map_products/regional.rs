@@ -1,7 +1,10 @@
 //! Match HRRR products to published regional records without changing their palettes.
 
 use super::*;
-use numpy::{ndarray::IxDyn, PyReadonlyArrayDyn};
+use numpy::{
+    ndarray::{ArrayViewD, IxDyn},
+    PyReadonlyArrayDyn,
+};
 use pyo3::exceptions::PyValueError;
 
 const SHEAR_LEVELS: [u16; 6] = [925, 850, 750, 650, 550, 450];
@@ -131,12 +134,25 @@ fn derive_rap_shallow_shear<'py>(
                 "RAP shear grids must have equal dimensions",
             ));
         }
-        grids.push(grid.as_array().iter().copied().collect::<Vec<_>>());
+        grids.push(copy_shear_grid(grid.as_array()));
     }
     let values = py.detach(|| shallow_shear(&grids));
     Ok(ArrayD::from_shape_vec(IxDyn(&shape), values)
         .expect("preserved shear dimensions")
         .into_pyarray(py))
+}
+
+fn copy_shear_grid(view: ArrayViewD<'_, f32>) -> Vec<f32> {
+    if let Some(values) = view.as_slice() {
+        return values.to_vec();
+    }
+    // Strided inputs must line up by logical cell, even when only one
+    // of the pressure levels has a different memory layout.
+    let mut values = Vec::with_capacity(view.len());
+    for row in view.rows() {
+        values.extend(row.iter().copied());
+    }
+    values
 }
 
 fn shallow_shear(grids: &[Vec<f32>]) -> Vec<f32> {
@@ -172,6 +188,28 @@ fn shallow_shear(grids: &[Vec<f32>]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shear_inputs_keep_logical_order_and_exact_missing_values() {
+        use numpy::ndarray::{arr0, array, s};
+
+        let missing = f32::from_bits(0x7fc0_1234);
+        let field = array![[1.0_f32, -0.0, missing], [4.0, 5.0, 6.0]];
+        for view in [
+            field.view(),
+            field.t(),
+            field.slice(s![..;-1, ..]),
+            field.slice(s![.., ..;-2]),
+            field.slice(s![..0, ..]),
+        ] {
+            let values = copy_shear_grid(view.view().into_dyn());
+            assert!(values
+                .iter()
+                .map(|v| v.to_bits())
+                .eq(view.iter().map(|v| v.to_bits())));
+        }
+        assert_eq!(copy_shear_grid(arr0(3.0).view().into_dyn()), [3.0]);
+    }
 
     #[test]
     fn shallow_shear_brackets_the_actual_terrain_and_preserves_missing_data() {

@@ -97,6 +97,15 @@ pub(crate) fn broadcast(inputs: Vec<NumericGrid<'_>>) -> PyResult<Grids> {
     })
 }
 
+/// Own a two-dimensional map in logical row order before releasing the GIL.
+/// A transposed array may be contiguous in memory but not in row order.
+pub(crate) fn copy_grid_rows<T: Copy>(values: numpy::ndarray::ArrayView2<'_, T>) -> Vec<T> {
+    match values.as_slice() {
+        Some(cells) => cells.to_vec(),
+        None => values.iter().copied().collect(),
+    }
+}
+
 fn common_shape(left: &[usize], right: &[usize]) -> Result<Vec<usize>, &'static str> {
     let rank = left.len().max(right.len());
     let mut output = vec![1; rank];
@@ -156,6 +165,30 @@ mod tests {
             [3.0, 2.0, 1.0, 6.0, 5.0, 4.0]
         );
     }
+    #[test]
+    fn map_grid_copies_preserve_bits_in_logical_order() {
+        let grid = array![
+            [0.0f32, -0.0, 2.0],
+            [f32::from_bits(0x7fc00001), 4.0, f32::INFINITY]
+        ];
+        for view in [
+            grid.view(),
+            grid.t(),
+            grid.slice(s![..;-1, ..]),
+            grid.slice(s![.., ..;-2]),
+            grid.slice(s![..0, ..]),
+            grid.slice(s![..1, ..]).broadcast((4, 3)).unwrap(),
+        ] {
+            let actual = copy_grid_rows(view);
+            assert!(actual
+                .into_iter()
+                .map(f32::to_bits)
+                .eq(view.iter().copied().map(f32::to_bits)));
+        }
+        let fortran = Array2::from_shape_vec((2, 2).f(), vec![1.0f64, 3., 2., 4.]).unwrap();
+        assert_eq!(copy_grid_rows(fortran.view()), [1., 2., 3., 4.]);
+    }
+
     #[test]
     fn broadcasting_preserves_axes_scalars_empty_grids_and_rejects_conflicts() {
         assert_eq!(common_shape(&[2, 1], &[3]).unwrap(), [2, 3]);

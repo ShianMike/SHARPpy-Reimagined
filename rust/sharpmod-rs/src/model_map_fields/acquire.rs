@@ -120,7 +120,9 @@ pub(super) fn load(
                                 let shape = (array.shape()[0], array.shape()[1]);
                                 Ok(Grid {
                                     shape,
-                                    values: array.readonly().as_array().iter().copied().collect(),
+                                    values: crate::numeric_grid::copy_grid_rows(
+                                        array.readonly().as_array(),
+                                    ),
                                 })
                             })
                             .map_err(|error| error.to_string());

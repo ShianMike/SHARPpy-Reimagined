@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reduce filename matching work in cache inventories for the common
+  match-all and literal suffix patterns.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

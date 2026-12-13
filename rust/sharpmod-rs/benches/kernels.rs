@@ -173,6 +173,24 @@ fn kernel_benchmarks(criterion: &mut Criterion) {
     criterion.bench_function("pressure_sort_dedup_100k", |bencher| {
         bencher.iter(|| records::pressure_sort_dedup_indices(black_box(&pressure), Some(-9999.0)))
     });
+    for levels in [37, 137] {
+        let mut column: Vec<_> = (0..levels)
+            .map(|i| 1100.0 - f64::from(i) * (1000.0 / f64::from(levels)))
+            .collect();
+        for order in ["descending", "ascending", "mixed"] {
+            if order == "ascending" {
+                column.reverse();
+            } else if order == "mixed" {
+                for i in 0..column.len() {
+                    let other = (i * 9433 + 217) % column.len();
+                    column.swap(i, other);
+                }
+            }
+            criterion.bench_function(&format!("pressure_sort_dedup_{order}_{levels}"), |b| {
+                b.iter(|| records::pressure_sort_dedup_indices(black_box(&column), Some(-9999.0)))
+            });
+        }
+    }
 }
 
 fn real_sounding_benchmarks(criterion: &mut Criterion) {

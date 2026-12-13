@@ -7,12 +7,12 @@ These paths are unchanged by the preceding performance PRs.
 The initial 2048 × 1024 regional profile took 104 ms on a dense precipitation
 grid and 50 ms for a scalar field. Every wet output sampled up to 20 encoded
 values. The first experiment replaced division with comparisons against the
-three exact band edges for strides 10 and 100. The final version also returns
+three exact band edges for strides 10 and 100. The first patch also returns
 the rate directly and reads interior samples without repeated extrapolation
 checks. It retains the original path for borders and the original division
 rule for custom band widths.
 
-| Case | Base ms | Edges ms | Final ms | Time change |
+| Case | Base ms | Edges ms | First ms | Time change |
 | --- | ---: | ---: | ---: | ---: |
 | global_storm | 60.971 | 39.386 | 29.148 | -52.2% |
 | regional_storm | 101.549 | 80.383 | 35.590 | -65.0% |
@@ -104,4 +104,52 @@ frame-base global_storm 62.1898 55.1104 59.9250 58.6309 55.3463 54.6132 57.6977
 frame-base regional_storm 110.1381 101.3701 96.0717 97.7052 93.3027 95.4562 98.1015
 frame-base global_rain 15.9245 16.2345 17.0522 20.0037 16.8984 16.1183 15.6288
 frame-base regional_rain 29.5051 89.6012 41.9538 34.4616 32.0157 33.5044 32.4759
+```
+
+## Follow-up on sparse fields
+
+The first version above is commit `f60ab39`. The patch also skips cells
+where no corner can vote, even with a zero rate floor, and derives regional
+fractions from the clamped integer positions. In a rotating comparison of
+five variants with 20 samples each, this reduced sparse times from 13.716
+to 10.573 ms globally and 25.598 to 19.644 ms regionally relative to
+`f60ab39`. Dense times were comparable (36.220 to 35.618 ms globally
+and 42.541 to 40.880 ms regionally).
+
+The independent branch rerun below used the same fixture and configuration
+as the first experiment, in order base, first, patch, patch, first, base.
+The last column compares the patch with main.
+
+| Case | Base ms | First ms | Patch ms | Time change |
+| --- | ---: | ---: | ---: | ---: |
+| global_storm | 73.463 | 36.313 | 36.371 | -50.5% |
+| regional_storm | 133.739 | 45.088 | 41.321 | -69.1% |
+| global_rain | 22.298 | 14.445 | 11.509 | -48.4% |
+| regional_rain | 40.538 | 21.131 | 17.408 | -57.1% |
+
+```text
+frame-base global_storm 88.5553 83.7024 78.0750 70.5254 73.9193 78.0109 72.9930
+frame-base regional_storm 138.6249 137.1013 137.7352 125.0837 129.2304 116.9669 118.1919
+frame-base global_rain 23.5766 22.2245 21.2379 17.1287 18.2784 24.6492 21.5044
+frame-base regional_rain 42.3310 46.1436 35.4040 40.6319 36.5314 35.3187 39.1873
+ptype-simple global_storm 34.9093 34.3833 43.6495 43.4012 39.7071 33.3595 36.2861
+ptype-simple regional_storm 45.5097 38.4684 42.5395 50.8342 47.0915 43.0783 42.0994
+ptype-simple global_rain 19.6413 14.4904 14.4005 14.7487 18.5301 14.0937 15.8378
+ptype-simple regional_rain 21.0485 20.7206 19.4679 21.2143 18.0035 21.2806 19.8619
+ptype-final global_storm 37.7807 37.0180 34.6839 33.8316 38.0987 37.4523 37.6217
+ptype-final regional_storm 46.4523 47.9635 45.3087 39.5772 40.9226 40.0189 39.7140
+ptype-final global_rain 12.3828 10.7743 9.5748 14.4997 13.3803 10.4132 10.1510
+ptype-final regional_rain 18.9164 16.3927 15.7418 19.5534 22.4339 16.2375 16.1123
+ptype-final global_storm 38.8040 35.4993 36.7216 36.0196 32.1582 32.5962 35.9262
+ptype-final regional_storm 46.5300 36.9576 40.1777 42.1691 41.7189 36.2575 43.6471
+ptype-final global_rain 10.7667 11.0122 12.9223 12.5481 12.4572 11.2003 11.8179
+ptype-final regional_rain 19.8452 16.8346 15.7142 16.1696 17.9808 18.5545 19.2455
+ptype-simple global_storm 43.1466 39.6543 33.6082 34.5288 36.3395 39.6012 32.1594
+ptype-simple regional_storm 44.0160 44.6657 47.6795 46.4787 40.5251 46.2337 53.6105
+ptype-simple global_rain 12.3748 13.9565 15.1176 10.9897 13.4413 14.7211 13.3976
+ptype-simple regional_rain 18.2421 21.5115 22.4210 21.5876 22.0623 22.0729 19.5317
+frame-base global_storm 71.5950 69.8700 67.8262 74.5438 74.5874 73.0063 70.3102
+frame-base regional_storm 129.2901 134.9953 140.2508 126.3605 134.4854 132.9927 148.5314
+frame-base global_rain 22.8215 22.2694 22.3272 23.9538 24.3797 22.9422 21.3482
+frame-base regional_rain 45.2565 34.8871 35.9523 45.2551 43.1791 40.4451 43.8079
 ```

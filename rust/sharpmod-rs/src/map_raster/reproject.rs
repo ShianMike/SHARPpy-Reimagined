@@ -157,6 +157,9 @@ pub(crate) fn regular_global_ptype(
                     field[[bottom, left]],
                     field[[bottom, right]],
                 ];
+                if inner.iter().all(|v| !v.is_finite()) {
+                    continue;
+                }
                 let xs = [
                     (left + columns - 1) % columns,
                     left,
@@ -208,15 +211,18 @@ pub(crate) fn regional_ptype(
         }
         let x = x.clamp(0.0, (columns - 1) as f64);
         let y = y.clamp(0.0, (rows - 1) as f64);
-        let (left, top) = (x.floor() as usize, y.floor() as usize);
+        let (left, top) = (x as usize, y as usize);
         let (right, bottom) = ((left + 1).min(columns - 1), (top + 1).min(rows - 1));
-        let (tx, ty) = (x.fract(), y.fract());
+        let (tx, ty) = (x - left as f64, y - top as f64);
         let inner = [
             field[[top, left]],
             field[[top, right]],
             field[[bottom, left]],
             field[[bottom, right]],
         ];
+        if inner.iter().all(|v| !v.is_finite()) {
+            return;
+        }
         if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
             *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
                 decode_ptype(
@@ -465,6 +471,29 @@ mod tests {
         let y = Array1::from_shape_fn(24, |i| (i / 6) as f64 + 0.5);
         let regional = regional_ptype(padded.view(), x.view(), y.view(), (6, 4), scale).unwrap();
         assert_eq!(regional.mapv(f32::to_bits), global.mapv(f32::to_bits));
+    }
+
+    #[test]
+    fn missing_corners_have_no_category_even_with_a_zero_rate_floor() {
+        let scale = PtypeScale {
+            stride: 100.0,
+            floor: 0.0,
+            clamp: 80.0,
+        };
+        let mut field = Array2::from_elem((5, 6), 70.0);
+        field[[1, 1]] = f32::NAN;
+        field[[1, 2]] = f32::INFINITY;
+        field[[2, 1]] = f32::NEG_INFINITY;
+        field[[2, 2]] = f32::NAN;
+        let global =
+            regular_global_ptype(field.view(), (6, 4), (-180., 180., -90., 90.), scale).unwrap();
+        assert!(global[[1, 1]].is_nan());
+        let x = array![1.5, 2.5, -0.5];
+        let y = array![1.5, 1.5, 0.0];
+        let regional = regional_ptype(field.view(), x.view(), y.view(), (3, 1), scale).unwrap();
+        assert!(regional[[0, 0]].is_nan());
+        assert!(regional[[0, 1]].is_finite());
+        assert_eq!(regional[[0, 2]], 70.0);
     }
 
     #[test]

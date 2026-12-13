@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reduce time spent joining pressure, thickness and height contour paths
+  by compacting the point index and tracking fewer duplicate edges.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

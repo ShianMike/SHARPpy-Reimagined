@@ -61,23 +61,44 @@ fn index(name: &str, prefix: &str) -> Option<usize> {
         .filter(|n| (1..=64).contains(n))
 }
 
-fn read_samples(dtype: &Datatype, raw: &[u8], expected: usize) -> Result<Vec<f64>, String> {
-    match *dtype {
+enum Samples<'a> {
+    Bytes { codes: &'a [u8], levels: Vec<f32> },
+    Numeric(Vec<f64>),
+}
+
+fn read_samples<'a>(
+    dtype: &Datatype,
+    raw: &'a [u8],
+    expected: usize,
+    calibrate: impl Fn(f64) -> Option<f32>,
+) -> Result<Samples<'a>, String> {
+    let values = match *dtype {
         Datatype::FixedPoint {
-            size: 1,
-            signed: false,
-            ..
-        } if raw.len() == expected => Ok(raw.iter().map(|&b| f64::from(b)).collect()),
-        Datatype::FixedPoint {
-            size: 1,
-            signed: true,
-            ..
-        } if raw.len() == expected => Ok(raw.iter().map(|&b| f64::from(b as i8)).collect()),
+            size: 1, signed, ..
+        } if raw.len() == expected => {
+            let code = |byte: u8| {
+                if signed {
+                    f64::from(byte as i8)
+                } else {
+                    f64::from(byte)
+                }
+            };
+            let levels = (0..=u8::MAX)
+                .map(code)
+                .map(calibrate)
+                .collect::<Option<Vec<_>>>();
+            if let Some(levels) = levels {
+                return Ok(Samples::Bytes { codes: raw, levels });
+            }
+            // Only codes present in the scan can cause a calibration error.
+            // Keep per-ray validation order for partially valid tables.
+            raw.iter().copied().map(code).collect()
+        }
         Datatype::FixedPoint {
             size: 2,
             signed: false,
             byte_order,
-        } if raw.len() == expected * 2 => Ok(raw
+        } if raw.len() == expected * 2 => raw
             .as_chunks::<2>()
             .0
             .iter()
@@ -87,12 +108,12 @@ fn read_samples(dtype: &Datatype, raw: &[u8], expected: usize) -> Result<Vec<f64
                     ByteOrder::BigEndian => u16::from_be_bytes(bytes),
                 })
             })
-            .collect()),
+            .collect(),
         Datatype::FixedPoint {
             size: 2,
             signed: true,
             byte_order,
-        } if raw.len() == expected * 2 => Ok(raw
+        } if raw.len() == expected * 2 => raw
             .as_chunks::<2>()
             .0
             .iter()
@@ -102,11 +123,11 @@ fn read_samples(dtype: &Datatype, raw: &[u8], expected: usize) -> Result<Vec<f64
                     ByteOrder::BigEndian => i16::from_be_bytes(bytes),
                 })
             })
-            .collect()),
+            .collect(),
         Datatype::FloatingPoint {
             size: 4,
             byte_order,
-        } if raw.len() == expected * 4 => Ok(raw
+        } if raw.len() == expected * 4 => raw
             .as_chunks::<4>()
             .0
             .iter()
@@ -116,11 +137,11 @@ fn read_samples(dtype: &Datatype, raw: &[u8], expected: usize) -> Result<Vec<f64
                     ByteOrder::BigEndian => f32::from_be_bytes(bytes),
                 })
             })
-            .collect()),
+            .collect(),
         Datatype::FloatingPoint {
             size: 8,
             byte_order,
-        } if raw.len() == expected * 8 => Ok(raw
+        } if raw.len() == expected * 8 => raw
             .as_chunks::<8>()
             .0
             .iter()
@@ -128,9 +149,10 @@ fn read_samples(dtype: &Datatype, raw: &[u8], expected: usize) -> Result<Vec<f64
                 ByteOrder::LittleEndian => f64::from_le_bytes(bytes),
                 ByteOrder::BigEndian => f64::from_be_bytes(bytes),
             })
-            .collect()),
-        _ => Err("Unsupported ODIM reflectivity array".into()),
-    }
+            .collect(),
+        _ => return Err("Unsupported ODIM reflectivity array".into()),
+    };
+    Ok(Samples::Numeric(values))
 }
 
 pub(super) fn decode(
@@ -258,7 +280,14 @@ pub(super) fn decode(
         return Err("Unsupported ODIM reflectivity array".into());
     }
     let pixels = data.read_raw_bytes().map_err(|e| e.to_string())?;
-    let samples = read_samples(data.dtype(), &pixels, nrays * nbins)?;
+    let calibrate = |code: f64| {
+        if !code.is_finite() || code == nodata || code == undetect {
+            return Some(f32::NAN);
+        }
+        let value = (code * gain + offset) as f32;
+        (-100.0..=120.0).contains(&value).then_some(value)
+    };
+    let samples = read_samples(data.dtype(), &pixels, nrays * nbins, calibrate)?;
     let how = group.group("how").ok();
     let root_how = (object == "SCAN")
         .then(|| file.group("/how").ok())
@@ -330,7 +359,7 @@ pub(super) fn decode(
         return Err("Invalid ODIM azimuth offset".into());
     }
     let mut radials = Vec::with_capacity(nrays);
-    for (row, codes) in samples.chunks_exact(nbins).enumerate() {
+    for row in 0..nrays {
         let (start, width) = match &angles {
             Some((starts, stops)) => (starts[row], (stops[row] - starts[row]).rem_euclid(360.0)),
             None => (offset_angle + row as f64 * uniform_width, uniform_width),
@@ -356,21 +385,19 @@ pub(super) fn decode(
         {
             return Err("Invalid ODIM ray geometry".into());
         }
-        let values = codes
-            .iter()
-            .map(|&code| {
-                if !code.is_finite() || code == nodata || code == undetect {
-                    Ok(f32::NAN)
-                } else {
-                    let value = (code * gain + offset) as f32;
-                    if !value.is_finite() || !(-100.0..=120.0).contains(&value) {
-                        Err("Unsupported ODIM reflectivity calibration".to_owned())
-                    } else {
-                        Ok(value)
-                    }
-                }
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let bins = row * nbins..(row + 1) * nbins;
+        let values = match &samples {
+            Samples::Bytes { codes, levels } => codes[bins]
+                .iter()
+                .map(|&byte| levels[usize::from(byte)])
+                .collect(),
+            Samples::Numeric(codes) => codes[bins]
+                .iter()
+                .copied()
+                .map(calibrate)
+                .collect::<Option<Vec<_>>>()
+                .ok_or("Unsupported ODIM reflectivity calibration")?,
+        };
         radials.push(Radial {
             azimuth: (start + width / 2.0).rem_euclid(360.0),
             width,
@@ -387,4 +414,60 @@ pub(super) fn decode(
         elevation_angle: angle,
         radials,
     })
+}
+
+#[cfg(test)]
+mod sample_tests {
+    use super::*;
+
+    #[test]
+    fn maps_all_byte_codes_with_the_declared_signedness() {
+        let raw: Vec<_> = (0..=u8::MAX).collect();
+        for signed in [false, true] {
+            let dtype = Datatype::FixedPoint {
+                size: 1,
+                signed,
+                byte_order: ByteOrder::BigEndian,
+            };
+            let calibrate = |code: f64| {
+                Some(if code == 0. {
+                    f32::NAN
+                } else {
+                    (code * 0.5 - 32.) as f32
+                })
+            };
+            let Samples::Bytes { codes, levels } =
+                read_samples(&dtype, &raw, 256, calibrate).unwrap()
+            else {
+                panic!("expected byte lookup")
+            };
+            assert!(std::ptr::eq(codes, raw.as_slice()));
+            for &byte in codes {
+                let code = if signed {
+                    f64::from(byte as i8)
+                } else {
+                    f64::from(byte)
+                };
+                assert_eq!(
+                    levels[usize::from(byte)].to_bits(),
+                    calibrate(code).unwrap().to_bits()
+                );
+            }
+            assert!(read_samples(&dtype, &raw, 255, calibrate).is_err());
+        }
+    }
+
+    #[test]
+    fn out_of_range_unused_codes_keep_per_ray_calibration() {
+        let dtype = Datatype::FixedPoint {
+            size: 1,
+            signed: false,
+            byte_order: ByteOrder::LittleEndian,
+        };
+        let calibrate = |code: f64| (code <= 120.).then_some(code as f32);
+        let Samples::Numeric(codes) = read_samples(&dtype, &[3, 120], 2, calibrate).unwrap() else {
+            panic!("expected per-ray checks")
+        };
+        assert_eq!(codes, [3., 120.]);
+    }
 }

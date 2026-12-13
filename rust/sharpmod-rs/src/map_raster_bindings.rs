@@ -5,7 +5,7 @@ use crate::{
     numeric_grid::{self, NumericGrid},
 };
 use numpy::{
-    ndarray::{ArrayD, IxDyn},
+    ndarray::{ArrayD, ArrayViewD, ArrayViewMutD, Ix3, IxDyn},
     IntoPyArray, PyArray2, PyArrayDyn, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArrayDyn,
     PyReadwriteArrayDyn, PyUntypedArrayMethods,
 };
@@ -64,6 +64,34 @@ fn colorize_map_field<'py>(
         .into_pyarray(py))
 }
 
+fn read_rgba(rgba: ArrayViewD<'_, u8>) -> Vec<u8> {
+    if let Some(data) = rgba.as_slice() {
+        return data.to_vec();
+    }
+    let mut pixels = Vec::with_capacity(rgba.len());
+    // A crop or vertical flip can still have contiguous scanlines.
+    let image = rgba
+        .into_dimensionality::<Ix3>()
+        .expect("validated RGBA dimensions");
+    for row in image.outer_iter() {
+        if let Some(bytes) = row.as_slice() {
+            pixels.extend_from_slice(bytes);
+        } else {
+            pixels.extend(row.iter().copied());
+        }
+    }
+    pixels
+}
+
+fn write_rgba(mut rgba: ArrayViewMutD<'_, u8>, pixels: Vec<u8>) {
+    if let Some(data) = rgba.as_slice_mut() {
+        data.copy_from_slice(&pixels);
+    } else {
+        let source = ArrayViewD::from_shape(rgba.raw_dim(), &pixels).expect("unchanged RGBA size");
+        rgba.assign(&source);
+    }
+}
+
 #[pyfunction(signature=(rgba,field,interval,colour,width=1.2))]
 fn draw_map_contours(
     py: Python<'_>,
@@ -87,7 +115,7 @@ fn draw_map_contours(
         ));
     }
     let color = map_raster::rgb(colour).map_err(PyValueError::new_err)?;
-    let mut pixels = rgba.as_array().iter().copied().collect::<Vec<_>>();
+    let mut pixels = read_rgba(rgba.as_array());
     py.detach(|| {
         map_raster::draw_contours(
             &mut pixels,
@@ -99,9 +127,7 @@ fn draw_map_contours(
             width,
         )
     });
-    for (target, value) in rgba.as_array_mut().iter_mut().zip(pixels) {
-        *target = value;
-    }
+    write_rgba(rgba.as_array_mut(), pixels);
     Ok(())
 }
 
@@ -211,7 +237,7 @@ fn encode_map_png<'py>(
         .map_err(|_| fail("field image width exceeds PNG dimensions".into()))?;
     let height = u32::try_from(height)
         .map_err(|_| fail("field image height exceeds PNG dimensions".into()))?;
-    let pixels = rgba.as_array().iter().copied().collect::<Vec<_>>();
+    let pixels = read_rgba(rgba.as_array());
     let encoded = py
         .detach(|| sharpmod_weather::raster_png::encode(width, height, &pixels, max_bytes))
         .map_err(fail)?;
@@ -232,4 +258,35 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(quantize_map_field, module)?)?;
     module.add_function(wrap_pyfunction!(encode_map_png, module)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use numpy::ndarray::{s, Array3};
+
+    #[test]
+    fn rgba_copies_preserve_strided_order_and_leave_padding_untouched() {
+        for layout in [
+            s![.., .., ..],
+            s![..;-1, 1..5, ..],
+            s![.., ..;2, ..;-1],
+            s![1..1, .., ..],
+        ] {
+            let mut image =
+                Array3::from_shape_fn((3, 6, 4), |(y, x, c)| (y * 24 + x * 4 + c) as u8);
+            let mut expected = image.clone();
+            let mut view = image.slice_mut(layout);
+            let mut pixels = read_rgba(view.view().into_dyn());
+            assert!(pixels.iter().eq(view.iter()));
+            for pixel in &mut pixels {
+                *pixel ^= 0xa5;
+            }
+            write_rgba(view.view_mut().into_dyn(), pixels);
+            for byte in expected.slice_mut(layout) {
+                *byte ^= 0xa5;
+            }
+            assert_eq!(image, expected);
+        }
+    }
 }

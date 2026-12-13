@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up contour drawing and map PNG preparation by copying contiguous
+  RGBA data in bulk and retaining logical order for strided images.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

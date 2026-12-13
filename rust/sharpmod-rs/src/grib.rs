@@ -226,6 +226,13 @@ struct GribInventory {
 }
 
 impl GribInventory {
+    fn uses_only_grid(&self, grid: &str) -> bool {
+        self.messages
+            .iter()
+            .flat_map(|message| &message.fields)
+            .all(|field| field.grid_key == grid)
+    }
+
     fn matches_mapping(&self, bytes: &[u8]) -> bool {
         #[cfg(test)]
         let _span = profiling::span("inventory_validation");
@@ -1515,21 +1522,6 @@ fn apply_field_values(
     Ok(())
 }
 
-fn decode_inventory_field(
-    api: &EccodesApi,
-    handle: *const c_void,
-    field: &InventoryField,
-    coordinates: &[(f64, f64)],
-    grids: &mut HashMap<String, Vec<GridPoint>>,
-    states: &mut [PointDecodeState],
-    missing: Option<f64>,
-) -> Result<(), GribError> {
-    let points = grid_points_for(api, handle, &field.grid_key, coordinates, grids)?;
-    let indexes = points.iter().map(|point| point.index).collect::<Vec<_>>();
-    let values = api.get_elements(handle, &indexes)?;
-    apply_field_values(field, points, &values, states, missing)
-}
-
 fn scan_inventory_and_decode(
     api: &EccodesApi,
     mapping: &[u8],
@@ -1561,13 +1553,19 @@ enum CachedInventoryDecodeError {
     Decode(GribError),
 }
 
+enum InventoryResult {
+    Column(DecodedPoint),
+    States(Vec<PointDecodeState>),
+}
+
 fn decode_from_inventory(
     api: &EccodesApi,
     mapping: &[u8],
     inventory: &GribInventory,
     coordinates: &[(f64, f64)],
     missing: Option<f64>,
-) -> Result<Vec<PointDecodeState>, CachedInventoryDecodeError> {
+    mut lookup: Option<(&point_cache::Key, u64)>,
+) -> Result<InventoryResult, CachedInventoryDecodeError> {
     if !inventory.matches_mapping(mapping) {
         return Err(CachedInventoryDecodeError::Stale);
     }
@@ -1578,6 +1576,7 @@ fn decode_from_inventory(
         .collect::<Vec<_>>();
 
     for inventory_message in &inventory.messages {
+        let mut cached = None;
         let boundary = inventory_message.boundary;
         let message = &mapping[boundary.offset..boundary.offset + boundary.length];
         let mut cursor = message.as_ptr().cast_mut().cast::<c_void>();
@@ -1591,30 +1590,52 @@ fn decode_from_inventory(
             else {
                 break;
             };
-            if inventory_message
+            let selected = inventory_message
                 .fields
                 .get(selected_index)
-                .is_some_and(|field| field.field_index == field_index)
-            {
-                decode_inventory_field(
-                    api,
-                    handle.as_ptr(),
-                    &inventory_message.fields[selected_index],
-                    coordinates,
-                    &mut grids,
-                    &mut states,
-                    missing,
-                )
-                .map_err(CachedInventoryDecodeError::Decode)?;
-                selected_index += 1;
-            }
+                .filter(|field| field.field_index == field_index);
             field_index += 1;
+            let Some(field) = selected else { continue };
+            selected_index += 1;
+            // Finish iterating the multi-field message before returning a hit.
+            if cached.is_some() {
+                continue;
+            }
+            let points = grid_points_for(
+                api,
+                handle.as_ptr(),
+                &field.grid_key,
+                coordinates,
+                &mut grids,
+            )
+            .map_err(CachedInventoryDecodeError::Decode)?;
+            if let Some((key, generation)) = lookup.take() {
+                cached = point_cache::lookup_cell(
+                    inventory,
+                    &field.grid_key,
+                    key,
+                    generation,
+                    points[0],
+                );
+                if cached.is_some() {
+                    continue;
+                }
+            }
+            let indexes = points.iter().map(|point| point.index).collect::<Vec<_>>();
+            let values = api
+                .get_elements(handle.as_ptr(), &indexes)
+                .map_err(CachedInventoryDecodeError::Decode)?;
+            apply_field_values(field, points, &values, &mut states, missing)
+                .map_err(CachedInventoryDecodeError::Decode)?;
         }
         if selected_index != inventory_message.fields.len() {
             return Err(CachedInventoryDecodeError::Stale);
         }
+        if let Some(point) = cached {
+            return Ok(InventoryResult::Column(point));
+        }
     }
-    Ok(states)
+    Ok(InventoryResult::States(states))
 }
 
 fn assemble_decoded_points(
@@ -1753,8 +1774,10 @@ pub fn decode_grib_points(
     };
     let api = EccodesApi::cached(eccodes_library_path)?;
     let states = if let Some(inventory) = cached_inventory {
-        match decode_from_inventory(api, &mapping, &inventory, &coordinates, missing) {
-            Ok(states) => states,
+        let lookup = point_key.as_ref().zip(generation);
+        match decode_from_inventory(api, &mapping, &inventory, &coordinates, missing, lookup) {
+            Ok(InventoryResult::Column(point)) => return Ok(vec![point]),
+            Ok(InventoryResult::States(states)) => states,
             Err(CachedInventoryDecodeError::Decode(error)) => return Err(error),
             Err(CachedInventoryDecodeError::Stale) => {
                 if let Some(identity) = &identity {
@@ -1785,13 +1808,18 @@ pub fn decode_grib_points(
         states
     };
     drop(guard);
+    let selected = states.first().and_then(|state| {
+        state
+            .selected_pressure_point
+            .or(state.selected_surface_point)
+    });
     let decoded = assemble_decoded_points(states, missing)?;
     sharpmod_weather::transfer_policy::shared()
         .observe_decode(mapping.len() as u64, decode_started.elapsed());
     if let Some(key) = point_key {
         let mut cache = inventory_cache();
         if cache.enabled && generation == Some(cache.generation) {
-            cache.decoded_points.insert(key, &decoded[0]);
+            cache.decoded_points.insert(key, &decoded[0], selected);
         }
     }
     Ok(decoded)

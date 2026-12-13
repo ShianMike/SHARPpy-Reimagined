@@ -121,6 +121,7 @@ impl Prepared {
             cache.decoded_points.insert(
                 point_cache::Key::new(content, self.request.point, self.request.missing),
                 &point,
+                None,
             );
             return Ok(true);
         }

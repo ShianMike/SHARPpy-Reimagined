@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up NEXRAD frame sampling by skipping out-of-range gates and
+  narrowing angular searches on large grids.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

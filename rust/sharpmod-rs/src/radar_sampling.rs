@@ -59,6 +59,10 @@ impl<'a> Radials<'a> {
             gate_width,
             gate_start,
         } = *self;
+        // Limit the search to starts in the same degree. A small negative
+        // f32 can round to 360 after wrapping, so include that bin too.
+        let bounds: Option<[usize; 362]> = (bearings.len() >= 4096 && count >= 32)
+            .then(|| std::array::from_fn(|degree| starts.partition_point(|&s| s < degree as f64)));
         Ok(bearings
             .par_iter()
             .zip(ranges)
@@ -67,19 +71,40 @@ impl<'a> Radials<'a> {
                 if !azimuth.is_finite() || !distance.is_finite() {
                     return 0;
                 }
-                let azimuth = f64::from(azimuth.rem_euclid(360.));
-                let right = starts.partition_point(|&start| start <= azimuth);
-                let radial = if right == 0 { count - 1 } else { right - 1 };
                 let gate = ((distance - gate_start) / gate_width).floor();
-                let covered = (azimuth - starts[radial]).rem_euclid(360.)
-                    < (ends[radial] - starts[radial]).rem_euclid(360.);
-                if covered && gate >= 0. && gate < gates as f32 {
+                if gate < 0. || gate >= gates as f32 {
+                    return 0;
+                }
+                let azimuth = f64::from(if (0.0..360.0).contains(&azimuth) {
+                    azimuth
+                } else {
+                    azimuth.rem_euclid(360.)
+                });
+                let right = if let Some(bounds) = &bounds {
+                    let degree = azimuth as usize;
+                    let lo = bounds[degree];
+                    lo + starts[lo..bounds[degree + 1]].partition_point(|&s| s <= azimuth)
+                } else {
+                    starts.partition_point(|&s| s <= azimuth)
+                };
+                let radial = if right == 0 { count - 1 } else { right - 1 };
+                let offset = azimuth - starts[radial];
+                let width = ends[radial] - starts[radial];
+                if wrap_degrees(offset) < wrap_degrees(width) {
                     codes[radial * gates + gate as usize]
                 } else {
                     0
                 }
             })
             .collect())
+    }
+}
+
+fn wrap_degrees(angle: f64) -> f64 {
+    if (0.0..360.0).contains(&angle) {
+        angle
+    } else {
+        angle.rem_euclid(360.0)
     }
 }
 

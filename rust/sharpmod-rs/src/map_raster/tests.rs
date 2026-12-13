@@ -100,6 +100,26 @@ fn contour_crossings_need_two_finite_neighbors_and_expand_once_when_thick() {
 }
 
 #[test]
+fn thick_contours_cross_row_bands_once_without_wrapping_or_filling_diagonals() {
+    let mut cells = vec![0.0; 3 * 65];
+    cells[31 * 3 + 2] = 4.0;
+    // Isolate a crossing on the right edge, just above a band boundary.
+    cells[30 * 3 + 2] = f64::NAN;
+    cells[31 * 3 + 1] = f64::NAN;
+    let field = Buffer::Double(cells);
+    for (thickness, expected) in [(1.0, vec![95]), (2.0, vec![95, 98])] {
+        let mut rgba = vec![33; 4 * 3 * 65];
+        draw_contours(&mut rgba, &field, 65, 3, 4., [1, 2, 3], thickness);
+        let marked: Vec<_> = rgba
+            .chunks_exact(4)
+            .enumerate()
+            .filter_map(|(i, pixel)| (pixel == [1, 2, 3, 255]).then_some(i))
+            .collect();
+        assert_eq!(marked, expected);
+    }
+}
+
+#[test]
 fn empty_rasters_and_invalid_palette_inputs_are_handled_at_the_boundary() {
     let palette = palette(true);
     assert!(palette

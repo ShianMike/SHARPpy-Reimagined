@@ -65,6 +65,12 @@ pub(crate) fn regular_global(
                     right,
                     (left + 2) % columns,
                 ];
+                if top > 0 && top + 2 < rows {
+                    *cell = bicubic_scalar(inner, (tx, ty), (near_x, near_y), |sx, oy| {
+                        f64::from(field[[(top as isize + oy) as usize, xs[sx]]])
+                    });
+                    continue;
+                }
                 *cell = bicubic_scalar(inner, (tx, ty), (near_x, near_y), |sx, oy| {
                     let iy = top as isize + oy;
                     let col = xs[sx];
@@ -100,27 +106,29 @@ pub(crate) fn regional(
         }
         let x = x.clamp(0.0, (columns - 1) as f64);
         let y = y.clamp(0.0, (rows - 1) as f64);
-        let (left, top) = (x.floor() as usize, y.floor() as usize);
+        let (left, top) = (x as usize, y as usize);
         let (right, bottom) = ((left + 1).min(columns - 1), (top + 1).min(rows - 1));
-        let (tx, ty) = (x.fract(), y.fract());
+        let (tx, ty) = (x - left as f64, y - top as f64);
         let inner = [
             field[[top, left]],
             field[[top, right]],
             field[[bottom, left]],
             field[[bottom, right]],
         ];
-        *cell = bicubic_scalar(
-            inner,
-            (tx, ty),
-            (nearest_x as usize - left, nearest_y as usize - top),
-            |sx, oy| {
-                let ix = left as isize + (sx as isize - 1);
-                let iy = top as isize + oy;
-                extrap_axis(ix, columns, |rx| {
-                    extrap_axis(iy, rows, |ry| f64::from(field[[ry, rx]]))
-                })
-            },
-        );
+        let nearest = (nearest_x as usize - left, nearest_y as usize - top);
+        if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
+            *cell = bicubic_scalar(inner, (tx, ty), nearest, |sx, oy| {
+                f64::from(field[[(top as isize + oy) as usize, left - 1 + sx]])
+            });
+            return;
+        }
+        *cell = bicubic_scalar(inner, (tx, ty), nearest, |sx, oy| {
+            let ix = left as isize + (sx as isize - 1);
+            let iy = top as isize + oy;
+            extrap_axis(ix, columns, |rx| {
+                extrap_axis(iy, rows, |ry| f64::from(field[[ry, rx]]))
+            })
+        });
     });
     Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
 }
@@ -285,42 +293,35 @@ fn bicubic_scalar(
     let wx = catmull_rom_weights(tx);
     let wy = catmull_rom_weights(ty);
     let mut cubic = 0.0;
-    let mut all_finite = true;
     for (uy, &wy_val) in wy.iter().enumerate() {
         let oy = uy as isize - 1;
         for (ux, &wx_val) in wx.iter().enumerate() {
-            let v = sample(ux, oy);
-            if !v.is_finite() {
-                all_finite = false;
-            } else if all_finite {
-                cubic += v * wx_val * wy_val;
-            }
+            cubic += sample(ux, oy) * wx_val * wy_val;
         }
     }
+    // Even extrapolated f32 values cannot overflow this f64 sum. Any
+    // non-finite sample propagates to it, including at zero weight.
+    if cubic.is_finite() {
+        let [a, b, c, d] = inner.map(f64::from);
+        return cubic.clamp(a.min(b).min(c).min(d), a.max(b).max(c).max(d)) as f32;
+    }
+
     let weights = [
         (1.0 - tx) * (1.0 - ty),
         tx * (1.0 - ty),
         (1.0 - tx) * ty,
         tx * ty,
     ];
-    let mut low = f64::INFINITY;
-    let mut high = f64::NEG_INFINITY;
     let mut value = 0.0;
     let mut weight = 0.0;
     for (sample_v, w) in inner.into_iter().zip(weights) {
         if sample_v.is_finite() {
             let v = f64::from(sample_v);
-            low = low.min(v);
-            high = high.max(v);
             value += v * w;
             weight += w;
         }
     }
-    if all_finite {
-        cubic.clamp(low, high) as f32
-    } else {
-        (value / weight) as f32
-    }
+    (value / weight) as f32
 }
 
 fn decode_ptype(value: f32, stride: f64) -> (Option<usize>, f64) {
@@ -428,6 +429,29 @@ mod tests {
         assert!((0.0..=270.0).contains(&projected[[1, 1]]));
         assert!(projected[[0, 0]] < projected[[0, 1]] && projected[[0, 1]] < projected[[0, 2]]);
         assert!(projected[[1, 0]] < projected[[1, 1]] && projected[[1, 1]] < projected[[1, 2]]);
+    }
+
+    #[test]
+    fn full_stencil_falls_back_on_missing_outer_or_inner_samples() {
+        let mut field = array![
+            [0., 0., 0., 0.],
+            [0., 4., 8., 0.],
+            [0., 12., 16., 0.],
+            [0., 0., 0., 0.],
+        ];
+        let sample = |f: &Array2<f32>| {
+            regional(f.view(), array![1.25].view(), array![1.25].view(), (1, 1)).unwrap()[[0, 0]]
+        };
+        assert_ne!(sample(&field), 7.0);
+        for missing in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            field[[0, 0]] = missing;
+            assert_eq!(sample(&field), 7.0);
+        }
+        field[[0, 0]] = 0.0;
+        field[[2, 2]] = f32::NAN;
+        assert_eq!(sample(&field), 6.4);
+        field[[1, 1]] = f32::NAN;
+        assert!(sample(&field).is_nan());
     }
 
     #[test]

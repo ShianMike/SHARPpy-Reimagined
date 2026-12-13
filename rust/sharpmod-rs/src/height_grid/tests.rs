@@ -7,6 +7,36 @@ const DOUBLE: Precision = Precision {
 };
 
 #[test]
+fn large_batches_preserve_column_order_and_first_finite_brackets() {
+    let cells = 32_771;
+    let heights: Vec<_> = [0., 500., 0., 500.]
+        .into_iter()
+        .flat_map(|z| std::iter::repeat_n(z, cells))
+        .collect();
+    let values: Vec<_> = (0..4 * cells)
+        .map(|index| {
+            if index < cells && index % 3 == 0 {
+                f64::NAN
+            } else {
+                index as f64
+            }
+        })
+        .collect();
+    let mut targets = vec![250.; cells];
+    targets[4096] = 750.;
+    let result = interpolate(&heights, &values, &targets, 4, DOUBLE, -9999.);
+    assert_eq!(result.len(), cells);
+    for (col, value) in result.into_iter().enumerate() {
+        let expected = if col == 4096 {
+            -9999.
+        } else {
+            col as f64 + if col % 3 == 0 { 2.5 } else { 0.5 } * cells as f64
+        };
+        assert_eq!(value, expected);
+    }
+}
+
+#[test]
 fn edges_outside_and_missing_brackets_keep_the_first_finite_value() {
     assert_eq!(
         interpolate(

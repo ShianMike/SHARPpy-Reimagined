@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Interpolate independent terrain-relative field columns in parallel while
+  preserving the first finite vertical bracket.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

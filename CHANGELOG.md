@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reduce contour and thickness layer decoding time by constructing coordinate
+  error paths only when a value fails validation.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

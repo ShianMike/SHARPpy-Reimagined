@@ -110,14 +110,14 @@ function rangeText(range: NumberRange): string {
   return max !== undefined ? ` of at most ${String(max)}` : "";
 }
 
-export function expectFiniteNumber(value: unknown, path: string, range: NumberRange = {}): number {
+export function expectFiniteNumber(value: unknown, path: string | (() => string), range: NumberRange = {}): number {
   if (
     typeof value !== "number" ||
     !Number.isFinite(value) ||
     (range.min !== undefined && value < range.min) ||
     (range.max !== undefined && value > range.max)
   ) {
-    fail(path, `a finite number${rangeText(range)}`, value);
+    fail(typeof path === "string" ? path : path(), `a finite number${rangeText(range)}`, value);
   }
   return value;
 }

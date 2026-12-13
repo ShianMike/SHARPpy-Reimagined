@@ -10,6 +10,27 @@ function edit(value: unknown, change: (copy: Record<string, unknown>) => void): 
 }
 
 describe("contour contracts", () => {
+  it("copies boundary coordinates even when paths share input pairs", () => {
+    const point = [-180, 90];
+    const lines = parseContourLines({ ...contours, paths: [[point, [180, -90]]], segments: [[point, point]] });
+    point[0] = 0;
+    expect(lines.paths?.[0]).toEqual([[-180, 90], [180, -90]]);
+    expect(lines.segments[0]).toEqual([[-180, 90], [-180, 90]]);
+    expect(lines.segments[0]?.[0]).not.toBe(lines.paths?.[0]?.[0]);
+  });
+
+  it.each([
+    { patch: { paths: [[[1, 2], [3, NaN]]] }, error: "paths[0][1][1]: expected a finite number in [-90, 90], got NaN" },
+    { patch: { segments: [[[1, 2], [181, 4]]] }, error: "segments[0][1][0]: expected a finite number in [-180, 180], got 181" },
+    { patch: { labels: [{ value: 540, position: [0] }] }, error: "labels[0].position: expected a [lon, lat] pair" },
+    {
+      patch: { thickness: { unit: "dam", interval: 6, paths: [{ value: 540, points: [[1, 2], [null, 0]] }], labels: [] } },
+      error: "thickness.paths[0].points[1][0]: expected a finite number in [-180, 180], got null",
+    },
+  ])("preserves the full error location for $error", ({ patch, error }) => {
+    expect(() => parseContourLines({ ...contours, ...patch }, "layer")).toThrow(`layer.${error}`);
+  });
+
   it.each([0, 84, 144, 360, 384])("accepts global contour and wind frames at F%s", (forecastHour) => {
     expect(parseContourLines({ ...contours, forecastHour }).forecastHour).toBe(forecastHour);
   });

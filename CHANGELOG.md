@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Avoid an extra full-image copy when parsing sounding PNG responses
+  from ordinary buffers or byte views.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

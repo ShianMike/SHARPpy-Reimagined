@@ -255,5 +255,10 @@ export function parsePng(value: unknown, path = ""): Blob {
   if (bytes.length < PNG_SIGNATURE.length || PNG_SIGNATURE.some((b, i) => bytes[i] !== b)) {
     throw new ContractError(path, "expected a PNG image");
   }
-  return new Blob([bytes.slice()], { type: "image/png" });
+  // Blob snapshots its input. Only shared storage needs an ordinary buffer first.
+  const { buffer, byteOffset, byteLength } = bytes;
+  const source = buffer instanceof ArrayBuffer
+    ? new Uint8Array(buffer, byteOffset, byteLength)
+    : Uint8Array.from(bytes);
+  return new Blob([source], { type: "image/png" });
 }

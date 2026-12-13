@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up numeric map inputs by copying contiguous rows and filling
+  repeated broadcast values in logical grid order.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

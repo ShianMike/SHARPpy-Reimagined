@@ -41,20 +41,34 @@ pub(crate) struct Grids {
 }
 
 fn materialize<T: Copy>(values: ArrayViewD<'_, T>) -> Vec<T> {
-    values.iter().copied().collect()
+    if let Some(slice) = values.as_slice() {
+        return slice.to_vec();
+    }
+    // Walk logical rows even when the outer axes are strided. Broadcasting
+    // can repeat an entire row or a single value along the innermost axis.
+    let mut out = Vec::with_capacity(values.len());
+    for row in values.rows() {
+        if row.strides()[0] == 0 && !row.is_empty() {
+            out.resize(out.len() + row.len(), row[0]);
+        } else if let Some(slice) = row.as_slice() {
+            out.extend_from_slice(slice);
+        } else {
+            out.extend(row.iter().copied());
+        }
+    }
+    out
 }
 
 fn expand<T: Copy>(shape: &[usize], dimensions: &[usize], values: Vec<T>) -> Vec<T> {
     if dimensions == shape || values.len() == 1 {
         values
     } else {
-        ArrayD::from_shape_vec(IxDyn(dimensions), values)
-            .expect("validated NumPy dimensions")
+        let source =
+            ArrayD::from_shape_vec(IxDyn(dimensions), values).expect("validated NumPy dimensions");
+        let view = source
             .broadcast(IxDyn(shape))
-            .expect("validated broadcast dimensions")
-            .iter()
-            .copied()
-            .collect()
+            .expect("validated broadcast dimensions");
+        materialize(view)
     }
 }
 
@@ -156,6 +170,19 @@ mod tests {
             [3.0, 2.0, 1.0, 6.0, 5.0, 4.0]
         );
     }
+    #[test]
+    fn broadcast_copies_rows_and_repeated_columns_without_changing_bits() {
+        let source = [-0.0_f64, f64::from_bits(0x7ff8_0000_0000_003a), 2.0];
+        let bits = source.map(f64::to_bits);
+        let rows = expand(&[2, 3], &[3], source.to_vec());
+        assert!(rows.iter().map(|v| v.to_bits()).eq(bits.repeat(2)));
+
+        let planes = expand(&[2, 3, 4], &[3, 1], source.to_vec());
+        let expected = bits.repeat(2).into_iter().flat_map(|v| [v; 4]);
+        assert!(planes.iter().map(|v| v.to_bits()).eq(expected));
+        assert!(expand(&[2, 0], &[2, 1], vec![1.0, 2.0]).is_empty());
+    }
+
     #[test]
     fn broadcasting_preserves_axes_scalars_empty_grids_and_rejects_conflicts() {
         assert_eq!(common_shape(&[2, 1], &[3]).unwrap(), [2, 3]);

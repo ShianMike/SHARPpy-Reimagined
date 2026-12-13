@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up area-averaged soundings by advancing through ordered pressure
+  levels and interpolating members in parallel before summing in input order.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

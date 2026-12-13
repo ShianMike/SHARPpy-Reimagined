@@ -24,38 +24,50 @@ pub fn pack(
     {
         return Err("wind components or mapping do not match the model grid".into());
     }
-    indices
-        .par_iter()
-        .zip(inside)
-        .enumerate()
-        .with_min_len(4096)
-        .map(|(sample, (&index, &inside))| {
-            let (u, v) = (u[sample], v[sample]);
-            if !inside || !u.is_finite() || !v.is_finite() {
-                return Ok(u16::MAX);
+    let mut cells = vec![u16::MAX; indices.len()];
+    const CHUNK: usize = 4096;
+    cells.par_chunks_mut(CHUNK).enumerate().try_for_each(
+        |(part, chunk)| -> Result<(), String> {
+            for (offset, cell) in chunk.iter_mut().enumerate() {
+                let sample = part * CHUNK + offset;
+                let (u, v) = (u[sample], v[sample]);
+                if !inside[sample] || !u.is_finite() || !v.is_finite() {
+                    continue;
+                }
+                let steps = (u.hypot(v) * 1.943_844_4_f32 / 5.0 + 0.5).floor();
+                if !steps.is_finite() || steps > 127.0 {
+                    return Err("wind exceeds the display encoding range".into());
+                }
+                // Keep the existing float32 rounding at the radians and degrees stages.
+                let angle =
+                    (f64::from(v).atan2(f64::from(u)) as f32) * (180.0_f32 / std::f32::consts::PI);
+                let wind_from = 270.0_f32 - angle;
+                let degrees = if let Some(grid) = &grid {
+                    let index = indices[sample];
+                    let x = grid.x0 + (index % grid.width) as f64 * grid.spacing;
+                    let y = grid.y0 + (index / grid.width) as f64 * grid.spacing;
+                    let convergence = x.atan2(grid.rho0 - y).to_degrees();
+                    f64::from(wind_from) + convergence
+                } else {
+                    f64::from(wind_from)
+                };
+                // Wind-from lies in [90, 450] and convergence adds at most
+                // 180 degrees either way, so at most one wrap is needed.
+                let wrapped = if degrees >= 360.0 {
+                    degrees - 360.0
+                } else if degrees < 0.0 {
+                    degrees + 360.0
+                } else {
+                    degrees
+                };
+                let rounded = wrapped.round_ties_even() as u16;
+                let direction = if rounded == 360 { 0 } else { rounded };
+                *cell = ((steps as u16) << 9) | direction;
             }
-            let steps = (u.hypot(v) * 1.943_844_4_f32 / 5.0 + 0.5).floor();
-            if !steps.is_finite() || steps > 127.0 {
-                return Err("wind exceeds the display encoding range".into());
-            }
-            // Keep the existing float32 rounding at the radians and degrees stages.
-            let angle =
-                (f64::from(v).atan2(f64::from(u)) as f32) * (180.0_f32 / std::f32::consts::PI);
-            let wind_from = 270.0_f32 - angle;
-            let direction = if let Some(grid) = &grid {
-                let x = grid.x0 + (index % grid.width) as f64 * grid.spacing;
-                let y = grid.y0 + (index / grid.width) as f64 * grid.spacing;
-                let convergence = x.atan2(grid.rho0 - y).to_degrees();
-                (f64::from(wind_from) + convergence)
-                    .rem_euclid(360.0)
-                    .round_ties_even()
-                    % 360.0
-            } else {
-                f64::from(wind_from.rem_euclid(360.0).round_ties_even() % 360.0)
-            };
-            Ok(((steps as u16) << 9) | direction as u16)
-        })
-        .collect()
+            Ok(())
+        },
+    )?;
+    Ok(cells)
 }
 
 #[cfg(test)]
@@ -107,6 +119,36 @@ mod tests {
             cells.iter().map(|cell| cell & 511).collect::<Vec<_>>(),
             [225, 270, 315]
         );
+    }
+
+    #[test]
+    fn wraps_both_ends_of_the_compass_across_output_chunks() {
+        let n = 8193;
+        let mut u = vec![0.; n];
+        let mut v = vec![-1.; n];
+        let mut inside = vec![true; n];
+        u[4095] = -1.;
+        v[4095] = 0.;
+        inside[4097] = false;
+        let ids = vec![0; n];
+        let flat = pack(&u, &v, &ids, &inside, None).unwrap();
+        assert_eq!(&flat[4095..4098], &[90, 0, u16::MAX]);
+        for x0 in [-1.0, 1.0] {
+            let grid = LambertGrid {
+                width: 1,
+                x0,
+                y0: 1.,
+                spacing: 1.,
+                rho0: 0.,
+            };
+            let cells = pack(&u, &v, &ids, &inside, Some(grid)).unwrap();
+            assert_eq!(cells[4095], if x0 < 0.0 { 315 } else { 225 });
+            assert_eq!(cells[4096], if x0 < 0.0 { 225 } else { 135 });
+            assert_eq!(cells[4097], u16::MAX);
+            assert_eq!(cells[n - 1], cells[4096]);
+        }
+        u[n - 1] = 330.;
+        assert!(pack(&u, &v, &ids, &inside, None).is_err());
     }
 
     #[test]

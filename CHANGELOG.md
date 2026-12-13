@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up polar radar rendering by narrowing each pixel's search for its
+  source ray while retaining exact sector edges and missing sectors.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

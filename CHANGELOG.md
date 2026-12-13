@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up precipitation-type map rendering by decoding standard rate bands
+  with exact thresholds and sampling interior cells directly.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

@@ -230,6 +230,55 @@ fn projection(site: &RadarSite, bounds: Bounds, width: usize, height: usize) -> 
     built
 }
 
+/// Sorted finite levels shared by the palette, physical lookup and gate codes.
+struct GateLevels {
+    values: Vec<f32>,
+    indices: Vec<u16>,
+}
+
+impl GateLevels {
+    // Multiplicative hashing mixes the mantissa into the top 16 bits.
+    fn slot(value: f32) -> usize {
+        (value.to_bits().wrapping_mul(0x9e37_79b9) >> 16) as usize
+    }
+
+    fn new(samples: impl Iterator<Item = f32>) -> Result<Self, String> {
+        // A collision only sends an extra sample to the exact sort.
+        let mut seen = vec![f32::NAN; 1 << 16];
+        let mut values: Vec<_> = samples
+            .filter(|&value| {
+                if !value.is_finite() {
+                    return false;
+                }
+                let prior = std::mem::replace(&mut seen[Self::slot(value)], value);
+                prior.to_bits() != value.to_bits()
+            })
+            .collect();
+        drop(seen);
+        values.sort_unstable_by(f32::total_cmp);
+        values.dedup();
+        if values.len() > 65_534 {
+            return Err("Radar sweep exceeds indexed gate precision.".into());
+        }
+        let mut indices = vec![0_u16; 1 << 16];
+        for (index, &value) in values.iter().enumerate() {
+            indices[Self::slot(value)] = index as u16;
+        }
+        Ok(Self { values, indices })
+    }
+
+    // Called only for finite source gates collected above. Numeric comparison
+    // treats both signs of zero alike, just as dedup does.
+    fn index(&self, value: f32) -> usize {
+        let candidate = usize::from(self.indices[Self::slot(value)]);
+        if self.values[candidate] == value {
+            candidate
+        } else {
+            self.values.partition_point(|&level| level < value)
+        }
+    }
+}
+
 pub(crate) fn render(
     sweep: &Sweep,
     site: &RadarSite,
@@ -255,18 +304,8 @@ pub(crate) fn render_with_options(
     if options.pixels == 0 || options.pixels > MAX_PIXELS {
         return Err("Unsupported radar output resolution.".into());
     }
-    let mut values = sweep
-        .radials
-        .iter()
-        .flat_map(|radial| radial.values.iter())
-        .copied()
-        .filter(|value| value.is_finite())
-        .collect::<Vec<_>>();
-    values.sort_unstable_by(f32::total_cmp);
-    values.dedup();
-    if values.len() > 65_534 {
-        return Err("Radar sweep exceeds indexed gate precision.".into());
-    }
+    let levels = GateLevels::new(sweep.radials.iter().flat_map(|r| r.values.iter().copied()))?;
+    let values = &levels.values;
     let wide = values.len() > 254;
     let factor = if palette.units == "mph" {
         3600.0 / 1609.344
@@ -319,9 +358,7 @@ pub(crate) fn render_with_options(
                     } else if !value.is_finite() {
                         (0_u8, 0_u16)
                     } else {
-                        let index = values
-                            .binary_search_by(|entry| entry.total_cmp(value))
-                            .expect("collected source gate");
+                        let index = levels.index(*value);
                         let code = (index + 2) as u16;
                         let visual = if !wide {
                             code as u8
@@ -659,6 +696,44 @@ pub(crate) fn colour(value: f64, palette: &Palette) -> Result<[u8; 3], String> {
         *output = (f64::from(a) + fraction * (f64::from(b) - f64::from(a))) as u8;
     }
     Ok(colour)
+}
+
+#[cfg(test)]
+mod gate_level_tests {
+    use super::GateLevels;
+
+    #[test]
+    fn collisions_keep_exact_sorted_levels_and_indices() {
+        let samples = [
+            747.,
+            4097.5,
+            747.,
+            -0.,
+            0.,
+            -3.,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        assert_eq!(GateLevels::slot(747.), GateLevels::slot(4097.5));
+        let levels = GateLevels::new(samples.into_iter()).unwrap();
+        assert_eq!(levels.values, [-3., 0., 747., 4097.5]);
+        assert_eq!(levels.values[1].to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(levels.index(747.), 2);
+        assert_eq!(levels.index(4097.5), 3);
+        assert_eq!(levels.index(0.), 1);
+        assert_eq!(levels.index(-0.), 1);
+    }
+
+    #[test]
+    fn precision_limit_counts_distinct_finite_levels_only() {
+        let levels = GateLevels::new((0..65_534).map(|v| v as f32).chain([0., f32::NAN])).unwrap();
+        assert_eq!(levels.values.len(), 65_534);
+        for i in 0..65_534 {
+            assert_eq!(levels.index(i as f32), i);
+        }
+        assert!(GateLevels::new((0..65_535).map(|v| v as f32)).is_err());
+    }
 }
 
 #[cfg(test)]

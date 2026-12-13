@@ -155,19 +155,78 @@ fn unpack(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, String> {
             Err("Archive II decompressed byte limit exceeded".into())
         };
     }
-    let mut output = Vec::new();
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let control = i32::from_be_bytes(field(bytes, offset)?);
-        let length = control.unsigned_abs() as usize;
-        offset += 4;
-        if length == 0 || length > MAX_FILE_BYTES || (control < 0 && offset + length != bytes.len())
-        {
-            return Err("invalid Archive II compression block length".into());
+    if bytes.len() >= 64 * 1024 {
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        if workers > 1 {
+            if let Some(output) = unpack_parallel(bytes, limit, workers) {
+                return Ok(Cow::Owned(output));
+            }
         }
-        let block = bytes
-            .get(offset..offset + length)
-            .ok_or("truncated Archive II compression block")?;
+    }
+    inflate(bytes, limit).map(Cow::Owned)
+}
+
+fn next_block<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], String> {
+    let control = i32::from_be_bytes(field(bytes, 0)?);
+    let length = control.unsigned_abs() as usize;
+    let rest = &bytes[4..];
+    if length == 0 || length > MAX_FILE_BYTES || (control < 0 && length != rest.len()) {
+        return Err("invalid Archive II compression block length".into());
+    }
+    let (block, remaining) = rest
+        .split_at_checked(length)
+        .ok_or("truncated Archive II compression block")?;
+    *bytes = remaining;
+    Ok(block)
+}
+
+// Partition by compressed size at complete stream boundaries. A worker can
+// never spend more than its share of the expansion limit. On a skewed scan
+// or failed worker, release partial results and retry in source order.
+fn unpack_parallel(bytes: &[u8], limit: usize, workers: usize) -> Option<Vec<u8>> {
+    let mut rest = bytes;
+    let mut start = 0;
+    let mut groups = Vec::with_capacity(workers);
+    for i in 1..workers {
+        let target = bytes.len() * i / workers;
+        while bytes.len() - rest.len() < target {
+            next_block(&mut rest).ok()?;
+        }
+        let end = bytes.len() - rest.len();
+        if end == start || rest.is_empty() {
+            return None;
+        }
+        groups.push(&bytes[start..end]);
+        start = end;
+    }
+    groups.push(rest);
+    let share = limit / workers;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers - 1);
+        for &group in &groups[1..] {
+            handles.push(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || inflate(group, share))
+                    .ok()?,
+            );
+        }
+        let mut output = inflate(groups[0], share).ok()?;
+        let parts = handles
+            .into_iter()
+            .map(|h| h.join().ok()?.ok())
+            .collect::<Option<Vec<_>>>()?;
+        output.reserve_exact(parts.iter().map(Vec::len).sum());
+        for part in parts {
+            output.extend(part);
+        }
+        Some(output)
+    })
+}
+
+fn inflate(mut bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
+    while !bytes.is_empty() {
+        let block = next_block(&mut bytes)?;
         let mut decoder = BzDecoder::new(block);
         decoder
             .by_ref()
@@ -177,12 +236,11 @@ fn unpack(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, String> {
         if output.len() > limit {
             return Err("Archive II decompressed byte limit exceeded".into());
         }
-        if decoder.total_in() != length as u64 {
+        if decoder.total_in() != block.len() as u64 {
             return Err("trailing bytes in Archive II compression block".into());
         }
-        offset += length;
     }
-    Ok(Cow::Owned(output))
+    Ok(output)
 }
 
 fn read_ray(bytes: &[u8], site: &[u8], moment: &[u8; 3]) -> Result<Ray, String> {

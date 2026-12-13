@@ -98,14 +98,30 @@ export async function decodeRadarValues(png: Blob): Promise<RadarValues | null> 
   for (let row = 0; row < height; row += 1) {
     const first = row * stride + 1;
     const filter = rows[first - 1] ?? 0;
-    if (filter > 4) throw new Error("Unsupported radar PNG filter");
-    if (filter === 0) continue;
-    for (let col = 0; col < width; col += 1) {
-      const index = first + col;
-      const left = col > 0 ? rows[index - 1] ?? 0 : 0;
-      const up = row > 0 ? rows[index - stride] ?? 0 : 0;
-      const corner = row > 0 && col > 0 ? rows[index - stride - 1] ?? 0 : 0;
-      rows[index] = (rows[index] ?? 0) + (filter === 1 ? left : filter === 2 ? up : filter === 3 ? Math.floor((left + up) / 2) : paeth(left, up, corner));
+    const end = first + width;
+    if (filter === 0 || (filter === 2 && row === 0)) continue;
+    if (filter === 2) {
+      for (let i = first; i < end; i += 1) rows[i] = (rows[i] ?? 0) + (rows[i - stride] ?? 0);
+    } else if (filter === 1 || (filter === 4 && row === 0)) {
+      // With no previous row Paeth always chooses the left pixel.
+      for (let i = first + 1; i < end; i += 1) rows[i] = (rows[i] ?? 0) + (rows[i - 1] ?? 0);
+    } else if (filter === 3) {
+      let left = 0;
+      for (let i = first; i < end; i += 1) {
+        const up = row === 0 ? 0 : rows[i - stride] ?? 0;
+        left = ((rows[i] ?? 0) + ((left + up) >> 1)) & 255;
+        rows[i] = left;
+      }
+    } else if (filter === 4) {
+      let left = 0, corner = 0;
+      for (let i = first; i < end; i += 1) {
+        const up = rows[i - stride] ?? 0;
+        left = ((rows[i] ?? 0) + paeth(left, up, corner)) & 255;
+        rows[i] = left;
+        corner = up;
+      }
+    } else {
+      throw new Error("Unsupported radar PNG filter");
     }
   }
   if (wide) {

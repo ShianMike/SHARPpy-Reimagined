@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Convert map pressures and contour heights directly into the output
+  array without copying the full double-precision input first.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

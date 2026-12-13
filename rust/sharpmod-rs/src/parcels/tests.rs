@@ -429,3 +429,22 @@ fn invalid_and_shallow_profiles_are_handled() {
     .unwrap();
     assert!(shallow.iter().flatten().all(|value| value.is_nan()));
 }
+
+#[test]
+fn prepared_pressure_factors_preserve_each_wet_lift() {
+    use super::{wet_lift, Level};
+
+    for pressure in [1009.7, 1000.0, 951.2, 730.125, 500.0, 123.4] {
+        let source = Level::new(pressure, 0.0, 0.0);
+        for target in [1000.0, 999.9995, 999.99, 913.3, 612.56, 125.0] {
+            let destination = Level::new(target, 0.0, 0.0);
+            for temperature in [-70.0, -12.25, 0.0, 24.3, 40.0] {
+                assert_eq!(
+                    source.lift_to(temperature, destination).to_bits(),
+                    wet_lift(pressure, temperature, target).to_bits(),
+                    "from {pressure} to {target} hPa at {temperature} C"
+                );
+            }
+        }
+    }
+}

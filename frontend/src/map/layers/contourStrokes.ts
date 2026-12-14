@@ -20,7 +20,8 @@ const DASH_PER_SPAN = 90;
 const GAP_PER_SPAN = 130;
 const MIN_DASH_STEP = 1e-9;
 
-export const getPath = (path: ContourPath): [number, number][] => path.map(([lon, lat]) => [lon, lat]);
+// deck.gl types the outer array as mutable but normalizes into its own buffer.
+export const getPath = (path: ContourPath) => path as ContourPath[number][];
 
 export type ContourLabelStyle = {
   colour?: Rgba | ((label: ContourLabel) => Rgba);
@@ -91,6 +92,7 @@ export function drawContours(
   const pathProps = {
     data: paths,
     getPath,
+    positionFormat: "XY" as const,
     widthUnits: "pixels" as const,
     antialiasing: true,
     capRounded: true,

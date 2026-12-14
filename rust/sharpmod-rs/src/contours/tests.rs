@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn neighboring_ranks_keep_fractional_edges_and_recover_after_gaps() {
+    let level = 3.0_f64 * 0.1;
+    let row = [level.next_down(), level, level.next_up(), level.next_down()];
+    let mut field = row.repeat(7);
+    field[8..12].fill(f64::NAN);
+    field[16..20].fill(level);
+    let actual = extract(&field, 7, 4, 0.1, 100).unwrap();
+    // Rows separated by a fully missing row cannot share a crossing.
+    let mut expected = extract(&field[..8], 2, 4, 0.1, 100).unwrap();
+    expected.extend(
+        extract(&field[12..], 4, 4, 0.1, 100)
+            .unwrap()
+            .into_iter()
+            .map(|((a, b), (c, d))| ((a, b + 3.), (c, d + 3.))),
+    );
+    assert!(!actual.is_empty());
+    let mut actual = actual;
+    let key = |s: &Segment| [s.0 .0, s.0 .1, s.1 .0, s.1 .1].map(f64::to_bits);
+    actual.sort_by_key(key);
+    expected.sort_by_key(key);
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn interpolates_levels_and_preserves_saddle_pairing_order() {
     assert_eq!(
         extract(&[0., 2., 0., 2.], 2, 2, 1., 100).unwrap(),

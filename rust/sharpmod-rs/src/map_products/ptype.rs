@@ -14,6 +14,7 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyTuple},
 };
+use rayon::prelude::*;
 
 /// The seventeen liquid-equivalent thresholds each ramp shades, in inches per hour.
 pub(super) const RATE_THRESHOLDS: [f64; 17] = [
@@ -230,10 +231,17 @@ fn grid<'py>(fields: &Bound<'py, PyDict>, name: &str) -> PyResult<(Vec<usize>, V
         .get_item(name)?
         .ok_or_else(|| PyKeyError::new_err(format!("decoded field {name} is missing")))?;
     let grid = value.extract::<PyReadonlyArrayDyn<'_, f32>>()?;
-    Ok((
-        grid.shape().to_vec(),
-        grid.as_array().iter().copied().collect(),
-    ))
+    let view = grid.as_array();
+    let values = if let Some(slice) = view.as_slice() {
+        slice.to_vec()
+    } else {
+        let mut values = Vec::with_capacity(view.len());
+        for row in view.rows() {
+            values.extend(row.iter().copied());
+        }
+        values
+    };
+    Ok((grid.shape().to_vec(), values))
 }
 
 fn equal_shapes(what: &str, shape: &[usize], others: &[&[usize]]) -> PyResult<()> {
@@ -245,8 +253,20 @@ fn equal_shapes(what: &str, shape: &[usize], others: &[&[usize]]) -> PyResult<()
     Ok(())
 }
 
-fn output<'py>(py: Python<'py>, shape: &[usize], values: Vec<f64>) -> Bound<'py, PyArrayDyn<f32>> {
-    let values: Vec<f32> = py.detach(|| values.into_iter().map(|value| value as f32).collect());
+fn output<'py>(
+    py: Python<'py>,
+    shape: &[usize],
+    cells: usize,
+    encode: impl Fn(usize) -> f64 + Sync,
+) -> Bound<'py, PyArrayDyn<f32>> {
+    // Keep rate thresholds and band offsets in f64 until the final cast.
+    let values: Vec<f32> = py.detach(|| {
+        (0..cells)
+            .into_par_iter()
+            .with_min_len(4096)
+            .map(|cell| encode(cell) as f32)
+            .collect()
+    });
     numpy::ndarray::ArrayD::from_shape_vec(IxDyn(shape), values)
         .expect("provider grids keep their validated dimensions")
         .into_pyarray(py)
@@ -268,23 +288,17 @@ fn derive_gfs_prate_ptype<'py>(
         &shape,
         &[&crain_shape, &csnow_shape, &cfrzr_shape, &cicep_shape],
     )?;
-    let cells = rate.len();
-    let values: Vec<f64> = py.detach(|| {
-        (0..cells)
-            .map(|cell| {
-                encode_ptype_rate(
-                    f64::from(rate[cell]) * 3600.0 / 25.4,
-                    categorical_offset(
-                        f64::from(cfrzr[cell]),
-                        f64::from(cicep[cell]),
-                        f64::from(csnow[cell]),
-                        f64::from(crain[cell]),
-                    ),
-                )
-            })
-            .collect()
-    });
-    Ok(output(py, &shape, values))
+    Ok(output(py, &shape, rate.len(), |cell| {
+        encode_ptype_rate(
+            f64::from(rate[cell]) * 3600.0 / 25.4,
+            categorical_offset(
+                f64::from(cfrzr[cell]),
+                f64::from(cicep[cell]),
+                f64::from(csnow[cell]),
+                f64::from(crain[cell]),
+            ),
+        )
+    }))
 }
 
 /// ECMWF publishes tprate in kg m-2 s-1 with a single WMO Table 4.201 phase code.
@@ -296,18 +310,12 @@ fn derive_ecmwf_prate_ptype<'py>(
     let (shape, rate) = grid(fields, "prate")?;
     let (ptype_shape, ptype) = grid(fields, "ptype")?;
     equal_shapes("ECMWF precipitation type", &shape, &[&ptype_shape])?;
-    let cells = rate.len();
-    let values: Vec<f64> = py.detach(|| {
-        (0..cells)
-            .map(|cell| {
-                encode_ptype_rate(
-                    f64::from(rate[cell]) * 3600.0 / 25.4,
-                    ecmwf_ptype_offset(f64::from(ptype[cell])),
-                )
-            })
-            .collect()
-    });
-    Ok(output(py, &shape, values))
+    Ok(output(py, &shape, rate.len(), |cell| {
+        encode_ptype_rate(
+            f64::from(rate[cell]) * 3600.0 / 25.4,
+            ecmwf_ptype_offset(f64::from(ptype[cell])),
+        )
+    }))
 }
 
 /// REFS members publish the trailing hour's APCP in millimetres with the
@@ -327,23 +335,17 @@ fn derive_refs_member_qpf_ptype<'py>(
         &shape,
         &[&crain_shape, &csnow_shape, &cfrzr_shape, &cicep_shape],
     )?;
-    let cells = apcp.len();
-    let values: Vec<f64> = py.detach(|| {
-        (0..cells)
-            .map(|cell| {
-                encode_ptype_rate(
-                    f64::from(apcp[cell]) / 25.4,
-                    categorical_offset(
-                        f64::from(cfrzr[cell]),
-                        f64::from(cicep[cell]),
-                        f64::from(csnow[cell]),
-                        f64::from(crain[cell]),
-                    ),
-                )
-            })
-            .collect()
-    });
-    Ok(output(py, &shape, values))
+    Ok(output(py, &shape, apcp.len(), |cell| {
+        encode_ptype_rate(
+            f64::from(apcp[cell]) / 25.4,
+            categorical_offset(
+                f64::from(cfrzr[cell]),
+                f64::from(cicep[cell]),
+                f64::from(csnow[cell]),
+                f64::from(crain[cell]),
+            ),
+        )
+    }))
 }
 
 /// HRRR 1 km AGL reflectivity with the categorical flags on a 100-per-type stride.
@@ -362,21 +364,15 @@ fn derive_hrrr_refd_ptype<'py>(
         &shape,
         &[&crain_shape, &csnow_shape, &cfrzr_shape, &cicep_shape],
     )?;
-    let cells = dbz.len();
-    let values: Vec<f64> = py.detach(|| {
-        (0..cells)
-            .map(|cell| {
-                encode_ptype_dbz(
-                    f64::from(dbz[cell]),
-                    f64::from(crain[cell]),
-                    f64::from(csnow[cell]),
-                    f64::from(cfrzr[cell]),
-                    f64::from(cicep[cell]),
-                )
-            })
-            .collect()
-    });
-    Ok(output(py, &shape, values))
+    Ok(output(py, &shape, dbz.len(), |cell| {
+        encode_ptype_dbz(
+            f64::from(dbz[cell]),
+            f64::from(crain[cell]),
+            f64::from(csnow[cell]),
+            f64::from(cfrzr[cell]),
+            f64::from(cicep[cell]),
+        )
+    }))
 }
 
 /// The type with the largest average rate. Types whose accumulation is missing
@@ -411,23 +407,17 @@ fn derive_gdps_prate_ptype<'py>(
         &shape,
         &[&snow_shape, &frzr_shape, &sleet_shape],
     )?;
-    let cells = rain.len();
-    let values: Vec<f64> = py.detach(|| {
-        (0..cells)
-            .map(|cell| {
-                let rates = [
-                    f64::from(rain[cell]) / (6.0 * 25.4),
-                    f64::from(snow[cell]) / (6.0 * 25.4),
-                    f64::from(frzr[cell]) / (6.0 * 25.4),
-                    f64::from(sleet[cell]) / (6.0 * 25.4),
-                ];
-                dominant_type(rates)
-                    .map(|group| encode_ptype_rate(rates[group], RATE_OFFSETS[group]))
-                    .unwrap_or(f64::NAN)
-            })
-            .collect()
-    });
-    Ok(output(py, &shape, values))
+    Ok(output(py, &shape, rain.len(), |cell| {
+        let rates = [
+            f64::from(rain[cell]) / (6.0 * 25.4),
+            f64::from(snow[cell]) / (6.0 * 25.4),
+            f64::from(frzr[cell]) / (6.0 * 25.4),
+            f64::from(sleet[cell]) / (6.0 * 25.4),
+        ];
+        dominant_type(rates)
+            .map(|group| encode_ptype_rate(rates[group], RATE_OFFSETS[group]))
+            .unwrap_or(f64::NAN)
+    }))
 }
 
 /// One `prate-ptype` product on GFS or the shared ECMWF decoding.
@@ -642,6 +632,37 @@ pub(super) fn extend_catalogue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn precipitation_output_keeps_grid_order_and_casts_after_encoding() {
+        use numpy::{ndarray::Array2, PyArrayMethods};
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let fields = PyDict::new(py);
+            let shape = (129, 97);
+            let rain = Array2::from_shape_fn(shape, |(r, c)| ((r + c) % 41) as f32 / 10000.);
+            let phase = Array2::from_shape_fn((shape.1, shape.0), |(c, r)| {
+                [1., 5., 3., 7., f32::NAN][(2 * r + c) % 5]
+            });
+            fields.set_item("prate", rain.clone().into_pyarray(py))?;
+            fields.set_item("ptype", phase.clone().reversed_axes().into_pyarray(py))?;
+            let values = derive_ecmwf_prate_ptype(py, &fields)?;
+            assert_eq!(values.shape(), &[shape.0, shape.1]);
+            let data = values.readonly();
+            let view = data.as_array();
+            for ((r, c), &raw) in rain.indexed_iter() {
+                let expected = encode_ptype_rate(
+                    f64::from(raw) * 3600.0 / 25.4,
+                    ecmwf_ptype_offset(f64::from(phase[(c, r)])),
+                ) as f32;
+                assert_eq!(view[[r, c]].to_bits(), expected.to_bits());
+            }
+            fields.set_item("ptype", phase.into_pyarray(py))?;
+            assert!(derive_ecmwf_prate_ptype(py, &fields).is_err());
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn precipitation_type_products_start_at_their_first_supported_positive_hour() {

@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Keep GOES imagery and quality flags in their original numeric formats
+  until sampling to reduce memory use and satellite overlay render time.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

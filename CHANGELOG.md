@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reduce memory use while decoding NEXRAD Level II sweeps by reusing the
+  original reflectivity and correlation coefficient gate buffers.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

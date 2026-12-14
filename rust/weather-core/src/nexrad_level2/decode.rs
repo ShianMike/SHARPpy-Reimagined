@@ -41,7 +41,7 @@ impl MomentKind {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(PartialEq)]
 struct MomentGeometry {
     num_gates: usize,
     first_gate_m: f64,
@@ -160,12 +160,12 @@ pub(super) fn decode_volume(
 
     let mut cuts: HashMap<(MomentKind, &'static str), DecodedCut> = HashMap::new();
     for moment_kind in [MomentKind::Reflectivity, MomentKind::CorrelationCoefficient] {
-        for (sweep_index, sweep_rays) in sweeps.iter().enumerate() {
+        for (sweep_index, sweep_rays) in sweeps.iter_mut().enumerate() {
             let mut rays: Vec<MomentRay> = Vec::new();
             for ray in sweep_rays {
                 let chosen = match moment_kind {
-                    MomentKind::Reflectivity => ray.ref_moment.as_ref(),
-                    MomentKind::CorrelationCoefficient => ray.rho_moment.as_ref(),
+                    MomentKind::Reflectivity => ray.ref_moment.take(),
+                    MomentKind::CorrelationCoefficient => ray.rho_moment.take(),
                 };
                 let Some((geometry, values)) = chosen else {
                     continue;
@@ -180,8 +180,8 @@ pub(super) fn decode_volume(
                     time: ray.time,
                     lat,
                     lon,
-                    geometry: geometry.clone(),
-                    values: values.clone(),
+                    geometry,
+                    values,
                 });
             }
             if rays.is_empty() {

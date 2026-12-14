@@ -345,6 +345,22 @@ fn native_decode_uses_commanded_vcp_angles_and_preserves_missing_folded_and_rho(
     assert!((ref0.sweep.radials[0].values[2] - (-32.0)).abs() < 1e-5);
     assert!((ref0.sweep.radials[0].values[3] - 35.0).abs() < 1e-5);
 
+    let rho = &decoded.cuts[&(MomentKind::CorrelationCoefficient, "0")].sweep;
+    let ref1 = &decoded.cuts[&(MomentKind::Reflectivity, "1")].sweep;
+    assert_eq!(rho.radials.len(), 2);
+    assert_eq!(ref1.radials.len(), 2);
+    for (index, ray) in rho.radials.iter().enumerate() {
+        assert_eq!(ray.azimuth, ref0.sweep.radials[index].azimuth);
+        assert_eq!(ray.first_gate_m, 1125.0);
+        assert_eq!(ray.values.len(), 3);
+        assert!(ray.values[0].is_nan());
+        assert_eq!(ray.values[1..], [150.5 / 300.0, 300.5 / 300.0]);
+        assert_eq!(
+            ref1.radials[index].values[1..],
+            [f32::INFINITY, -32.0, 35.0]
+        );
+    }
+
     let wrong_site = crate::radar_sites::sites()
         .iter()
         .find(|s| s.id == "PGUA")

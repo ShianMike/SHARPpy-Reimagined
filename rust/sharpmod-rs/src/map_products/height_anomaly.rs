@@ -1,9 +1,8 @@
 //! Global 500 mb geopotential height anomaly product and ERA5 climatology bindings.
 
 use numpy::{
-    ndarray::{Array2, ArrayD},
-    AllowTypeChange, IntoPyArray, PyArray2, PyArrayDyn, PyArrayLike2, PyArrayLikeDyn,
-    PyUntypedArrayMethods,
+    ndarray::Array2, AllowTypeChange, IntoPyArray, PyArray2, PyArrayDyn, PyArrayLike2,
+    PyArrayLikeDyn,
 };
 use pyo3::{
     exceptions::{PyKeyError, PyValueError},
@@ -62,24 +61,15 @@ fn metres_to_dam<'py>(
     py: Python<'py>,
     values: PyArrayLikeDyn<'py, f64, AllowTypeChange>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
-    let shape = values.shape().to_vec();
-    let values: Vec<f64> = values.as_array().iter().copied().collect();
-    let output = py.detach(move || {
-        values
-            .into_iter()
-            .map(|value| {
-                let converted = (value * 0.1) as f32;
-                if value.is_finite() && converted.is_finite() {
-                    converted
-                } else {
-                    f32::NAN
-                }
-            })
-            .collect()
-    });
-    Ok(ArrayD::from_shape_vec(shape, output)
-        .expect("conversion preserves the validated input shape")
-        .into_pyarray(py))
+    Ok(super::convert_field(values.as_array(), |value| {
+        let converted = (value * 0.1) as f32;
+        if value.is_finite() && converted.is_finite() {
+            converted
+        } else {
+            f32::NAN
+        }
+    })
+    .into_pyarray(py))
 }
 
 #[pyfunction]

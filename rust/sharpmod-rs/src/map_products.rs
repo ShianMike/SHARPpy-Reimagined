@@ -10,8 +10,8 @@ mod regional;
 mod surface_wind;
 
 use numpy::{
-    ndarray::ArrayD, AllowTypeChange, IntoPyArray, PyArrayDyn, PyArrayLikeDyn,
-    PyUntypedArrayMethods,
+    ndarray::{ArrayD, ArrayViewD},
+    AllowTypeChange, IntoPyArray, PyArrayDyn, PyArrayLikeDyn, PyUntypedArrayMethods,
 };
 use pyo3::{
     exceptions::PyKeyError,
@@ -33,6 +33,22 @@ fn record_for_model(model: &str) -> Option<&'static str> {
     }
 }
 
+// Convert while the input is borrowed. This avoids materializing a full
+// f64 grid before the conversion and keeps nonstandard views in logical order.
+fn convert_field(values: ArrayViewD<'_, f64>, convert: impl Fn(f64) -> f32) -> ArrayD<f32> {
+    let shape = values.raw_dim();
+    let output = if let Some(slice) = values.as_slice() {
+        slice.iter().copied().map(convert).collect()
+    } else {
+        let mut out = Vec::with_capacity(values.len());
+        for row in values.rows() {
+            out.extend(row.iter().copied().map(&convert));
+        }
+        out
+    };
+    ArrayD::from_shape_vec(shape, output).expect("conversion preserves the validated input shape")
+}
+
 fn pressure_hpa(value: f64) -> f32 {
     let converted = (value / 100.0) as f32;
     if value.is_finite() && converted.is_finite() && converted > 0.0 {
@@ -47,12 +63,7 @@ fn pressure_to_hpa<'py>(
     py: Python<'py>,
     values: PyArrayLikeDyn<'py, f64, AllowTypeChange>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
-    let shape = values.shape().to_vec();
-    let values: Vec<f64> = values.as_array().iter().copied().collect();
-    let output = py.detach(move || values.into_iter().map(pressure_hpa).collect());
-    Ok(ArrayD::from_shape_vec(shape, output)
-        .expect("conversion preserves the validated input shape")
-        .into_pyarray(py))
+    Ok(convert_field(values.as_array(), pressure_hpa).into_pyarray(py))
 }
 
 #[pyfunction]
@@ -656,6 +667,29 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn field_conversion_preserves_strided_order_shape_and_missing_cells() {
+        use numpy::ndarray::{array, s, ArrayD, IxDyn};
+        let grid = array![[100000., 98000., f64::NAN], [99000., -1., 101325.]];
+        for view in [grid.view(), grid.t(), grid.slice(s![..,..;-1])] {
+            let result = convert_field(view.into_dyn(), pressure_hpa);
+            assert_eq!(result.shape(), view.shape());
+            assert!(result.is_standard_layout());
+            let expected = view.iter().map(|&v| pressure_hpa(v).to_bits());
+            assert!(result.iter().map(|v| v.to_bits()).eq(expected));
+        }
+        let empty = ArrayD::zeros(IxDyn(&[2, 0, 5]));
+        assert_eq!(
+            convert_field(empty.view(), pressure_hpa).shape(),
+            &[2, 0, 5]
+        );
+        let scalar = ArrayD::from_elem(IxDyn(&[]), 101325.);
+        assert_eq!(
+            convert_field(scalar.view(), pressure_hpa)[IxDyn(&[])],
+            1013.25
+        );
     }
 
     #[test]

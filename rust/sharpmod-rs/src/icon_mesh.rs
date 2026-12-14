@@ -46,33 +46,97 @@ pub(crate) fn nearest_indices(lats: &[f32], lons: &[f32]) -> Result<Vec<u32>, St
         .enumerate()
         .map(|(index, (&lat, &lon))| Cell::from_degrees(lat.into(), lon.into(), index as u32))
         .collect_into_vec(&mut cells);
-    build_tree(&mut cells);
 
     let longitudes: Vec<_> = (0..WIDTH)
         .map(|column| longitude_sin_cos(-180.0 + column as f64 * SPACING))
         .collect();
     let mut indices = vec![0; WIDTH * HEIGHT];
-    indices
-        .par_chunks_mut(WIDTH)
+    // Distance to a pole depends only on latitude. The first native
+    // cell at the extreme latitude wins regardless of longitude.
+    indices[..WIDTH].fill(north as u32);
+    indices[(HEIGHT - 1) * WIDTH..].fill(south as u32);
+    let rows = &mut indices[WIDTH..(HEIGHT - 1) * WIDTH];
+    // Avoid building a second index on coarse meshes. The normal
+    // 2,949,120-cell ICON grid has more than one million sources.
+    if cells.len() >= 1_000_000 && fill_dense_rows(&cells, lats, lons, &longitudes, rows) {
+        return Ok(indices);
+    }
+
+    build_tree(&mut cells);
+    rows.par_chunks_mut(WIDTH)
         .enumerate()
         .for_each(|(row_index, row)| {
-            // Distance to a pole depends only on latitude. The first cell at
-            // the extreme latitude wins, regardless of roundoff in longitude.
-            if row_index == 0 {
-                row.fill(north as u32);
-                return;
-            }
-            if row_index == HEIGHT - 1 {
-                row.fill(south as u32);
-                return;
-            }
-            let lat = 90.0 - row_index as f64 * SPACING;
+            let lat = 90.0 - (row_index + 1) as f64 * SPACING;
             let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
             for (index, &(sin_lon, cos_lon)) in row.iter_mut().zip(&longitudes) {
                 *index = nearest_index(&cells, [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]);
             }
         });
     Ok(indices)
+}
+
+/// Try the dense global mesh first. A sparse or incomplete mesh can leave
+/// targets outside the search radius. In that case the tree overwrites
+/// all interior rows, including any already filled here.
+fn fill_dense_rows(
+    cells: &[Cell],
+    lats: &[f32],
+    lons: &[f32],
+    longitudes: &[(f64, f64)],
+    rows: &mut [u32],
+) -> bool {
+    // Bucket by the nearest target row and column before tree construction
+    // reorders the cells. Both the latitude and longitude steps are exact
+    // multiples of 1/8 degree. The two dateline aliases share column zero.
+    let mut bands = vec![Vec::new(); HEIGHT];
+    for cell in cells {
+        let i = cell.index as usize;
+        let row = ((90.0 - f64::from(lats[i])) / SPACING).round() as usize;
+        let col = ((180.0 + f64::from(lons[i])) / SPACING).round() as usize % WIDTH;
+        bands[row].push((col as u16, cell.index));
+    }
+
+    // In radians, a skipped band is at least 1.5 steps away in latitude.
+    // For a longitude gap d <= pi/2, chord distance is at least
+    // cos(lat) * sin(d) >= cos(lat) * 2d/pi (distance to the meridian).
+    // Beyond pi/2 it is at least cos(lat), even in the last non-polar row.
+    // Use 1.6 > pi/2 for the column span and accept only distances below
+    // 0.99 steps, leaving room for roundoff and all possible ties.
+    let cutoff = (0.99 * SPACING.to_radians()).powi(2);
+    rows.par_chunks_mut(WIDTH).enumerate().all(|(offset, row)| {
+        let i = offset + 1;
+        let lat = 90.0 - i as f64 * SPACING;
+        let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
+        let radius = (1.6 / cos_lat).ceil() as usize;
+        let targets: Vec<_> = longitudes
+            .iter()
+            .map(|&(s, c)| [cos_lat * c, cos_lat * s, sin_lat])
+            .collect();
+        let mut best: Vec<_> = (0..WIDTH)
+            .map(|_| Nearest {
+                distance_squared: f64::INFINITY,
+                index: u32::MAX,
+            })
+            .collect();
+
+        for band in &bands[i - 1..=i + 1] {
+            for &(column, index) in band {
+                let center = WIDTH + usize::from(column);
+                let cell = &cells[index as usize];
+                for x in center - radius..=center + radius {
+                    let j = x % WIDTH;
+                    best[j].consider(cell, &targets[j]);
+                }
+            }
+        }
+        for (dest, winner) in row.iter_mut().zip(&best) {
+            if winner.distance_squared >= cutoff {
+                return false;
+            }
+            *dest = winner.index;
+        }
+        true
+    })
 }
 
 fn longitude_sin_cos(lon: f64) -> (f64, f64) {
@@ -210,6 +274,36 @@ fn search(cells: &[Cell], target: &[f64; 3], best: &mut Nearest) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_row_matches_tree_at_the_dateline_and_rejects_uncovered_cells() {
+        let lats = [89.875_f32; 9];
+        let lons = [180.0_f32, -180., -135., -90., -45., 0., 45., 90., 135.];
+        let mut cells: Vec<_> = lats
+            .iter()
+            .zip(lons)
+            .enumerate()
+            .map(|(i, (&lat, lon))| Cell::from_degrees(lat.into(), lon.into(), i as u32))
+            .collect();
+        let longitudes: Vec<_> = (0..WIDTH)
+            .map(|j| longitude_sin_cos(-180.0 + j as f64 * SPACING))
+            .collect();
+        let mut row = vec![u32::MAX; WIDTH];
+        assert!(!fill_dense_rows(
+            &cells[..2],
+            &lats,
+            &lons,
+            &longitudes,
+            &mut row
+        ));
+        assert!(fill_dense_rows(&cells, &lats, &lons, &longitudes, &mut row));
+        assert_eq!(row[0], 0);
+        build_tree(&mut cells);
+        let (s, c) = 89.875_f64.to_radians().sin_cos();
+        for (&actual, &(sin_lon, cos_lon)) in row.iter().zip(&longitudes) {
+            assert_eq!(actual, nearest_index(&cells, [c * cos_lon, c * sin_lon, s]));
+        }
+    }
 
     #[test]
     fn tree_matches_brute_force_near_poles_and_dateline() {

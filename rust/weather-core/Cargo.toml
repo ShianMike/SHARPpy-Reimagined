@@ -10,6 +10,7 @@ repository = "https://github.com/ShianMike/SHARPpy-Reimagined"
 
 [dependencies]
 base64 = "=0.22.1"
+base64-simd = "=0.8.0"
 bzip2 = "=0.6.1"
 csv = "=1.4.0"
 flate2 = "=1.1.10"

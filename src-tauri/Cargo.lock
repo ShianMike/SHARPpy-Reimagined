@@ -3324,6 +3324,7 @@ name = "sharpmod-weather"
 version = "3.11.2"
 dependencies = [
  "base64 0.22.1",
+ "base64-simd",
  "bzip2",
  "csv",
  "flate2",

@@ -39,8 +39,19 @@ pub mod wpc_winter_outlook;
 use time::{OffsetDateTime, UtcOffset};
 
 pub fn base64_encode(bytes: &[u8]) -> String {
-    use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD.encode(bytes)
+    base64_simd::STANDARD.encode_to_string(bytes)
+}
+
+#[test]
+fn standard_base64_matches_radar_payload_and_padding_boundaries() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let data: Vec<u8> = (0..=255).cycle().take(65_538).collect();
+    for len in (0..=100).chain(65_534..=65_538) {
+        let encoded = base64_encode(&data[..len]);
+        assert_eq!(encoded, STANDARD.encode(&data[..len]));
+        assert_eq!(STANDARD.decode(encoded).unwrap(), &data[..len]);
+    }
 }
 
 pub fn format_rfc3339_utc(instant: OffsetDateTime) -> String {

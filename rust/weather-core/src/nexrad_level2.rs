@@ -10,6 +10,7 @@ use crate::radar::{RadarTiltStatus, RadarTilts};
 use crate::radar_provider::{Error, Frame, Request};
 use crate::radar_sites::RadarSite;
 use crate::{format_rfc3339_utc, polar_radar as render};
+#[cfg(test)]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -273,7 +274,7 @@ impl RadarClient {
             attribution: ATTRIBUTION.into(),
             source_url,
             byte_length: png.len(),
-            png_base64: STANDARD.encode(png),
+            png_base64: crate::base64_encode(&png),
         });
         let mut cache = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
         cache.retain(|(key, _)| key != &cache_key);

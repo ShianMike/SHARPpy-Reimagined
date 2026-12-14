@@ -157,12 +157,21 @@ pub(crate) fn regular_global_ptype(
                     field[[bottom, left]],
                     field[[bottom, right]],
                 ];
+                if inner.iter().all(|v| !v.is_finite()) {
+                    continue;
+                }
                 let xs = [
                     (left + columns - 1) % columns,
                     left,
                     right,
                     (left + 2) % columns,
                 ];
+                if top > 0 && top + 2 < rows {
+                    *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
+                        decode_ptype(field[[(top as isize + oy) as usize, xs[sx]]], scale.stride).1
+                    });
+                    continue;
+                }
                 *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
                     let iy = top as isize + oy;
                     let col = xs[sx];
@@ -202,15 +211,28 @@ pub(crate) fn regional_ptype(
         }
         let x = x.clamp(0.0, (columns - 1) as f64);
         let y = y.clamp(0.0, (rows - 1) as f64);
-        let (left, top) = (x.floor() as usize, y.floor() as usize);
+        let (left, top) = (x as usize, y as usize);
         let (right, bottom) = ((left + 1).min(columns - 1), (top + 1).min(rows - 1));
-        let (tx, ty) = (x.fract(), y.fract());
+        let (tx, ty) = (x - left as f64, y - top as f64);
         let inner = [
             field[[top, left]],
             field[[top, right]],
             field[[bottom, left]],
             field[[bottom, right]],
         ];
+        if inner.iter().all(|v| !v.is_finite()) {
+            return;
+        }
+        if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
+            *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
+                decode_ptype(
+                    field[[(top as isize + oy) as usize, left - 1 + sx]],
+                    scale.stride,
+                )
+                .1
+            });
+            return;
+        }
         *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
             let ix = left as isize + (sx as isize - 1);
             let iy = top as isize + oy;
@@ -328,6 +350,19 @@ fn decode_ptype(value: f32, stride: f64) -> (Option<usize>, f64) {
         return (None, 0.0);
     }
     let v = f64::from(value);
+    // The two product encodings have exact integer band edges. Every
+    // neighboring f32 is far enough away to stay on its side after division.
+    if stride == 10.0 || stride == 100.0 {
+        return if v >= 3.0 * stride {
+            (Some(3), v - 3.0 * stride)
+        } else if v >= 2.0 * stride {
+            (Some(2), v - 2.0 * stride)
+        } else if v >= stride {
+            (Some(1), v - stride)
+        } else {
+            (Some(0), v.max(0.0))
+        };
+    }
     let cat = ((v / stride).floor() as i32).clamp(0, 3) as usize;
     (Some(cat), (v - cat as f64 * stride).max(0.0))
 }
@@ -395,6 +430,71 @@ fn bicubic_ptype(
 mod tests {
     use super::*;
     use numpy::ndarray::{array, Array1};
+
+    #[test]
+    fn product_band_edges_and_neighbors_match_the_division_rule() {
+        for stride in [10.0_f64, 100.0, 1.1] {
+            for band in 0..=4 {
+                let edge = (f64::from(band) * stride) as f32;
+                for value in [edge.next_down(), edge, edge.next_up(), -0.0, f32::MAX] {
+                    let v = f64::from(value);
+                    let cat = ((v / stride).floor() as i32).clamp(0, 3) as usize;
+                    let (actual, rate) = decode_ptype(value, stride);
+                    assert_eq!(actual, Some(cat));
+                    assert_eq!(rate.to_bits(), (v - cat as f64 * stride).max(0.0).to_bits());
+                }
+            }
+            for missing in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+                assert_eq!(decode_ptype(missing, stride), (None, 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn interior_ptype_sampling_matches_the_same_stencil_at_a_wrapped_seam() {
+        let scale = PtypeScale {
+            stride: 10.0,
+            floor: 0.01,
+            clamp: 9.9,
+        };
+        let field = Array2::from_shape_fn((5, 6), |(y, x)| {
+            if x == 1 && y == 1 {
+                f32::NAN
+            } else {
+                ((x + y) % 4) as f32 * 10.0 + 0.25 * x as f32
+            }
+        });
+        let global =
+            regular_global_ptype(field.view(), (6, 4), (-180., 180., -90., 90.), scale).unwrap();
+        let padded = Array2::from_shape_fn((5, 9), |(y, x)| field[[y, (x + 5) % 6]]);
+        let x = Array1::from_shape_fn(24, |i| (i % 6) as f64 + 1.5);
+        let y = Array1::from_shape_fn(24, |i| (i / 6) as f64 + 0.5);
+        let regional = regional_ptype(padded.view(), x.view(), y.view(), (6, 4), scale).unwrap();
+        assert_eq!(regional.mapv(f32::to_bits), global.mapv(f32::to_bits));
+    }
+
+    #[test]
+    fn missing_corners_have_no_category_even_with_a_zero_rate_floor() {
+        let scale = PtypeScale {
+            stride: 100.0,
+            floor: 0.0,
+            clamp: 80.0,
+        };
+        let mut field = Array2::from_elem((5, 6), 70.0);
+        field[[1, 1]] = f32::NAN;
+        field[[1, 2]] = f32::INFINITY;
+        field[[2, 1]] = f32::NEG_INFINITY;
+        field[[2, 2]] = f32::NAN;
+        let global =
+            regular_global_ptype(field.view(), (6, 4), (-180., 180., -90., 90.), scale).unwrap();
+        assert!(global[[1, 1]].is_nan());
+        let x = array![1.5, 2.5, -0.5];
+        let y = array![1.5, 1.5, 0.0];
+        let regional = regional_ptype(field.view(), x.view(), y.view(), (3, 1), scale).unwrap();
+        assert!(regional[[0, 0]].is_nan());
+        assert!(regional[[0, 1]].is_finite());
+        assert_eq!(regional[[0, 2]], 70.0);
+    }
 
     #[test]
     fn invisible_ptype_cells_skip_the_outer_stencil() {

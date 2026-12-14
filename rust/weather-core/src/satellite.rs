@@ -191,11 +191,85 @@ pub fn render_dimensions(bounds: Bounds, resolution_km: f64, max_pixels: usize) 
     )
 }
 
-fn read_scaled_array(
+// Keep the source grids packed. A projected frame may sample only a small
+// fraction of the image, while the coordinate axes are read in full.
+enum SampleKind {
+    U8,
+    I8,
+    U16(ByteOrder),
+    I16(ByteOrder),
+    F32(ByteOrder),
+    F64(ByteOrder),
+}
+
+struct Samples {
+    raw: Vec<u8>,
+    kind: SampleKind,
+    fill: Option<f64>,
+    scale: f64,
+    offset: f64,
+}
+
+impl Samples {
+    fn value(&self, index: usize) -> f64 {
+        let scale_float = |value: f64, tolerance: f64| {
+            if !value.is_finite()
+                || self
+                    .fill
+                    .is_some_and(|f| (value - f).abs() <= tolerance * f.abs().max(1.0))
+            {
+                f64::NAN
+            } else {
+                value * self.scale + self.offset
+            }
+        };
+        let value = match self.kind {
+            SampleKind::U8 => f64::from(self.raw[index]),
+            SampleKind::I8 => f64::from(self.raw[index] as i8),
+            SampleKind::U16(order) => {
+                let bytes = self.raw.as_chunks::<2>().0[index];
+                f64::from(match order {
+                    ByteOrder::LittleEndian => u16::from_le_bytes(bytes),
+                    ByteOrder::BigEndian => u16::from_be_bytes(bytes),
+                })
+            }
+            SampleKind::I16(order) => {
+                let bytes = self.raw.as_chunks::<2>().0[index];
+                f64::from(match order {
+                    ByteOrder::LittleEndian => i16::from_le_bytes(bytes),
+                    ByteOrder::BigEndian => i16::from_be_bytes(bytes),
+                })
+            }
+            SampleKind::F32(order) => {
+                let bytes = self.raw.as_chunks::<4>().0[index];
+                let v = f64::from(match order {
+                    ByteOrder::LittleEndian => f32::from_le_bytes(bytes),
+                    ByteOrder::BigEndian => f32::from_be_bytes(bytes),
+                });
+                return scale_float(v, 1e-6);
+            }
+            SampleKind::F64(order) => {
+                let bytes = self.raw.as_chunks::<8>().0[index];
+                let v = match order {
+                    ByteOrder::LittleEndian => f64::from_le_bytes(bytes),
+                    ByteOrder::BigEndian => f64::from_be_bytes(bytes),
+                };
+                return scale_float(v, 1e-12);
+            }
+        };
+        if self.fill == Some(value) {
+            f64::NAN
+        } else {
+            value * self.scale + self.offset
+        }
+    }
+}
+
+fn read_samples(
     dataset: &hdf5_reader::Dataset,
     expected_len: usize,
     default_fill: Option<f64>,
-) -> Result<Vec<f64>, String> {
+) -> Result<Samples, String> {
     let raw = dataset.read_raw_bytes().map_err(|e| e.to_string())?;
     let fill = dataset
         .attribute("_FillValue")
@@ -219,118 +293,49 @@ fn read_scaled_array(
         .ok()
         .and_then(|a| a.read_string().ok())
         .is_some_and(|s| s.eq_ignore_ascii_case("true"));
-    let mut out = Vec::with_capacity(expected_len);
-    match *dataset.dtype() {
+    let kind = match *dataset.dtype() {
         Datatype::FixedPoint {
-            size: 1,
-            signed: false,
-            ..
+            size: 1, signed, ..
         } if raw.len() == expected_len => {
-            for &b in &raw {
-                let v = f64::from(b);
-                out.push(if fill == Some(v) {
-                    f64::NAN
-                } else {
-                    v * scale + offset
-                });
-            }
-        }
-        Datatype::FixedPoint {
-            size: 1,
-            signed: true,
-            ..
-        } if raw.len() == expected_len => {
-            for &b in &raw {
-                let v = if unsigned_attr {
-                    f64::from(b)
-                } else {
-                    f64::from(b as i8)
-                };
-                out.push(if fill == Some(v) {
-                    f64::NAN
-                } else {
-                    v * scale + offset
-                });
+            if signed && !unsigned_attr {
+                SampleKind::I8
+            } else {
+                SampleKind::U8
             }
         }
         Datatype::FixedPoint {
             size: 2,
-            signed: false,
+            signed,
             byte_order,
         } if raw.len() == expected_len * 2 => {
-            for &bytes in raw.as_chunks::<2>().0 {
-                let v = f64::from(match byte_order {
-                    ByteOrder::LittleEndian => u16::from_le_bytes(bytes),
-                    ByteOrder::BigEndian => u16::from_be_bytes(bytes),
-                });
-                out.push(if fill == Some(v) {
-                    f64::NAN
-                } else {
-                    v * scale + offset
-                });
-            }
-        }
-        Datatype::FixedPoint {
-            size: 2,
-            signed: true,
-            byte_order,
-        } if raw.len() == expected_len * 2 => {
-            for &bytes in raw.as_chunks::<2>().0 {
-                let v = if unsigned_attr {
-                    f64::from(match byte_order {
-                        ByteOrder::LittleEndian => u16::from_le_bytes(bytes),
-                        ByteOrder::BigEndian => u16::from_be_bytes(bytes),
-                    })
-                } else {
-                    f64::from(match byte_order {
-                        ByteOrder::LittleEndian => i16::from_le_bytes(bytes),
-                        ByteOrder::BigEndian => i16::from_be_bytes(bytes),
-                    })
-                };
-                out.push(if fill == Some(v) {
-                    f64::NAN
-                } else {
-                    v * scale + offset
-                });
+            if signed && !unsigned_attr {
+                SampleKind::I16(byte_order)
+            } else {
+                SampleKind::U16(byte_order)
             }
         }
         Datatype::FloatingPoint {
             size: 4,
             byte_order,
-        } if raw.len() == expected_len * 4 => {
-            for &bytes in raw.as_chunks::<4>().0 {
-                let v = f64::from(match byte_order {
-                    ByteOrder::LittleEndian => f32::from_le_bytes(bytes),
-                    ByteOrder::BigEndian => f32::from_be_bytes(bytes),
-                });
-                if !v.is_finite() || fill.is_some_and(|f| (v - f).abs() <= 1e-6 * f.abs().max(1.0))
-                {
-                    out.push(f64::NAN);
-                } else {
-                    out.push(v * scale + offset);
-                }
-            }
-        }
+        } if raw.len() == expected_len * 4 => SampleKind::F32(byte_order),
         Datatype::FloatingPoint {
             size: 8,
             byte_order,
-        } if raw.len() == expected_len * 8 => {
-            for &bytes in raw.as_chunks::<8>().0 {
-                let v = match byte_order {
-                    ByteOrder::LittleEndian => f64::from_le_bytes(bytes),
-                    ByteOrder::BigEndian => f64::from_be_bytes(bytes),
-                };
-                if !v.is_finite() || fill.is_some_and(|f| (v - f).abs() <= 1e-12 * f.abs().max(1.0))
-                {
-                    out.push(f64::NAN);
-                } else {
-                    out.push(v * scale + offset);
-                }
-            }
-        }
+        } if raw.len() == expected_len * 8 => SampleKind::F64(byte_order),
         _ => return Err("GOES netCDF lacks supported imagery array dtype".into()),
-    }
-    Ok(out)
+    };
+    Ok(Samples {
+        raw,
+        kind,
+        scale,
+        offset,
+        fill,
+    })
+}
+
+fn read_axis(dataset: &hdf5_reader::Dataset, len: usize) -> Result<Vec<f64>, String> {
+    let samples = read_samples(dataset, len, None)?;
+    Ok((0..len).map(|i| samples.value(i)).collect())
 }
 
 // GOES fixed-grid axes normally have nearly uniform spacing. Use the
@@ -466,15 +471,15 @@ pub fn render_goes_frame(
     }
     let nx = x_shape[0] as usize;
     let ny = y_shape[0] as usize;
-    let x_axis = read_scaled_array(&x_ds, nx, None)?;
-    let y_axis = read_scaled_array(&y_ds, ny, None)?;
+    let x_axis = read_axis(&x_ds, nx)?;
+    let y_axis = read_axis(&y_ds, ny)?;
     if x_axis.iter().any(|v| !v.is_finite()) || y_axis.iter().any(|v| !v.is_finite()) {
         return Err("GOES fixed-grid coordinate axis is malformed".into());
     }
-    let data = read_scaled_array(&cmi_ds, nx * ny, None)?;
+    let data = read_samples(&cmi_ds, nx * ny, None)?;
     let dqf = match file.dataset("DQF") {
         Ok(dqf_ds) if dqf_ds.shape() == cmi_shape => {
-            read_scaled_array(&dqf_ds, nx * ny, Some(255.0)).ok()
+            read_samples(&dqf_ds, nx * ny, Some(255.0)).ok()
         }
         _ => None,
     };
@@ -532,7 +537,7 @@ pub fn render_goes_frame(
     let x_index = axis_lookup(&x_axis);
     let y_index = axis_lookup(&y_axis);
     let data_ref = &data;
-    let dqf_ref = dqf.as_deref();
+    let dqf_ref = dqf.as_ref();
 
     let counts: Vec<usize> = std::thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -575,11 +580,14 @@ pub fn render_goes_frame(
                             continue;
                         };
                         let cell = yi * nx + xi;
-                        let val = data_ref[cell];
+                        let val = data_ref.value(cell);
                         if !val.is_finite() {
                             continue;
                         }
-                        if dqf_ref.is_some_and(|q| !q[cell].is_finite() || q[cell] > 1.0) {
+                        if dqf_ref.is_some_and(|q| {
+                            let flag = q.value(cell);
+                            !flag.is_finite() || flag > 1.0
+                        }) {
                             continue;
                         }
                         let rgb = if visible {
@@ -770,6 +778,58 @@ mod tests {
         let repeated = axis_lookup(&[0., 1., 1., 2.]);
         assert_eq!(repeated(1.), Some(1));
         assert_eq!(repeated(1.25), Some(2));
+    }
+
+    #[test]
+    fn packed_integer_samples_keep_sign_byte_order_and_fill_before_scaling() {
+        use ByteOrder::{BigEndian, LittleEndian};
+        use SampleKind::{I16, I8, U16, U8};
+        for (kind, raw, expected) in [
+            (U8, vec![254, 3], 254.),
+            (I8, vec![254, 3], -2.),
+            (U16(BigEndian), vec![255, 254, 0, 3], 65534.),
+            (I16(BigEndian), vec![255, 254, 0, 3], -2.),
+            (U16(LittleEndian), vec![254, 255, 3, 0], 65534.),
+            (I16(LittleEndian), vec![254, 255, 3, 0], -2.),
+        ] {
+            let samples = Samples {
+                raw,
+                kind,
+                fill: Some(3.),
+                scale: 0.125,
+                offset: -5.,
+            };
+            assert!(samples.value(1).is_nan());
+            assert_eq!(samples.value(0), expected * 0.125 - 5.);
+        }
+    }
+
+    #[test]
+    fn packed_float_samples_preserve_fill_tolerances_and_nonfinite_masks() {
+        let single = Samples {
+            raw: [1.0000005f32, 1.000002, f32::INFINITY]
+                .into_iter()
+                .flat_map(f32::to_be_bytes)
+                .collect(),
+            kind: SampleKind::F32(ByteOrder::BigEndian),
+            fill: Some(1.),
+            scale: 0.5,
+            offset: 7.,
+        };
+        let double = Samples {
+            raw: [1.0000000000005f64, 1.000000000002, f64::NEG_INFINITY]
+                .into_iter()
+                .flat_map(f64::to_le_bytes)
+                .collect(),
+            kind: SampleKind::F64(ByteOrder::LittleEndian),
+            ..single
+        };
+        for samples in [&single, &double] {
+            assert!(samples.value(0).is_nan());
+            assert!(samples.value(2).is_nan());
+        }
+        assert_eq!(single.value(1), f64::from(1.000002_f32) * 0.5 + 7.);
+        assert_eq!(double.value(1), 1.000000000002 * 0.5 + 7.);
     }
 
     #[test]

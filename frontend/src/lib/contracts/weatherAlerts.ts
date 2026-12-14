@@ -1,5 +1,5 @@
 import type { WeatherAlerts } from "../../types/weatherAlerts";
-import { at, ContractError, expectArray, expectExactKeys, expectFiniteNumber, expectObject, expectOneOf, expectString, expectTimestamp } from "./guards";
+import { at, ContractError, expectArray, expectExactKeys, expectFiniteNumber, expectLonLatRing, expectObject, expectOneOf, expectString, expectTimestamp } from "./guards";
 
 /** Matches dto/weather_alerts.rs; never accept an incomplete alert collection. */
 export function parseWeatherAlerts(value: unknown, path = ""): WeatherAlerts {
@@ -27,7 +27,7 @@ export function parseWeatherAlerts(value: unknown, path = ""): WeatherAlerts {
     if (!(Date.parse(issued) <= Date.parse(fetchedAt) && Date.parse(fetchedAt) < Date.parse(expires))) throw new ContractError(p, "alert must be active when fetched");
     const polygons = expectArray(item.polygons, at(p, "polygons"), (value, p) => {
       const polygon = expectArray(value, p, (value, p) => {
-        const ring = expectArray(value, p, (value, p): [number, number] => {
+        const ring = expectLonLatRing(value, p, (value, p): [number, number] => {
           const point = expectArray(value, p, expectFiniteNumber);
           const [lon, lat] = point;
           if (point.length !== 2 || lon === undefined || lat === undefined || Math.abs(lon) > 180 || Math.abs(lat) > 90) throw new ContractError(p, "invalid alert coordinate");

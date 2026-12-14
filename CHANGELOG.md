@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reduced pressure map preparation time by finding high and low centers while
+  generating isobars on larger grids with multiple workers.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

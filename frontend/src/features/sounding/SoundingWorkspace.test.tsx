@@ -65,7 +65,6 @@ describe("SoundingWorkspace", () => {
     renderWithBackend(<SoundingWorkspace />, transport);
     await userEvent.click(screen.getByRole("tab", { name: "File" }));
     const file = new File(["fixture"], "forecast.buf");
-    Object.defineProperty(file, "arrayBuffer", { value: () => Promise.resolve(new TextEncoder().encode("fixture").buffer) });
     await userEvent.upload(screen.getByLabelText("File", { selector: "input" }), file);
     await userEvent.click(screen.getByRole("button", { name: "Open sounding" }));
     await screen.findByTestId("sounding-image");
@@ -267,11 +266,10 @@ describe("SoundingWorkspace", () => {
     expect(transport.calls.some((call) => call.command === "open_sounding")).toBe(false);
   });
 
-  it("uploads binary files intact across encoding chunk boundaries", async () => {
+  it.each(["", "application/octet-stream;name=one,two"])("uploads every binary byte without MIME metadata (%s)", async (type) => {
     const transport = recordingTransport();
     const bytes = Uint8Array.from({ length: 65_537 }, (_, index) => index % 256);
-    const file = new File([bytes], "profile.npz");
-    Object.defineProperty(file, "arrayBuffer", { value: () => Promise.resolve(bytes.buffer) });
+    const file = new File([bytes], "profile.npz", { type });
     const { queryClient } = renderWithBackend(<SoundingWorkspace />, transport);
     await userEvent.click(screen.getByRole("tab", { name: "File" }));
     await userEvent.upload(screen.getByLabelText("File", { selector: "input" }), file);
@@ -287,8 +285,8 @@ describe("SoundingWorkspace", () => {
   it("rejects oversized files before reading or uploading them", async () => {
     const transport = recordingTransport();
     const file = new File([], "large.npz");
-    const read = vi.fn();
-    Object.defineProperties(file, { size: { value: MAX_FILE_BYTES + 1 }, arrayBuffer: { value: read } });
+    const read = vi.spyOn(FileReader.prototype, "readAsDataURL");
+    Object.defineProperty(file, "size", { value: MAX_FILE_BYTES + 1 });
     renderWithBackend(<SoundingWorkspace />, transport);
     await userEvent.click(screen.getByRole("tab", { name: "File" }));
     await userEvent.upload(screen.getByLabelText("File", { selector: "input" }), file);

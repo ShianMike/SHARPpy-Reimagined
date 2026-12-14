@@ -382,6 +382,26 @@ fn real_ar2v_volume_matches_metpy_reference_angles_and_values() {
 }
 
 #[test]
+fn a_render_can_outlive_its_volume_without_copying_gates_or_retaining_other_cuts() {
+    let site = crate::radar_sites::sites()
+        .iter()
+        .find(|s| s.id == "KTLX")
+        .unwrap();
+    let when = instant("2026-10-17T11:55:00Z");
+    let payload = build_volume("KTLX", site.lat as f32, site.lon as f32, when, true);
+    let volume = decode_volume(&payload, site, Some(when)).unwrap();
+    let selected = &volume.cuts[&(MomentKind::Reflectivity, "0")];
+    let gates = selected.sweep.radials[0].values.as_ptr();
+    let other = Arc::downgrade(&volume.cuts[&(MomentKind::Reflectivity, "1")]);
+    let render = Arc::clone(selected);
+    drop(volume);
+
+    assert!(other.upgrade().is_none());
+    assert_eq!(render.sweep.radials[0].values.as_ptr(), gates);
+    assert_eq!(render.when, when);
+}
+
+#[test]
 fn native_decode_uses_commanded_vcp_angles_and_preserves_missing_folded_and_rho() {
     let site = crate::radar_sites::sites()
         .iter()

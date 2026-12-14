@@ -6,6 +6,7 @@ use bzip2::bufread::BzDecoder;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::Arc;
 use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 
 pub(super) const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -81,7 +82,7 @@ pub(super) struct DecodedCut {
 }
 
 pub(super) struct DecodedVolume {
-    pub(super) cuts: HashMap<(MomentKind, &'static str), DecodedCut>,
+    pub(super) cuts: HashMap<(MomentKind, &'static str), Arc<DecodedCut>>,
 }
 
 pub(super) fn decode_volume(
@@ -158,7 +159,7 @@ pub(super) fn decode_volume(
         offset += length;
     }
 
-    let mut cuts: HashMap<(MomentKind, &'static str), DecodedCut> = HashMap::new();
+    let mut cuts: HashMap<_, Arc<DecodedCut>> = HashMap::new();
     for moment_kind in [MomentKind::Reflectivity, MomentKind::CorrelationCoefficient] {
         for (sweep_index, sweep_rays) in sweeps.iter_mut().enumerate() {
             let mut rays: Vec<MomentRay> = Vec::new();
@@ -249,7 +250,7 @@ pub(super) fn decode_volume(
                 Some(prev) => (candidate.num_gates, candidate.when) > (prev.num_gates, prev.when),
             };
             if replace {
-                cuts.insert((moment_kind, tilt), candidate);
+                cuts.insert((moment_kind, tilt), Arc::new(candidate));
             }
         }
     }

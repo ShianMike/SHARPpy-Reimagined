@@ -343,6 +343,43 @@ fn malformed_offsets_counts_geometry_and_calibration_are_errors() {
 }
 
 #[test]
+fn parallel_mrrl_blocks_preserve_byte_order_and_global_limit() {
+    let bytes = include_bytes!("../../resources/mrrl_mf94_20261111_100933.ar2v");
+    let packed = &bytes[24..];
+    let expected = inflate(packed, MAX_DECOMPRESSED_BYTES).unwrap();
+    for workers in 2..=4 {
+        assert_eq!(
+            unpack_parallel(packed, MAX_DECOMPRESSED_BYTES, workers).unwrap(),
+            expected
+        );
+    }
+    // Unequal group sizes need a serial retry at the exact global limit.
+    assert!(unpack_parallel(packed, expected.len(), 4).is_none());
+    assert_eq!(unpack(packed, expected.len()).unwrap().as_ref(), expected);
+    assert!(unpack(packed, expected.len() - 1)
+        .unwrap_err()
+        .contains("limit"));
+}
+
+#[test]
+fn parallel_mrrl_blocks_cannot_hide_corruption_or_early_termination() {
+    let bytes = include_bytes!("../../resources/mrrl_mf94_20261111_100933.ar2v");
+    let mut packed = bytes[24..].to_vec();
+    let last = packed.len() - 6;
+    packed[last] ^= 1;
+    assert_eq!(
+        unpack(&packed, MAX_DECOMPRESSED_BYTES).unwrap_err(),
+        inflate(&packed, MAX_DECOMPRESSED_BYTES).unwrap_err()
+    );
+    let first = i32::from_be_bytes(field(&packed, 0).unwrap());
+    packed[..4].copy_from_slice(&(-first).to_be_bytes());
+    assert_eq!(
+        unpack(&packed, MAX_DECOMPRESSED_BYTES).unwrap_err(),
+        "invalid Archive II compression block length"
+    );
+}
+
+#[test]
 fn compression_crc_lengths_trailing_data_and_byte_limit_are_enforced() {
     let raw = records(&complete());
     let packed = compressed(&[&raw]);

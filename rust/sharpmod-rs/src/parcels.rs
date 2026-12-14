@@ -102,10 +102,30 @@ impl PressureSeries {
     }
 
     fn at(&self, pressure: f64) -> f64 {
-        if !pressure.is_finite() || pressure <= 0.0 || self.pairs.is_empty() {
+        let target = pressure.log10();
+        self.at_log(target, || {
+            self.pairs.partition_point(|pair| pair.0 <= target)
+        })
+    }
+
+    /// Reuse a bracket across nearby log-pressure samples. Each field
+    /// has its own bracket because missing levels can differ.
+    fn log_sampler(&self) -> impl FnMut(f64) -> f64 + '_ {
+        let mut upper = 0_usize;
+        move |target| {
+            self.at_log(target, || {
+                if upper == 0 || self.pairs[upper - 1].0 > target || self.pairs[upper].0 <= target {
+                    upper = self.pairs.partition_point(|pair| pair.0 <= target);
+                }
+                upper
+            })
+        }
+    }
+
+    fn at_log(&self, target: f64, bracket: impl FnOnce() -> usize) -> f64 {
+        if !target.is_finite() || self.pairs.is_empty() {
             return f64::NAN;
         }
-        let target = pressure.log10();
         // Match the endpoint convention used by SHARPpy's interpolation.
         for &(coordinate, value) in [self.pairs.last().unwrap(), &self.pairs[0]] {
             if (target - coordinate).abs() <= 1.0e-8 + 1.0e-5 * coordinate.abs() {
@@ -118,7 +138,7 @@ impl PressureSeries {
         {
             return f64::NAN;
         }
-        let upper = self.pairs.partition_point(|pair| pair.0 <= target);
+        let upper = bracket();
         if upper == 0 {
             return self.pairs[0].1;
         }
@@ -592,11 +612,14 @@ fn lift_parcel<const DIAGNOSTICS: bool, const TRACED: bool>(
     let mut negative_energy = 0.0;
     let mut p2 = start.pressure - 1.0;
     if p2 > lcl_pressure - 1.0 {
-        let dry_state = |pressure| {
-            let height = profile.height_series.at(pressure);
-            let env_theta = theta(pressure, profile.temp_series.at(pressure), 1_000.0);
-            let env_virtual =
-                virtual_temperature(pressure, env_theta, profile.dewpoint_series.at(pressure));
+        let mut height_at = profile.height_series.log_sampler();
+        let mut temperature_at = profile.temp_series.log_sampler();
+        let mut dewpoint_at = profile.dewpoint_series.log_sampler();
+        let mut dry_state = |pressure: f64| {
+            let logp = pressure.log10();
+            let height = height_at(logp);
+            let env_theta = theta(pressure, temperature_at(logp), 1_000.0);
+            let env_virtual = virtual_temperature(pressure, env_theta, dewpoint_at(logp));
             let parcel_virtual = virtual_temperature(
                 pressure,
                 theta_parcel,
@@ -928,8 +951,9 @@ fn mean_theta_e(theta_e_series: &PressureSeries, bottom: f64, top: f64) -> f64 {
     let mut weighted_sum = 0.0;
     let mut weight_sum = 0.0;
     let mut pressure = bottom;
+    let mut theta_e_at = theta_e_series.log_sampler();
     while pressure >= top {
-        let value = theta_e_series.at(pressure);
+        let value = theta_e_at(pressure.log10());
         if value.is_finite() {
             weighted_sum += value * pressure;
             weight_sum += pressure;

@@ -28,9 +28,12 @@ impl ParcelProfile<'_> {
         }
         let mut best = None;
         let mut pressure = self.surface_pressure;
+        let mut temperature_at = self.temp_series.log_sampler();
+        let mut dewpoint_at = self.dewpoint_series.log_sampler();
         while pressure > top - 1.0 {
-            let temperature = self.temp_series.at(pressure);
-            let dewpoint = self.dewpoint_series.at(pressure);
+            let logp = pressure.log10();
+            let temperature = temperature_at(logp);
+            let dewpoint = dewpoint_at(logp);
             let (lcl_pressure, lcl_temperature) = dry_lift(pressure, temperature, dewpoint);
             let theta_e_proxy = wet_lift(lcl_pressure, lcl_temperature, 1_000.0);
             if theta_e_proxy.is_finite()
@@ -134,6 +137,8 @@ impl ParcelProfile<'_> {
         let mut ratio_sum = 0.0;
         let mut ratio_count = 0.0;
         let mut pressure = bottom;
+        let mut temperature_at = self.temp_series.log_sampler();
+        let mut dewpoint_at = self.dewpoint_series.log_sampler();
         // SHARPpy samples this layer with
         // ``np.arange(bottom, top - 1.0, -1.0)``.  For a fractional upper
         // boundary that deliberately retains the final integer-spaced sample
@@ -141,8 +146,9 @@ impl ParcelProfile<'_> {
         // effective parcel's mean moisture and can move its LCL trace beyond
         // the public 0.05 C equivalence tolerance.
         while pressure > top - 1.0 {
-            let temperature = self.temp_series.at(pressure);
-            let dewpoint = self.dewpoint_series.at(pressure);
+            let logp = pressure.log10();
+            let temperature = temperature_at(logp);
+            let dewpoint = dewpoint_at(logp);
             let potential_temperature = theta(pressure, temperature, 1_000.0);
             let ratio = mix_ratio(pressure, dewpoint);
             if potential_temperature.is_finite() {

@@ -4,8 +4,11 @@ use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyArray2};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyList;
+use sharpmod_weather::outlook_discussion::OutlookDiscussion;
 use sharpmod_weather::radar::VelocityInventory;
-use std::sync::OnceLock;
+use sharpmod_weather::spc_outlook::OutlookLayer;
+use std::sync::{Arc, OnceLock};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 static INVENTORY: OnceLock<VelocityInventory> = OnceLock::new();
@@ -501,21 +504,22 @@ fn wpc_outlook_bridge<'py>(
             };
         }
     };
-    let round4 = |v: f64| (v * 10_000.0).round() / 10_000.0;
-    let outlook = resolved.map(|(layer, discussion)| {
+    wpc_outlook_response(py, &json_mod, &product, when, day.is_some(), resolved)
+}
+
+fn wpc_outlook_response<'py>(
+    py: Python<'py>,
+    json_mod: &Bound<'py, PyModule>,
+    product: &str,
+    when: OffsetDateTime,
+    latest: bool,
+    resolved: Option<(Arc<OutlookLayer>, Option<OutlookDiscussion>)>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let outlook = resolved.as_ref().map(|(layer, discussion)| {
         let areas: Vec<serde_json::Value> = layer
             .areas
             .iter()
             .map(|area| {
-                let rings: Vec<Vec<[f64; 2]>> = area
-                    .rings
-                    .iter()
-                    .map(|ring| {
-                        ring.iter()
-                            .map(|&[lon, lat]| [round4(lon), round4(lat)])
-                            .collect()
-                    })
-                    .collect();
                 serde_json::json!({
                     "label": area.label,
                     "description": area.description,
@@ -524,7 +528,7 @@ fn wpc_outlook_bridge<'py>(
                     "rank": area.rank,
                     "hatch": area.hatch,
                     "hatch_level": area.hatch_level,
-                    "rings": rings,
+                    "rings": [],
                 })
             })
             .collect();
@@ -539,16 +543,11 @@ fn wpc_outlook_bridge<'py>(
             "attribution": layer.attribution,
             "areas": areas,
         });
-        if let Some(map) = obj.as_object_mut() {
-            if day.is_some() {
-                map.insert(
-                    "affected_states".into(),
-                    serde_json::json!(layer.affected_states()),
-                );
-            }
-            if let Some(disc) = discussion {
-                map.insert("discussion".into(), serde_json::json!(disc));
-            }
+        if latest {
+            obj["affected_states"] = serde_json::json!(layer.affected_states());
+        }
+        if let Some(disc) = discussion {
+            obj["discussion"] = serde_json::json!(disc);
         }
         obj
     });
@@ -559,7 +558,22 @@ fn wpc_outlook_bridge<'py>(
     });
     let serialized = serde_json::to_string(&payload)
         .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
-    json_mod.call_method1("loads", (serialized,))
+    let result = json_mod.call_method1("loads", (serialized,))?;
+    if let Some((layer, _)) = resolved {
+        // Keep the metadata and key order from Serde. Fill the rings in the
+        // same area order without serializing and reparsing every coordinate.
+        let areas = result.get_item("outlook")?.get_item("areas")?;
+        let round4 = |v: f64| (v * 10_000.0).round() / 10_000.0;
+        for (index, area) in layer.areas.iter().enumerate() {
+            let rings = PyList::empty(py);
+            for ring in &area.rings {
+                let points = ring.iter().map(|&[lon, lat]| [round4(lon), round4(lat)]);
+                rings.append(PyList::new(py, points)?)?;
+            }
+            areas.get_item(index)?.set_item("rings", rings)?;
+        }
+    }
+    Ok(result)
 }
 
 #[pyfunction]
@@ -759,4 +773,63 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.py().get_type::<UwyoStationUnavailable>(),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outlook_response_preserves_rings_and_optional_fields() {
+        let input = br#"{"features":[{
+            "geometry":{"type":"Polygon","coordinates":[
+                [[-97.12346,35],[-96,35],[-96,36],[-97.12346,35]],
+                [[-96.8,35.1],[-96.5,35.1],[-96.5,35.2],[-96.8,35.1]]
+            ]},
+            "properties":{"dn":1,"outlook":"Marginal (At Least 5%)",
+                          "start_time":"2026-11-25 12:00:00","end_time":"2026-11-26 12:00:00"}
+        }]}"#;
+        let layer = sharpmod_weather::wpc_outlook::parse_wpc_geojson(input, 1, "test")
+            .unwrap()
+            .unwrap();
+        let discussion = OutlookDiscussion {
+            headline: "Rainfall".into(),
+            summary: "Summary".into(),
+            sections: Vec::new(),
+            issued: None,
+            source_url: "test".into(),
+        };
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let json = PyModule::import(py, "json")?;
+            let when = OffsetDateTime::UNIX_EPOCH;
+            let response = wpc_outlook_response(
+                py,
+                &json,
+                "ero",
+                when,
+                true,
+                Some((Arc::new(layer), Some(discussion))),
+            )?;
+            let outlook = response.get_item("outlook")?;
+            let rings = outlook.get_item("areas")?.get_item(0)?.get_item("rings")?;
+            let expected = json.call_method1(
+                "loads",
+                ("[[[-97.1235,35],[-96,35],[-96,36]],[[-96.8,35.1],[-96.5,35.1],[-96.5,35.2]]]",),
+            )?;
+            assert!(rings.eq(expected)?);
+            assert!(outlook.contains("affected_states")?);
+            assert_eq!(
+                outlook
+                    .get_item("discussion")?
+                    .get_item("headline")?
+                    .extract::<String>()?,
+                "Rainfall"
+            );
+            let empty = wpc_outlook_response(py, &json, "ero", when, false, None)?;
+            assert!(empty.get_item("outlook")?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    }
 }

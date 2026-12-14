@@ -117,14 +117,18 @@ impl Palette {
         let floor = self.floor.unwrap_or(low);
         let single = values.single();
         let mut output = vec![0; cells.checked_mul(4).ok_or("raster dimensions overflow")?];
+        let table = table.as_chunks::<4>().0;
         output
-            .par_chunks_mut(4)
+            .as_chunks_mut::<4>()
+            .0
+            .par_iter_mut()
             .enumerate()
             .with_min_len(4096)
             .for_each(|(index, pixel)| {
                 let value = values.value(index);
-                let color = if self.stepped {
-                    self.band(value)
+                let mut color = if self.stepped {
+                    let [r, g, b] = self.band(value);
+                    [r, g, b, 255]
                 } else {
                     let normalized = if single {
                         f64::from(
@@ -134,12 +138,8 @@ impl Palette {
                     } else {
                         ((value - low) / span).clamp(0.0, 1.0) * (size - 1) as f64
                     };
-                    let slot = if normalized.is_nan() {
-                        0
-                    } else {
-                        normalized as usize
-                    };
-                    [table[4 * slot], table[4 * slot + 1], table[4 * slot + 2]]
+                    // A NaN casts to slot zero. Keep its RGB even when alpha is zero.
+                    table[normalized as usize]
                 };
                 let hidden = !value.is_finite()
                     || if single {
@@ -150,12 +150,10 @@ impl Palette {
                     } else {
                         value < floor || self.ceiling.is_some_and(|limit| value > limit)
                     };
-                pixel.copy_from_slice(&[
-                    color[0],
-                    color[1],
-                    color[2],
-                    if hidden { 0 } else { 255 },
-                ]);
+                if hidden {
+                    color[3] = 0;
+                }
+                *pixel = color;
             });
         Ok(output)
     }

@@ -44,6 +44,29 @@ fn band_boundaries_overflow_colors_and_transparency_preserve_source_classes() {
 }
 
 #[test]
+fn continuous_color_preserves_transparent_rgb_and_broadcast_pixels() {
+    let palette = Palette::new(
+        vec![(0., "#123456".into()), (1., "#abcdef".into())],
+        false,
+        Some(0.25),
+        Some(0.75),
+    )
+    .unwrap();
+    let values = Buffer::Double(vec![f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0]);
+    let pixels = palette.colorize(&values, 4, 3).unwrap();
+    let low = [0x12, 0x34, 0x56, 0];
+    let high = [0xab, 0xcd, 0xef, 0];
+    assert_eq!(pixels, [low, high, low, high].concat());
+    let mid = palette.lut(3).unwrap();
+    assert_eq!(
+        palette
+            .colorize(&Buffer::Single(vec![0.5]), 4097, 3)
+            .unwrap(),
+        mid[4..8].repeat(4097)
+    );
+}
+
+#[test]
 fn continuous_tables_interpolate_channels_and_preserve_exact_endpoints() {
     let palette = palette(false);
     assert_eq!(

@@ -117,12 +117,54 @@ impl Projection {
     }
 }
 
+type ProjectionBuild = Arc<OnceLock<Arc<Projection>>>;
+
 #[derive(Default)]
 struct ProjectionCache {
+    pending: Vec<(ProjectionKey, ProjectionBuild)>,
     entries: VecDeque<(ProjectionKey, Arc<Projection>)>,
 }
 
 impl ProjectionCache {
+    fn get_or_build(
+        cache: &Mutex<Self>,
+        key: ProjectionKey,
+        build: impl FnOnce() -> Arc<Projection>,
+    ) -> Arc<Projection> {
+        let slot = {
+            let mut state = cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(projection) = state.get(key) {
+                return projection;
+            }
+            // Discard abandoned slots if a builder panicked without any waiters.
+            state
+                .pending
+                .retain(|(_, slot)| Arc::strong_count(slot) > 1);
+            if let Some((_, slot)) = state.pending.iter().find(|(k, _)| *k == key) {
+                Arc::clone(slot)
+            } else {
+                let slot = Arc::new(OnceLock::new());
+                state.pending.push((key, Arc::clone(&slot)));
+                slot
+            }
+        };
+        // Build or wait outside the cache lock so other sites can progress.
+        Arc::clone(slot.get_or_init(|| {
+            let projection = build();
+            let mut state = cache.lock().unwrap_or_else(PoisonError::into_inner);
+            // A clear can detach this build and start another for the same key.
+            if let Some(i) = state
+                .pending
+                .iter()
+                .position(|(_, s)| Arc::ptr_eq(s, &slot))
+            {
+                state.pending.swap_remove(i);
+                state.insert(key, Arc::clone(&projection));
+            }
+            projection
+        }))
+    }
+
     fn get(&mut self, key: ProjectionKey) -> Option<Arc<Projection>> {
         let index = self.entries.iter().position(|(cached, _)| *cached == key)?;
         let entry = self.entries.remove(index).expect("projection in cache");
@@ -152,6 +194,7 @@ impl ProjectionCache {
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.pending.clear();
     }
 }
 
@@ -178,13 +221,17 @@ fn projection(site: &RadarSite, bounds: Bounds, width: usize, height: usize) -> 
         width,
         height,
     };
-    if let Some(cached) = projection_cache()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(key)
-    {
-        return cached;
-    }
+    ProjectionCache::get_or_build(projection_cache(), key, || {
+        build_projection(site, bounds, width, height)
+    })
+}
+
+fn build_projection(
+    site: &RadarSite,
+    bounds: Bounds,
+    width: usize,
+    height: usize,
+) -> Arc<Projection> {
     let total = width * height;
     let mut bearings = vec![0_f32; total];
     let mut ranges = vec![0_f32; total];
@@ -222,12 +269,7 @@ fn projection(site: &RadarSite, bounds: Bounds, width: usize, height: usize) -> 
             first_row += chunk_rows;
         }
     });
-    let built = Arc::new(Projection { bearings, ranges });
-    projection_cache()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(key, Arc::clone(&built));
-    built
+    Arc::new(Projection { bearings, ranges })
 }
 
 pub(crate) fn render(
@@ -683,6 +725,65 @@ mod projection_cache_tests {
             bearings: Vec::with_capacity(pixels * pixels),
             ranges: Vec::with_capacity(pixels * pixels),
         })
+    }
+
+    #[test]
+    fn simultaneous_requests_share_one_projection() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Barrier,
+        };
+
+        let cache = Mutex::default();
+        let start = Barrier::new(4);
+        let builds = AtomicUsize::new(0);
+        let request = || {
+            start.wait();
+            ProjectionCache::get_or_build(&cache, key(32), || {
+                builds.fetch_add(1, Ordering::Relaxed);
+                buffers(32)
+            })
+        };
+        std::thread::scope(|scope| {
+            let handles = [(); 3].map(|_| scope.spawn(request));
+            let first = request();
+            for handle in handles {
+                assert!(Arc::ptr_eq(&first, &handle.join().unwrap()));
+            }
+        });
+        assert_eq!(builds.into_inner(), 1);
+        assert!(cache.into_inner().unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn clearing_during_a_build_preserves_the_replacement() {
+        let cache = Mutex::default();
+        let replacement = buffers(32);
+        let original = ProjectionCache::get_or_build(&cache, key(32), || {
+            cache.try_lock().unwrap().clear();
+            ProjectionCache::get_or_build(&cache, key(32), || Arc::clone(&replacement));
+            buffers(32)
+        });
+        let mut state = cache.into_inner().unwrap();
+        assert!(!Arc::ptr_eq(&original, &replacement));
+        assert!(Arc::ptr_eq(&state.get(key(32)).unwrap(), &replacement));
+        assert!(state.pending.is_empty());
+    }
+
+    #[test]
+    fn distinct_keys_can_build_and_finish_independently() {
+        let cache = Mutex::default();
+        let a = ProjectionCache::get_or_build(&cache, key(32), || {
+            let b = ProjectionCache::get_or_build(&cache, key(64), || buffers(64));
+            assert!(Arc::ptr_eq(
+                &cache.lock().unwrap().get(key(64)).unwrap(),
+                &b
+            ));
+            buffers(32)
+        });
+        let mut state = cache.into_inner().unwrap();
+        assert!(Arc::ptr_eq(&state.get(key(32)).unwrap(), &a));
+        assert!(state.get(key(64)).is_some());
     }
 
     #[test]

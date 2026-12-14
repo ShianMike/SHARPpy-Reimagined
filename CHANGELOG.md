@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Sped up wind grid and high-precision radar decoding on browsers with native
+  base64 byte decoding. Older browsers retain single-pass cell conversion.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

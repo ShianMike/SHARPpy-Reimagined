@@ -3,6 +3,7 @@
 
 import type { ContourPath, PressureCenter, ThicknessContours } from "../../types/contours";
 import type { ContourLines, WindBarbGrid } from "../../types/map";
+import { decodePackedGrid } from "./packedGrid";
 import { parseBounds } from "./soundings";
 import {
   ContractError,
@@ -33,19 +34,14 @@ function parseWindGrid(value: unknown, path: string): WindBarbGrid {
   const count = width * height;
   if (count > 8_000_000) throw new ContractError(path, "wind grid is too large");
   const encoded = expectString(obj.dataBase64, at(path, "dataBase64"), { maxLength: Math.ceil(count * 2 / 3) * 4 });
-  let bytes: string;
+  let data: ReturnType<typeof decodePackedGrid>;
   try {
-    bytes = atob(encoded);
+    data = decodePackedGrid(encoded, count, { max: 359, mask: 511, missing: 65535 });
   } catch {
     throw new ContractError(path, "wind grid is not base64");
   }
-  if (bytes.length !== count * 2) throw new ContractError(path, "wind grid has the wrong byte count");
-  const data = new Uint16Array(count);
-  for (let i = 0; i < count; i += 1) {
-    const cell = bytes.charCodeAt(i * 2) | (bytes.charCodeAt(i * 2 + 1) << 8);
-    if (cell !== 65535 && (cell & 511) > 359) throw new ContractError(path, "wind direction is invalid");
-    data[i] = cell;
-  }
+  if (data === "size") throw new ContractError(path, "wind grid has the wrong byte count");
+  if (data === "value") throw new ContractError(path, "wind direction is invalid");
   const bounds = parseBounds(obj.bounds, at(path, "bounds"));
   if (bounds.east <= bounds.west || bounds.north <= bounds.south) throw new ContractError(path, "wind bounds are empty");
   return { width, height, bounds, data };

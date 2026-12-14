@@ -333,33 +333,34 @@ fn read_scaled_array(
     Ok(out)
 }
 
-fn nearest_index(axis: &[f64], ascending: bool, value: f64) -> Option<usize> {
-    if !value.is_finite() {
-        return None;
-    }
-    if ascending {
-        if value < axis[0] || value > axis[axis.len() - 1] {
+// GOES fixed-grid axes normally have nearly uniform spacing. Use the
+// endpoints to predict a bracket, then verify it against the actual samples.
+fn axis_lookup(axis: &[f64]) -> impl Fn(f64) -> Option<usize> + Copy + '_ {
+    let first = axis[0];
+    let last = axis[axis.len() - 1];
+    let ascending = last > first;
+    let ordered = axis
+        .windows(2)
+        .all(|w| if ascending { w[0] < w[1] } else { w[0] > w[1] });
+    let scale = (axis.len() - 1) as f64 / (last - first);
+    move |value| {
+        if !value.is_finite() || value < first.min(last) || value > first.max(last) {
             return None;
         }
-        let upper = axis
-            .partition_point(|&entry| entry < value)
-            .clamp(1, axis.len() - 1);
-        let lower = upper - 1;
-        Some(
-            if (axis[upper] - value).abs() < (axis[lower] - value).abs() {
-                upper
+        let before = |&entry: &f64| {
+            if ascending {
+                entry < value
             } else {
-                lower
-            },
-        )
-    } else {
-        if value > axis[0] || value < axis[axis.len() - 1] {
-            return None;
-        }
-        let upper = axis
-            .partition_point(|&entry| entry > value)
-            .clamp(1, axis.len() - 1);
-        let lower = upper - 1;
+                entry > value
+            }
+        };
+        let guess = (((value - first) * scale) as usize).min(axis.len() - 2);
+        let lower = if ordered && before(&axis[guess]) && !before(&axis[guess + 1]) {
+            guess
+        } else {
+            axis.partition_point(before).clamp(1, axis.len() - 1) - 1
+        };
+        let upper = lower + 1;
         Some(
             if (axis[upper] - value).abs() < (axis[lower] - value).abs() {
                 upper
@@ -470,8 +471,6 @@ pub fn render_goes_frame(
     if x_axis.iter().any(|v| !v.is_finite()) || y_axis.iter().any(|v| !v.is_finite()) {
         return Err("GOES fixed-grid coordinate axis is malformed".into());
     }
-    let x_ascending = x_axis[nx - 1] > x_axis[0];
-    let y_ascending = y_axis[ny - 1] > y_axis[0];
     let data = read_scaled_array(&cmi_ds, nx * ny, None)?;
     let dqf = match file.dataset("DQF") {
         Ok(dqf_ds) if dqf_ds.shape() == cmi_shape => {
@@ -518,8 +517,20 @@ pub fn render_goes_frame(
         1
     };
     let rows_per_chunk = height_px.div_ceil(workers).max(1);
-    let x_ref = &x_axis;
-    let y_ref = &y_axis;
+    let longitude: Vec<_> = (0..width)
+        .map(|col| {
+            let lon = if width > 1 {
+                bounds.west + (bounds.east - bounds.west) * (col as f64) / ((width - 1) as f64)
+            } else {
+                bounds.west
+            };
+            let lam = (lon - lon_origin).to_radians();
+            (lam.sin(), lam.cos())
+        })
+        .collect();
+    let longitude = &longitude;
+    let x_index = axis_lookup(&x_axis);
+    let y_index = axis_lookup(&y_axis);
     let data_ref = &data;
     let dqf_ref = dqf.as_deref();
 
@@ -548,16 +559,9 @@ pub fn render_goes_frame(
                     let r_c = semi_minor / (1.0 - e2 * cos_phic * cos_phic).sqrt();
                     let sz = r_c * sin_phic;
                     let row_offset = local_row * width * 4;
-                    for col in 0..width {
-                        let lon = if width > 1 {
-                            bounds.west
-                                + (bounds.east - bounds.west) * (col as f64) / ((width - 1) as f64)
-                        } else {
-                            bounds.west
-                        };
-                        let lam = (lon - lon_origin).to_radians();
-                        let sx = r_sat - r_c * cos_phic * lam.cos();
-                        let sy = -r_c * cos_phic * lam.sin();
+                    for (col, &(sin_lam, cos_lam)) in longitude.iter().enumerate() {
+                        let sx = r_sat - r_c * cos_phic * cos_lam;
+                        let sy = -r_c * cos_phic * sin_lam;
                         if r_sat * (r_sat - sx) < sy * sy + inv_ratio_sq * sz * sz {
                             continue;
                         }
@@ -567,10 +571,7 @@ pub fn render_goes_frame(
                         } else {
                             ((-sy / dist).asin(), (sz / sx).atan())
                         };
-                        let (Some(xi), Some(yi)) = (
-                            nearest_index(x_ref, x_ascending, x_rad),
-                            nearest_index(y_ref, y_ascending, y_rad),
-                        ) else {
+                        let (Some(xi), Some(yi)) = (x_index(x_rad), y_index(y_rad)) else {
                             continue;
                         };
                         let cell = yi * nx + xi;
@@ -745,6 +746,31 @@ impl SatelliteClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn axis_lookup_preserves_ties_endpoints_and_irregular_spacing() {
+        let up = axis_lookup(&[0., 1., 2., 100.]);
+        let down = axis_lookup(&[100., 2., 1., 0.]);
+        for (value, forward, reverse) in [
+            (0., 0, 3),
+            (1., 1, 2),
+            (1.5, 1, 1),
+            (2., 2, 1),
+            (51., 2, 0),
+            (51.0_f64.next_up(), 3, 0),
+            (100., 3, 0),
+        ] {
+            assert_eq!(up(value), Some(forward));
+            assert_eq!(down(value), Some(reverse));
+        }
+        for value in [-1., 101., f64::NAN, f64::INFINITY] {
+            assert_eq!(up(value), None);
+            assert_eq!(down(value), None);
+        }
+        let repeated = axis_lookup(&[0., 1., 1., 2.]);
+        assert_eq!(repeated(1.), Some(1));
+        assert_eq!(repeated(1.25), Some(2));
+    }
 
     #[test]
     fn listing_and_dimensions_match_contract() {

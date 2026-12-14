@@ -561,7 +561,7 @@ pub(crate) fn render_with_options(
     let proj = projection(site, bounds, width, height);
     let total = width * height;
     let mut pixels = vec![0_u8; total];
-    let mut grid = vec![0_u16; if wide { total } else { 0 }];
+    let mut grid = vec![[0_u8; 2]; if wide { total } else { 0 }];
     let workers = if total >= 262_144 {
         std::thread::available_parallelism()
             .map(|n| n.get().clamp(1, 4))
@@ -617,7 +617,7 @@ pub(crate) fn render_with_options(
                             .unwrap_or((0, 0));
                         *output = visual;
                         if let Some(ref mut g) = g_chunk {
-                            g[idx] = code;
+                            g[idx] = code.to_le_bytes();
                         }
                     }
                 }
@@ -631,33 +631,34 @@ pub(crate) fn render_with_options(
     encoder.set_palette(rgb);
     encoder.set_trns(alpha);
     encoder.set_compression(png::Compression::Fast);
-    if wide {
-        let bytes = grid
-            .iter()
-            .flat_map(|code| code.to_le_bytes())
-            .collect::<Vec<_>>();
+    let mut calibration =
+        serde_json::json!({ "values": lookup, "folded": folded, "lowerBounds": [] });
+    if !wide {
         encoder
-            .add_ztxt_chunk(
-                "sharppy-radar".into(),
-                serde_json::json!({
-                    "values": lookup,
-                    "folded": folded,
-                    "lowerBounds": [],
-                    "codes": STANDARD.encode(bytes),
-                })
-                .to_string(),
-            )
-            .map_err(|error| error.to_string())?;
-    } else {
-        encoder
-            .add_text_chunk(
-                "sharppy-radar".into(),
-                serde_json::json!({ "values": lookup, "folded": folded, "lowerBounds": [] })
-                    .to_string(),
-            )
+            .add_text_chunk("sharppy-radar".into(), calibration.to_string())
             .map_err(|error| error.to_string())?;
     }
     let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+    if wide {
+        use std::io::Write;
+
+        calibration["codes"] = serde_json::Value::String(STANDARD.encode(grid.as_flattened()));
+        drop(grid);
+        // The numeric fields and standard base64 are ASCII, already valid Latin-1.
+        // Prefix the zlib stream with the zTXt keyword, separator and method.
+        let mut chunk = flate2::write::ZlibEncoder::new(
+            b"sharppy-radar\0\0".to_vec(),
+            flate2::Compression::fast(),
+        );
+        // Keep the original single write, since zlib block boundaries affect the PNG bytes.
+        let text = serde_json::to_vec(&calibration).map_err(|error| error.to_string())?;
+        chunk.write_all(&text).map_err(|error| error.to_string())?;
+        let data = chunk.finish().map_err(|error| error.to_string())?;
+        writer
+            .write_chunk(png::chunk::zTXt, &data)
+            .map_err(|error| error.to_string())?;
+    }
+    drop(calibration);
     writer
         .write_image_data(&pixels)
         .map_err(|error| error.to_string())?;

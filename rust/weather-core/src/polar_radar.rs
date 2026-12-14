@@ -729,18 +729,21 @@ mod projection_cache_tests {
 
     #[test]
     fn simultaneous_requests_share_one_projection() {
-        use std::sync::{
-            atomic::{AtomicUsize, Ordering},
-            Barrier,
-        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
 
         let cache = Mutex::default();
-        let start = Barrier::new(4);
         let builds = AtomicUsize::new(0);
         let request = || {
-            start.wait();
             ProjectionCache::get_or_build(&cache, key(32), || {
                 builds.fetch_add(1, Ordering::Relaxed);
+                // The cache and all four callers must hold the same pending
+                // slot before the first build can publish a warm cache entry.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Arc::strong_count(&cache.lock().unwrap().pending[0].1) != 5 {
+                    assert!(Instant::now() < deadline, "callers did not share a slot");
+                    std::thread::yield_now();
+                }
                 buffers(32)
             })
         };

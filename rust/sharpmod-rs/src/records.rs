@@ -10,29 +10,25 @@ fn is_missing(value: f64, missing: Option<f64>) -> bool {
 /// Sorting is stable and exact duplicate pressures retain the earliest source
 /// record.  The input slice is never modified.
 pub fn pressure_sort_dedup_indices(pressure: &[f64], missing: Option<f64>) -> Vec<usize> {
-    let mut levels: Vec<(usize, f64)> = pressure
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|(_, value)| !is_missing(*value, missing) && *value > 0.0)
-        .collect();
-
-    levels.sort_by(
-        |(left_index, left_pressure), (right_index, right_pressure)| {
-            right_pressure
-                .total_cmp(left_pressure)
-                .then_with(|| left_index.cmp(right_index))
-        },
-    );
-
-    let mut indexes = Vec::with_capacity(levels.len());
-    let mut last_pressure = None;
-    for (index, value) in levels {
-        if last_pressure == Some(value) {
+    let mut indexes = Vec::with_capacity(pressure.len());
+    // The first valid level compares neither above nor below NaN.
+    let mut previous = f64::NAN;
+    let (mut rose, mut fell) = (false, false);
+    for (index, &value) in pressure.iter().enumerate() {
+        if is_missing(value, missing) || value <= 0.0 || value == previous {
             continue;
         }
+        rose |= value > previous;
+        fell |= value < previous;
         indexes.push(index);
-        last_pressure = Some(value);
+        previous = value;
+    }
+    if rose && fell {
+        indexes.sort_by(|&left, &right| pressure[right].total_cmp(&pressure[left]));
+        indexes.dedup_by_key(|index| pressure[*index]);
+    } else if rose {
+        // Adjacent ties were removed in source order, before reversing.
+        indexes.reverse();
     }
     indexes
 }
@@ -66,6 +62,17 @@ mod tests {
             pressure_sort_dedup_indices(&pressure, Some(-9999.0)),
             vec![1, 0, 3]
         );
+    }
+
+    #[test]
+    fn ordered_runs_keep_the_first_row_across_filtered_levels() {
+        for (levels, expected) in [
+            ([700., 700., f64::NAN, 850., 925., 850., 1000.], [6, 3, 0]),
+            ([1000., 925., 1000., 850., 0., 700., 700.], [0, 3, 5]),
+            ([850., 925., 850., 700., 850., 1000., 700.], [5, 0, 3]),
+        ] {
+            assert_eq!(pressure_sort_dedup_indices(&levels, Some(925.)), expected);
+        }
     }
 
     #[test]

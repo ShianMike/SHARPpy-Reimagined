@@ -10,6 +10,8 @@ use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 
 pub(super) const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DECOMPRESSED_BYTES: usize = 256 * 1024 * 1024;
+const MIN_BATCH_BYTES: usize = 64 * 1024;
+const MAX_BATCH_BLOCKS: usize = 128;
 const MAX_RECORDS: usize = 100_000;
 const MAX_CUTS: usize = 64;
 const MAX_RADIALS_PER_SWEEP: usize = 1440;
@@ -318,34 +320,105 @@ fn unpack(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, String> {
             Err("Archive II decompressed byte limit exceeded".into())
         };
     }
+    let workers = if bytes.len() >= MIN_BATCH_BYTES {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+    } else {
+        1
+    };
+    let mut input = bytes;
     let mut output = Vec::new();
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let control = i32::from_be_bytes(field(bytes, offset)?);
-        let length = control.unsigned_abs() as usize;
-        offset += 4;
-        if length == 0 || length > MAX_FILE_BYTES || (control < 0 && offset + length != bytes.len())
-        {
-            return Err("invalid Archive II compression block length".into());
+    while workers > 1 && input.len() >= MIN_BATCH_BYTES {
+        let Some((rest, parts)) = expand_batch(input, workers, limit - output.len()) else {
+            break;
+        };
+        output.reserve(parts.iter().map(Vec::len).sum());
+        for part in parts {
+            output.extend_from_slice(&part);
         }
-        let block = bytes
-            .get(offset..offset + length)
-            .ok_or("truncated Archive II compression block")?;
-        let mut decoder = BzDecoder::new(block);
-        decoder
-            .by_ref()
-            .take((limit - output.len() + 1) as u64)
-            .read_to_end(&mut output)
-            .map_err(|e| format!("invalid Archive II BZip2 block: {e}"))?;
-        if output.len() > limit {
-            return Err("Archive II decompressed byte limit exceeded".into());
-        }
-        if decoder.total_in() != length as u64 {
-            return Err("trailing bytes in Archive II compression block".into());
-        }
-        offset += length;
+        input = rest;
+    }
+    while !input.is_empty() {
+        inflate_block(next_block(&mut input)?, &mut output, limit)?;
     }
     Ok(Cow::Owned(output))
+}
+
+fn next_block<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], String> {
+    let control = i32::from_be_bytes(field(input, 0)?);
+    let length = control.unsigned_abs() as usize;
+    if length == 0 || length > MAX_FILE_BYTES || (control < 0 && 4 + length != input.len()) {
+        return Err("invalid Archive II compression block length".into());
+    }
+    let block = input
+        .get(4..4 + length)
+        .ok_or("truncated Archive II compression block")?;
+    *input = &input[4 + length..];
+    Ok(block)
+}
+
+fn inflate_block(block: &[u8], output: &mut Vec<u8>, limit: usize) -> Result<(), String> {
+    let mut decoder = BzDecoder::new(block);
+    decoder
+        .by_ref()
+        .take((limit - output.len() + 1) as u64)
+        .read_to_end(output)
+        .map_err(|e| format!("invalid Archive II BZip2 block: {e}"))?;
+    if output.len() > limit {
+        return Err("Archive II decompressed byte limit exceeded".into());
+    }
+    if decoder.total_in() != block.len() as u64 {
+        return Err("trailing bytes in Archive II compression block".into());
+    }
+    Ok(())
+}
+
+// Keep the caller's input and output untouched until a whole batch succeeds.
+// A skewed batch, invalid block or unavailable worker falls back to serial
+// decoding with the original byte budget and first-error order.
+fn expand_batch(
+    mut input: &[u8],
+    workers: usize,
+    remaining: usize,
+) -> Option<(&[u8], Vec<Vec<u8>>)> {
+    let before = input.len();
+    let mut blocks = Vec::with_capacity(MAX_BATCH_BLOCKS);
+    while !input.is_empty() && blocks.len() < MAX_BATCH_BLOCKS {
+        blocks.push(next_block(&mut input).ok()?);
+    }
+    if blocks.len() < workers || before - input.len() < MIN_BATCH_BYTES {
+        return None;
+    }
+    // Include the byte used to detect overflow in each worker's share.
+    let limit = (remaining / workers).min(8 * 1024 * 1024).checked_sub(1)?;
+    let expand = |group: &[&[u8]]| {
+        let mut bytes = Vec::new();
+        for block in group {
+            inflate_block(block, &mut bytes, limit).ok()?;
+        }
+        Some(bytes)
+    };
+    std::thread::scope(|scope| {
+        let split = |index: usize| (index * blocks.len()).div_ceil(workers);
+        let mut handles = Vec::with_capacity(workers - 1);
+        for index in 1..workers {
+            let group = &blocks[split(index)..split(index + 1)];
+            handles.push(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || expand(group))
+                    .ok()?,
+            );
+        }
+        let mut parts = Vec::with_capacity(workers);
+        parts.push(expand(&blocks[..split(1)])?);
+        for handle in handles {
+            parts.push(
+                handle
+                    .join()
+                    .expect("Archive II decompression worker panicked")?,
+            );
+        }
+        Some((input, parts))
+    })
 }
 
 fn read_ray(bytes: &[u8], site: &[u8]) -> Result<ParsedRadial, String> {
@@ -512,4 +585,65 @@ fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, String> {
 
 fn f32_at(bytes: &[u8], offset: usize) -> Result<f32, String> {
     field(bytes, offset).map(f32::from_be_bytes)
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use super::*;
+    use bzip2::{write::BzEncoder, Compression};
+    use std::io::Write;
+
+    #[test]
+    fn ordered_batches_keep_the_serial_tail_and_exact_volume_limit() {
+        // Unequal, incompressible groups force the serial fallback at the exact limit.
+        let mut seed = 1_u32;
+        let mut compressed = Vec::new();
+        let mut expected = Vec::new();
+        for index in 0..=MAX_BATCH_BLOCKS {
+            let bytes = if index == 0 {
+                31_000
+            } else if index % 32 == 0 {
+                14_000
+            } else {
+                8
+            };
+            let start = expected.len();
+            for _ in 0..bytes {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                expected.push((seed >> 24) as u8);
+            }
+            let mut encoder = BzEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(&expected[start..]).unwrap();
+            let block = encoder.finish().unwrap();
+            let sign = if index == MAX_BATCH_BLOCKS { -1 } else { 1 };
+            compressed.extend_from_slice(&(sign * block.len() as i32).to_be_bytes());
+            compressed.extend_from_slice(&block);
+        }
+        let (tail, parts) = expand_batch(&compressed, 4, MAX_DECOMPRESSED_BYTES).unwrap();
+        assert_eq!(parts.len(), 4);
+        let mut combined = parts.concat();
+        assert!(!tail.is_empty());
+        combined.extend_from_slice(&unpack(tail, expected.len()).unwrap());
+        assert_eq!(combined, expected);
+        assert_eq!(unpack(&compressed, expected.len()).unwrap(), expected);
+        assert_eq!(
+            unpack(&compressed, expected.len() - 1).unwrap_err(),
+            "Archive II decompressed byte limit exceeded"
+        );
+    }
+
+    #[test]
+    fn an_earlier_block_error_takes_priority_over_a_later_boundary_error() {
+        let mut input =
+            include_bytes!("../../resources/mrrl_mf94_20261111_100933.ar2v")[24..].to_vec();
+        // Include one extra byte in the first stream and truncate the last one.
+        let length = u32_at(&input, 0).unwrap() as usize;
+        input[..4].copy_from_slice(&((length + 1) as u32).to_be_bytes());
+        input.insert(4 + length, 0);
+        input.pop();
+        assert_eq!(
+            unpack(&input, MAX_DECOMPRESSED_BYTES).unwrap_err(),
+            "trailing bytes in Archive II compression block"
+        );
+    }
 }

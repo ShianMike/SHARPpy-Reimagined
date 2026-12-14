@@ -7,6 +7,12 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Decode independent compression blocks in large NEXRAD Level II scans in
+  parallel on multi-core systems. Preserve record order and serial validation
+  when a batch exceeds its memory allowance.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

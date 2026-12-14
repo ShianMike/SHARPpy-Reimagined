@@ -7,6 +7,26 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v3.11.3] - 2026-12-14
+
+### Changed
+
+- Decode independent [NEXRAD Level II archive blocks](benchmarks/results/2026-12-14-archive-block-decode.md)
+  in parallel and reuse gate data when switching products and tilts. Radar
+  frames for the same site and map extent can share a projection.
+- Read [GOES imagery](benchmarks/results/2026-12-14-goes-packed-imagery.md)
+  and radar samples directly from packed data. Reduce copying when sending
+  radar images and forecast fields to the desktop map.
+- Reuse grid coordinates and pressure levels when sampling forecast fields,
+  drawing [contours](benchmarks/results/2026-12-14-contour-layer-decoding.md)
+  and reprojecting [precipitation grids](benchmarks/results/2026-12-13-precipitation-grid.md).
+- Reduce repeated checks when decoding weather alerts and placing labels
+  inside [detailed outlook areas](benchmarks/results/2026-12-14-outlook-label-scans.md).
+- Reuse profile data during [parcel calculations](benchmarks/results/2026-12-13-parcel-sampling.md)
+  and wind analysis. Reduce copying when opening sounding files, displaying
+  [sounding images](benchmarks/results/2026-12-13-sounding-view.md) and exporting
+  [GIF animations](benchmarks/results/2026-12-13-gif-dictionary.md).
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

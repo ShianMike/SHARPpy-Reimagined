@@ -1157,7 +1157,7 @@ dependencies = [
 
 [[package]]
 name = "sharpmod-weather"
-version = "3.11.2"
+version = "3.11.3"
 dependencies = [
  "base64 0.22.1",
  "base64-simd",

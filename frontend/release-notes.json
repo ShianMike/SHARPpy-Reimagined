@@ -1,4 +1,21 @@
 {
+  "3.11.3": {
+    "summary": "Spend less time waiting for radar scans, detailed weather maps and soundings.",
+    "highlights": [
+      {
+        "title": "Load radar scans",
+        "description": "NEXRAD Level II scans can use several processor cores at once. When two frames cover the same radar site and area, they can share the work of placing measurements on the map."
+      },
+      {
+        "title": "Explore detailed weather maps",
+        "description": "The map reads GOES imagery and forecast fields with fewer copies. It also reuses calculations when drawing contours and placing labels inside complex outlook areas."
+      },
+      {
+        "title": "Work with soundings and animations",
+        "description": "Parcel and wind calculations reuse profile data. Opening sounding files, displaying sounding images and exporting GIFs require less copying."
+      }
+    ]
+  },
   "3.11.2": {
     "summary": "Compare ECAPE, 3CAPE, and 6CAPE across the four severe sounding parcels.",
     "highlights": [

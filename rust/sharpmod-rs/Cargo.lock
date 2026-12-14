@@ -1493,6 +1493,7 @@ dependencies = [
  "csv",
  "dunce",
  "futures-util",
+ "half",
  "libloading",
  "memchr",
  "memmap2",

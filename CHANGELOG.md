@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reduced WPC rainfall and winter outlook loading time by transferring rounded
+  polygon coordinates directly through the Rust bridge.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

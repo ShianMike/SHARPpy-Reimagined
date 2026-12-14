@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up calibration of eight-bit NEXRAD reflectivity and correlation
+  coefficient data on long radials.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

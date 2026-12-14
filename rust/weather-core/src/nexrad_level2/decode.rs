@@ -514,30 +514,7 @@ fn read_ray(bytes: &[u8], site: &[u8]) -> Result<ParsedRadial, String> {
                 if !valid_geometry(&geometry) {
                     return Err("unsupported Level II moment geometry".into());
                 }
-                let raw = &block[28..28 + gates];
-                let calibrate = |code: u8| match code {
-                    0 => f32::NAN,
-                    1 if is_ref => f32::INFINITY,
-                    1 => f32::NAN,
-                    _ => (f32::from(code) - offset) / scale,
-                };
-                // With positive scale the finite codes are monotone. If an
-                // endpoint overflows, reject only overflows actually present.
-                let values =
-                    if gates >= 256 && calibrate(2).is_finite() && calibrate(255).is_finite() {
-                        let table: [f32; 256] = std::array::from_fn(|i| calibrate(i as u8));
-                        raw.iter().map(|&code| table[usize::from(code)]).collect()
-                    } else {
-                        let mut values = Vec::with_capacity(gates);
-                        for &code in raw {
-                            let value = calibrate(code);
-                            if code > 1 && !value.is_finite() {
-                                return Err("non-finite calibrated Archive II moment".into());
-                            }
-                            values.push(value);
-                        }
-                        values
-                    };
+                let values = calibrate_gates(&block[28..28 + gates], scale, offset, is_ref)?;
                 if is_ref {
                     if ref_moment.is_some() {
                         return Err("duplicate REF moment in radial".into());
@@ -567,6 +544,45 @@ fn read_ray(bytes: &[u8], site: &[u8]) -> Result<ParsedRadial, String> {
     })
 }
 
+fn calibrate_gates(
+    codes: &[u8],
+    scale: f32,
+    offset: f32,
+    is_ref: bool,
+) -> Result<Vec<f32>, String> {
+    let calibrate = |raw: u8| (f32::from(raw) - offset) / scale;
+    let folded = if is_ref { f32::INFINITY } else { f32::NAN };
+
+    // The positive scale makes calibration monotone. When both endpoints are
+    // finite we can tabulate all measurement codes without rejecting an unused
+    // code. Short rays skip the cost of building the table.
+    if codes.len() >= 256 && calibrate(2).is_finite() && calibrate(u8::MAX).is_finite() {
+        let mut levels = [f32::NAN; 256];
+        levels[1] = folded;
+        for (raw, level) in levels.iter_mut().enumerate().skip(2) {
+            *level = calibrate(raw as u8);
+        }
+        return Ok(codes.iter().map(|&raw| levels[usize::from(raw)]).collect());
+    }
+
+    let mut values = Vec::with_capacity(codes.len());
+    for &raw in codes {
+        let value = match raw {
+            0 => f32::NAN,
+            1 => folded,
+            _ => {
+                let value = calibrate(raw);
+                if !value.is_finite() {
+                    return Err("non-finite calibrated Archive II moment".into());
+                }
+                value
+            }
+        };
+        values.push(value);
+    }
+    Ok(values)
+}
+
 fn scan_time(day: u32, millis: u32) -> Result<OffsetDateTime, String> {
     if day == 0 || millis >= 86_400_000 {
         return Err("invalid Archive II acquisition time".into());
@@ -594,6 +610,46 @@ fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, String> {
 
 fn f32_at(bytes: &[u8], offset: usize) -> Result<f32, String> {
     field(bytes, offset).map(f32::from_be_bytes)
+}
+
+#[cfg(test)]
+mod calibration_tests {
+    use super::calibrate_gates;
+
+    #[test]
+    fn all_codes_match_scalar_calibration_on_both_sides_of_the_cutoff() {
+        for length in [255, 256, 257, 1840] {
+            let codes: Vec<_> = (0..length).map(|i| i as u8).collect();
+            for (scale, offset, is_ref) in [(2.0, 66.0, true), (300.0, -60.5, false)] {
+                let values = calibrate_gates(&codes, scale, offset, is_ref).unwrap();
+                assert_eq!(values.len(), length);
+                for (&raw, value) in codes.iter().zip(values) {
+                    let expected = match raw {
+                        0 => f32::NAN,
+                        1 if is_ref => f32::INFINITY,
+                        1 => f32::NAN,
+                        _ => (f32::from(raw) - offset) / scale,
+                    };
+                    assert_eq!(value.to_bits(), expected.to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overflow_only_matters_for_codes_present_in_the_ray() {
+        let mut codes = [2; 256];
+        let scale = f32::MIN_POSITIVE;
+        assert_eq!(
+            calibrate_gates(&codes, scale, 2.0, true).unwrap(),
+            [0.0; 256]
+        );
+        codes[255] = 255;
+        assert_eq!(
+            calibrate_gates(&codes, scale, 2.0, true).unwrap_err(),
+            "non-finite calibrated Archive II moment"
+        );
+    }
 }
 
 #[cfg(test)]

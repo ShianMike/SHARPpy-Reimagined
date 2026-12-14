@@ -58,6 +58,24 @@ fn keeps_native_codes_at_every_centre_and_rejects_geometry_mismatches() {
 }
 
 #[test]
+fn degree_index_preserves_duplicate_starts_gaps_and_rounded_north() {
+    let mut starts: Vec<_> = (0..32).map(f64::from).collect();
+    starts[1] = 0.;
+    starts.extend([359.75, 360.]);
+    let ends: Vec<_> = starts.iter().map(|s| (s + 0.5) % 360.).collect();
+    let codes: Vec<_> = (1..=34).collect();
+    let radials = Radials::new(&codes, 34, 1, &starts, &ends, 1., 0.).unwrap();
+    let angles = [0., 0.5, 2., 31.5, 359.75, -0.125, 360., -f32::EPSILON];
+    let expected = [2, 0, 3, 0, 33, 33, 2, 34];
+    assert_eq!(radials.sample(&angles, &[0.; 8]).unwrap(), expected);
+    let frame = angles.repeat(1024);
+    assert_eq!(
+        radials.sample(&frame, &vec![0.; frame.len()]).unwrap(),
+        expected.repeat(1024)
+    );
+}
+
+#[test]
 fn samples_large_frames_in_the_original_pixel_order() {
     let azimuth: Vec<_> = (0..20_000).map(|i| i as f32 % 360.).collect();
     let ranges = vec![500.; azimuth.len()];

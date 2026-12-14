@@ -1,5 +1,6 @@
 //! Marching squares with the existing edge-pair convention and segment order.
 
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 
 pub(crate) mod pressure;
@@ -46,14 +47,16 @@ fn extract_strict<T>(
     if height < 2 || width < 2 || !interval.is_finite() || interval <= 0.0 {
         return Ok(Vec::new());
     }
-    let (mut minimum, mut maximum) = (f64::INFINITY, f64::NEG_INFINITY);
-    for &value in values.iter().filter(|value| value.is_finite()) {
-        minimum = minimum.min(value);
-        maximum = maximum.max(value);
-    }
-    if !minimum.is_finite() {
+    let Some((minimum, maximum)) = values
+        .par_iter()
+        .with_min_len(16_384)
+        .copied()
+        .filter(|v| v.is_finite())
+        .map(|v| (v, v))
+        .reduce_with(|(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
+    else {
         return Ok(Vec::new());
-    }
+    };
     let first = (minimum / interval).floor() + 1.0;
     let last = (maximum / interval).floor();
     // Bound level work even when isolated finite islands have no crossings.
@@ -88,8 +91,18 @@ fn extract_strict<T>(
     let limit = max_segments.min(100_000);
     let mut count = 0;
     for (row, lower) in rows.enumerate() {
-        for (rank, &value) in lower_ranks.iter_mut().zip(lower) {
-            *rank = bracket(value);
+        // Smooth fields often stay in the same level range as the row
+        // above. Check the exact bounds before doing another binary search.
+        for ((rank, &above), &value) in lower_ranks.iter_mut().zip(&upper_ranks).zip(lower) {
+            *rank = if above != usize::MAX
+                && value.is_finite()
+                && (above == 0 || levels[above - 1] <= value)
+                && (above == levels.len() || value < levels[above])
+            {
+                above
+            } else {
+                bracket(value)
+            };
         }
         for col in 0..width - 1 {
             let ranks = [
@@ -98,6 +111,9 @@ fn extract_strict<T>(
                 lower_ranks[col],
                 lower_ranks[col + 1],
             ];
+            if ranks[0] == ranks[1] && ranks[0] == ranks[2] && ranks[0] == ranks[3] {
+                continue;
+            }
             let mut first_rank = levels.len();
             let mut last_rank = 0;
             for rank in ranks.into_iter().filter(|&rank| rank != usize::MAX) {
@@ -215,11 +231,16 @@ pub fn extract_display_levels(
         return Err(TOO_DENSE.into());
     }
     // Shape/interval validation belongs to the strict extractor above.
+    // Each adaptive attempt otherwise scans overlapping rectangles for gaps.
+    let all_finite = values
+        .par_iter()
+        .with_min_len(16_384)
+        .all(|v| v.is_finite());
     let maximum_stride = (height - 1).max(width - 1);
     let mut stride = 2.min(maximum_stride);
     loop {
         if let Ok(segments) =
-            extract_display_at_stride(values, height, width, interval, limit, stride)
+            extract_display_at_stride(values, height, width, interval, limit, stride, all_finite)
         {
             return Ok(segments);
         }
@@ -237,6 +258,7 @@ fn extract_display_at_stride(
     interval: f64,
     limit: usize,
     stride: usize,
+    all_finite: bool,
 ) -> Result<Vec<(f64, Segment)>, String> {
     let mut output = Vec::with_capacity(limit);
     let mut level_work = 0;
@@ -244,11 +266,13 @@ fn extract_display_at_stride(
         let next_row = row.saturating_add(stride).min(height - 1);
         for col in (0..width - 1).step_by(stride) {
             let next_col = col.saturating_add(stride).min(width - 1);
-            if !(row..=next_row).all(|row| {
-                values[row * width + col..=row * width + next_col]
-                    .iter()
-                    .all(|value| value.is_finite())
-            }) {
+            if !all_finite
+                && !(row..=next_row).all(|row| {
+                    values[row * width + col..=row * width + next_col]
+                        .iter()
+                        .all(|value| value.is_finite())
+                })
+            {
                 continue;
             }
             let [a, b, c, d] = [

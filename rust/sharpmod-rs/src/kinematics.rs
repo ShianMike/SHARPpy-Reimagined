@@ -109,36 +109,60 @@ fn pressure_samples(pbot: f64, ptop: f64) -> Result<Vec<f64>, String> {
     Ok(samples)
 }
 
-fn mean(values: &[f64], weights: Option<&[f64]>, missing: Option<f64>) -> f64 {
-    let mut numerator = 0.0;
-    let mut denominator = 0.0;
-    let mut count = 0usize;
-    for (index, value) in values.iter().copied().enumerate() {
-        if is_missing(value, missing) {
-            continue;
-        }
-        if let Some(weights) = weights {
-            let weight = weights[index];
-            if !weight.is_finite() {
-                continue;
-            }
-            numerator += value * weight;
-            denominator += weight;
-        } else {
-            numerator += value;
-            count += 1;
-        }
+struct LayerSamples {
+    surface: f64,
+    pressure: Vec<f64>,
+    u: Vec<f64>,
+    v: Vec<f64>,
+}
+
+impl LayerSamples {
+    fn new(surface: f64, top: f64, prepared: &PreparedKinematics) -> Result<Self, String> {
+        let mut pressure = pressure_samples(surface, top)?;
+        // Only the 1 hPa steps are shared. Each layer supplies its exact endpoint.
+        pressure.pop();
+        let logp: Vec<_> = pressure.iter().map(|p| p.log10()).collect();
+        Ok(Self {
+            surface,
+            pressure,
+            u: prepared.logp_to_u.interpolate(&logp, false),
+            v: prepared.logp_to_v.interpolate(&logp, false),
+        })
     }
-    if weights.is_some() {
-        if denominator == 0.0 || !denominator.is_finite() {
+
+    fn means(&self, values: &[f64], top: f64, endpoint: f64, missing: Option<f64>) -> (f64, f64) {
+        if !self.surface.is_finite() || !top.is_finite() || self.surface < top {
+            return (f64::NAN, f64::NAN);
+        }
+        let end = self
+            .pressure
+            .partition_point(|p| *p > top + SAMPLE_SNAP_HPA);
+        let mut weighted = 0.0;
+        let mut weight = 0.0;
+        let mut sum = 0.0;
+        let mut count = 0;
+        for (p, value) in self.pressure[..end]
+            .iter()
+            .copied()
+            .zip(values.iter().copied())
+            .chain([(top, endpoint)])
+        {
+            if !is_missing(value, missing) {
+                weighted += value * p;
+                weight += p;
+                sum += value;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return (f64::NAN, f64::NAN);
+        }
+        let mean = if weight == 0.0 || !weight.is_finite() {
             f64::NAN
         } else {
-            numerator / denominator
-        }
-    } else if count == 0 {
-        f64::NAN
-    } else {
-        numerator / count as f64
+            weighted / weight
+        };
+        (mean, sum / f64::from(count))
     }
 }
 
@@ -150,19 +174,15 @@ fn difference(top: f64, bottom: f64) -> f64 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn layer_basics(
-    pres: &[f64],
-    hght: &[f64],
+    samples: &LayerSamples,
     prepared: &PreparedKinematics,
-    sfc: usize,
+    surface_hght: f64,
     top_agl: f64,
+    top_pressure: f64,
     missing: Option<f64>,
-) -> Result<BasicLayer, String> {
-    let surface_hght = hght[sfc];
-    let surface_pres = pres[sfc];
+) -> BasicLayer {
     let target_hght = surface_hght + top_agl;
-    let top_pressure = prepared.height_to_logp.scalar(target_hght, true);
 
     let top_logp = if top_pressure > 0.0 {
         top_pressure.log10()
@@ -174,23 +194,21 @@ fn layer_basics(
     let top_u_height = prepared.height_to_u.scalar(target_hght, false);
     let top_v_height = prepared.height_to_v.scalar(target_hght, false);
 
-    let samples = pressure_samples(surface_pres, top_pressure)?;
-    let sample_logp: Vec<f64> = samples.iter().map(|value| value.log10()).collect();
-    let sample_u = prepared.logp_to_u.interpolate(&sample_logp, false);
-    let sample_v = prepared.logp_to_v.interpolate(&sample_logp, false);
+    let (mean_u, mean_npw_u) = samples.means(&samples.u, top_pressure, top_u_pressure, missing);
+    let (mean_v, mean_npw_v) = samples.means(&samples.v, top_pressure, top_v_pressure, missing);
 
-    Ok(BasicLayer {
+    BasicLayer {
         top_agl,
         top_pressure,
         pressure_shear_u: difference(top_u_pressure, prepared.surface_u_pressure),
         pressure_shear_v: difference(top_v_pressure, prepared.surface_v_pressure),
         height_shear_u: difference(top_u_height, prepared.surface_u_height),
         height_shear_v: difference(top_v_height, prepared.surface_v_height),
-        mean_u: mean(&sample_u, Some(&samples), missing),
-        mean_v: mean(&sample_v, Some(&samples), missing),
-        mean_npw_u: mean(&sample_u, None, missing),
-        mean_npw_v: mean(&sample_v, None, missing),
-    })
+        mean_u,
+        mean_v,
+        mean_npw_u,
+        mean_npw_v,
+    }
 }
 
 fn bunkers_motion(layer: BasicLayer) -> [f64; 4] {
@@ -359,16 +377,28 @@ pub fn profile_kinematics(
         })
         .collect();
     let prepared = PreparedKinematics::new(hght, &logp, u, v, sfc, missing)?;
-    let six_km = layer_basics(pres, hght, &prepared, sfc, 6_000.0, missing)?;
+    let pressure_at = |top| prepared.height_to_logp.scalar(hght[sfc] + top, true);
+    let six_km_pressure = pressure_at(6_000.0);
+    let tops: Vec<_> = layer_tops_agl.iter().map(|&top| pressure_at(top)).collect();
+    let deepest = tops.iter().copied().fold(six_km_pressure, f64::min);
+    let samples = LayerSamples::new(pres[sfc], deepest, &prepared)?;
+    let six_km = layer_basics(
+        &samples,
+        &prepared,
+        hght[sfc],
+        6_000.0,
+        six_km_pressure,
+        missing,
+    );
     let storm_motion = bunkers_motion(six_km);
     let [rstu, rstv, _, _] = storm_motion;
 
     let mut layers = Vec::with_capacity(layer_tops_agl.len());
-    for top in layer_tops_agl {
+    for (top, pressure) in layer_tops_agl.iter().zip(tops) {
         let basics = if *top == 6_000.0 {
             six_km
         } else {
-            layer_basics(pres, hght, &prepared, sfc, *top, missing)?
+            layer_basics(&samples, &prepared, hght[sfc], *top, pressure, missing)
         };
         let [srh_total, srh_positive, srh_negative] =
             helicity(pres, hght, u, v, &prepared, sfc, *top, rstu, rstv, missing)?;
@@ -429,6 +459,42 @@ mod tests {
         assert_eq!(pressure_samples(700.0, 700.0).unwrap(), vec![700.0]);
         assert!(pressure_samples(500.0, 700.0).unwrap().is_empty());
         assert!(pressure_samples(f64::NAN, 700.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn shared_steps_match_individual_layers_with_fractional_tops_and_masked_winds() {
+        let p: [f64; 6] = [1004.25, 937.5, 850.2, 717.0, 484.75, 312.3];
+        let h = [210., 710., 1710., 3210., 6210., 9210.];
+        let u = [8., -9999., 22., 12., 34., 40.];
+        let v = [3., 15., 25., f64::NAN, 35., 56.];
+        let tops = [7500., 500., 6000., 0., 1500., 10000., 500.];
+        let result = profile_kinematics(&p, &h, &u, &v, &tops, 0, Some(-9999.)).unwrap();
+        let logp = p.map(f64::log10);
+        for (layer, top) in result.layers.iter().zip(tops) {
+            assert_eq!(layer[0], top);
+            let samples = pressure_samples(p[0], layer[1]).unwrap();
+            if samples.is_empty() {
+                assert!(layer[6..10].iter().all(|x| x.is_nan()));
+                continue;
+            }
+            let targets: Vec<_> = samples.iter().map(|p| p.log10()).collect();
+            for (i, winds) in [u, v].iter().enumerate() {
+                let values = crate::interpolation::interpolate_1d(
+                    &targets,
+                    &logp,
+                    winds,
+                    Some(-9999.),
+                    false,
+                )
+                .unwrap();
+                let weighted: f64 = values.iter().zip(&samples).map(|(w, p)| w * p).sum();
+                assert_eq!(layer[6 + i], weighted / samples.iter().sum::<f64>());
+                assert_eq!(
+                    layer[8 + i],
+                    values.iter().sum::<f64>() / samples.len() as f64
+                );
+            }
+        }
     }
 
     #[test]

@@ -65,6 +65,7 @@ export function buildThicknessContours(
     id: `${id}-thickness-${slot}`,
     data: dashes.data,
     getPath,
+    positionFormat: "XY",
     getColor: dashes.colour,
     getWidth: THICKNESS_LINE_WIDTH,
     widthUnits: "pixels",

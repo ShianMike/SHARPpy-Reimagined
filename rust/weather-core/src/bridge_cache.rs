@@ -193,6 +193,23 @@ pub fn write_bytes_atomically(path: &Path, payload: &[u8], unique_suffix: &str) 
 }
 
 pub fn glob_matches(pattern: &str, text: &str) -> bool {
+    // Storage scans usually ask for "*" or a literal suffix. Keep the
+    // general matcher for classes, wildcards and Unicode case conversion.
+    if let Some(suffix) = pattern.strip_prefix('*') {
+        if suffix.is_empty() {
+            return true;
+        }
+        if !suffix.contains(['*', '?', '[']) {
+            #[cfg(not(windows))]
+            return text.ends_with(suffix);
+            #[cfg(windows)]
+            if suffix.is_ascii() && text.is_ascii() {
+                return text.len() >= suffix.len()
+                    && text[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix);
+            }
+        }
+    }
+
     #[cfg(windows)]
     let (p_owned, t_owned) = (pattern.to_lowercase(), text.to_lowercase());
     #[cfg(not(windows))]
@@ -366,6 +383,19 @@ mod tests {
                 expected.to_bits()
             );
         }
+    }
+
+    #[test]
+    fn storage_suffixes_keep_platform_case_and_glob_semantics() {
+        assert!(glob_matches("*", ""));
+        assert!(glob_matches("*.part", ".part"));
+        assert!(!glob_matches("*.json.gz", ".gz"));
+        assert!(glob_matches("*.png", "降水.png"));
+        assert_eq!(glob_matches("*.png", "frame.PNG"), cfg!(windows));
+        assert_eq!(glob_matches("*k", "sampleK"), cfg!(windows));
+        assert!(glob_matches("*.[jp]?g", "frame.jpg"));
+        assert!(!glob_matches("*.[jp]?g", "frame.svg"));
+        assert!(glob_matches("*x*.png", "ax7.png"));
     }
 
     #[test]

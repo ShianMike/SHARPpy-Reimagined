@@ -5,10 +5,10 @@ use crate::polar_radar::{self, Bounds, IndexedPalette, IndexedRadial, Palette};
 use crate::radar::{self, scan_time};
 use crate::radar_provider::{Error, Frame};
 use crate::radar_sites::RadarSite;
-use base64::{engine::general_purpose::STANDARD, Engine};
 use bzip2::read::BzDecoder;
 use flate2::{Decompress, FlushDecompress, Status};
 use reqwest::{Client, StatusCode};
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -174,23 +174,24 @@ fn strip_end_bytes(data: &[u8]) -> &[u8] {
     data
 }
 
-fn zlib_decompress_all_frames(data: &[u8]) -> Result<Vec<u8>, String> {
+fn zlib_decompress_all_frames(data: &[u8]) -> Result<Cow<'_, [u8]>, String> {
     let mut out = Vec::new();
     let mut rem = data;
     while !rem.is_empty() {
         let mut decomp = Decompress::new(true);
-        let mut frame = Vec::new();
+        let frame_start = out.len();
         let mut pos = 0_usize;
         let mut chunk = [0_u8; 16 * 1024];
         let ok = loop {
             let before_in = decomp.total_in() as usize;
+            let before_out = decomp.total_out();
             let res = decomp.decompress(&rem[pos..], &mut chunk, FlushDecompress::None);
-            let produced = decomp.total_out() as usize - frame.len();
+            let produced = (decomp.total_out() - before_out) as usize;
             if produced > 0 {
-                if out.len() + frame.len() + produced > MAX_DECOMPRESSED_BYTES {
+                if out.len() + produced > MAX_DECOMPRESSED_BYTES {
                     return Err("Level III product exceeded decompressed size limit".into());
                 }
-                frame.extend_from_slice(&chunk[..produced]);
+                out.extend_from_slice(&chunk[..produced]);
             }
             pos = decomp.total_in() as usize;
             match res {
@@ -204,17 +205,21 @@ fn zlib_decompress_all_frames(data: &[u8]) -> Result<Vec<u8>, String> {
             }
         };
         if ok && pos > 0 {
-            out.extend_from_slice(&frame);
             rem = &rem[pos..];
         } else {
+            // A failed stream is raw data. Discard only its partial output.
+            out.truncate(frame_start);
             if out.len() + rem.len() > MAX_DECOMPRESSED_BYTES {
                 return Err("Level III product exceeded decompressed size limit".into());
+            }
+            if rem.len() == data.len() {
+                return Ok(Cow::Borrowed(data));
             }
             out.extend_from_slice(rem);
             break;
         }
     }
-    Ok(out)
+    Ok(Cow::Owned(out))
 }
 
 fn nexrad_to_datetime(julian_date: u16, seconds_since_midnight: i32) -> Option<OffsetDateTime> {
@@ -236,12 +241,12 @@ pub fn decode_level3(payload: &[u8]) -> Result<DecodedLevel3, String> {
     let trimmed = strip_end_bytes(&payload[skip1..]);
     let decompressed = zlib_decompress_all_frames(trimmed)?;
     let (_, site2, skip2) = parse_wmo_header(&decompressed);
-    let mut msg = decompressed[skip2..].to_vec();
+    let mut msg = &decompressed[skip2..];
     let site_id = site2.or(site1).unwrap_or_default().to_ascii_uppercase();
     if msg.len() < 120 {
         return Err("Level III payload is truncated before product header".into());
     }
-    let code = read_u16_be(&msg, 0).ok_or("missing message header")?;
+    let code = read_u16_be(msg, 0).ok_or("missing message header")?;
     let max_range_km: f64 = match code {
         94 => 460.0,
         99 => 300.0,
@@ -281,19 +286,20 @@ pub fn decode_level3(payload: &[u8]) -> Result<DecodedLevel3, String> {
         return Err("Level III product has no symbology block".into());
     }
 
+    let mut expanded = Vec::new();
     if compression {
         let mut decoder = BzDecoder::new(&msg[120..]);
-        let mut body = Vec::new();
+        expanded.extend_from_slice(&msg[..120]);
         let mut chunk = [0_u8; 16 * 1024];
         let mut ok = true;
         loop {
             match decoder.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if body.len() + n > MAX_DECOMPRESSED_BYTES {
+                    if expanded.len() + n > MAX_DECOMPRESSED_BYTES + 120 {
                         return Err("Level III bzip2 payload exceeded size limit".into());
                     }
-                    body.extend_from_slice(&chunk[..n]);
+                    expanded.extend_from_slice(&chunk[..n]);
                 }
                 Err(_) => {
                     ok = false;
@@ -302,8 +308,7 @@ pub fn decode_level3(payload: &[u8]) -> Result<DecodedLevel3, String> {
             }
         }
         if ok {
-            msg.truncate(120);
-            msg.extend_from_slice(&body);
+            msg = &expanded;
         }
     }
 
@@ -311,39 +316,39 @@ pub fn decode_level3(payload: &[u8]) -> Result<DecodedLevel3, String> {
     if sym_off + 16 > msg.len() {
         return Err("Level III symbology block offset out of bounds".into());
     }
-    if read_i16_be(&msg, sym_off) != Some(-1) || read_i16_be(&msg, sym_off + 2) != Some(1) {
+    if read_i16_be(msg, sym_off) != Some(-1) || read_i16_be(msg, sym_off + 2) != Some(1) {
         return Err("invalid Level III symbology block header".into());
     }
-    let nlayer = read_u16_be(&msg, sym_off + 8).ok_or("missing nlayer")?;
+    let nlayer = read_u16_be(msg, sym_off + 8).ok_or("missing nlayer")?;
     if nlayer == 0 {
         return Err("Level III symbology block contains no layers".into());
     }
     let layer_hdr_off = sym_off + 10;
-    if read_i16_be(&msg, layer_hdr_off) != Some(-1) {
+    if read_i16_be(msg, layer_hdr_off) != Some(-1) {
         return Err("invalid Level III symbology layer divider".into());
     }
-    let layer_len = read_u32_be(&msg, layer_hdr_off + 2).ok_or("missing layer length")? as usize;
+    let layer_len = read_u32_be(msg, layer_hdr_off + 2).ok_or("missing layer length")? as usize;
     let layer_start = layer_hdr_off + 6;
     if layer_start + layer_len > msg.len() || layer_len < 14 {
         return Err("Level III symbology layer out of bounds".into());
     }
-    let packet_code = read_u16_be(&msg, layer_start).ok_or("missing packet code")?;
+    let packet_code = read_u16_be(msg, layer_start).ok_or("missing packet code")?;
     if packet_code != 16 {
         return Err(format!("unsupported Level III packet code {packet_code}"));
     }
     let pkt = layer_start + 2;
-    let ind_first = read_u16_be(&msg, pkt).ok_or("missing first bin")?;
-    let nbins = read_u16_be(&msg, pkt + 2).ok_or("missing nbins")? as usize;
-    let num_rad = read_u16_be(&msg, pkt + 10).ok_or("missing num_rad")? as usize;
+    let ind_first = read_u16_be(msg, pkt).ok_or("missing first bin")?;
+    let nbins = read_u16_be(msg, pkt + 2).ok_or("missing nbins")? as usize;
+    let num_rad = read_u16_be(msg, pkt + 10).ok_or("missing num_rad")? as usize;
     if ind_first != 0 || !(1..=2400).contains(&nbins) || !(1..=1440).contains(&num_rad) {
         return Err("unsupported NEXRAD geometry or units".into());
     }
     let mut cursor = pkt + 12;
     let mut radials = Vec::with_capacity(num_rad);
     for _ in 0..num_rad {
-        let num_bytes = read_u16_be(&msg, cursor).ok_or("truncated radial header")? as usize;
-        let start_raw = read_i16_be(&msg, cursor + 2).ok_or("truncated start_az")?;
-        let delta_raw = read_i16_be(&msg, cursor + 4).ok_or("truncated delta_az")?;
+        let num_bytes = read_u16_be(msg, cursor).ok_or("truncated radial header")? as usize;
+        let start_raw = read_i16_be(msg, cursor + 2).ok_or("truncated start_az")?;
+        let delta_raw = read_i16_be(msg, cursor + 4).ok_or("truncated delta_az")?;
         cursor += 6;
         let gate_bytes = msg
             .get(cursor..cursor + num_bytes)
@@ -694,7 +699,7 @@ impl Level3Client {
             attribution: ATTRIBUTION.into(),
             source_url: url,
             byte_length: png.len(),
-            png_base64: STANDARD.encode(png),
+            png_base64: crate::base64_encode(&png),
         });
         let mut cache = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
         cache.retain(|(k, _)| k != &cache_key);
@@ -932,6 +937,60 @@ mod tests {
         full.extend_from_slice(&compressed);
         full.extend_from_slice(b"\r\r\n\n");
         full
+    }
+
+    #[test]
+    fn zlib_frames_preserve_raw_data_and_roll_back_only_partial_streams() {
+        let encode = |input: &[u8]| {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(input).unwrap();
+            encoder.finish().unwrap()
+        };
+        let raw = b"uncompressed product";
+        assert_eq!(zlib_decompress_all_frames(raw).unwrap().as_ref(), raw);
+        let first = encode(b"header");
+        let second = encode(&[42; 40_000]);
+        let mut joined = first.clone();
+        joined.extend_from_slice(&second);
+        let mut expected = b"header".to_vec();
+        expected.extend_from_slice(&[42; 40_000]);
+        assert_eq!(
+            zlib_decompress_all_frames(&joined).unwrap().as_ref(),
+            expected
+        );
+
+        // A truncated stream still emits bytes before the checksum fails.
+        joined.pop();
+        let mut expected = b"header".to_vec();
+        expected.extend_from_slice(&second[..second.len() - 1]);
+        assert_eq!(
+            zlib_decompress_all_frames(&joined).unwrap().as_ref(),
+            expected
+        );
+        let mut oversized = first;
+        oversized.extend(encode(&vec![0; MAX_DECOMPRESSED_BYTES]));
+        assert_eq!(
+            zlib_decompress_all_frames(&oversized).unwrap_err(),
+            "Level III product exceeded decompressed size limit"
+        );
+    }
+
+    #[test]
+    fn raw_and_nested_velocity_products_keep_the_same_gate_bytes() {
+        let mut thresholds = [0_i16; 16];
+        thresholds[..3].copy_from_slice(&[-635, 5, 254]);
+        let gates: Vec<_> = (0..=255_u8).cycle().take(1200).collect();
+        let radials: Vec<_> = (0..36).map(|i| (i * 100, 100, gates.as_slice())).collect();
+        for compressed in [false, true] {
+            let file = build_synthetic_nids("TLX", 99, 5, 0, thresholds, &radials, compressed);
+            let (_, _, skip) = parse_wmo_header(&file);
+            let raw = zlib_decompress_all_frames(strip_end_bytes(&file[skip..])).unwrap();
+            for payload in [file.as_slice(), raw.as_ref()] {
+                let decoded = decode_level3(payload).unwrap();
+                assert_eq!(decoded.radials.len(), radials.len());
+                assert!(decoded.radials.iter().all(|r| r.gates == gates));
+            }
+        }
     }
 
     #[test]

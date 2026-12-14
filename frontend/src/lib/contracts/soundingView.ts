@@ -59,8 +59,11 @@ export function parseSoundingView(value: unknown): SoundingView {
   };
   if (locatorBounds !== undefined && (locatorBounds.left >= locatorBounds.right || locatorBounds.top >= locatorBounds.bottom))
     throw new ContractError("locatorBounds", "must contain an inset area");
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return {
-    image: parsePng(Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0))),
+    image: parsePng(bytes),
     width: expectInteger(obj.width, "width", { min: 1, max: 20000 }),
     height: expectInteger(obj.height, "height", { min: 1, max: 20000 }),
     edits: parseViewEdits(obj.edits, "edits"),

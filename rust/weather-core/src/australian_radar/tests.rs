@@ -307,6 +307,74 @@ fn velocity_image_keeps_folded_missing_and_exact_unit_calibration() {
 }
 
 #[test]
+fn wide_sweep_keeps_little_endian_codes_in_compressed_calibration() {
+    use png::text_metadata::{EncodableTextChunk, ZTXtChunk};
+
+    let site = crate::radar_sites::sites()
+        .iter()
+        .find(|site| site.id == "ABRD")
+        .unwrap();
+    let sweep = decode::Sweep {
+        site_id: site.id.clone(),
+        valid_time: "2026-10-29T11:30:00Z".into(),
+        elevation_angle: 0.5,
+        radials: (0..8)
+            .map(|ray| decode::Radial {
+                azimuth: 22.5 + ray as f64 * 45.0,
+                width: 45.0,
+                elevation_angle: None,
+                first_gate_m: 25.0,
+                gate_spacing_m: 50.0,
+                values: (0..8192)
+                    .map(|gate| ((ray * 8192 + gate) % 65534) as f32 / 1024.0)
+                    .collect(),
+            })
+            .collect(),
+    };
+    let palette: Palette = serde_json::from_str(include_str!(
+        "../../resources/australian_reflectivity.palette.json"
+    ))
+    .unwrap();
+    let (_, png) = render::render(&sweep, site, &palette).unwrap();
+    let reader = png::Decoder::new(std::io::Cursor::new(&png))
+        .read_info()
+        .unwrap();
+    let info = reader.info();
+    let chunk = info
+        .compressed_latin1_text
+        .iter()
+        .find(|chunk| chunk.keyword == "sharppy-radar")
+        .unwrap();
+    let text = chunk.get_text().unwrap();
+    // Re-encode via the original PNG text API, including zlib framing and CRC.
+    let mut expected = Vec::new();
+    ZTXtChunk::new("sharppy-radar", &text)
+        .encode(&mut expected)
+        .unwrap();
+    let mut actual = Vec::new();
+    chunk.encode(&mut actual).unwrap();
+    assert!(actual == expected);
+    let metadata: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(metadata["values"].as_array().unwrap().len(), 65536);
+    assert_eq!(metadata["values"][32770], 32.0);
+    assert!(metadata["folded"].is_null());
+    assert_eq!(metadata["lowerBounds"], serde_json::json!([]));
+    let raw = STANDARD
+        .decode(metadata["codes"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(raw.len(), (info.width * info.height * 2) as usize);
+    let codes: Vec<_> = raw
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
+        .collect();
+    assert!(codes.contains(&0));
+    assert!(codes.iter().any(|&code| code > 32_768));
+}
+
+#[test]
 fn mrrl_noumea_sample_decodes_and_renders_with_licence_ouverte_metadata() {
     let bytes = include_bytes!("../../resources/mrrl_mf94_20261111_100933.ar2v");
     let site = crate::radar_sites::sites()

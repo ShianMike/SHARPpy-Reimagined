@@ -7,6 +7,7 @@ mod tests;
 use crate::polar_radar::{self, Palette};
 use crate::radar_provider::{Error, Frame, Request};
 use crate::{format_rfc3339_utc, radar_sites::RadarSite};
+#[cfg(test)]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -645,6 +646,6 @@ fn make_frame(
         attribution: source.1.into(),
         source_url: url,
         byte_length: png.len(),
-        png_base64: STANDARD.encode(png),
+        png_base64: crate::base64_encode(&png),
     })
 }

@@ -117,6 +117,21 @@ it("keeps lazy and prepared scene bytes exact for every committed palette, conti
   }
 }, 15_000);
 
+it("packs high bits and a custom missing code across a Smooth preparation slice", async () => {
+  imageDataShim();
+  const palette = products.find((product) => product.key === "refc")?.palette;
+  if (palette === undefined) throw new Error("Missing reflectivity palette");
+  const cells = new Uint16Array(257 * 256 + 2).subarray(1, -1);
+  cells.set([0xffff, 0x80fe, 0xfe80, 0x0000], 65534);
+  const frame = { ...source, width: 257, height: 256, cells, nodata: 0x80fe };
+  await prepareFieldImage(frame, palette, true, new AbortController().signal);
+  const hook = renderHook(() => useFieldImage(frame, palette));
+  const image = scene(hook.result.current, true).props.image as ImageData;
+  expect([...image.data.subarray(65534 * 4, 65538 * 4)]).toEqual([
+    255, 255, 255, 255, 128, 254, 0, 255, 254, 128, 255, 255, 0, 0, 255, 255,
+  ]);
+});
+
 it.each([false, true])("cancels a partially packed image without publishing it, then shares a complete lazy image (%s)", async (smoothing) => {
   vi.useFakeTimers();
   const counter = imageDataShim();

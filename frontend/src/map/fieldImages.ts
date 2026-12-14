@@ -20,26 +20,31 @@ export interface FieldSamplingProps {
 // shortcut: check a 4 ms task budget every 65536 cells; retune the chunk if hardware checks show an overrun.
 const SLICE_CELLS = 65536;
 
+let smoothColours: { nodata: number; table: Uint32Array } | undefined;
+
+function gridColours(nodata: number): Uint32Array {
+  if (smoothColours?.nodata === nodata) return smoothColours.table;
+  // RG stores the cell in big-endian order, B its validity and A full opacity.
+  // Matching Uint32 views copy these bytes unchanged on either host endianness.
+  const table = new Uint32Array(65536);
+  const bytes = new DataView(table.buffer);
+  for (let cell = 0; cell < table.length; cell++) {
+    bytes.setUint32(cell * 4, (cell << 16) | (cell === nodata ? 0x00ff : 0xffff));
+  }
+  smoothColours = { nodata, table };
+  return table;
+}
+
 /** The same byte packing for lazy display and cancellable playback preparation. */
 function* fieldPixels(frame: FieldFrame, palette: Palette | null): Generator<void, ImageData> {
-  const bytes = new Uint8ClampedArray(frame.cells.length * 4);
-  const table = palette === null ? null : cellColours(frame, palette);
+  const { cells, nodata } = frame;
+  const bytes = new Uint8ClampedArray(cells.length * 4);
+  const table = palette === null ? gridColours(nodata) : cellColours(frame, palette);
   const pixels = new Uint32Array(bytes.buffer);
-  for (let start = 0; start < frame.cells.length; start += SLICE_CELLS) {
-    const end = Math.min(start + SLICE_CELLS, frame.cells.length);
-    if (table !== null) {
-      for (let i = start; i < end; i++) pixels[i] = table[frame.cells[i] ?? frame.nodata] ?? 0;
-    } else {
-      for (let i = start; i < end; i++) {
-        const cell = frame.cells[i] ?? frame.nodata;
-        // Opaque RG preserves all 16 bits; B is validity, independent of the palette floor.
-        bytes[i * 4] = cell >> 8;
-        bytes[i * 4 + 1] = cell & 255;
-        bytes[i * 4 + 2] = cell === frame.nodata ? 0 : 255;
-        bytes[i * 4 + 3] = 255;
-      }
-    }
-    if (end < frame.cells.length) yield;
+  for (let start = 0; start < cells.length; start += SLICE_CELLS) {
+    const end = Math.min(start + SLICE_CELLS, cells.length);
+    for (let i = start; i < end; i++) pixels[i] = table[cells[i] ?? nodata] ?? 0;
+    if (end < cells.length) yield;
   }
   return new ImageData(bytes, frame.width, frame.height);
 }

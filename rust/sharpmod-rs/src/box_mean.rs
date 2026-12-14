@@ -4,6 +4,7 @@ use numpy::ndarray::Array2;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use rayon::prelude::*;
 
 const MISSING: f64 = -9999.0;
 const C1: f64 = 0.0498646455;
@@ -66,6 +67,38 @@ fn temp_at_mixrat(w: f64, p: f64) -> f64 {
 }
 
 fn interpolate_log(target_log: &[f64], source_log: &[f64], values: &[f64]) -> Vec<f64> {
+    // With complete descending profiles, move one bracket down the ladder
+    // as target pressure decreases. Keep the exact lower-to-upper arithmetic
+    // even at an interior sample. Irregular profiles use the stable sort below.
+    let n = source_log.len();
+    if n >= 2
+        && source_log[0].is_finite()
+        && source_log[n - 1].is_finite()
+        && source_log.windows(2).all(|w| w[0] > w[1])
+        && values.iter().all(|v| v.is_finite())
+        && target_log.windows(2).all(|w| w[0] >= w[1])
+        && target_log.first().is_some_and(|t| !t.is_nan())
+    {
+        let mut i = 0;
+        return target_log
+            .iter()
+            .map(|&t| {
+                if t > source_log[0] || t < source_log[n - 1] {
+                    return f64::NAN;
+                }
+                while source_log[i] > t {
+                    i += 1;
+                }
+                if i == 0 {
+                    return values[0];
+                }
+                let (x0, x1) = (source_log[i], source_log[i - 1]);
+                let (y0, y1) = (values[i], values[i - 1]);
+                y0 + (t - x0) * (y1 - y0) / (x1 - x0)
+            })
+            .collect();
+    }
+
     let mut pairs: Vec<(f64, f64)> = source_log
         .iter()
         .zip(values.iter())
@@ -100,14 +133,59 @@ fn interpolate_log(target_log: &[f64], source_log: &[f64], values: &[f64]) -> Ve
         .collect()
 }
 
-fn nanmean_stack(stack: &[Vec<f64>], len: usize) -> (Vec<f64>, Vec<i64>) {
+fn interpolate_member(m: &MemberInput, target_log: &[f64]) -> [Vec<f64>; 6] {
+    let source_log: Vec<f64> = m.pres.iter().map(|p| p.log10()).collect();
+    let n = m.pres.len();
+    let sample = |values: &[f64]| interpolate_log(target_log, &source_log, values);
+    let sample_optional = |opt: &Option<Vec<f64>>| match opt {
+        Some(col) if col.len() == n => sample(col),
+        _ => vec![f64::NAN; target_log.len()],
+    };
+    let hght = sample_optional(&m.hght);
+    let tmpc = sample_optional(&m.tmpc);
+    let omeg = sample_optional(&m.omeg);
+
+    let mixr_col: Vec<f64> = match &m.dwpc {
+        Some(dwpc) if dwpc.len() == n => m
+            .pres
+            .iter()
+            .zip(dwpc.iter())
+            .map(|(&p, &td)| mixratio(p, td))
+            .collect(),
+        _ => vec![f64::NAN; n],
+    };
+    let mixr = sample(&mixr_col);
+
+    let (u, v) = match (&m.uwnd, &m.vwnd) {
+        (Some(u), Some(v)) if u.len() == n && v.len() == n => (sample(u), sample(v)),
+        _ => match (&m.wspd, &m.wdir) {
+            (Some(spd), Some(dir)) if spd.len() == n && dir.len() == n => {
+                let mut u = Vec::with_capacity(n);
+                let mut v = Vec::with_capacity(n);
+                for (&s, &d) in spd.iter().zip(dir.iter()) {
+                    let rad = d.to_radians();
+                    u.push(-s * rad.sin());
+                    v.push(-s * rad.cos());
+                }
+                (sample(&u), sample(&v))
+            }
+            _ => (
+                vec![f64::NAN; target_log.len()],
+                vec![f64::NAN; target_log.len()],
+            ),
+        },
+    };
+    [hght, tmpc, mixr, omeg, u, v]
+}
+
+fn nanmean_stack(stack: &[[Vec<f64>; 6]], index: usize, len: usize) -> (Vec<f64>, Vec<i64>) {
     let mut means = vec![f64::NAN; len];
     let mut counts = vec![0_i64; len];
     for i in 0..len {
         let mut sum = 0.0;
         let mut count = 0_i64;
         for row in stack {
-            let v = row[i];
+            let v = row[index][i];
             if v.is_finite() {
                 sum += v;
                 count += 1;
@@ -296,62 +374,15 @@ fn run_box_mean(
     }
 
     let target_log: Vec<f64> = ladder.iter().map(|p| p.log10()).collect();
-    let mut stack_hght = Vec::with_capacity(members.len());
-    let mut stack_tmpc = Vec::with_capacity(members.len());
-    let mut stack_mixr = Vec::with_capacity(members.len());
-    let mut stack_omeg = Vec::with_capacity(members.len());
-    let mut stack_u = Vec::with_capacity(members.len());
-    let mut stack_v = Vec::with_capacity(members.len());
+    // Indexed collection preserves member order for the floating-point sums.
+    let columns: Vec<_> = members
+        .par_iter()
+        .with_min_len(8)
+        .map(|m| interpolate_member(m, &target_log))
+        .collect();
 
-    for m in &members {
-        let source_log: Vec<f64> = m.pres.iter().map(|p| p.log10()).collect();
-        let n = m.pres.len();
-        let push_col = |opt: &Option<Vec<f64>>| match opt {
-            Some(col) if col.len() == n => interpolate_log(&target_log, &source_log, col),
-            _ => vec![f64::NAN; ladder.len()],
-        };
-        stack_hght.push(push_col(&m.hght));
-        stack_tmpc.push(push_col(&m.tmpc));
-        stack_omeg.push(push_col(&m.omeg));
-
-        let mixr_col: Vec<f64> = match &m.dwpc {
-            Some(dwpc) if dwpc.len() == n => m
-                .pres
-                .iter()
-                .zip(dwpc.iter())
-                .map(|(&p, &td)| mixratio(p, td))
-                .collect(),
-            _ => vec![f64::NAN; n],
-        };
-        stack_mixr.push(interpolate_log(&target_log, &source_log, &mixr_col));
-
-        let (u_col, v_col) = match (&m.uwnd, &m.vwnd) {
-            (Some(u), Some(v)) if u.len() == n && v.len() == n => (u.clone(), v.clone()),
-            _ => match (&m.wspd, &m.wdir) {
-                (Some(spd), Some(dir)) if spd.len() == n && dir.len() == n => {
-                    let mut u = Vec::with_capacity(n);
-                    let mut v = Vec::with_capacity(n);
-                    for (&s, &d) in spd.iter().zip(dir.iter()) {
-                        let rad = d.to_radians();
-                        u.push(-s * rad.sin());
-                        v.push(-s * rad.cos());
-                    }
-                    (u, v)
-                }
-                _ => (vec![f64::NAN; n], vec![f64::NAN; n]),
-            },
-        };
-        stack_u.push(interpolate_log(&target_log, &source_log, &u_col));
-        stack_v.push(interpolate_log(&target_log, &source_log, &v_col));
-    }
-
-    let mlen = ladder.len();
-    let (h_mean, h_cnt) = nanmean_stack(&stack_hght, mlen);
-    let (t_mean, t_cnt) = nanmean_stack(&stack_tmpc, mlen);
-    let (w_mean, _) = nanmean_stack(&stack_mixr, mlen);
-    let (o_mean, _) = nanmean_stack(&stack_omeg, mlen);
-    let (u_mean, _) = nanmean_stack(&stack_u, mlen);
-    let (v_mean, _) = nanmean_stack(&stack_v, mlen);
+    let [(h_mean, h_cnt), (t_mean, t_cnt), (w_mean, _), (o_mean, _), (u_mean, _), (v_mean, _)] =
+        std::array::from_fn(|index| nanmean_stack(&columns, index, ladder.len()));
 
     let mut keep_p = Vec::new();
     let mut keep_h = Vec::new();
@@ -361,7 +392,7 @@ fn run_box_mean(
     let mut keep_u = Vec::new();
     let mut keep_v = Vec::new();
     let mut keep_cnt = Vec::new();
-    for i in 0..mlen {
+    for i in 0..ladder.len() {
         if h_mean[i].is_finite() && t_mean[i].is_finite() && h_cnt[i] > 0 && t_cnt[i] > 0 {
             keep_p.push(ladder[i]);
             keep_h.push(h_mean[i]);
@@ -488,6 +519,56 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descending_brackets_preserve_endpoints_gaps_and_pressure_ties() {
+        let source = [5., 4., 3., 2., 1.];
+        let values = [20., 10., -10., -20., -25.];
+        let result = interpolate_log(&[6., 5., 4.5, 3., 3., 1., 0.], &source, &values);
+        assert!(result[0].is_nan() && result[6].is_nan());
+        assert_eq!(result[1..6], [20., 15., -10., -10., -25.]);
+        // A missing middle value must use the nearest usable pair.
+        assert_eq!(
+            interpolate_log(&[4.], &source, &[20., f64::NAN, -10., -20., -25.]),
+            [5.]
+        );
+        assert_eq!(
+            interpolate_log(&[4., 5., 3.], &[5., 4., 4., 3.], &[7., 6., 5., 4.]),
+            [5., 7., 4.]
+        );
+    }
+
+    #[test]
+    fn averaging_preserves_member_order_and_independent_column_counts() {
+        let members = (0..64)
+            .map(|i| MemberInput {
+                pres: vec![950., 800., 700.],
+                hght: Some(vec![0., 1000., 2000.]),
+                tmpc: Some(vec![
+                    match i {
+                        0 => 1e20,
+                        1 => -1e20,
+                        _ => 1.,
+                    },
+                    5.,
+                    1.,
+                ]),
+                dwpc: None,
+                wdir: None,
+                wspd: None,
+                omeg: None,
+                uwnd: Some(vec![-1., -2., -3.]),
+                vwnd: Some(vec![2., 1., 0.]),
+                lat: None,
+                lon: None,
+            })
+            .collect();
+        let out = run_box_mean(members, Some(35.), Some(-95.)).unwrap();
+        assert_eq!(out.tmpc, [62. / 64., 5., 1.]);
+        assert_eq!(out.counts, [64, 64, 64]);
+        assert_eq!(out.uwnd, [-1., -2., -3.]);
+        assert_eq!(out.omeg, [MISSING; 3]);
+    }
 
     #[test]
     fn mixing_ratio_roundtrip_and_clamping() {

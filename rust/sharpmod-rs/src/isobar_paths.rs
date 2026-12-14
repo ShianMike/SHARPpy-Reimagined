@@ -6,24 +6,21 @@ use crate::contours::Segment;
 
 type Point = [f64; 2];
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-struct AxisKey {
-    sample: usize,
-    fraction: Option<u32>,
-}
-
-impl AxisKey {
-    fn new(coordinate: f64) -> Self {
+// The input points are in the original grid. A row-major index identifies
+// both sample intervals. Keep exact vertices distinct from crossings whose
+// fraction rounds to zero or one, even at the end of a row.
+fn point_key(point: Point, width: usize) -> (usize, u32, u32) {
+    let [(col, fx), (row, fy)] = point.map(|coordinate| {
         let sample = coordinate.floor();
         let fraction = coordinate - sample;
-        Self {
-            sample: sample as usize,
-            // Keep the unrounded sample interval and distinguish exact vertices
-            // from crossings. Nearby crossings on distinct edges cannot weld
-            // together when the rounded fraction reaches a grid vertex.
-            fraction: (fraction != 0.0).then(|| (fraction * 1e9).round() as u32),
-        }
-    }
+        let tick = if fraction == 0.0 {
+            0
+        } else {
+            1 + (fraction * 1e9).round() as u32
+        };
+        (sample as usize, tick)
+    });
+    (row * width + col, fx, fy)
 }
 
 struct Node {
@@ -74,15 +71,15 @@ pub(crate) fn smooth_paths(
     height: usize,
     width: usize,
 ) -> Vec<(f64, Vec<[f64; 2]>)> {
-    let mut nodes: Vec<Node> = Vec::new();
-    let mut edges = Vec::with_capacity(segments.len());
+    let mut nodes = Vec::with_capacity(segments.len());
+    let mut edges: Vec<(f64, [usize; 2])> = Vec::with_capacity(segments.len());
     {
-        let mut by_position = HashMap::new();
-        let mut unique_edges = HashSet::new();
+        let mut by_position = HashMap::with_capacity(segments.len());
+        let mut joins = HashSet::new();
         for &(level, (a, b)) in segments {
             let level_key = if level == 0.0 { 0 } else { level.to_bits() };
             let [a, b] = [[a.0, a.1], [b.0, b.1]].map(|point| {
-                let key = (level_key, point.map(AxisKey::new));
+                let key = (level_key, point_key(point, width));
                 *by_position.entry(key).or_insert_with(|| {
                     let index = nodes.len();
                     nodes.push(Node {
@@ -94,8 +91,21 @@ pub(crate) fn smooth_paths(
                 })
             });
             // Exact-level extrema can produce zero-length or duplicate segments.
-            if a == b || !unique_edges.insert((a.min(b), a.max(b))) {
+            if a == b {
                 continue;
+            }
+            // An edge introducing a node stays in that node's first incident
+            // slot, even if it becomes a junction. Only edges joining two
+            // already connected nodes need a separate duplicate check.
+            if nodes[a].degree > 0 && nodes[b].degree > 0 {
+                let first_a = edges[nodes[a].incident[0]].1;
+                let first_b = edges[nodes[b].incident[0]].1;
+                if first_a.contains(&b)
+                    || first_b.contains(&a)
+                    || !joins.insert((a.min(b), a.max(b)))
+                {
+                    continue;
+                }
             }
             nodes[a].attach(edges.len());
             nodes[b].attach(edges.len());

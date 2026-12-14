@@ -1,5 +1,6 @@
 const MAX_CODES = 4096;
-const HASH_SIZE = 5003;
+const HASH_BITS = 13;
+const HASH_SIZE = 1 << HASH_BITS;
 const CLEAR_CHECK_INTERVAL = 256;
 const CLEAR_RATIO_HYSTERESIS = 0.9;
 
@@ -93,8 +94,9 @@ export function writeGifHeader(
 
 /** Stateful GIF89a LZW encoder reusing dictionary storage across frames. */
 export class GifLzwEncoder {
-  private readonly htab = new Int32Array(HASH_SIZE);
-  private readonly codetab = new Int16Array(HASH_SIZE);
+  // A slot holds the 20-bit prefix and symbol key above its 12-bit code.
+  // Dictionary codes start above zero, so the empty slot is unambiguous.
+  private readonly dictionary = new Uint32Array(HASH_SIZE);
   private readonly block = new Uint8Array(255);
 
   writeFrame(out: ByteStream, frame: GifFrameWrite): void {
@@ -120,9 +122,9 @@ export class GifLzwEncoder {
     let codeBits = minCodeSize + 1;
     let maxCode = (1 << codeBits) - 1;
 
-    const { htab, codetab, block } = this;
+    const { dictionary, block } = this;
     const hasTrans = transparent && unchanged !== null;
-    htab.fill(-1);
+    dictionary.fill(0);
 
     let bitBuf = 0, bitCount = 0, blockLen = 0;
     let full = false, codesSinceCheck = 0, pixelsSinceCheck = 0, bestRatio = 0;
@@ -146,7 +148,7 @@ export class GifLzwEncoder {
     };
     const resetDict = (): void => {
       emit(clearCode);
-      htab.fill(-1);
+      dictionary.fill(0);
       nextCode = eoiCode + 1;
       codeBits = minCodeSize + 1;
       maxCode = (1 << codeBits) - 1;
@@ -154,27 +156,20 @@ export class GifLzwEncoder {
     };
     const probe = (parent: number, sym: number): number => {
       const key = (sym << 12) | parent;
-      let slot = ((sym << 4) ^ parent) % HASH_SIZE;
-      if (htab[slot] === key) return codetab[slot] ?? -1;
-      if (htab[slot] === -1) return -1;
-      const step = slot === 0 ? 1 : HASH_SIZE - slot;
-      do {
-        slot -= step;
-        if (slot < 0) slot += HASH_SIZE;
-        if (htab[slot] === key) return codetab[slot] ?? -1;
-      } while (htab[slot] !== -1);
-      return -1;
+      let slot = Math.imul(key, 0x9e3779b1) >>> (32 - HASH_BITS);
+      for (;;) {
+        const entry = dictionary[slot] ?? 0;
+        if (entry === 0) return -1;
+        if ((entry >>> 12) === key) return entry & 0xfff;
+        slot = (slot + 1) & (HASH_SIZE - 1);
+      }
     };
     const insert = (parent: number, sym: number): void => {
       const code = nextCode++;
       const key = (sym << 12) | parent;
-      let slot = ((sym << 4) ^ parent) % HASH_SIZE;
-      if (htab[slot] !== -1) {
-        const step = slot === 0 ? 1 : HASH_SIZE - slot;
-        do { slot -= step; if (slot < 0) slot += HASH_SIZE; } while (htab[slot] !== -1);
-      }
-      htab[slot] = key;
-      codetab[slot] = code;
+      let slot = Math.imul(key, 0x9e3779b1) >>> (32 - HASH_BITS);
+      while (dictionary[slot] !== 0) slot = (slot + 1) & (HASH_SIZE - 1);
+      dictionary[slot] = (key << 12) | code;
     };
 
     emit(clearCode);

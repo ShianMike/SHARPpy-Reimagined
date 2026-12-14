@@ -79,6 +79,28 @@ struct Level {
     pressure: f64,
     height: f64,
     env_virtual_temperature: f64,
+    theta_factor: f64,
+    pressure_power: f64,
+}
+
+impl Level {
+    fn new(pressure: f64, height: f64, env_virtual_temperature: f64) -> Self {
+        Self {
+            pressure,
+            height,
+            env_virtual_temperature,
+            // Preserve both rounded powers. Taking the reciprocal changes low bits.
+            theta_factor: (1_000.0 / pressure).powf(ROCP),
+            pressure_power: (pressure / 1_000.0).powf(ROCP),
+        }
+    }
+
+    fn lift_to(self, temperature: f64, target: Level) -> f64 {
+        let potential_temperature = (temperature + ZERO_C_K) * self.theta_factor - ZERO_C_K;
+        lift_from_theta(potential_temperature, temperature, target.pressure, || {
+            target.pressure_power
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -102,10 +124,30 @@ impl PressureSeries {
     }
 
     fn at(&self, pressure: f64) -> f64 {
-        if !pressure.is_finite() || pressure <= 0.0 || self.pairs.is_empty() {
+        let target = pressure.log10();
+        self.at_log(target, || {
+            self.pairs.partition_point(|pair| pair.0 <= target)
+        })
+    }
+
+    /// Reuse a bracket across nearby log-pressure samples. Each field
+    /// has its own bracket because missing levels can differ.
+    fn log_sampler(&self) -> impl FnMut(f64) -> f64 + '_ {
+        let mut upper = 0_usize;
+        move |target| {
+            self.at_log(target, || {
+                if upper == 0 || self.pairs[upper - 1].0 > target || self.pairs[upper].0 <= target {
+                    upper = self.pairs.partition_point(|pair| pair.0 <= target);
+                }
+                upper
+            })
+        }
+    }
+
+    fn at_log(&self, target: f64, bracket: impl FnOnce() -> usize) -> f64 {
+        if !target.is_finite() || self.pairs.is_empty() {
             return f64::NAN;
         }
-        let target = pressure.log10();
         // Match the endpoint convention used by SHARPpy's interpolation.
         for &(coordinate, value) in [self.pairs.last().unwrap(), &self.pairs[0]] {
             if (target - coordinate).abs() <= 1.0e-8 + 1.0e-5 * coordinate.abs() {
@@ -118,7 +160,7 @@ impl PressureSeries {
         {
             return f64::NAN;
         }
-        let upper = self.pairs.partition_point(|pair| pair.0 <= target);
+        let upper = bracket();
         if upper == 0 {
             return self.pairs[0].1;
         }
@@ -259,14 +301,23 @@ fn wobus(temperature: f64) -> f64 {
     }
 }
 
-fn saturated_lift(pressure: f64, moist_theta: f64) -> f64 {
-    if !pressure.is_finite() || pressure <= 0.0 || !moist_theta.is_finite() {
+fn lift_from_theta(
+    potential_temperature: f64,
+    temperature: f64,
+    pressure: f64,
+    pressure_power: impl FnOnce() -> f64,
+) -> f64 {
+    if !potential_temperature.is_finite() || !pressure.is_finite() || pressure <= 0.0 {
+        return f64::NAN;
+    }
+    let moist_theta = potential_temperature - wobus(potential_temperature) + wobus(temperature);
+    if !moist_theta.is_finite() {
         return f64::NAN;
     }
     if (pressure - 1_000.0).abs() <= 0.001 {
         return moist_theta;
     }
-    let pressure_power = (pressure / 1_000.0).powf(ROCP);
+    let pressure_power = pressure_power();
     let mut first_temperature = (moist_theta + ZERO_C_K) * pressure_power - ZERO_C_K;
     let mut first_error = wobus(first_temperature) - wobus(moist_theta);
     let mut rate = 1.0;
@@ -294,11 +345,9 @@ fn saturated_lift(pressure: f64, moist_theta: f64) -> f64 {
 
 fn wet_lift(pressure: f64, temperature: f64, target_pressure: f64) -> f64 {
     let potential_temperature = theta(pressure, temperature, 1_000.0);
-    if !potential_temperature.is_finite() || !target_pressure.is_finite() {
-        return f64::NAN;
-    }
-    let moist_theta = potential_temperature - wobus(potential_temperature) + wobus(temperature);
-    saturated_lift(target_pressure, moist_theta)
+    lift_from_theta(potential_temperature, temperature, target_pressure, || {
+        (target_pressure / 1_000.0).powf(ROCP)
+    })
 }
 
 fn wet_bulb(pressure: f64, temperature: f64, dewpoint: f64) -> f64 {
@@ -372,11 +421,7 @@ impl<'a> ParcelProfile<'a> {
             {
                 continue;
             }
-            levels.push(Level {
-                pressure: pres[index],
-                height: hght[index],
-                env_virtual_temperature: env_virtual[index],
-            });
+            levels.push(Level::new(pres[index], hght[index], env_virtual[index]));
         }
         if levels.len() < 2 {
             return Ok(None);
@@ -592,11 +637,14 @@ fn lift_parcel<const DIAGNOSTICS: bool, const TRACED: bool>(
     let mut negative_energy = 0.0;
     let mut p2 = start.pressure - 1.0;
     if p2 > lcl_pressure - 1.0 {
-        let dry_state = |pressure| {
-            let height = profile.height_series.at(pressure);
-            let env_theta = theta(pressure, profile.temp_series.at(pressure), 1_000.0);
-            let env_virtual =
-                virtual_temperature(pressure, env_theta, profile.dewpoint_series.at(pressure));
+        let mut height_at = profile.height_series.log_sampler();
+        let mut temperature_at = profile.temp_series.log_sampler();
+        let mut dewpoint_at = profile.dewpoint_series.log_sampler();
+        let mut dry_state = |pressure: f64| {
+            let logp = pressure.log10();
+            let height = height_at(logp);
+            let env_theta = theta(pressure, temperature_at(logp), 1_000.0);
+            let env_virtual = virtual_temperature(pressure, env_theta, dewpoint_at(logp));
             let parcel_virtual = virtual_temperature(
                 pressure,
                 theta_parcel,
@@ -619,11 +667,11 @@ fn lift_parcel<const DIAGNOSTICS: bool, const TRACED: bool>(
         }
     }
 
-    let mut previous = Level {
-        pressure: lcl_pressure,
-        height: profile.height_series.at(lcl_pressure),
-        env_virtual_temperature: profile.env_virtual_series.at(lcl_pressure),
-    };
+    let mut previous = Level::new(
+        lcl_pressure,
+        profile.height_series.at(lcl_pressure),
+        profile.env_virtual_series.at(lcl_pressure),
+    );
     let mut previous_parcel_temperature = lcl_temperature;
     let mut previous_def = buoyancy_fraction(
         virtual_temperature(lcl_pressure, lcl_temperature, lcl_temperature),
@@ -650,11 +698,7 @@ fn lift_parcel<const DIAGNOSTICS: bool, const TRACED: bool>(
         .copied()
         .filter(|level| level.pressure <= lcl_pressure);
     for current in moist_levels {
-        let parcel_temperature = wet_lift(
-            previous.pressure,
-            previous_parcel_temperature,
-            current.pressure,
-        );
+        let parcel_temperature = previous.lift_to(previous_parcel_temperature, current);
         let parcel_virtual =
             virtual_temperature(current.pressure, parcel_temperature, parcel_temperature);
         if TRACED {
@@ -928,8 +972,9 @@ fn mean_theta_e(theta_e_series: &PressureSeries, bottom: f64, top: f64) -> f64 {
     let mut weighted_sum = 0.0;
     let mut weight_sum = 0.0;
     let mut pressure = bottom;
+    let mut theta_e_at = theta_e_series.log_sampler();
     while pressure >= top {
-        let value = theta_e_series.at(pressure);
+        let value = theta_e_at(pressure.log10());
         if value.is_finite() {
             weighted_sum += value * pressure;
             weight_sum += pressure;

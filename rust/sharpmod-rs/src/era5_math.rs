@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use rayon::prelude::*;
 
 const EARTH_RADIUS_KM: f64 = 6371.0088;
 const EARTH_RADIUS_M: f64 = 6_371_008.8;
@@ -49,19 +50,15 @@ fn arg_max(values: &[f64]) -> usize {
 
 /// Index of the minimum, matching ``np.argmin`` semantics: the first NaN wins
 /// over any value, and the first occurrence wins on ties.
-fn arg_min(values: &[f64]) -> usize {
-    let mut best_index = 0;
-    let mut best_value = values[0];
-    for (index, &value) in values.iter().enumerate().skip(1) {
-        if best_value.is_nan() {
-            break;
-        }
-        if value.is_nan() || value < best_value {
-            best_index = index;
-            best_value = value;
-        }
-    }
-    best_index
+fn arg_min(values: impl IndexedParallelIterator<Item = f64>) -> Option<usize> {
+    values
+        .enumerate()
+        .min_by(|(i, a), (j, b)| {
+            a.partial_cmp(b)
+                .unwrap_or_else(|| b.is_nan().cmp(&a.is_nan()))
+                .then_with(|| i.cmp(j))
+        })
+        .map(|(index, _)| index)
 }
 
 // ---------------------------------------------------------------------------
@@ -78,11 +75,21 @@ pub(crate) fn great_circle_distance_km_core(
     lat2_values: &[f64],
     lon2_values: &[f64],
 ) -> Vec<f64> {
+    distances(lat1, lon1, lat2_values, lon2_values).collect()
+}
+
+fn distances<'a>(
+    lat1: f64,
+    lon1: f64,
+    lat2_values: &'a [f64],
+    lon2_values: &'a [f64],
+) -> impl IndexedParallelIterator<Item = f64> + 'a {
     let cos_lat1 = lat1.to_radians().cos();
     lat2_values
-        .iter()
-        .zip(lon2_values.iter())
-        .map(|(&la, &lo)| {
+        .par_iter()
+        .zip(lon2_values.par_iter())
+        .with_min_len(4096)
+        .map(move |(&la, &lo)| {
             let lat2r = la.to_radians();
             let dlat = (la - lat1).to_radians();
             let dlon = (lo - lon1).to_radians();
@@ -97,7 +104,6 @@ pub(crate) fn great_circle_distance_km_core(
                 2.0 * EARTH_RADIUS_KM * a.clamp(0.0, 1.0).sqrt().asin()
             }
         })
-        .collect()
 }
 
 #[pyfunction]
@@ -191,27 +197,8 @@ pub(crate) fn select_nearest_grid_point_2d_core(
     }
     debug_assert_eq!(lats.len(), rows * cols);
     debug_assert_eq!(lons.len(), rows * cols);
-    let cos_lat0 = lat0.to_radians().cos();
-    let mut distances: Vec<f64> = Vec::with_capacity(rows * cols);
-    for row in 0..rows {
-        for col in 0..cols {
-            let index = row * cols + col;
-            let la = lats[index];
-            let lo = lons[index];
-            let lat2r = la.to_radians();
-            let dlat = (la - lat0).to_radians();
-            let dlon = (lo - lon0).to_radians();
-            let s_lat = (dlat / 2.0).sin();
-            let s_lon = (dlon / 2.0).sin();
-            let a = s_lat * s_lat + cos_lat0 * lat2r.cos() * s_lon * s_lon;
-            distances.push(2.0 * EARTH_RADIUS_KM * a.clamp(0.0, 1.0).sqrt().asin());
-        }
-    }
-    let flat = arg_min(&distances);
-    let iy = flat / cols;
-    let ix = flat % cols;
-    let index = iy * cols + ix;
-    Some(((iy, ix), lats[index], lons[index]))
+    let flat = arg_min(distances(lat0, lon0, lats, lons))?;
+    Some(((flat / cols, flat % cols), lats[flat], lons[flat]))
 }
 
 #[pyfunction]
@@ -231,10 +218,16 @@ fn era5_select_nearest_grid_point_2d(
             lons_view.dim()
         )));
     }
-    let lats_values: Vec<f64> = lats_view.iter().copied().collect();
-    let lons_values: Vec<f64> = lons_view.iter().copied().collect();
-    select_nearest_grid_point_2d_core(&lats_values, &lons_values, shape, lat0, lon0)
-        .ok_or_else(|| PyValueError::new_err("lats and lons must be non-empty arrays"))
+    let lats_values = lats_view.as_standard_layout();
+    let lons_values = lons_view.as_standard_layout();
+    select_nearest_grid_point_2d_core(
+        lats_values.as_slice().expect("row-major latitudes"),
+        lons_values.as_slice().expect("row-major longitudes"),
+        shape,
+        lat0,
+        lon0,
+    )
+    .ok_or_else(|| PyValueError::new_err("lats and lons must be non-empty arrays"))
 }
 
 // ---------------------------------------------------------------------------
@@ -765,13 +758,46 @@ mod tests {
     }
 
     #[test]
+    fn curvilinear_search_preserves_the_first_tie_and_the_first_nan_across_chunks() {
+        let mut lats = vec![15.; 256 * 128];
+        let mut lons = vec![0.; lats.len()];
+        lats[321] = 0.;
+        lats[20_100] = 0.;
+        let nearest = |latitudes: &[f64], longitudes: &[f64]| {
+            select_nearest_grid_point_2d_core(latitudes, longitudes, (256, 128), 0., 0.)
+                .unwrap()
+                .0
+        };
+        assert_eq!(nearest(&lats, &lons), (2, 65));
+        lons[30_000] = f64::NAN;
+        lats[8193] = f64::NAN;
+        assert_eq!(nearest(&lats, &lons), (64, 1));
+    }
+
+    #[test]
+    fn curvilinear_search_pairs_logical_cells_across_different_strides() {
+        use numpy::{ndarray::array, IntoPyArray, PyArrayMethods};
+        Python::initialize();
+        Python::attach(|py| {
+            let lat = array![[20., 20., 20.], [10., 10., 10.]].into_pyarray(py);
+            let lon = array![[90., 80.], [70., 60.], [50., 40.]]
+                .reversed_axes()
+                .into_pyarray(py);
+            let result =
+                era5_select_nearest_grid_point_2d(lat.readonly(), lon.readonly(), 10., 60.)
+                    .unwrap();
+            assert_eq!(result, ((1, 1), 10., 60.));
+        });
+    }
+
+    #[test]
     fn arg_extremes_match_numpy_tie_and_nan_rules() {
         // First occurrence wins on ties.
         assert_eq!(arg_max(&[1.0, 2.0, 2.0, 1.5]), 1);
-        assert_eq!(arg_min(&[2.0, 1.0, 1.0, 1.5]), 1);
+        assert_eq!(arg_min([2.0, 1.0, 1.0, 1.5].into_par_iter()), Some(1));
         // The first NaN displaces everything, in either direction.
         assert_eq!(arg_max(&[1.0, f64::NAN, 2.0]), 1);
-        assert_eq!(arg_min(&[5.0, f64::NAN, 0.0]), 1);
+        assert_eq!(arg_min([5.0, f64::NAN, 0.0].into_par_iter()), Some(1));
         assert_eq!(arg_max(&[f64::NAN, 1.0]), 0);
     }
 }

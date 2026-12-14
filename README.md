@@ -10,16 +10,25 @@
 ![Python 3.11–3.13 + Rust](https://img.shields.io/badge/Analysis-Python_+_Rust-3776AB)
 [![BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue)](LICENSE)
 
-[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3112---2026-12-11)
+[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3113---2026-12-14)
 
 If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of this GitHub page to support the project.
 
 </div>
 
-## What's new in 3.11.2
+## What's new in 3.11.3
 
 The [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
 shows the version available to download.
+
+- **Radar.** NEXRAD Level II scans decode in parallel on multicore systems.
+  Matching radar frames share the work of projecting measurements onto the map.
+- **Weather maps.** GOES imagery, model fields, contours and outlook labels
+  use fewer intermediate copies and repeated calculations.
+- **Soundings and exports.** Parcel and wind calculations reuse profile data.
+  Opening a sounding file and exporting an animation require fewer data copies.
+
+**Highlights from the published 3.11.2 release**
 
 - **Parcel table columns.** Compare ECAPE, 3CAPE, and 6CAPE across the surface,
   mixed-layer, forecast, and most-unstable parcels. Choose **LFC / EL / MPL**

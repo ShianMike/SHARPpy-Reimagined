@@ -12,8 +12,9 @@
 //! regions) are preserved as holes instead of being interpolated across.
 
 use std::cmp::Ordering;
-use std::collections::VecDeque;
 use std::ops::Range;
+
+use rayon::prelude::*;
 
 use crate::contours::Projection;
 
@@ -51,9 +52,6 @@ const DEDUP_DEGREES: f64 = 8.0;
 const MAX_CENTERS: usize = 64;
 /// Finite-aware 3x3 box passes over the raw field before scanning.
 const SMOOTHING_PASSES: usize = 2;
-
-/// The winning `(value, flat index)` of one centered scan window.
-type WindowWinner = (f64, usize);
 
 /// Column indices in scan order, with enough padding to cross the global
 /// longitude seam. Each index still refers to its original grid column.
@@ -144,10 +142,6 @@ pub fn detect(
     for _ in 0..SMOOTHING_PASSES {
         field = box_smooth(&field, height, &columns);
     }
-    let (maxima, minima) = (
-        window_extrema(&field, height, &columns, radius_rows, radius_cols, true),
-        window_extrema(&field, height, &columns, radius_rows, radius_cols, false),
-    );
     let mut candidates = Vec::new();
     let mut ring = Vec::new();
     let col_margin = if wraps { 0 } else { BORDER_MARGIN };
@@ -158,14 +152,13 @@ pub fn detect(
             if !value.is_finite() {
                 continue;
             }
-            // A cell whose own window declares it the winner is the one
-            // deterministic representative of its neighborhood extreme;
-            // every other cell of a plateau loses the flat-index contest.
-            let kind = if maxima[index] == (value, index) {
-                "H"
-            } else if minima[index] == (value, index) {
-                "L"
-            } else {
+            let Some(kind) = local_extreme(
+                &field,
+                height,
+                &columns,
+                (row, col),
+                (radius_rows, radius_cols),
+            ) else {
                 continue;
             };
             if matches!(kind, "H" if value <= HIGH_MIN_SMOOTHED_HPA)
@@ -254,12 +247,27 @@ fn cell_radius(degrees: f64, spacing: f64) -> usize {
 fn box_smooth(field: &[f64], height: usize, columns: &ColumnWindows) -> Vec<f64> {
     let width = columns.width;
     (0..field.len())
+        .into_par_iter()
+        .with_min_len(4096)
         .map(|index| {
             let value = field[index];
             if !value.is_finite() {
                 return f64::NAN;
             }
             let (row, col) = (index / width, index % width);
+            // The common interior window has nine finite samples. Keep the
+            // exact row-major addition order and fall back on missing data.
+            if row > 0 && row + 1 < height && col > 0 && col + 1 < width {
+                let mut sum = 0.0;
+                for i in [index - width, index, index + width] {
+                    sum += field[i - 1];
+                    sum += field[i];
+                    sum += field[i + 1];
+                }
+                if sum.is_finite() {
+                    return sum / 9.0;
+                }
+            }
             let (top, bottom) = (row.saturating_sub(1), (row + 1).min(height - 1));
             let neighbors = columns.neighbors(col, 1);
             let mut sum = 0.0;
@@ -278,93 +286,47 @@ fn box_smooth(field: &[f64], height: usize, columns: &ColumnWindows) -> Vec<f64>
         .collect()
 }
 
-/// The winning `(value, flat index)` of every centered `(rows, cols)` window.
-///
-/// The winner is the window's strict extreme; exact ties inside a flat plateau
-/// resolve to the lowest original flat index, including across the longitude
-/// seam. Each pass slides a monotonic deque, keeping the scan linear.
-fn window_extrema(
+/// Most cells lose to an immediate neighbor. Check those first, then
+/// verify each survivor against its entire clipped or wrapped window.
+/// The radius is capped at 24 cells. Equal values use the original flat
+/// index even across the seam. Missing cells in the smoothed field are NaN.
+fn local_extreme(
     field: &[f64],
     height: usize,
     columns: &ColumnWindows,
-    radius_rows: usize,
-    radius_cols: usize,
-    maximum: bool,
-) -> Vec<WindowWinner> {
+    (row, col): (usize, usize),
+    (radius_rows, radius_cols): (usize, usize),
+) -> Option<&'static str> {
     let width = columns.width;
-    let sentinel = if maximum {
-        f64::NEG_INFINITY
-    } else {
-        f64::INFINITY
+    let index = row * width + col;
+    let value = field[index];
+    let (mut high, mut low) = (true, true);
+    let mut survives = |other: usize| {
+        let sample = field[other];
+        let loses_tie = sample == value && other < index;
+        high &= !(sample > value || loses_tie);
+        low &= !(sample < value || loses_tie);
+        high || low
     };
-    // Pass one: extreme over each row's column window.
-    let mut horizontal = vec![(sentinel, 0usize); field.len()];
-    let mut deque = VecDeque::new();
-    for row in 0..height {
-        let base = row * width;
-        deque.clear();
-        let mut next_col = columns.range(0, radius_cols).start;
-        for center in 0..width {
-            let window = columns.range(center, radius_cols);
-            while next_col < window.end {
-                let index = base + columns.indices[next_col];
-                let sample = field[index];
-                let value = if sample.is_finite() { sample } else { sentinel };
-                push_sample(&mut deque, next_col, (value, index), maximum);
-                next_col += 1;
+    // The border margin guarantees a row above and below each candidate.
+    if !survives(index - width)
+        || !survives(index + width)
+        || (col > 0 && !survives(index - 1))
+        || (col + 1 < width && !survives(index + 1))
+    {
+        return None;
+    }
+    let neighbors = columns.neighbors(col, radius_cols);
+    let rows = row.saturating_sub(radius_rows)..=(row + radius_rows).min(height - 1);
+    // Check the center row before the more distant rows.
+    for r in std::iter::once(row).chain(rows.filter(|&r| r != row)) {
+        for &c in neighbors {
+            if !survives(r * width + c) {
+                return None;
             }
-            while deque.front().is_some_and(|&(pos, _)| pos < window.start) {
-                deque.pop_front();
-            }
-            horizontal[base + center] = deque
-                .front()
-                .map_or((sentinel, base + center), |&(_, winner)| winner);
         }
     }
-    // Pass two: extreme of the row winners over each column's row window.
-    let mut windows = vec![(sentinel, 0usize); field.len()];
-    for col in 0..width {
-        deque.clear();
-        let mut next_row = 0usize;
-        for center in 0..height {
-            let window_end = (center + radius_rows).min(height - 1);
-            while next_row <= window_end {
-                let sample = horizontal[next_row * width + col];
-                push_sample(&mut deque, next_row, sample, maximum);
-                next_row += 1;
-            }
-            let window_start = center.saturating_sub(radius_rows);
-            while deque.front().is_some_and(|&(pos, _)| pos < window_start) {
-                deque.pop_front();
-            }
-            windows[center * width + col] = deque
-                .front()
-                .map_or((sentinel, center * width + col), |&(_, winner)| winner);
-        }
-    }
-    windows
-}
-
-/// Scan positions expire in order. Ties use the original index because a
-/// wrapped column can enter the deque before a lower-index neighbor.
-fn push_sample(
-    deque: &mut VecDeque<(usize, WindowWinner)>,
-    position: usize,
-    (value, index): WindowWinner,
-    maximum: bool,
-) {
-    while deque.back().is_some_and(|&(_, (back, back_index))| {
-        if value == back {
-            index < back_index
-        } else if maximum {
-            value > back
-        } else {
-            value < back
-        }
-    }) {
-        deque.pop_back();
-    }
-    deque.push_back((position, (value, index)));
+    Some(if high { "H" } else { "L" })
 }
 
 /// Median of the finite samples on the perimeter of the candidate's `(rows,
@@ -428,6 +390,42 @@ fn angular_distance((lon1, lat1): (f64, f64), (lon2, lat2): (f64, f64)) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidates_must_win_the_whole_window_even_beyond_missing_neighbors() {
+        let (width, height) = (13, 11);
+        let columns = ColumnWindows::new(width, 4, true);
+        let mut field = vec![f64::NAN; width * height];
+        let center = 5 * width;
+        field[center] = 1010.0;
+        let kind = |grid: &[f64]| local_extreme(grid, height, &columns, (5, 0), (4, 4));
+
+        // Only the center is finite. A double winner takes the high branch.
+        assert_eq!(kind(&field), Some("H"));
+        field[9 * width + 4] = 1011.0;
+        assert_eq!(kind(&field), Some("L"));
+        // An equal reading at a lower original index wins across the seam.
+        field[width + 9] = 1010.0;
+        assert_eq!(kind(&field), None);
+        field[width + 9] = 1009.0;
+        assert_eq!(kind(&field), None);
+        field[9 * width + 4] = 1010.0;
+        assert_eq!(kind(&field), Some("H"));
+    }
+
+    #[test]
+    fn smoothing_keeps_row_order_and_the_original_holes() {
+        let columns = ColumnWindows::new(5, 4, false);
+        let mut field = vec![1.0; 25];
+        field[6] = 1e20;
+        field[8] = -1e20;
+        let smoothed = box_smooth(&field, 5, &columns);
+        assert_eq!(smoothed[12], 6.0 / 9.0);
+        field[11] = f64::NAN;
+        let smoothed = box_smooth(&field, 5, &columns);
+        assert!(smoothed[11].is_nan());
+        assert_eq!(smoothed[12], 5.0 / 8.0);
+    }
 
     /// A `[west, south, east, north]` domain of 0.25-degree cells: a 60x80
     /// grid over a 20x15-degree window, so every scan radius is 14 cells.

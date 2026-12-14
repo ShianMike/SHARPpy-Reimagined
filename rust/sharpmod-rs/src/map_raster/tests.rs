@@ -44,6 +44,29 @@ fn band_boundaries_overflow_colors_and_transparency_preserve_source_classes() {
 }
 
 #[test]
+fn continuous_color_preserves_transparent_rgb_and_broadcast_pixels() {
+    let palette = Palette::new(
+        vec![(0., "#123456".into()), (1., "#abcdef".into())],
+        false,
+        Some(0.25),
+        Some(0.75),
+    )
+    .unwrap();
+    let values = Buffer::Double(vec![f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0]);
+    let pixels = palette.colorize(&values, 4, 3).unwrap();
+    let low = [0x12, 0x34, 0x56, 0];
+    let high = [0xab, 0xcd, 0xef, 0];
+    assert_eq!(pixels, [low, high, low, high].concat());
+    let mid = palette.lut(3).unwrap();
+    assert_eq!(
+        palette
+            .colorize(&Buffer::Single(vec![0.5]), 4097, 3)
+            .unwrap(),
+        mid[4..8].repeat(4097)
+    );
+}
+
+#[test]
 fn continuous_tables_interpolate_channels_and_preserve_exact_endpoints() {
     let palette = palette(false);
     assert_eq!(
@@ -97,6 +120,26 @@ fn contour_crossings_need_two_finite_neighbors_and_expand_once_when_thick() {
         assert_eq!(&thick[index * 4..index * 4 + 4], &[1, 2, 3, 255]);
     }
     assert!(thick[20..].iter().all(|v| *v == 42));
+}
+
+#[test]
+fn thick_contours_cross_row_bands_once_without_wrapping_or_filling_diagonals() {
+    let mut cells = vec![0.0; 3 * 65];
+    cells[31 * 3 + 2] = 4.0;
+    // Isolate a crossing on the right edge, just above a band boundary.
+    cells[30 * 3 + 2] = f64::NAN;
+    cells[31 * 3 + 1] = f64::NAN;
+    let field = Buffer::Double(cells);
+    for (thickness, expected) in [(1.0, vec![95]), (2.0, vec![95, 98])] {
+        let mut rgba = vec![33; 4 * 3 * 65];
+        draw_contours(&mut rgba, &field, 65, 3, 4., [1, 2, 3], thickness);
+        let marked: Vec<_> = rgba
+            .chunks_exact(4)
+            .enumerate()
+            .filter_map(|(i, pixel)| (pixel == [1, 2, 3, 255]).then_some(i))
+            .collect();
+        assert_eq!(marked, expected);
+    }
 }
 
 #[test]

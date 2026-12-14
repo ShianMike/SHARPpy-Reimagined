@@ -304,6 +304,69 @@ fn s3_listing(keys: &[(&str, usize)]) -> Vec<u8> {
 }
 
 #[test]
+fn gate_calibration_matches_scalar_values_and_rejects_only_used_overflows() {
+    let site = crate::radar_sites::sites()
+        .iter()
+        .find(|s| s.id == "KTLX")
+        .unwrap();
+    let when = instant("2026-10-17T11:55:00Z");
+    let (day, millis) = volume_time_fields(when);
+    let decode = |moments: &[Vec<u8>]| {
+        let mut bytes = b"AR2V0006.001".to_vec();
+        bytes.extend(day.to_be_bytes());
+        bytes.extend(millis.to_be_bytes());
+        bytes.extend(b"KTLX");
+        bytes.extend(build_msg31_record(
+            &Msg31Spec {
+                site: b"KTLX",
+                when,
+                el_num: 1,
+                status: 0,
+                az_num: 1,
+                azimuth: 0.25,
+                wobbly_el_angle: 0.5,
+                lat: site.lat as f32,
+                lon: site.lon as f32,
+            },
+            moments,
+        ));
+        decode_volume(&bytes, site, Some(when))
+    };
+
+    for count in [255, 256, 1840] {
+        let gates: Vec<_> = (0..=255_u8).cycle().take(count).collect();
+        let decoded = decode(&[
+            build_moment_block(b"REF", 2125, 250, 2.0, 66.0, &gates),
+            build_moment_block(b"RHO", 1125, 250, 300.0, -60.5, &gates),
+        ])
+        .unwrap();
+        for (kind, scale, offset) in [
+            (MomentKind::Reflectivity, 2.0, 66.0),
+            (MomentKind::CorrelationCoefficient, 300.0, -60.5),
+        ] {
+            let values = &decoded.cuts[&(kind, "0")].sweep.radials[0].values;
+            assert_eq!(values.len(), count);
+            for (&code, value) in gates.iter().zip(values) {
+                let expected = match code {
+                    1 if kind == MomentKind::Reflectivity => f32::INFINITY,
+                    0 | 1 => f32::NAN,
+                    _ => (f32::from(code) - offset) / scale,
+                };
+                assert_eq!(value.to_bits(), expected.to_bits());
+            }
+        }
+    }
+
+    let extreme =
+        |code| build_moment_block(b"REF", 2125, 250, f32::MIN_POSITIVE, 2.0, &[code; 256]);
+    assert!(decode(&[extreme(2)]).is_ok());
+    assert_eq!(
+        decode(&[extreme(255)]).err().unwrap(),
+        "non-finite calibrated Archive II moment"
+    );
+}
+
+#[test]
 fn real_ar2v_volume_matches_metpy_reference_angles_and_values() {
     let site = crate::radar_sites::sites()
         .iter()
@@ -316,6 +379,26 @@ fn real_ar2v_volume_matches_metpy_reference_angles_and_values() {
     assert_eq!(cut.sweep.radials.len(), 720);
     assert!((cut.sweep.radials[0].azimuth - 0.0).abs() < 1e-6);
     assert!((cut.sweep.radials[0].values[3] - 11.5).abs() < 1e-6);
+}
+
+#[test]
+fn a_render_can_outlive_its_volume_without_copying_gates_or_retaining_other_cuts() {
+    let site = crate::radar_sites::sites()
+        .iter()
+        .find(|s| s.id == "KTLX")
+        .unwrap();
+    let when = instant("2026-10-17T11:55:00Z");
+    let payload = build_volume("KTLX", site.lat as f32, site.lon as f32, when, true);
+    let volume = decode_volume(&payload, site, Some(when)).unwrap();
+    let selected = &volume.cuts[&(MomentKind::Reflectivity, "0")];
+    let gates = selected.sweep.radials[0].values.as_ptr();
+    let other = Arc::downgrade(&volume.cuts[&(MomentKind::Reflectivity, "1")]);
+    let render = Arc::clone(selected);
+    drop(volume);
+
+    assert!(other.upgrade().is_none());
+    assert_eq!(render.sweep.radials[0].values.as_ptr(), gates);
+    assert_eq!(render.when, when);
 }
 
 #[test]
@@ -344,6 +427,22 @@ fn native_decode_uses_commanded_vcp_angles_and_preserves_missing_folded_and_rho(
     assert_eq!(ref0.sweep.radials[0].values[1], f32::INFINITY);
     assert!((ref0.sweep.radials[0].values[2] - (-32.0)).abs() < 1e-5);
     assert!((ref0.sweep.radials[0].values[3] - 35.0).abs() < 1e-5);
+
+    let rho = &decoded.cuts[&(MomentKind::CorrelationCoefficient, "0")].sweep;
+    let ref1 = &decoded.cuts[&(MomentKind::Reflectivity, "1")].sweep;
+    assert_eq!(rho.radials.len(), 2);
+    assert_eq!(ref1.radials.len(), 2);
+    for (index, ray) in rho.radials.iter().enumerate() {
+        assert_eq!(ray.azimuth, ref0.sweep.radials[index].azimuth);
+        assert_eq!(ray.first_gate_m, 1125.0);
+        assert_eq!(ray.values.len(), 3);
+        assert!(ray.values[0].is_nan());
+        assert_eq!(ray.values[1..], [150.5 / 300.0, 300.5 / 300.0]);
+        assert_eq!(
+            ref1.radials[index].values[1..],
+            [f32::INFINITY, -32.0, 35.0]
+        );
+    }
 
     let wrong_site = crate::radar_sites::sites()
         .iter()

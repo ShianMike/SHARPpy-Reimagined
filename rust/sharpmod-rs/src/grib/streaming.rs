@@ -23,7 +23,7 @@ pub(crate) struct Prepared {
 }
 
 impl Request {
-    pub const MIN_BYTES: u64 = point_cache::MIN_FILE_BYTES as u64;
+    pub const MIN_BYTES: u64 = 64 * 1024 * 1024;
 
     pub fn new(
         library: PathBuf,
@@ -121,6 +121,7 @@ impl Prepared {
             cache.decoded_points.insert(
                 point_cache::Key::new(content, self.request.point, self.request.missing),
                 &point,
+                None,
             );
             return Ok(true);
         }
@@ -254,7 +255,7 @@ mod tests {
         let (_file, mapping, _) = open_grib_mapping(&fixture).unwrap();
         let boundaries = scan_message_boundaries(&mapping).unwrap();
         let split = boundaries.last().unwrap().offset;
-        assert!(split >= point_cache::MIN_FILE_BYTES);
+        assert!(split as u64 >= Request::MIN_BYTES);
         let prepare = || {
             Request::new(library.clone(), -27.1173, -52.4449, Some(-9999.0))
                 .unwrap()

@@ -89,6 +89,17 @@ describe("sounding contracts", () => {
     expect(parse).toThrow(ContractError);
   });
 
+  it("snapshots just the PNG view even if the source is reused", async () => {
+    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+    for (const buffer of [new ArrayBuffer(20), new SharedArrayBuffer(20)]) {
+      const view = new Uint8Array(buffer, 3, png.length);
+      view.set(png);
+      const image = parsePng(view);
+      view.fill(0);
+      expect(Array.from(new Uint8Array(await image.arrayBuffer()))).toEqual(png);
+    }
+  });
+
   it("accepts PNG bytes in every form Tauri may deliver, and nothing else", () => {
     const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
     for (const value of [Uint8Array.from(png).buffer, Uint8Array.from(png), png]) {

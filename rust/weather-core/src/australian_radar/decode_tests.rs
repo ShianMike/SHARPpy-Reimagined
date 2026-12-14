@@ -230,6 +230,40 @@ fn lowest_complete_elevation_is_selected_in_any_order() {
 }
 
 #[test]
+fn calibration_checks_only_present_codes_even_on_unselected_cuts() {
+    for bits in [8, 16] {
+        let mut rays = complete();
+        let mut high = ray(1, 0, (2, 2.0), 1.0);
+        let valid = moment(bits, f32::MIN_POSITIVE, 5., &[0, 1, 2, 5, 8]);
+        replace_moments(&mut high, &[valid]);
+        rays.push(high);
+        rays.push(ray(2, 2, (2, 2.0), 2.0));
+        let sweep = decode(&volume(&records(&rays)), "reflectivity").unwrap();
+        assert_eq!(sweep.elevation_angle, 0.5);
+
+        let invalid = moment(bits, f32::MIN_POSITIVE, 5., &[0, 1, 2, 5, 9]);
+        replace_moments(&mut rays[2], &[invalid]);
+        assert_eq!(
+            decode(&volume(&records(&rays)), "reflectivity").unwrap_err(),
+            "non-finite calibrated Archive II moment"
+        );
+    }
+}
+
+#[test]
+fn selected_rays_keep_independent_word_sizes_and_calibration() {
+    let mut rays = complete();
+    replace_moments(&mut rays[0], &[moment(8, 3.25, 63., &[0, 1, 2, 255])]);
+    replace_moments(&mut rays[1], &[moment(16, 9.5, 4096., &[0, 1, 2, 65535])]);
+    let sweep = decode(&volume(&records(&rays)), "reflectivity").unwrap();
+    for radial in &sweep.radials {
+        assert!(radial.values[..2].iter().all(|v| v.is_nan()));
+    }
+    assert_eq!(&sweep.radials[0].values[2..], &[-61. / 3.25, 192. / 3.25]);
+    assert_eq!(&sweep.radials[1].values[2..], &[-4094. / 9.5, 61439. / 9.5]);
+}
+
+#[test]
 fn missing_sectors_are_not_filled_and_blank_radials_are_not_drawn() {
     let mut rays = complete();
     let mut blank = ray(180, 1, (1, 0.5), 180.0);
@@ -340,6 +374,43 @@ fn malformed_offsets_counts_geometry_and_calibration_are_errors() {
     raw[12..14].copy_from_slice(&u16::MAX.to_be_bytes());
     raw[24..28].copy_from_slice(&u32::MAX.to_be_bytes());
     assert!(decode(&volume(&raw), "reflectivity").is_err());
+}
+
+#[test]
+fn parallel_mrrl_blocks_preserve_byte_order_and_global_limit() {
+    let bytes = include_bytes!("../../resources/mrrl_mf94_20261111_100933.ar2v");
+    let packed = &bytes[24..];
+    let expected = inflate(packed, MAX_DECOMPRESSED_BYTES).unwrap();
+    for workers in 2..=4 {
+        assert_eq!(
+            unpack_parallel(packed, MAX_DECOMPRESSED_BYTES, workers).unwrap(),
+            expected
+        );
+    }
+    // Unequal group sizes need a serial retry at the exact global limit.
+    assert!(unpack_parallel(packed, expected.len(), 4).is_none());
+    assert_eq!(unpack(packed, expected.len()).unwrap().as_ref(), expected);
+    assert!(unpack(packed, expected.len() - 1)
+        .unwrap_err()
+        .contains("limit"));
+}
+
+#[test]
+fn parallel_mrrl_blocks_cannot_hide_corruption_or_early_termination() {
+    let bytes = include_bytes!("../../resources/mrrl_mf94_20261111_100933.ar2v");
+    let mut packed = bytes[24..].to_vec();
+    let last = packed.len() - 6;
+    packed[last] ^= 1;
+    assert_eq!(
+        unpack(&packed, MAX_DECOMPRESSED_BYTES).unwrap_err(),
+        inflate(&packed, MAX_DECOMPRESSED_BYTES).unwrap_err()
+    );
+    let first = i32::from_be_bytes(field(&packed, 0).unwrap());
+    packed[..4].copy_from_slice(&(-first).to_be_bytes());
+    assert_eq!(
+        unpack(&packed, MAX_DECOMPRESSED_BYTES).unwrap_err(),
+        "invalid Archive II compression block length"
+    );
 }
 
 #[test]

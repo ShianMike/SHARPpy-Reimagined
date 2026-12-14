@@ -6,6 +6,16 @@ import { parseSoundingView } from "./soundingView";
 const fixture = () => ({ ...structuredClone(viewExample), width: 3260, height: 2198,
   image: btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13)) });
 
+it("preserves every PNG byte and still rejects invalid images", async () => {
+  const source = fixture();
+  const png = atob(source.image) + String.fromCharCode(...Array.from({ length: 256 }, (_, i) => i));
+  const { image } = parseSoundingView({ ...source, image: btoa(png) });
+  expect(image.type).toBe("image/png");
+  expect(new Uint8Array(await image.arrayBuffer())).toEqual(Uint8Array.from(png, (c) => c.charCodeAt(0)));
+  expect(() => parseSoundingView({ ...source, image: "!!!" })).toThrow();
+  expect(() => parseSoundingView({ ...source, image: btoa("invalid") })).toThrow(ContractError);
+});
+
 it("parses native inspection levels without changing source values or the fixture", () => {
   const source = fixture();
   const parsed = parseSoundingView(source);

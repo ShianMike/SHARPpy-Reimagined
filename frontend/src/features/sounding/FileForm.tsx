@@ -14,15 +14,22 @@ import styles from "./Sounding.module.css";
 /** The bridge accepts 5 MiB; anything larger is refused before it is read. */
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
-/** Base64 of the file's bytes, encoded in chunks so large files do not overflow the stack. */
-export async function fileToBase64(file: Blob): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = "";
-  const chunk = 0x8000;
-  for (let start = 0; start < bytes.length; start += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(start, start + chunk));
-  }
-  return btoa(binary);
+/** Let the file reader encode the bytes and send only the Base64 payload. */
+export function fileToBase64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = reader.result;
+      if (typeof url !== "string") {
+        reject(new Error("Could not encode the sounding file."));
+        return;
+      }
+      // The MIME type can contain commas. Base64 never does.
+      resolve(url.slice(url.lastIndexOf(",") + 1));
+    };
+    reader.onerror = () => { reject(reader.error ?? new Error("Could not read the sounding file.")); };
+    reader.readAsDataURL(file);
+  });
 }
 
 export function FileForm(): ReactNode {

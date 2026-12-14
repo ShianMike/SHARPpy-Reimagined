@@ -9,6 +9,20 @@ it("accepts the shared warning/watch contract without aliasing its geometry", ()
   expect(result.alerts[0]?.polygons).not.toBe(fixture.alerts[0]?.polygons);
 });
 
+it("copies alert coordinates and preserves error paths for invalid components and bounds", () => {
+  const input = structuredClone(fixture);
+  const point = input.alerts[0]?.polygons[0]?.[0]?.[1];
+  if (point === undefined) throw new Error("missing alert vertex");
+  point[0] = 180;
+  point[1] = -90;
+  const parsed = parseWeatherAlerts(input);
+  point[0] = 181;
+  expect(parsed.alerts[0]?.polygons[0]?.[0]?.[1]).toEqual([180, -90]);
+  expect(() => parseWeatherAlerts(input)).toThrow("alerts[0].polygons[0][0][1]: invalid alert coordinate");
+  point[1] = Infinity;
+  expect(() => parseWeatherAlerts(input)).toThrow("alerts[0].polygons[0][0][1][1]: expected a finite number");
+});
+
 describe("rejects incomplete, unsafe or misleading alert records", () => {
   for (const change of ["kind", "colour", "url", "coordinate", "open-ring", "empty", "expired", "duplicate", "extra"] as const) {
     it(change, () => {

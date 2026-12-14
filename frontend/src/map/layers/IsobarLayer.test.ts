@@ -40,11 +40,12 @@ describe("independent isobars", () => {
       expect(layer).toBeInstanceOf(PathLayer);
       if (!(layer instanceof PathLayer)) throw new Error("Expected pressure lines without inferred labels");
       expect(layer.props.data).toBe(pressure.segments);
+      expect(layer.props.positionFormat).toBe("XY");
       expect(layer.props).toMatchObject({ visible: true, opacity: 0.65, pickable: false, widthUnits: "pixels", antialiasing: true });
       const getPath = layer.props.getPath;
       if (typeof getPath !== "function") throw new Error("Expected an isobar path accessor");
       for (const [index, segment] of pressure.segments.entries()) {
-        expect(getPath(segment, { index, data: pressure.segments, target: [] })).toEqual(segment);
+        expect(getPath(segment, { index, data: pressure.segments, target: [] })).toBe(segment);
       }
     }
     expect(layers[0]?.props.getColor).toEqual(ctx.tokens.colours.isobarHalo);
@@ -84,7 +85,7 @@ describe("independent isobars", () => {
     const line = layers.find((layer): layer is PathLayer => layer instanceof PathLayer && layer.id === ISOBARS_LAYER_ID);
     expect(line?.props.data).toBe(paths);
     if (typeof line?.props.getPath !== "function") throw new Error("Expected a connected path accessor");
-    expect(line.props.getPath(paths[0], { index: 0, data: paths, target: [] })).toEqual(paths[0]);
+    expect(line.props.getPath(paths[0], { index: 0, data: paths, target: [] })).toBe(paths[0]);
     expect(layers.at(-1)?.props.data).toBe(labels);
   });
 

@@ -18,7 +18,7 @@ import {
   expectTimestamp,
   type JsonObject,
 } from "./guards";
-import { parseBounds, parsePng } from "./soundings";
+import { parseBounds } from "./soundings";
 import { parsePalette } from "./map";
 
 const MAGIC = [0x53, 0x48, 0x52, 0x46];
@@ -164,7 +164,10 @@ function radarLegend(value: unknown, path: string): string | null {
   let decoded: string;
   try { decoded = atob(text); }
   catch { throw new ContractError(path, "expected a base64 PNG legend"); }
-  parsePng(Uint8Array.from(decoded, (character) => character.charCodeAt(0)), path);
+  // The legend is returned as a data URL. Only its signature needs byte access.
+  if (PNG_SIGNATURE.some((byte, i) => decoded.charCodeAt(i) !== byte)) {
+    throw new ContractError(path, "expected a PNG image");
+  }
   return `data:image/png;base64,${text}`;
 }
 

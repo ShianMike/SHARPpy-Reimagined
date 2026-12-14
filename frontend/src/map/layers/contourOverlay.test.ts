@@ -109,6 +109,7 @@ describe("MSLP overlays over any selected field", () => {
     expect(coldDashes[0]?.[0]).toEqual([-101, 33]);
     expect(warmDashes[0]?.[0]).toEqual([-101, 39]);
     for (const line of [cold, warm]) {
+      expect(line.props.positionFormat).toBe("XY");
       expect(line.props).toMatchObject({ visible: true, opacity: 0.75, pickable: false, widthUnits: "pixels",
         getWidth: 1.5, antialiasing: true, capRounded: true, jointRounded: true });
     }

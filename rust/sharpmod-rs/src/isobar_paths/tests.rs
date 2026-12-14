@@ -70,6 +70,27 @@ fn matching_uses_level_and_crossing_edge_as_well_as_rounded_position() {
 }
 
 #[test]
+fn reversed_duplicates_at_junctions_keep_each_original_edge_once() {
+    let edges = [
+        (1000., ((0., 1.), (1., 1.))),
+        (1000., ((2., 1.), (3., 1.))),
+        // Both endpoints already have an incident edge.
+        (1000., ((1., 1.), (2., 1.))),
+        (1000., ((1., 1.), (1., 2.))),
+        (1000., ((2., 1.), (2., 2.))),
+    ];
+    let mut segments = edges.to_vec();
+    segments.extend(edges.iter().rev().map(|&(level, (a, b))| (level, (b, a))));
+    segments.extend(edges);
+    let paths = smooth_paths(&segments, &[1000.; 12], 3, 4);
+    assert_eq!(paths.len(), edges.len());
+    for ((level, path), (expected, (a, b))) in paths.iter().zip(edges) {
+        assert_eq!(*level, expected);
+        assert_eq!(path, &[[a.0, a.1], [b.0, b.1]]);
+    }
+}
+
+#[test]
 fn a_junction_pins_all_path_endpoints_even_if_one_path_returns_to_it() {
     let junction = [2., 2.];
     let mut segments = at_level(1004., &[junction, [4., 2.], [4., 4.], [2., 4.], junction]);

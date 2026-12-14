@@ -82,7 +82,10 @@ describe("map contracts", () => {
     const frame = parseShrf(bytes(radarShrf));
     const encoded = btoa(String.fromCharCode(...frame.body.slice(0, 8)));
     expect(parseRadarFrame(encodeShrf({ ...frame.header, legendPngBase64: encoded }, frame.body)).legendPng).toBe(`data:image/png;base64,${encoded}`);
-    for (const legendPngBase64 of ["not base64!", btoa("<svg/>"), "A".repeat(175001)]) {
+    const truncated = atob(encoded).slice(0, 7);
+    for (const legendPngBase64 of [
+      "not base64!", btoa("<svg/>"), "A".repeat(175001), btoa(truncated), btoa(truncated + "x"), encoded + "!",
+    ]) {
       expect(() => parseRadarFrame(encodeShrf({ ...frame.header, legendPngBase64 }, frame.body))).toThrow(ContractError);
     }
     const site = parseShrf(bytes(radarSiteShrf));
@@ -205,6 +208,17 @@ describe("map contracts", () => {
     (c.products as { palette: { stops: unknown[][] } }[])[0]?.palette.stops ?? [];
   const firstRing = (c: Record<string, unknown>): unknown[] =>
     (c.outlook as { areas: { rings: unknown[][] }[] }).areas[0]?.rings[0] ?? [];
+  it("copies outlook vertices at the coordinate limits and reports the exact bad component", () => {
+    const point = [-180, 90];
+    const input = edit(outlookCat, (c) => firstRing(c).splice(1, 1, point));
+    const parsed = parseSpcOutlook(input, "map");
+    point[1] = NaN;
+    expect(parsed.outlook?.areas[0]?.rings[0]?.[1]).toEqual([-180, 90]);
+    expect(() => parseSpcOutlook(input, "map")).toThrow("map.outlook.areas[0].rings[0][1][1]: expected a finite number in [-90, 90]");
+    point.push(1);
+    expect(() => parseSpcOutlook(input, "map")).toThrow("map.outlook.areas[0].rings[0][1]: expected a [lon, lat] pair");
+  });
+
   it.each([
     ["a bad colour", () => parseMapCatalog(edit(catalog, (c) => stops(c)[0]?.splice(1, 1, "red")))],
     ["an unknown display quantity", () => parseMapCatalog(edit(catalog, (c) => { ((c.products as { palette: Record<string, unknown> }[])[0] as { palette: Record<string, unknown> }).palette.display = "unknown"; }))],

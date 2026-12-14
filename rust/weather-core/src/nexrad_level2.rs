@@ -10,6 +10,7 @@ use crate::radar::{RadarTiltStatus, RadarTilts};
 use crate::radar_provider::{Error, Frame, Request};
 use crate::radar_sites::RadarSite;
 use crate::{format_rfc3339_utc, polar_radar as render};
+#[cfg(test)]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -219,52 +220,35 @@ impl RadarClient {
                 continue;
             }
             let volume = self.volume(site, &selected, cache_dir).await?;
-            if volume
+            if let Some(cut) = volume
                 .cuts
                 .get(&(moment, tilt_key))
-                .is_some_and(|cut| matches_window(cut.when, requested, now))
+                .filter(|cut| matches_window(cut.when, requested, now))
             {
-                matched = Some((selected, volume, cache_key));
+                // Keep only the requested cut alive if the volume is evicted mid-render.
+                matched = Some((selected, Arc::clone(cut), cache_key));
                 break;
             }
         }
-        let (selected, volume, cache_key) = matched.ok_or(Error::ScanMissing)?;
-        let cut = &volume.cuts[&(moment, tilt_key)];
+        let (selected, cut, cache_key) = matched.ok_or(Error::ScanMissing)?;
+        let when = cut.when;
+        let elevation_angle = cut.sweep.elevation_angle;
         let bounds = site_bounds(site);
         let palette = palette_for(product);
         let folded_rgb = (moment == MomentKind::Reflectivity).then_some([128, 0, 255]);
         let source_url = format!("{}/{}", self.base_url(), selected.1);
-        let render_sweep = polar_radar::Sweep {
-            site_id: cut.sweep.site_id.clone(),
-            valid_time: cut.sweep.valid_time.clone(),
-            elevation_angle: cut.sweep.elevation_angle,
-            radials: cut
-                .sweep
-                .radials
-                .iter()
-                .map(|r| polar_radar::Radial {
-                    azimuth: r.azimuth,
-                    width: r.width,
-                    elevation_angle: r.elevation_angle,
-                    first_gate_m: r.first_gate_m,
-                    gate_spacing_m: r.gate_spacing_m,
-                    values: r.values.clone(),
-                })
-                .collect(),
-        };
-        let render_site = site.clone();
-        let render_palette = palette.clone();
-        let (bounds, png) = tokio::task::spawn_blocking(move || {
+        let (bounds, png, palette) = tokio::task::spawn_blocking(move || {
             render::render_with_options(
-                &render_sweep,
-                &render_site,
-                &render_palette,
+                &cut.sweep,
+                site,
+                &palette,
                 RenderOptions {
                     pixels,
                     bounds: Some(bounds),
                     folded_rgb,
                 },
             )
+            .map(|(bounds, png)| (bounds, png, palette))
         })
         .await
         .map_err(|error| Error::Fetch(error.to_string()))?
@@ -275,22 +259,22 @@ impl RadarClient {
             ("Base Reflectivity", "dBZ")
         };
         let frame = Arc::new(Frame {
-            actual_time: Some(cut.when),
+            actual_time: Some(when),
             product: product.into(),
             site_id: site.id.clone(),
-            elevation_angle: Some(cut.sweep.elevation_angle),
+            elevation_angle: Some(elevation_angle),
             palette: Some(palette),
             legend_png_base64: None,
-            label: format!("{label} · {:.1}°", cut.sweep.elevation_angle),
+            label: format!("{label} · {elevation_angle:.1}°"),
             units: units.into(),
             bounds,
             retrieved_at: format_rfc3339_utc(now),
-            valid_time: Some(format_rfc3339_utc(cut.when)),
+            valid_time: Some(format_rfc3339_utc(when)),
             update_interval_s: 150.0,
             attribution: ATTRIBUTION.into(),
             source_url,
             byte_length: png.len(),
-            png_base64: STANDARD.encode(png),
+            png_base64: crate::base64_encode(&png),
         });
         let mut cache = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
         cache.retain(|(key, _)| key != &cache_key);

@@ -6,6 +6,46 @@ use super::{
 use super::{ParcelProfile, PressureSeries};
 
 #[test]
+fn sampled_log_pressures_keep_masked_brackets_ties_and_endpoint_tolerance() {
+    let pressures = [1000., 925., 850., 850., 700., 500.];
+    let temperature = PressureSeries::new(&pressures, &[27., 20., 17., 16., 12., -9.], None);
+    let dewpoint = PressureSeries::new(&pressures, &[19., -9999., 10., 8., 3., -20.], Some(-9999.));
+    let mut temp_at = temperature.log_sampler();
+    let mut dew_at = dewpoint.log_sampler();
+    for p in [
+        1010.0_f64,
+        1000.001,
+        949.,
+        948.,
+        925.,
+        924.,
+        850.,
+        850.,
+        849.,
+        701.,
+        500.,
+        490.,
+        0.,
+        f64::NAN,
+        700.,
+        851.,
+        999.,
+    ] {
+        let logp = p.log10();
+        for (sampled, expected) in [
+            (temp_at(logp), temperature.at(p)),
+            (dew_at(logp), dewpoint.at(p)),
+        ] {
+            assert!(
+                (sampled.is_nan() && expected.is_nan()) || sampled.to_bits() == expected.to_bits()
+            );
+        }
+    }
+    assert_eq!(temp_at(850.0_f64.log10()), 16.);
+    assert_eq!(dew_at(850.0_f64.log10()), 8.);
+}
+
+#[test]
 fn bundled_soundings_preserve_thermodynamic_diagnostics() {
     for (name, text) in [
         (
@@ -428,4 +468,23 @@ fn invalid_and_shallow_profiles_are_handled() {
     )
     .unwrap();
     assert!(shallow.iter().flatten().all(|value| value.is_nan()));
+}
+
+#[test]
+fn prepared_pressure_factors_preserve_each_wet_lift() {
+    use super::{wet_lift, Level};
+
+    for pressure in [1009.7, 1000.0, 951.2, 730.125, 500.0, 123.4] {
+        let source = Level::new(pressure, 0.0, 0.0);
+        for target in [1000.0, 999.9995, 999.99, 913.3, 612.56, 125.0] {
+            let destination = Level::new(target, 0.0, 0.0);
+            for temperature in [-70.0, -12.25, 0.0, 24.3, 40.0] {
+                assert_eq!(
+                    source.lift_to(temperature, destination).to_bits(),
+                    wet_lift(pressure, temperature, target).to_bits(),
+                    "from {pressure} to {target} hPa at {temperature} C"
+                );
+            }
+        }
+    }
 }

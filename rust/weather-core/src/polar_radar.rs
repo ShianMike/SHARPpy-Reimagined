@@ -66,6 +66,56 @@ pub(crate) struct IndexedPalette<'a> {
     pub lower_bounds: &'a [usize],
 }
 
+// Offsets into the exact sorted starts, including a bucket for bearings
+// rounded to 360 degrees. No angular samples or widths are quantized.
+struct AzimuthIndex {
+    starts: Vec<(f64, usize)>,
+    offsets: Vec<usize>,
+}
+
+impl AzimuthIndex {
+    const PER_DEGREE: u32 = 4;
+
+    fn new(angles: impl Iterator<Item = (f64, f64)>) -> Self {
+        let mut starts = angles
+            .enumerate()
+            .map(|(index, (azimuth, width))| ((azimuth - width / 2.0).rem_euclid(360.0), index))
+            .collect::<Vec<_>>();
+        starts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut cursor = 0;
+        let offsets = (0..=360 * Self::PER_DEGREE + 1)
+            .map(|bucket| {
+                let edge = f64::from(bucket) / f64::from(Self::PER_DEGREE);
+                while cursor < starts.len() && starts[cursor].0 <= edge {
+                    cursor += 1;
+                }
+                cursor
+            })
+            .collect();
+        Self { starts, offsets }
+    }
+
+    // Return offset from the selected start and the original ray index.
+    fn lookup(&self, bearing: f64) -> (f64, usize) {
+        let bucket = (bearing * f64::from(Self::PER_DEGREE)) as usize;
+        let first = self.offsets[bucket];
+        let end = self.offsets[bucket + 1];
+        let index = first + self.starts[first..end].partition_point(|&(start, _)| start <= bearing);
+        let (start, radial) = self.starts[if index == 0 {
+            self.starts.len() - 1
+        } else {
+            index - 1
+        }];
+        let delta = bearing - start;
+        let offset = if (0.0..360.0).contains(&delta) {
+            delta
+        } else {
+            delta.rem_euclid(360.0)
+        };
+        (offset, radial)
+    }
+}
+
 const MAX_PIXELS: usize = 4096;
 
 #[cfg(not(test))]
@@ -117,12 +167,54 @@ impl Projection {
     }
 }
 
+type ProjectionBuild = Arc<OnceLock<Arc<Projection>>>;
+
 #[derive(Default)]
 struct ProjectionCache {
+    pending: Vec<(ProjectionKey, ProjectionBuild)>,
     entries: VecDeque<(ProjectionKey, Arc<Projection>)>,
 }
 
 impl ProjectionCache {
+    fn get_or_build(
+        cache: &Mutex<Self>,
+        key: ProjectionKey,
+        build: impl FnOnce() -> Arc<Projection>,
+    ) -> Arc<Projection> {
+        let slot = {
+            let mut state = cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(projection) = state.get(key) {
+                return projection;
+            }
+            // Discard abandoned slots if a builder panicked without any waiters.
+            state
+                .pending
+                .retain(|(_, slot)| Arc::strong_count(slot) > 1);
+            if let Some((_, slot)) = state.pending.iter().find(|(k, _)| *k == key) {
+                Arc::clone(slot)
+            } else {
+                let slot = Arc::new(OnceLock::new());
+                state.pending.push((key, Arc::clone(&slot)));
+                slot
+            }
+        };
+        // Build or wait outside the cache lock so other sites can progress.
+        Arc::clone(slot.get_or_init(|| {
+            let projection = build();
+            let mut state = cache.lock().unwrap_or_else(PoisonError::into_inner);
+            // A clear can detach this build and start another for the same key.
+            if let Some(i) = state
+                .pending
+                .iter()
+                .position(|(_, s)| Arc::ptr_eq(s, &slot))
+            {
+                state.pending.swap_remove(i);
+                state.insert(key, Arc::clone(&projection));
+            }
+            projection
+        }))
+    }
+
     fn get(&mut self, key: ProjectionKey) -> Option<Arc<Projection>> {
         let index = self.entries.iter().position(|(cached, _)| *cached == key)?;
         let entry = self.entries.remove(index).expect("projection in cache");
@@ -152,6 +244,7 @@ impl ProjectionCache {
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.pending.clear();
     }
 }
 
@@ -167,6 +260,34 @@ pub(crate) fn clear_cache() {
         .clear();
 }
 
+// Reflect only pixel centres with exactly opposite longitude differences.
+// Within half the site's absolute longitude, both subtractions are exact
+// (Sterbenz's lemma). Leave near-zero angles and other pairs independent.
+fn projection_columns(
+    site_lon: f64,
+    bounds: Bounds,
+    width: usize,
+) -> Vec<(usize, f64, Option<usize>)> {
+    let step = (bounds.east - bounds.west) / width as f64;
+    let longitude = |i: usize| bounds.west + (i as f64 + 0.5) * step;
+    let mut columns = Vec::with_capacity(width);
+    for left in 0..width.div_ceil(2) {
+        let right = width - 1 - left;
+        let west = longitude(left);
+        let east = longitude(right);
+        let delta = site_lon - west;
+        if delta > 1e-9 && delta < site_lon.abs() * 0.5 && delta == east - site_lon {
+            columns.push((left, west, Some(right)));
+        } else {
+            columns.push((left, west, None));
+            if right != left {
+                columns.push((right, east, None));
+            }
+        }
+    }
+    columns
+}
+
 fn projection(site: &RadarSite, bounds: Bounds, width: usize, height: usize) -> Arc<Projection> {
     let key = ProjectionKey {
         site_lat: site.lat.to_bits(),
@@ -178,13 +299,17 @@ fn projection(site: &RadarSite, bounds: Bounds, width: usize, height: usize) -> 
         width,
         height,
     };
-    if let Some(cached) = projection_cache()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(key)
-    {
-        return cached;
-    }
+    ProjectionCache::get_or_build(projection_cache(), key, || {
+        build_projection(site, bounds, width, height)
+    })
+}
+
+fn build_projection(
+    site: &RadarSite,
+    bounds: Bounds,
+    width: usize,
+    height: usize,
+) -> Arc<Projection> {
     let total = width * height;
     let mut bearings = vec![0_f32; total];
     let mut ranges = vec![0_f32; total];
@@ -197,7 +322,8 @@ fn projection(site: &RadarSite, bounds: Bounds, width: usize, height: usize) -> 
     };
     let rows_per_chunk = height.div_ceil(workers).max(1);
     let lat_step = (bounds.north - bounds.south) / height as f64;
-    let lon_step = (bounds.east - bounds.west) / width as f64;
+    let columns = projection_columns(site.lon, bounds, width);
+    let columns = columns.as_slice();
     std::thread::scope(|scope| {
         let mut bearing_chunks = bearings.chunks_mut(rows_per_chunk * width);
         let mut range_chunks = ranges.chunks_mut(rows_per_chunk * width);
@@ -210,24 +336,72 @@ fn projection(site: &RadarSite, bounds: Bounds, width: usize, height: usize) -> 
                     let row = first_row + local_row;
                     let latitude = bounds.north - (row as f64 + 0.5) * lat_step;
                     let row_start = local_row * width;
-                    for column in 0..width {
-                        let longitude = bounds.west + (column as f64 + 0.5) * lon_step;
+                    for &(column, longitude, mirror) in columns {
                         let (distance, bearing, _, _): (f64, f64, f64, f64) =
                             earth.inverse(site.lat, site.lon, latitude, longitude);
                         b_chunk[row_start + column] = bearing.rem_euclid(360.0) as f32;
                         r_chunk[row_start + column] = distance as f32;
+                        if let Some(other) = mirror {
+                            // Reflect the signed WGS84 bearing before rounding to f32.
+                            b_chunk[row_start + other] = (-bearing).rem_euclid(360.0) as f32;
+                            r_chunk[row_start + other] = distance as f32;
+                        }
                     }
                 }
             });
             first_row += chunk_rows;
         }
     });
-    let built = Arc::new(Projection { bearings, ranges });
-    projection_cache()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(key, Arc::clone(&built));
-    built
+    Arc::new(Projection { bearings, ranges })
+}
+
+/// Sorted finite levels shared by the palette, physical lookup and gate codes.
+struct GateLevels {
+    values: Vec<f32>,
+    indices: Vec<u16>,
+}
+
+impl GateLevels {
+    // Multiplicative hashing mixes the mantissa into the top 16 bits.
+    fn slot(value: f32) -> usize {
+        (value.to_bits().wrapping_mul(0x9e37_79b9) >> 16) as usize
+    }
+
+    fn new(samples: impl Iterator<Item = f32>) -> Result<Self, String> {
+        // A collision only sends an extra sample to the exact sort.
+        let mut seen = vec![f32::NAN; 1 << 16];
+        let mut values: Vec<_> = samples
+            .filter(|&value| {
+                if !value.is_finite() {
+                    return false;
+                }
+                let prior = std::mem::replace(&mut seen[Self::slot(value)], value);
+                prior.to_bits() != value.to_bits()
+            })
+            .collect();
+        drop(seen);
+        values.sort_unstable_by(f32::total_cmp);
+        values.dedup();
+        if values.len() > 65_534 {
+            return Err("Radar sweep exceeds indexed gate precision.".into());
+        }
+        let mut indices = vec![0_u16; 1 << 16];
+        for (index, &value) in values.iter().enumerate() {
+            indices[Self::slot(value)] = index as u16;
+        }
+        Ok(Self { values, indices })
+    }
+
+    // Called only for finite source gates collected above. Numeric comparison
+    // treats both signs of zero alike, just as dedup does.
+    fn index(&self, value: f32) -> usize {
+        let candidate = usize::from(self.indices[Self::slot(value)]);
+        if self.values[candidate] == value {
+            candidate
+        } else {
+            self.values.partition_point(|&level| level < value)
+        }
+    }
 }
 
 pub(crate) fn render(
@@ -255,18 +429,8 @@ pub(crate) fn render_with_options(
     if options.pixels == 0 || options.pixels > MAX_PIXELS {
         return Err("Unsupported radar output resolution.".into());
     }
-    let mut values = sweep
-        .radials
-        .iter()
-        .flat_map(|radial| radial.values.iter())
-        .copied()
-        .filter(|value| value.is_finite())
-        .collect::<Vec<_>>();
-    values.sort_unstable_by(f32::total_cmp);
-    values.dedup();
-    if values.len() > 65_534 {
-        return Err("Radar sweep exceeds indexed gate precision.".into());
-    }
+    let levels = GateLevels::new(sweep.radials.iter().flat_map(|r| r.values.iter().copied()))?;
+    let values = &levels.values;
     let wide = values.len() > 254;
     let factor = if palette.units == "mph" {
         3600.0 / 1609.344
@@ -319,9 +483,7 @@ pub(crate) fn render_with_options(
                     } else if !value.is_finite() {
                         (0_u8, 0_u16)
                     } else {
-                        let index = values
-                            .binary_search_by(|entry| entry.total_cmp(value))
-                            .expect("collected source gate");
+                        let index = levels.index(*value);
                         let code = (index + 2) as u16;
                         let visual = if !wide {
                             code as u8
@@ -395,22 +557,11 @@ pub(crate) fn render_with_options(
         }
         (bounds, options.pixels, options.pixels)
     };
-    let mut azimuths = sweep
-        .radials
-        .iter()
-        .enumerate()
-        .map(|(index, radial)| {
-            (
-                (radial.azimuth - radial.width / 2.0).rem_euclid(360.0),
-                index,
-            )
-        })
-        .collect::<Vec<_>>();
-    azimuths.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let azimuths = AzimuthIndex::new(sweep.radials.iter().map(|r| (r.azimuth, r.width)));
     let proj = projection(site, bounds, width, height);
     let total = width * height;
     let mut pixels = vec![0_u8; total];
-    let mut grid = vec![0_u16; if wide { total } else { 0 }];
+    let mut grid = vec![[0_u8; 2]; if wide { total } else { 0 }];
     let workers = if total >= 262_144 {
         std::thread::available_parallelism()
             .map(|n| n.get().clamp(1, 4))
@@ -446,12 +597,7 @@ pub(crate) fn render_with_options(
                 {
                     let bearing = f64::from(bearing);
                     let distance = f64::from(distance);
-                    let index = azimuths_ref.partition_point(|(start, _)| *start <= bearing);
-                    let &(start, radial_index) = &azimuths_ref[if index == 0 {
-                        azimuths_ref.len() - 1
-                    } else {
-                        index - 1
-                    }];
+                    let (offset, radial_index) = azimuths_ref.lookup(bearing);
                     let radial = &radials[radial_index];
                     // Convert ground distance back to slant range for a 4/3-Earth beam.
                     // The inverse geodesic above supplies the ground azimuth and distance.
@@ -464,14 +610,14 @@ pub(crate) fn render_with_options(
                     };
                     let gate =
                         ((range - radial.first_gate_m) / radial.gate_spacing_m + 0.5).floor();
-                    if (bearing - start).rem_euclid(360.0) < radial.width && gate >= 0.0 {
+                    if offset < radial.width && gate >= 0.0 {
                         let (visual, code) = codes_ref[radial_index]
                             .get(gate as usize)
                             .copied()
                             .unwrap_or((0, 0));
                         *output = visual;
                         if let Some(ref mut g) = g_chunk {
-                            g[idx] = code;
+                            g[idx] = code.to_le_bytes();
                         }
                     }
                 }
@@ -485,33 +631,34 @@ pub(crate) fn render_with_options(
     encoder.set_palette(rgb);
     encoder.set_trns(alpha);
     encoder.set_compression(png::Compression::Fast);
-    if wide {
-        let bytes = grid
-            .iter()
-            .flat_map(|code| code.to_le_bytes())
-            .collect::<Vec<_>>();
+    let mut calibration =
+        serde_json::json!({ "values": lookup, "folded": folded, "lowerBounds": [] });
+    if !wide {
         encoder
-            .add_ztxt_chunk(
-                "sharppy-radar".into(),
-                serde_json::json!({
-                    "values": lookup,
-                    "folded": folded,
-                    "lowerBounds": [],
-                    "codes": STANDARD.encode(bytes),
-                })
-                .to_string(),
-            )
-            .map_err(|error| error.to_string())?;
-    } else {
-        encoder
-            .add_text_chunk(
-                "sharppy-radar".into(),
-                serde_json::json!({ "values": lookup, "folded": folded, "lowerBounds": [] })
-                    .to_string(),
-            )
+            .add_text_chunk("sharppy-radar".into(), calibration.to_string())
             .map_err(|error| error.to_string())?;
     }
     let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+    if wide {
+        use std::io::Write;
+
+        calibration["codes"] = serde_json::Value::String(STANDARD.encode(grid.as_flattened()));
+        drop(grid);
+        // The numeric fields and standard base64 are ASCII, already valid Latin-1.
+        // Prefix the zlib stream with the zTXt keyword, separator and method.
+        let mut chunk = flate2::write::ZlibEncoder::new(
+            b"sharppy-radar\0\0".to_vec(),
+            flate2::Compression::fast(),
+        );
+        // Keep the original single write, since zlib block boundaries affect the PNG bytes.
+        let text = serde_json::to_vec(&calibration).map_err(|error| error.to_string())?;
+        chunk.write_all(&text).map_err(|error| error.to_string())?;
+        let data = chunk.finish().map_err(|error| error.to_string())?;
+        writer
+            .write_chunk(png::chunk::zTXt, &data)
+            .map_err(|error| error.to_string())?;
+    }
+    drop(calibration);
     writer
         .write_image_data(&pixels)
         .map_err(|error| error.to_string())?;
@@ -556,17 +703,7 @@ pub(crate) fn render_indexed_256(
             pixels,
         )
     };
-    let mut azimuths = radials
-        .iter()
-        .enumerate()
-        .map(|(index, radial)| {
-            (
-                (radial.azimuth - radial.width / 2.0).rem_euclid(360.0),
-                index,
-            )
-        })
-        .collect::<Vec<_>>();
-    azimuths.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let azimuths = AzimuthIndex::new(radials.iter().map(|r| (r.azimuth, r.width)));
     let proj = projection(site, bounds, width, height);
     let total = width * height;
     let mut out_pixels = vec![0_u8; total];
@@ -594,16 +731,11 @@ pub(crate) fn render_indexed_256(
                 {
                     let bearing = f64::from(bearing);
                     let distance = f64::from(distance);
-                    let index = azimuths_ref.partition_point(|(start, _)| *start <= bearing);
-                    let &(start, radial_index) = &azimuths_ref[if index == 0 {
-                        azimuths_ref.len() - 1
-                    } else {
-                        index - 1
-                    }];
+                    let (offset, radial_index) = azimuths_ref.lookup(bearing);
                     let radial = &radials[radial_index];
                     let gate =
                         ((distance - radial.first_gate_m) / radial.gate_spacing_m + 0.5).floor();
-                    if (bearing - start).rem_euclid(360.0) < radial.width && gate >= 0.0 {
+                    if offset < radial.width && gate >= 0.0 {
                         *output = radial.codes.get(gate as usize).copied().unwrap_or(0);
                     }
                 }
@@ -662,8 +794,104 @@ pub(crate) fn colour(value: f64, palette: &Palette) -> Result<[u8; 3], String> {
 }
 
 #[cfg(test)]
+mod gate_level_tests {
+    use super::GateLevels;
+
+    #[test]
+    fn collisions_keep_exact_sorted_levels_and_indices() {
+        let samples = [
+            747.,
+            4097.5,
+            747.,
+            -0.,
+            0.,
+            -3.,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        assert_eq!(GateLevels::slot(747.), GateLevels::slot(4097.5));
+        let levels = GateLevels::new(samples.into_iter()).unwrap();
+        assert_eq!(levels.values, [-3., 0., 747., 4097.5]);
+        assert_eq!(levels.values[1].to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(levels.index(747.), 2);
+        assert_eq!(levels.index(4097.5), 3);
+        assert_eq!(levels.index(0.), 1);
+        assert_eq!(levels.index(-0.), 1);
+    }
+
+    #[test]
+    fn precision_limit_counts_distinct_finite_levels_only() {
+        let levels = GateLevels::new((0..65_534).map(|v| v as f32).chain([0., f32::NAN])).unwrap();
+        assert_eq!(levels.values.len(), 65_534);
+        for i in 0..65_534 {
+            assert_eq!(levels.index(i as f32), i);
+        }
+        assert!(GateLevels::new((0..65_535).map(|v| v as f32)).is_err());
+    }
+}
+
+#[cfg(test)]
 mod projection_cache_tests {
     use super::*;
+
+    #[test]
+    fn pair_only_exactly_reflected_pixel_centres() {
+        let bounds = Bounds {
+            west: -99.,
+            east: -95.,
+            south: 33.,
+            north: 37.,
+        };
+        let columns = projection_columns(-97., bounds, 8);
+        assert_eq!(columns.len(), 4);
+        assert_eq!(columns[0], (0, -98.75, Some(7)));
+        assert_eq!(projection_columns(-97., bounds, 5).len(), 3);
+        assert_eq!(projection_columns(-97.25, bounds, 8).len(), 8);
+        let shifted = Bounds {
+            east: bounds.east.next_up(),
+            ..bounds
+        };
+        assert!(projection_columns(-97., shifted, 8).len() > 4);
+    }
+
+    #[test]
+    fn reflected_ranges_and_bearings_match_independent_wgs84_inverses() {
+        let earth = Geodesic::wgs84();
+        let mut site = crate::radar_sites::sites()[0].clone();
+        for (lat, lon) in [(35., -97.), (-22.27611, 166.45278), (0., 8.), (53., 0.)] {
+            site.lat = lat;
+            site.lon = lon;
+            for (width, east) in [(64, lon + 2.), (59, lon + 2.), (32, lon + 1.83)] {
+                let bounds = Bounds {
+                    west: lon - 2.,
+                    east,
+                    south: lat - 2.,
+                    north: lat + 2.,
+                };
+                let height = 27;
+                let result = projection(&site, bounds, width, height);
+                let dx = (east - bounds.west) / width as f64;
+                let dy = (bounds.north - bounds.south) / height as f64;
+                for row in 0..height {
+                    for col in 0..width {
+                        let (distance, bearing, _, _): (f64, f64, f64, f64) = earth.inverse(
+                            lat,
+                            lon,
+                            bounds.north - (row as f64 + 0.5) * dy,
+                            bounds.west + (col as f64 + 0.5) * dx,
+                        );
+                        let i = row * width + col;
+                        assert_eq!(result.ranges[i].to_bits(), (distance as f32).to_bits());
+                        assert_eq!(
+                            result.bearings[i].to_bits(),
+                            (bearing.rem_euclid(360.) as f32).to_bits()
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     fn key(pixels: usize) -> ProjectionKey {
         ProjectionKey {
@@ -683,6 +911,68 @@ mod projection_cache_tests {
             bearings: Vec::with_capacity(pixels * pixels),
             ranges: Vec::with_capacity(pixels * pixels),
         })
+    }
+
+    #[test]
+    fn simultaneous_requests_share_one_projection() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let cache = Mutex::default();
+        let builds = AtomicUsize::new(0);
+        let request = || {
+            ProjectionCache::get_or_build(&cache, key(32), || {
+                builds.fetch_add(1, Ordering::Relaxed);
+                // The cache and all four callers must hold the same pending
+                // slot before the first build can publish a warm cache entry.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Arc::strong_count(&cache.lock().unwrap().pending[0].1) != 5 {
+                    assert!(Instant::now() < deadline, "callers did not share a slot");
+                    std::thread::yield_now();
+                }
+                buffers(32)
+            })
+        };
+        std::thread::scope(|scope| {
+            let handles = [(); 3].map(|_| scope.spawn(request));
+            let first = request();
+            for handle in handles {
+                assert!(Arc::ptr_eq(&first, &handle.join().unwrap()));
+            }
+        });
+        assert_eq!(builds.into_inner(), 1);
+        assert!(cache.into_inner().unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn clearing_during_a_build_preserves_the_replacement() {
+        let cache = Mutex::default();
+        let replacement = buffers(32);
+        let original = ProjectionCache::get_or_build(&cache, key(32), || {
+            cache.try_lock().unwrap().clear();
+            ProjectionCache::get_or_build(&cache, key(32), || Arc::clone(&replacement));
+            buffers(32)
+        });
+        let mut state = cache.into_inner().unwrap();
+        assert!(!Arc::ptr_eq(&original, &replacement));
+        assert!(Arc::ptr_eq(&state.get(key(32)).unwrap(), &replacement));
+        assert!(state.pending.is_empty());
+    }
+
+    #[test]
+    fn distinct_keys_can_build_and_finish_independently() {
+        let cache = Mutex::default();
+        let a = ProjectionCache::get_or_build(&cache, key(32), || {
+            let b = ProjectionCache::get_or_build(&cache, key(64), || buffers(64));
+            assert!(Arc::ptr_eq(
+                &cache.lock().unwrap().get(key(64)).unwrap(),
+                &b
+            ));
+            buffers(32)
+        });
+        let mut state = cache.into_inner().unwrap();
+        assert!(Arc::ptr_eq(&state.get(key(32)).unwrap(), &a));
+        assert!(state.get(key(64)).is_some());
     }
 
     #[test]
@@ -730,5 +1020,47 @@ mod projection_cache_tests {
         assert_eq!(Arc::strong_count(&largest), 1);
         cache.clear();
         assert!(cache.entries.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod azimuth_tests {
+    use super::*;
+
+    #[test]
+    fn indexed_search_matches_full_search_at_edges_ties_gaps_and_north() {
+        let angles = [
+            (0.25, 0.5),
+            (0.26, 0.5),
+            (0.48, 0.5),
+            (0.5, 0.5),
+            (0.5, 0.5),
+            (91.125, 0.25),
+            (180.18, 0.36),
+            (359.99, 0.125),
+        ];
+        for rays in [&angles[..], &angles[1..], &angles[7..]] {
+            let index = AzimuthIndex::new(rays.iter().copied());
+            let mut starts = rays
+                .iter()
+                .enumerate()
+                .map(|(i, &(azimuth, width))| ((azimuth - width / 2.).rem_euclid(360.), i))
+                .collect::<Vec<_>>();
+            starts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let boundaries = starts
+                .iter()
+                .flat_map(|&(angle, _)| [angle.next_down(), angle, angle.next_up()]);
+            for bearing in (0..=36000)
+                .map(|i| f64::from(i) / 100.)
+                .chain(boundaries)
+                .filter(|v| (0.0..=360.).contains(v))
+            {
+                let pos = starts.partition_point(|&(start, _)| start <= bearing);
+                let (start, radial) = starts[if pos == 0 { starts.len() - 1 } else { pos - 1 }];
+                let (offset, actual) = index.lookup(bearing);
+                assert_eq!(actual, radial);
+                assert_eq!(offset, (bearing - start).rem_euclid(360.));
+            }
+        }
     }
 }

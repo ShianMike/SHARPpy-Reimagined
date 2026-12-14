@@ -18,22 +18,63 @@ const MAX_CUTS: usize = 64;
 const MAX_RADIALS: usize = 720;
 const MAX_GATES: usize = 8192;
 
-struct Cut {
+// Borrow the packed moment until the lowest complete cut is known.
+struct EncodedRadial<'a> {
+    azimuth: f64,
+    width: f64,
+    first_gate_m: f64,
+    gate_spacing_m: f64,
+    codes: Codes<'a>,
+    scale: f32,
+    offset: f32,
+}
+
+enum Codes<'a> {
+    Bytes(&'a [u8]),
+    Words(&'a [[u8; 2]]),
+}
+
+impl EncodedRadial<'_> {
+    fn decode(self, folded: f32) -> Radial {
+        let sample = |code: u16| match code {
+            0 => f32::NAN,
+            1 => folded,
+            _ => (f32::from(code) - self.offset) / self.scale,
+        };
+        let values = match self.codes {
+            Codes::Bytes(bytes) => bytes.iter().map(|&b| sample(u16::from(b))).collect(),
+            Codes::Words(words) => words
+                .iter()
+                .map(|&b| sample(u16::from_be_bytes(b)))
+                .collect(),
+        };
+        Radial {
+            azimuth: self.azimuth,
+            width: self.width,
+            elevation_angle: None,
+            first_gate_m: self.first_gate_m,
+            gate_spacing_m: self.gate_spacing_m,
+            values,
+        }
+    }
+}
+
+struct Cut<'a> {
     number: u8,
     angle: f64,
     time: OffsetDateTime,
     started: bool,
     seen: [bool; MAX_RADIALS],
-    radials: Vec<Radial>,
+    radials: Vec<EncodedRadial<'a>>,
 }
 
-struct Ray {
+struct Ray<'a> {
     number: usize,
     elevation: u8,
     angle: f64,
     time: OffsetDateTime,
     status: u8,
-    data: Option<Radial>,
+    data: Option<EncodedRadial<'a>>,
 }
 
 /// Decode the lowest elevation containing the requested moment with both start
@@ -58,8 +99,8 @@ pub fn decode(bytes: &[u8], product: &str) -> Result<Sweep, String> {
     let mut offset = 0;
     let mut record_count = 0;
     let mut cuts = 0;
-    let mut current: Option<Cut> = None;
-    let mut best: Option<Cut> = None;
+    let mut current: Option<Cut<'_>> = None;
+    let mut best: Option<Cut<'_>> = None;
     while offset < records.len() {
         record_count += 1;
         if record_count > MAX_RECORDS {
@@ -119,14 +160,11 @@ pub fn decode(bytes: &[u8], product: &str) -> Result<Sweep, String> {
                 cut.radials.push(radial);
             }
             if matches!(ray.status, 2 | 4) {
-                let mut completed = current.take().ok_or("missing Archive II elevation")?;
+                let completed = current.take().ok_or("missing Archive II elevation")?;
                 if completed.started
                     && !completed.radials.is_empty()
                     && best.as_ref().is_none_or(|cut| completed.angle < cut.angle)
                 {
-                    completed
-                        .radials
-                        .sort_unstable_by(|a, b| a.azimuth.total_cmp(&b.azimuth));
                     best = Some(completed);
                 }
             }
@@ -139,11 +177,22 @@ pub fn decode(bytes: &[u8], product: &str) -> Result<Sweep, String> {
     }
     let cut =
         best.ok_or_else(|| format!("no complete {product} elevation in Archive II volume"))?;
+    let folded = if moment == b"VEL" {
+        f32::INFINITY
+    } else {
+        f32::NAN
+    };
+    let mut radials: Vec<_> = cut
+        .radials
+        .into_iter()
+        .map(|ray| ray.decode(folded))
+        .collect();
+    radials.sort_unstable_by(|a, b| a.azimuth.total_cmp(&b.azimuth));
     Ok(Sweep {
         site_id,
         valid_time: cut.time.format(&Rfc3339).map_err(|e| e.to_string())?,
         elevation_angle: cut.angle,
-        radials: cut.radials,
+        radials,
     })
 }
 
@@ -155,19 +204,78 @@ fn unpack(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, String> {
             Err("Archive II decompressed byte limit exceeded".into())
         };
     }
-    let mut output = Vec::new();
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let control = i32::from_be_bytes(field(bytes, offset)?);
-        let length = control.unsigned_abs() as usize;
-        offset += 4;
-        if length == 0 || length > MAX_FILE_BYTES || (control < 0 && offset + length != bytes.len())
-        {
-            return Err("invalid Archive II compression block length".into());
+    if bytes.len() >= 64 * 1024 {
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        if workers > 1 {
+            if let Some(output) = unpack_parallel(bytes, limit, workers) {
+                return Ok(Cow::Owned(output));
+            }
         }
-        let block = bytes
-            .get(offset..offset + length)
-            .ok_or("truncated Archive II compression block")?;
+    }
+    inflate(bytes, limit).map(Cow::Owned)
+}
+
+fn next_block<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], String> {
+    let control = i32::from_be_bytes(field(bytes, 0)?);
+    let length = control.unsigned_abs() as usize;
+    let rest = &bytes[4..];
+    if length == 0 || length > MAX_FILE_BYTES || (control < 0 && length != rest.len()) {
+        return Err("invalid Archive II compression block length".into());
+    }
+    let (block, remaining) = rest
+        .split_at_checked(length)
+        .ok_or("truncated Archive II compression block")?;
+    *bytes = remaining;
+    Ok(block)
+}
+
+// Partition by compressed size at complete stream boundaries. A worker can
+// never spend more than its share of the expansion limit. On a skewed scan
+// or failed worker, release partial results and retry in source order.
+fn unpack_parallel(bytes: &[u8], limit: usize, workers: usize) -> Option<Vec<u8>> {
+    let mut rest = bytes;
+    let mut start = 0;
+    let mut groups = Vec::with_capacity(workers);
+    for i in 1..workers {
+        let target = bytes.len() * i / workers;
+        while bytes.len() - rest.len() < target {
+            next_block(&mut rest).ok()?;
+        }
+        let end = bytes.len() - rest.len();
+        if end == start || rest.is_empty() {
+            return None;
+        }
+        groups.push(&bytes[start..end]);
+        start = end;
+    }
+    groups.push(rest);
+    let share = limit / workers;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers - 1);
+        for &group in &groups[1..] {
+            handles.push(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || inflate(group, share))
+                    .ok()?,
+            );
+        }
+        let mut output = inflate(groups[0], share).ok()?;
+        let parts = handles
+            .into_iter()
+            .map(|h| h.join().ok()?.ok())
+            .collect::<Option<Vec<_>>>()?;
+        output.reserve_exact(parts.iter().map(Vec::len).sum());
+        for part in parts {
+            output.extend(part);
+        }
+        Some(output)
+    })
+}
+
+fn inflate(mut bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
+    while !bytes.is_empty() {
+        let block = next_block(&mut bytes)?;
         let mut decoder = BzDecoder::new(block);
         decoder
             .by_ref()
@@ -177,15 +285,14 @@ fn unpack(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, String> {
         if output.len() > limit {
             return Err("Archive II decompressed byte limit exceeded".into());
         }
-        if decoder.total_in() != length as u64 {
+        if decoder.total_in() != block.len() as u64 {
             return Err("trailing bytes in Archive II compression block".into());
         }
-        offset += length;
     }
-    Ok(Cow::Owned(output))
+    Ok(output)
 }
 
-fn read_ray(bytes: &[u8], site: &[u8], moment: &[u8; 3]) -> Result<Ray, String> {
+fn read_ray<'a>(bytes: &'a [u8], site: &[u8], moment: &[u8; 3]) -> Result<Ray<'a>, String> {
     if bytes.len() < 32 || &bytes[..4] != site {
         return Err("truncated Archive II radial or mismatched site".into());
     }
@@ -269,34 +376,36 @@ fn read_ray(bytes: &[u8], site: &[u8], moment: &[u8; 3]) -> Result<Ray, String> 
                     if data.is_some() || u16_at(block, 12)? == 0 {
                         return Err("duplicate requested moment or invalid gate spacing".into());
                     }
-                    let mut values = Vec::with_capacity(gates);
-                    for gate in 0..gates {
-                        let raw = if word_bytes == 1 {
-                            u16::from(block[28 + gate])
-                        } else {
-                            u16_at(block, 28 + 2 * gate)?
-                        };
-                        let value = match raw {
-                            0 => f32::NAN,
-                            1 if moment == b"VEL" => f32::INFINITY,
-                            1 => f32::NAN,
-                            _ => {
-                                let value = (f32::from(raw) - offset) / scale;
-                                if !value.is_finite() {
-                                    return Err("non-finite calibrated Archive II moment".into());
-                                }
-                                value
+                    let samples = &block[28..28 + gates * word_bytes];
+                    let codes = if word_bytes == 1 {
+                        Codes::Bytes(samples)
+                    } else {
+                        Codes::Words(samples.as_chunks::<2>().0)
+                    };
+                    // Validate even discarded cuts. Positive scale makes the
+                    // calibration monotone. Scan actual codes only if an endpoint
+                    // can overflow, excluding missing and range-folded samples.
+                    let overflow =
+                        |code: u16| code >= 2 && !((f32::from(code) - offset) / scale).is_finite();
+                    if overflow(2) || overflow(if word_bytes == 1 { 255 } else { u16::MAX }) {
+                        let invalid = match codes {
+                            Codes::Bytes(bytes) => bytes.iter().any(|&b| overflow(u16::from(b))),
+                            Codes::Words(words) => {
+                                words.iter().any(|&b| overflow(u16::from_be_bytes(b)))
                             }
                         };
-                        values.push(value);
+                        if invalid {
+                            return Err("non-finite calibrated Archive II moment".into());
+                        }
                     }
-                    data = Some(Radial {
+                    data = Some(EncodedRadial {
                         azimuth,
                         width,
-                        elevation_angle: None,
                         first_gate_m: f64::from(i16::from_be_bytes(field(block, 10)?)),
                         gate_spacing_m: f64::from(u16_at(block, 12)?),
-                        values,
+                        codes,
+                        scale,
+                        offset,
                     });
                 }
             }

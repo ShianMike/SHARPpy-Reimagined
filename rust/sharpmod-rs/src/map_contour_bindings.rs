@@ -2,15 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use numpy::ndarray::Array2;
-use numpy::{
-    AllowTypeChange, IntoPyArray, PyArray2, PyArrayLikeDyn, PyReadonlyArray2, PyUntypedArrayMethods,
-};
+use numpy::ndarray::{Array2, Ix2};
+use numpy::{AllowTypeChange, IntoPyArray, PyArray2, PyArrayLikeDyn, PyReadonlyArray2};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
 use crate::{
     contours::{self, Projection, Segment},
     isobar_paths::smooth_paths,
+    numeric_grid::copy_grid_rows,
     pressure_centers,
 };
 
@@ -249,18 +248,16 @@ fn map_contour_frame(
     let (geometry, centers) = match values {
         None => (Geometry::default(), Vec::new()),
         Some(field) => {
-            if field.ndim() != 2 {
-                return Err(PyValueError::new_err(
-                    "contour field must be a two-dimensional grid",
-                ));
-            }
+            let field = field.as_array().into_dimensionality::<Ix2>().map_err(|_| {
+                PyValueError::new_err("contour field must be a two-dimensional grid")
+            })?;
             let Some(bounds) = bounds else {
                 return Err(PyValueError::new_err(
                     "contour bounds are required with a contour field",
                 ));
             };
-            let (height, width) = (field.shape()[0], field.shape()[1]);
-            let values: Vec<f64> = field.as_array().iter().copied().collect();
+            let (height, width) = field.dim();
+            let values = copy_grid_rows(field);
             let isobars = unit == "hPa";
             let kind = match unit {
                 "hPa" => ContourKind::Pressure,
@@ -269,23 +266,28 @@ fn map_contour_frame(
             };
             let (west, east, south, north) = bounds;
             let output = py.detach(move || {
-                display_geometry(&values, height, width, interval, bounds, kind).map(|geometry| {
-                    let centers = if isobars {
-                        let field: Vec<f32> = values.iter().map(|&value| value as f32).collect();
-                        // Pressure centers keep [west, south, east, north]
-                        // order; the frame tuple lists its longitudes first.
-                        pressure_centers::detect(
-                            &field,
-                            height,
-                            width,
-                            &[west, south, east, north],
-                            "hPa",
-                        )
-                    } else {
-                        Vec::new()
-                    };
-                    (geometry, centers)
-                })
+                let geometry = || display_geometry(&values, height, width, interval, bounds, kind);
+                if !isobars {
+                    return geometry().map(|lines| (lines, Vec::new()));
+                }
+                let centers = || {
+                    let field: Vec<f32> = values.iter().map(|&value| value as f32).collect();
+                    // Pressure centers keep [west, south, east, north]
+                    // order; the frame tuple lists its longitudes first.
+                    pressure_centers::detect(
+                        &field,
+                        height,
+                        width,
+                        &[west, south, east, north],
+                        "hPa",
+                    )
+                };
+                // Keep small grids and single-worker pools on the sequential path.
+                if values.len() < 65_536 || rayon::current_num_threads() == 1 {
+                    return geometry().map(|lines| (lines, centers()));
+                }
+                let (lines, centers) = rayon::join(geometry, centers);
+                lines.map(|lines| (lines, centers))
             });
             match output {
                 Ok(output) => output,
@@ -296,23 +298,21 @@ fn map_contour_frame(
     let thickness = match thickness_values {
         None => None,
         Some(field) => {
-            if field.ndim() != 2 {
-                return Err(PyValueError::new_err(
-                    "thickness field must be a two-dimensional grid",
-                ));
-            }
+            let field = field.as_array().into_dimensionality::<Ix2>().map_err(|_| {
+                PyValueError::new_err("thickness field must be a two-dimensional grid")
+            })?;
             let Some(bounds) = bounds else {
                 return Err(PyValueError::new_err(
                     "contour bounds are required with a thickness field",
                 ));
             };
-            let (height, width) = (field.shape()[0], field.shape()[1]);
+            let (height, width) = field.dim();
             if height < 2 || width < 2 {
                 return Err(PyValueError::new_err(
                     "thickness field must span at least two cells per side",
                 ));
             }
-            let values: Vec<f64> = field.as_array().iter().copied().collect();
+            let values = copy_grid_rows(field);
             let t_interval = thickness_interval.unwrap_or(6.0);
             // Thickness contours are exactly what the isobar pipeline draws
             // well: levels of a smooth field, joined and rounded in place.
@@ -593,6 +593,50 @@ mod tests {
         let missing =
             display_geometry(&missing_field, height, width, 6.0, bounds, ContourKind::Dam).unwrap();
         assert!(missing.paths.is_empty() && missing.labels.is_empty());
+    }
+
+    #[test]
+    fn pressure_frame_matches_one_worker_including_holes_and_centers() {
+        Python::initialize();
+        let render = |threads| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                Python::attach(|py| {
+                    let field = Array2::from_shape_fn((256, 256), |(row, col)| {
+                        if row == 80 && col < 100 {
+                            return f64::NAN;
+                        }
+                        let r2 = (row as f64 - 120.0).powi(2) + (col as f64 - 140.0).powi(2);
+                        1010.0 + (30.0 - r2 / 8.0).max(0.0)
+                    });
+                    map_contour_frame(
+                        py,
+                        "mslp",
+                        "2026-11-06T00:00:00Z",
+                        0,
+                        "hPa",
+                        4.0,
+                        Some(field.into_pyarray(py).extract().unwrap()),
+                        Some((-100.0, -60.0, 25.0, 50.0)),
+                        None,
+                        None,
+                        None,
+                    )
+                    .unwrap()
+                })
+            })
+        };
+        let serial = render(1);
+        let parallel = render(2);
+        Python::attach(|py| {
+            let frame = parallel.bind(py);
+            assert!(frame.get_item("paths").unwrap().len().unwrap() > 0);
+            assert!(frame.get_item("centers").unwrap().len().unwrap() > 0);
+            assert!(frame.eq(serial.bind(py)).unwrap());
+        });
     }
 
     #[test]

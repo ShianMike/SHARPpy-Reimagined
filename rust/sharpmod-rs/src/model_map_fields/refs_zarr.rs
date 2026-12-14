@@ -1,6 +1,6 @@
 //! NOAA SPC REFS Zarr retrieval and Blosc decoding for ensemble statistics.
 
-use numpy::{ndarray::Array2, IntoPyArray, PyArrayLike1, PyUntypedArrayMethods};
+use numpy::{ndarray::Array2, IntoPyArray};
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -286,35 +286,56 @@ fn refs_mean_thickness(
     )
 }
 
+fn decode_cells<const N: usize>(
+    bytes: &[u8],
+    scale: f32,
+    read: impl Fn([u8; N]) -> f32,
+) -> PyResult<Array2<f32>> {
+    let (cells, tail) = bytes.as_chunks::<N>();
+    if !tail.is_empty() {
+        return Err(PyValueError::new_err(
+            "buffer size must be a multiple of element size",
+        ));
+    }
+    if cells.len() != NY * NX {
+        return Err(PyValueError::new_err(format!(
+            "SPC REFS Zarr chunk has {} cells, expected {}",
+            cells.len(),
+            NY * NX
+        )));
+    }
+    let values = cells.iter().map(|&cell| read(cell) * scale).collect();
+    Array2::from_shape_vec((NY, NX), values)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
 fn decode_blosc_f32(
     py: Python<'_>,
     blosc: &Bound<'_, PyAny>,
-    np: &Bound<'_, PyModule>,
     payload: &[u8],
     dtype: &str,
     scale: f32,
 ) -> PyResult<Array2<f32>> {
     let raw = blosc.call_method1("decode", (PyBytes::new(py, payload),))?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("dtype", dtype)?;
-    let array = np
-        .call_method("frombuffer", (raw,), Some(&kwargs))?
-        .call_method1("astype", ("<f4",))?;
-    let flat: PyArrayLike1<'_, f32> = array.extract()?;
-    if flat.len() != NY * NX {
-        return Err(PyValueError::new_err(format!(
-            "SPC REFS Zarr chunk has {} cells, expected {}",
-            flat.len(),
-            NY * NX
-        )));
+    let bytes = raw.cast::<PyBytes>()?.as_bytes();
+    match dtype {
+        "<f4" => decode_cells(bytes, scale, f32::from_le_bytes),
+        "|u1" => decode_cells(bytes, scale, |[value]| f32::from(value)),
+        "<f2" => {
+            // All half-precision bit patterns fit in a shared 256 KiB table.
+            // Apply the field's scale after widening, including for wind.
+            static HALF_VALUES: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
+            let table = HALF_VALUES.get_or_init(|| {
+                (0..=u16::MAX)
+                    .map(|bits| half::f16::from_bits(bits).to_f32())
+                    .collect()
+            });
+            decode_cells(bytes, scale, |cell| {
+                table[usize::from(u16::from_le_bytes(cell))]
+            })
+        }
+        _ => Err(PyValueError::new_err("unsupported SPC REFS Zarr dtype")),
     }
-    let values = flat
-        .as_array()
-        .iter()
-        .map(|&value| value * scale)
-        .collect::<Vec<_>>();
-    Array2::from_shape_vec((NY, NX), values)
-        .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 fn decode_step_hour(py: Python<'_>, blosc: &Bound<'_, PyAny>, payload: &[u8]) -> PyResult<f64> {
@@ -444,7 +465,6 @@ fn refs_zarr_map_fields<'py>(
     };
 
     let blosc = PyModule::import(py, "numcodecs")?.call_method0("Blosc")?;
-    let np = PyModule::import(py, "numpy")?;
     let raw_step = decode_step_hour(py, &blosc, &step_bytes)
         .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
     let step_hour = if matches!(spec.window, ZarrWindow::Hourly) {
@@ -456,21 +476,21 @@ fn refs_zarr_map_fields<'py>(
         return Err(field_error(py, Error::Unavailable(404)));
     }
 
-    let scalar = decode_blosc_f32(py, &blosc, &np, &scalar_bytes, spec.dtype, 1.0)
+    let scalar = decode_blosc_f32(py, &blosc, &scalar_bytes, spec.dtype, 1.0)
         .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
     let decoded = PyDict::new(py);
     match aux_bytes {
         FetchedAux::Ptype(ptype_bytes, pmsl_bytes, z500_bytes, t2m_bytes) => {
-            let ptype = decode_blosc_f32(py, &blosc, &np, &ptype_bytes, "|u1", 1.0)
+            let ptype = decode_blosc_f32(py, &blosc, &ptype_bytes, "|u1", 1.0)
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
             let encoded = encode_qpf_ptype(&scalar, &ptype);
             decoded.set_item(spec.field, encoded.into_pyarray(py))?;
             // pmsl_mean publishes pascals; the isobars are drawn in hectopascals.
-            let pmsl = decode_blosc_f32(py, &blosc, &np, &pmsl_bytes, "<f4", 1.0)
+            let pmsl = decode_blosc_f32(py, &blosc, &pmsl_bytes, "<f4", 1.0)
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
-            let z500 = decode_blosc_f32(py, &blosc, &np, &z500_bytes, "<f4", 1.0)
+            let z500 = decode_blosc_f32(py, &blosc, &z500_bytes, "<f4", 1.0)
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
-            let t2m = decode_blosc_f32(py, &blosc, &np, &t2m_bytes, "<f2", 1.0)
+            let t2m = decode_blosc_f32(py, &blosc, &t2m_bytes, "<f2", 1.0)
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
             let (mslp, thickness) = py.detach(|| refs_mean_thickness(&pmsl, &z500, &t2m));
             decoded.set_item("mslp", mslp.into_pyarray(py))?;
@@ -478,26 +498,26 @@ fn refs_zarr_map_fields<'py>(
         }
         FetchedAux::Shear(u_bytes, v_bytes) => {
             decoded.set_item(spec.field, scalar.into_pyarray(py))?;
-            let u = decode_blosc_f32(py, &blosc, &np, &u_bytes, "<f2", KT_TO_MS)
+            let u = decode_blosc_f32(py, &blosc, &u_bytes, "<f2", KT_TO_MS)
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
-            let v = decode_blosc_f32(py, &blosc, &np, &v_bytes, "<f2", KT_TO_MS)
+            let v = decode_blosc_f32(py, &blosc, &v_bytes, "<f2", KT_TO_MS)
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
             decoded.set_item("ushr06", u.into_pyarray(py))?;
             decoded.set_item("vshr06", v.into_pyarray(py))?;
         }
         FetchedAux::Srh(srh_field, srh_bytes) => {
             decoded.set_item(spec.field, scalar.into_pyarray(py))?;
-            let srh = decode_blosc_f32(py, &blosc, &np, &srh_bytes, "<f2", 1.0)
+            let srh = decode_blosc_f32(py, &blosc, &srh_bytes, "<f2", 1.0)
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
             decoded.set_item(srh_field, srh.into_pyarray(py))?;
         }
         FetchedAux::Srh03Shear(srh03_bytes, u_bytes, v_bytes) => {
             decoded.set_item(spec.field, scalar.into_pyarray(py))?;
-            let srh03 = decode_blosc_f32(py, &blosc, &np, &srh03_bytes, "<f2", 1.0)
+            let srh03 = decode_blosc_f32(py, &blosc, &srh03_bytes, "<f2", 1.0)
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
-            let u = decode_blosc_f32(py, &blosc, &np, &u_bytes, "<f2", KT_TO_MS)
+            let u = decode_blosc_f32(py, &blosc, &u_bytes, "<f2", KT_TO_MS)
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
-            let v = decode_blosc_f32(py, &blosc, &np, &v_bytes, "<f2", KT_TO_MS)
+            let v = decode_blosc_f32(py, &blosc, &v_bytes, "<f2", KT_TO_MS)
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
             decoded.set_item("srh03", srh03.into_pyarray(py))?;
             decoded.set_item("ushr06", u.into_pyarray(py))?;
@@ -880,6 +900,18 @@ mod tests {
     }
 
     #[test]
+    fn refs_cells_validate_lengths_before_allocating_a_grid() {
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|_| {
+            let partial = decode_cells(&[0; 3], 1.0, f32::from_le_bytes).unwrap_err();
+            assert!(partial.to_string().contains("multiple of element size"));
+            let short = decode_cells(&[0; 8], 1.0, f32::from_le_bytes).unwrap_err();
+            assert!(short.to_string().contains("has 2 cells, expected"));
+        });
+    }
+
+    #[test]
     fn decodes_blosc_chunks_and_converts_knots_to_metres_per_second() {
         let _guard = crate::lock_python_backend_test();
         Python::initialize();
@@ -903,7 +935,7 @@ mod tests {
                 .unwrap();
             let cape_encoded = blosc.call_method1("encode", (cape_raw,)).unwrap();
             let cape_bytes = cape_encoded.cast::<PyBytes>().unwrap().as_bytes();
-            let cape = decode_blosc_f32(py, &blosc, &np, cape_bytes, "<f4", 1.0).unwrap();
+            let cape = decode_blosc_f32(py, &blosc, cape_bytes, "<f4", 1.0).unwrap();
             assert_eq!(cape.dim(), (NY, NX));
             assert_eq!(cape[[0, 0]], 1250.0);
 
@@ -914,7 +946,7 @@ mod tests {
                 .unwrap();
             let wind_encoded = blosc.call_method1("encode", (wind_raw,)).unwrap();
             let wind_bytes = wind_encoded.cast::<PyBytes>().unwrap().as_bytes();
-            let wind = decode_blosc_f32(py, &blosc, &np, wind_bytes, "<f2", KT_TO_MS).unwrap();
+            let wind = decode_blosc_f32(py, &blosc, wind_bytes, "<f2", KT_TO_MS).unwrap();
             assert!((wind[[0, 0]] - 20.0 * KT_TO_MS).abs() < 1e-4);
 
             let srh_raw = np
@@ -924,8 +956,46 @@ mod tests {
                 .unwrap();
             let srh_encoded = blosc.call_method1("encode", (srh_raw,)).unwrap();
             let srh_bytes = srh_encoded.cast::<PyBytes>().unwrap().as_bytes();
-            let srh = decode_blosc_f32(py, &blosc, &np, srh_bytes, "<f2", 1.0).unwrap();
+            let srh = decode_blosc_f32(py, &blosc, srh_bytes, "<f2", 1.0).unwrap();
             assert_eq!(srh[[0, 0]], 250.0);
+
+            let gates: Vec<_> = (0..=u8::MAX).cycle().take(NY * NX).collect();
+            let encoded = blosc
+                .call_method1("encode", (PyBytes::new(py, &gates),))
+                .unwrap();
+            let raw = encoded.cast::<PyBytes>().unwrap().as_bytes();
+            let decoded = decode_blosc_f32(py, &blosc, raw, "|u1", 1.0).unwrap();
+            assert!(decoded
+                .iter()
+                .zip(&gates)
+                .all(|(&v, &code)| v == f32::from(code)));
+
+            let half: Vec<_> = (0..=u16::MAX)
+                .cycle()
+                .take(NY * NX)
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            let encoded = blosc
+                .call_method1("encode", (PyBytes::new(py, &half),))
+                .unwrap();
+            let raw = encoded.cast::<PyBytes>().unwrap().as_bytes();
+            let decoded = decode_blosc_f32(py, &blosc, raw, "<f2", KT_TO_MS).unwrap();
+            let reference = np
+                .call_method1("frombuffer", (PyBytes::new(py, &half[..2 * 65536]), "<f2"))
+                .unwrap()
+                .call_method1("astype", ("<f4",))
+                .unwrap()
+                .call_method0("tobytes")
+                .unwrap();
+            let reference = reference.cast::<PyBytes>().unwrap().as_bytes();
+            for (&value, &bytes) in decoded.iter().zip(reference.as_chunks::<4>().0) {
+                let expected = f32::from_le_bytes(bytes) * KT_TO_MS;
+                if expected.is_nan() {
+                    assert!(value.is_nan());
+                } else {
+                    assert_eq!(value.to_bits(), expected.to_bits());
+                }
+            }
         });
     }
 }

@@ -1,6 +1,7 @@
 //! Grids verified against the operational RAP 130, RDPS, and HRDPS GRIB2 headers.
 
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use rayon::prelude::*;
 use time::{OffsetDateTime, UtcOffset};
 
 pub const RDPS_WIDTH: usize = 1140;
@@ -221,28 +222,31 @@ fn rotate_rotated_grid(
     pole_lat: f64,
 ) {
     let (pole_sin, pole_cos) = (-pole_lat).to_radians().sin_cos();
-    for (index, (u, v)) in u.iter_mut().zip(v).enumerate() {
-        if !u.is_finite() || !v.is_finite() {
-            *u = f32::NAN;
-            *v = f32::NAN;
-            continue;
-        }
-        let (sx, cx) = (x0 + (index % width) as f64 * spacing)
-            .to_radians()
-            .sin_cos();
-        let (sy, cy) = (y0 + (index / width) as f64 * spacing)
-            .to_radians()
-            .sin_cos();
-        let a = pole_sin * cy - pole_cos * sy * cx;
-        let b = pole_cos * sx;
-        let norm = a.hypot(b);
-        let (east, north) = (
-            (a * f64::from(*u) + b * f64::from(*v)) / norm,
-            (-b * f64::from(*u) + a * f64::from(*v)) / norm,
-        );
-        *u = east as f32;
-        *v = north as f32;
-    }
+    let columns: Vec<_> = (0..width.min(u.len()).min(v.len()))
+        .map(|x| (x0 + x as f64 * spacing).to_radians().sin_cos())
+        .collect();
+    u.par_chunks_mut(width)
+        .zip(v.par_chunks_mut(width))
+        .enumerate()
+        .for_each(|(row, (u, v))| {
+            let (sy, cy) = (y0 + row as f64 * spacing).to_radians().sin_cos();
+            for ((u, v), &(sx, cx)) in u.iter_mut().zip(v).zip(&columns) {
+                if !u.is_finite() || !v.is_finite() {
+                    *u = f32::NAN;
+                    *v = f32::NAN;
+                    continue;
+                }
+                let a = pole_sin * cy - pole_cos * sy * cx;
+                let b = pole_cos * sx;
+                let norm = a.hypot(b);
+                let (east, north) = (
+                    (a * f64::from(*u) + b * f64::from(*v)) / norm,
+                    (-b * f64::from(*u) + a * f64::from(*v)) / norm,
+                );
+                *u = east as f32;
+                *v = north as f32;
+            }
+        });
 }
 
 /// True-east/north components on the RDPS rotated sphere, preserving speed.
@@ -304,6 +308,29 @@ mod tests {
         );
         assert!(rap_map_url(run + time::Duration::hours(1), 22).is_err());
         assert!(rap_map_url(run + time::Duration::minutes(1), 1).is_err());
+    }
+
+    #[test]
+    fn wind_rotation_reuses_axes_across_rows_and_preserves_a_partial_row() {
+        let mut u = [3., -2., 3., 3., f32::INFINITY, 3., 3., -2.];
+        let mut v = [4., 1., 4., 4., 1., 4., 4., 1.];
+        let (original_u, original_v) = (u, v);
+        rotate_rotated_grid(&mut u, &mut v, 3, -15., 7., 0.5, -36.);
+        for i in 0..u.len() {
+            let mut east = [original_u[i]];
+            let mut north = [original_v[i]];
+            rotate_rotated_grid(
+                &mut east,
+                &mut north,
+                1,
+                -15. + (i % 3) as f64 * 0.5,
+                7. + (i / 3) as f64 * 0.5,
+                0.5,
+                -36.,
+            );
+            assert_eq!(u[i].to_bits(), east[0].to_bits());
+            assert_eq!(v[i].to_bits(), north[0].to_bits());
+        }
     }
 
     #[test]

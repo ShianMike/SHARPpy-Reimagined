@@ -66,6 +66,56 @@ pub(crate) struct IndexedPalette<'a> {
     pub lower_bounds: &'a [usize],
 }
 
+// Offsets into the exact sorted starts, including a bucket for bearings
+// rounded to 360 degrees. No angular samples or widths are quantized.
+struct AzimuthIndex {
+    starts: Vec<(f64, usize)>,
+    offsets: Vec<usize>,
+}
+
+impl AzimuthIndex {
+    const PER_DEGREE: u32 = 4;
+
+    fn new(angles: impl Iterator<Item = (f64, f64)>) -> Self {
+        let mut starts = angles
+            .enumerate()
+            .map(|(index, (azimuth, width))| ((azimuth - width / 2.0).rem_euclid(360.0), index))
+            .collect::<Vec<_>>();
+        starts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut cursor = 0;
+        let offsets = (0..=360 * Self::PER_DEGREE + 1)
+            .map(|bucket| {
+                let edge = f64::from(bucket) / f64::from(Self::PER_DEGREE);
+                while cursor < starts.len() && starts[cursor].0 <= edge {
+                    cursor += 1;
+                }
+                cursor
+            })
+            .collect();
+        Self { starts, offsets }
+    }
+
+    // Return offset from the selected start and the original ray index.
+    fn lookup(&self, bearing: f64) -> (f64, usize) {
+        let bucket = (bearing * f64::from(Self::PER_DEGREE)) as usize;
+        let first = self.offsets[bucket];
+        let end = self.offsets[bucket + 1];
+        let index = first + self.starts[first..end].partition_point(|&(start, _)| start <= bearing);
+        let (start, radial) = self.starts[if index == 0 {
+            self.starts.len() - 1
+        } else {
+            index - 1
+        }];
+        let delta = bearing - start;
+        let offset = if (0.0..360.0).contains(&delta) {
+            delta
+        } else {
+            delta.rem_euclid(360.0)
+        };
+        (offset, radial)
+    }
+}
+
 const MAX_PIXELS: usize = 4096;
 
 #[cfg(not(test))]
@@ -465,18 +515,7 @@ pub(crate) fn render_with_options(
         }
         (bounds, options.pixels, options.pixels)
     };
-    let mut azimuths = sweep
-        .radials
-        .iter()
-        .enumerate()
-        .map(|(index, radial)| {
-            (
-                (radial.azimuth - radial.width / 2.0).rem_euclid(360.0),
-                index,
-            )
-        })
-        .collect::<Vec<_>>();
-    azimuths.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let azimuths = AzimuthIndex::new(sweep.radials.iter().map(|r| (r.azimuth, r.width)));
     let proj = projection(site, bounds, width, height);
     let total = width * height;
     let mut pixels = vec![0_u8; total];
@@ -516,12 +555,7 @@ pub(crate) fn render_with_options(
                 {
                     let bearing = f64::from(bearing);
                     let distance = f64::from(distance);
-                    let index = azimuths_ref.partition_point(|(start, _)| *start <= bearing);
-                    let &(start, radial_index) = &azimuths_ref[if index == 0 {
-                        azimuths_ref.len() - 1
-                    } else {
-                        index - 1
-                    }];
+                    let (offset, radial_index) = azimuths_ref.lookup(bearing);
                     let radial = &radials[radial_index];
                     // Convert ground distance back to slant range for a 4/3-Earth beam.
                     // The inverse geodesic above supplies the ground azimuth and distance.
@@ -534,7 +568,7 @@ pub(crate) fn render_with_options(
                     };
                     let gate =
                         ((range - radial.first_gate_m) / radial.gate_spacing_m + 0.5).floor();
-                    if (bearing - start).rem_euclid(360.0) < radial.width && gate >= 0.0 {
+                    if offset < radial.width && gate >= 0.0 {
                         let (visual, code) = codes_ref[radial_index]
                             .get(gate as usize)
                             .copied()
@@ -626,17 +660,7 @@ pub(crate) fn render_indexed_256(
             pixels,
         )
     };
-    let mut azimuths = radials
-        .iter()
-        .enumerate()
-        .map(|(index, radial)| {
-            (
-                (radial.azimuth - radial.width / 2.0).rem_euclid(360.0),
-                index,
-            )
-        })
-        .collect::<Vec<_>>();
-    azimuths.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let azimuths = AzimuthIndex::new(radials.iter().map(|r| (r.azimuth, r.width)));
     let proj = projection(site, bounds, width, height);
     let total = width * height;
     let mut out_pixels = vec![0_u8; total];
@@ -664,16 +688,11 @@ pub(crate) fn render_indexed_256(
                 {
                     let bearing = f64::from(bearing);
                     let distance = f64::from(distance);
-                    let index = azimuths_ref.partition_point(|(start, _)| *start <= bearing);
-                    let &(start, radial_index) = &azimuths_ref[if index == 0 {
-                        azimuths_ref.len() - 1
-                    } else {
-                        index - 1
-                    }];
+                    let (offset, radial_index) = azimuths_ref.lookup(bearing);
                     let radial = &radials[radial_index];
                     let gate =
                         ((distance - radial.first_gate_m) / radial.gate_spacing_m + 0.5).floor();
-                    if (bearing - start).rem_euclid(360.0) < radial.width && gate >= 0.0 {
+                    if offset < radial.width && gate >= 0.0 {
                         *output = radial.codes.get(gate as usize).copied().unwrap_or(0);
                     }
                 }
@@ -896,5 +915,47 @@ mod projection_cache_tests {
         assert_eq!(Arc::strong_count(&largest), 1);
         cache.clear();
         assert!(cache.entries.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod azimuth_tests {
+    use super::*;
+
+    #[test]
+    fn indexed_search_matches_full_search_at_edges_ties_gaps_and_north() {
+        let angles = [
+            (0.25, 0.5),
+            (0.26, 0.5),
+            (0.48, 0.5),
+            (0.5, 0.5),
+            (0.5, 0.5),
+            (91.125, 0.25),
+            (180.18, 0.36),
+            (359.99, 0.125),
+        ];
+        for rays in [&angles[..], &angles[1..], &angles[7..]] {
+            let index = AzimuthIndex::new(rays.iter().copied());
+            let mut starts = rays
+                .iter()
+                .enumerate()
+                .map(|(i, &(azimuth, width))| ((azimuth - width / 2.).rem_euclid(360.), i))
+                .collect::<Vec<_>>();
+            starts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let boundaries = starts
+                .iter()
+                .flat_map(|&(angle, _)| [angle.next_down(), angle, angle.next_up()]);
+            for bearing in (0..=36000)
+                .map(|i| f64::from(i) / 100.)
+                .chain(boundaries)
+                .filter(|v| (0.0..=360.).contains(v))
+            {
+                let pos = starts.partition_point(|&(start, _)| start <= bearing);
+                let (start, radial) = starts[if pos == 0 { starts.len() - 1 } else { pos - 1 }];
+                let (offset, actual) = index.lookup(bearing);
+                assert_eq!(actual, radial);
+                assert_eq!(offset, (bearing - start).rem_euclid(360.));
+            }
+        }
     }
 }

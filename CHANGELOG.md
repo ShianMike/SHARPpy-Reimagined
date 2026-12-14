@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Decode gate values only for the selected Australian or MRRL radar
+  elevation while still checking calibration across the entire volume.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

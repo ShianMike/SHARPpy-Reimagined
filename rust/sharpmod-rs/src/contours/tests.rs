@@ -16,7 +16,8 @@ fn neighboring_ranks_keep_fractional_edges_and_recover_after_gaps() {
             .into_iter()
             .map(|((a, b), (c, d))| ((a, b + 3.), (c, d + 3.))),
     );
-    assert!(!actual.is_empty());
+    // The upper and lower edges of the last cell straddle the level by one ULP.
+    assert!(actual.contains(&((2.5, 0.), (2.5, 1.))));
     let mut actual = actual;
     let key = |s: &Segment| [s.0 .0, s.0 .1, s.1 .0, s.1 .1].map(f64::to_bits);
     actual.sort_by_key(key);

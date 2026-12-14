@@ -90,8 +90,10 @@ pub struct MosaicFrame {
 
 impl MosaicFrame {
     pub fn to_json(&self) -> Result<String, String> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+
         #[derive(serde::Serialize)]
-        struct MosaicJson<'a> {
+        struct Metadata<'a> {
             product: &'a str,
             label: &'a str,
             units: &'a str,
@@ -101,10 +103,8 @@ impl MosaicFrame {
             update_interval_s: f64,
             attribution: &'a str,
             source_url: &'a str,
-            png_base64: String,
-            legend_png_base64: Option<String>,
         }
-        let out = MosaicJson {
+        let metadata = Metadata {
             product: &self.product,
             label: &self.label,
             units: &self.units,
@@ -114,10 +114,27 @@ impl MosaicFrame {
             update_interval_s: self.update_interval_s,
             attribution: &self.attribution,
             source_url: &self.source_url,
-            png_base64: crate::base64_encode(&self.png_bytes),
-            legend_png_base64: self.legend_png_bytes.as_deref().map(crate::base64_encode),
         };
-        serde_json::to_string(&out).map_err(|error| error.to_string())
+        let mut json = serde_json::to_string(&metadata).map_err(|error| error.to_string())?;
+        // Reopen the derived object. Standard base64 needs no JSON escaping,
+        // so both images can go straight into the final string.
+        json.pop();
+        let encoded_len = |bytes: &[u8]| bytes.len().div_ceil(3) * 4;
+        let legend = self.legend_png_bytes.as_deref();
+        let overhead = r#","png_base64":"","legend_png_base64":null}"#.len();
+        json.reserve(encoded_len(&self.png_bytes) + legend.map_or(0, encoded_len) + overhead);
+        json.push_str(r#","png_base64":""#);
+        STANDARD.encode_string(&self.png_bytes, &mut json);
+        json.push_str(r#"","legend_png_base64":"#);
+        if let Some(legend) = legend {
+            json.push('"');
+            STANDARD.encode_string(legend, &mut json);
+            json.push('"');
+        } else {
+            json.push_str("null");
+        }
+        json.push('}');
+        Ok(json)
     }
 }
 
@@ -430,6 +447,44 @@ pub fn service_exception_text(payload: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mosaic_json_keeps_escaped_metadata_and_standard_base64() {
+        let mut frame = MosaicFrame {
+            product: "reflectivity".into(),
+            label: "Radar \"mosaic\"\nλ".into(),
+            units: "dBZ".into(),
+            bounds: COVERAGE_BOUNDS,
+            retrieved_at: "2026-11-09T02:55:00Z".into(),
+            valid_time: None,
+            update_interval_s: 300.0,
+            attribution: ATTRIBUTION.into(),
+            source_url: WMS_URL.into(),
+            png_bytes: vec![251, 255, 0, 1],
+            legend_png_bytes: None,
+        };
+        for legend in [None, Some(Vec::new()), Some(vec![0, 255])] {
+            frame.legend_png_bytes = legend;
+            let actual: serde_json::Value =
+                serde_json::from_str(&frame.to_json().unwrap()).unwrap();
+            assert_eq!(
+                actual,
+                serde_json::json!({
+                    "product": frame.product,
+                    "label": frame.label,
+                    "units": frame.units,
+                    "bounds": frame.bounds,
+                    "retrieved_at": frame.retrieved_at,
+                    "valid_time": frame.valid_time,
+                    "update_interval_s": frame.update_interval_s,
+                    "attribution": frame.attribution,
+                    "source_url": frame.source_url,
+                    "png_base64": "+/8AAQ==",
+                    "legend_png_base64": frame.legend_png_bytes.as_deref().map(crate::base64_encode),
+                })
+            );
+        }
+    }
 
     #[test]
     fn extracts_service_exception_without_matching_wrapper() {

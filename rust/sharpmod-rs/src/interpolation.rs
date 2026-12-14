@@ -6,6 +6,25 @@ fn is_missing(value: f64, missing: Option<f64>) -> bool {
     !value.is_finite() || missing.is_some_and(|sentinel| value == sentinel)
 }
 
+fn usable_pairs<'a>(
+    coordinates: &'a [f64],
+    values: &'a [f64],
+    missing: Option<f64>,
+) -> Result<impl Iterator<Item = (f64, f64)> + 'a, String> {
+    if coordinates.len() != values.len() {
+        return Err(format!(
+            "coordinate and value lengths differ: {} != {}",
+            coordinates.len(),
+            values.len()
+        ));
+    }
+    Ok(coordinates
+        .iter()
+        .copied()
+        .zip(values.iter().copied())
+        .filter(move |(x, y)| !is_missing(*x, missing) && !is_missing(*y, missing)))
+}
+
 fn upper_bound(pairs: &[(f64, f64)], target: f64) -> usize {
     let mut low = 0;
     let mut high = pairs.len();
@@ -59,22 +78,7 @@ impl PreparedInterpolation {
         values: &[f64],
         missing: Option<f64>,
     ) -> Result<Self, String> {
-        if coordinates.len() != values.len() {
-            return Err(format!(
-                "coordinate and value lengths differ: {} != {}",
-                coordinates.len(),
-                values.len()
-            ));
-        }
-
-        let mut pairs: Vec<(f64, f64)> = coordinates
-            .iter()
-            .copied()
-            .zip(values.iter().copied())
-            .filter(|(coordinate, value)| {
-                !is_missing(*coordinate, missing) && !is_missing(*value, missing)
-            })
-            .collect();
+        let mut pairs: Vec<_> = usable_pairs(coordinates, values, missing)?.collect();
 
         // Avoid an O(n log n) sort for the two common profile layouts.
         // Reversing a strictly decreasing sequence is equivalent to a stable
@@ -196,11 +200,34 @@ impl PreparedInterpolation {
     }
 }
 
+// For a single target, keep just the neighbors a stable sort would select.
+fn single_target(target: f64, pairs: impl Iterator<Item = (f64, f64)>, log_output: bool) -> f64 {
+    let mut lower = (f64::NEG_INFINITY, f64::NAN);
+    let mut upper = (f64::INFINITY, f64::NAN);
+    let mut count = 0;
+    for (x, y) in pairs {
+        count += 1;
+        if x <= target {
+            // The last duplicate wins below or at the target.
+            if x >= lower.0 {
+                lower = (x, y);
+            }
+        } else if x < upper.0 {
+            // The first duplicate wins above it.
+            upper = (x, y);
+        }
+    }
+    if count < 2 || !lower.0.is_finite() || (target > lower.0 && !upper.0.is_finite()) {
+        return f64::NAN;
+    }
+    finish_value(value_from_upper(&[lower, upper], target, 1), log_output)
+}
+
 /// Linearly interpolate profile values at one or more target coordinates.
 ///
 /// Coordinate/value pairs containing a non-finite value or an exact `missing`
-/// sentinel are discarded. Remaining pairs are stable-sorted in ascending
-/// coordinate order. Duplicate coordinates are retained: an exact duplicate
+/// sentinel are discarded. A single target uses the same neighbors as a
+/// stable ascending sort. Duplicate coordinates are retained. An exact duplicate
 /// target resolves to the last duplicate, interpolation below the duplicate
 /// uses its first value, and interpolation above it uses its last value. This
 /// matches `numpy.interp` after a stable sort.
@@ -216,6 +243,15 @@ pub fn interpolate_1d(
     missing: Option<f64>,
     log_output: bool,
 ) -> Result<Vec<f64>, String> {
+    if let &[target] = targets {
+        let pairs = usable_pairs(coordinates, values, missing)?;
+        let value = if is_missing(target, missing) {
+            f64::NAN
+        } else {
+            single_target(target, pairs, log_output)
+        };
+        return Ok(vec![value]);
+    }
     PreparedInterpolation::new(coordinates, values, missing)
         .map(|prepared| prepared.interpolate(targets, log_output))
 }
@@ -225,6 +261,34 @@ mod tests {
     use super::{interpolate_1d, PreparedInterpolation};
 
     const EPSILON: f64 = 1.0e-12;
+
+    #[test]
+    fn single_targets_match_stable_vector_lookups() {
+        let x = [1.0, -0.0, 3.0, 1.0, 0.0, -1.0, 2.0, f64::NAN];
+        let y = [1.0, 0.0, 3.0, 2.0, -0.0, -1.0, -9999.0, 4.0];
+        let targets = [
+            -2.0,
+            -1.0,
+            -0.5,
+            0.0,
+            0.5,
+            1.0,
+            2.0,
+            3.0,
+            4.0,
+            -9999.0,
+            f64::NAN,
+        ];
+        for log in [false, true] {
+            let expected = interpolate_1d(&targets, &x, &y, Some(-9999.0), log).unwrap();
+            for (target, expected) in targets.into_iter().zip(expected) {
+                let got = interpolate_1d(&[target], &x, &y, Some(-9999.0), log).unwrap()[0];
+                assert_eq!(got.to_bits(), expected.to_bits(), "target {target}");
+            }
+        }
+        assert!(interpolate_1d(&[0.0], &[0.0], &[3.0], None, false).unwrap()[0].is_nan());
+        assert!(interpolate_1d(&[0.0], &[0.0], &[], None, false).is_err());
+    }
 
     #[test]
     fn sharppy_endpoint_tolerance_preserves_last_endpoint_and_single_levels() {

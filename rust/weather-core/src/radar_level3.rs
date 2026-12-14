@@ -5,7 +5,6 @@ use crate::polar_radar::{self, Bounds, IndexedPalette, IndexedRadial, Palette};
 use crate::radar::{self, scan_time};
 use crate::radar_provider::{Error, Frame};
 use crate::radar_sites::RadarSite;
-use base64::{engine::general_purpose::STANDARD, Engine};
 use bzip2::read::BzDecoder;
 use flate2::{Decompress, FlushDecompress, Status};
 use reqwest::{Client, StatusCode};
@@ -694,7 +693,7 @@ impl Level3Client {
             attribution: ATTRIBUTION.into(),
             source_url: url,
             byte_length: png.len(),
-            png_base64: STANDARD.encode(png),
+            png_base64: crate::base64_encode(&png),
         });
         let mut cache = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
         cache.retain(|(k, _)| k != &cache_key);

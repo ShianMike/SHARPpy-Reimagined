@@ -7,6 +7,7 @@ mod tests;
 pub use crate::polar_radar::{Bounds, Palette};
 pub use crate::radar_provider::{Error, Frame, Request};
 use crate::{format_rfc3339_utc, polar_radar as render, radar_sites::RadarSite};
+#[cfg(test)]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -359,6 +360,6 @@ fn make_frame(
         attribution: attribution.into(),
         source_url: format!("{BASE}/{}/{path}", site.id),
         byte_length: png.len(),
-        png_base64: STANDARD.encode(png),
+        png_base64: crate::base64_encode(&png),
     })
 }

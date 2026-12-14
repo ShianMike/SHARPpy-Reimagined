@@ -6,7 +6,6 @@ use crate::radar_mosaic::{looks_like_image, service_exception_text};
 use crate::radar_provider::{Error, Frame, Request};
 use crate::radar_sites::RadarSite;
 use crate::radar_time::{self, TimeError};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::Client;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -256,7 +255,7 @@ impl SiteWmsClient {
             self.legend_png(client, &ows_url, &layer)
                 .await
                 .as_deref()
-                .map(|bytes| STANDARD.encode(bytes))
+                .map(crate::base64_encode)
         } else {
             None
         };
@@ -276,7 +275,7 @@ impl SiteWmsClient {
             attribution: ATTRIBUTION.to_owned(),
             source_url,
             byte_length: payload.len(),
-            png_base64: STANDARD.encode(payload),
+            png_base64: crate::base64_encode(&payload),
         });
         self.cache_put(&cache_key, Some(Arc::clone(&frame)), FRAME_CACHE_TTL);
         Ok(Some(frame))

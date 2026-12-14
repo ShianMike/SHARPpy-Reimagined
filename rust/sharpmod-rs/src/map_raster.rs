@@ -171,41 +171,60 @@ pub(crate) fn draw_contours(
     thickness: f64,
 ) {
     let cells = height * width;
+    if cells == 0 {
+        return;
+    }
     let level = |index| {
         let value = values.value(index);
-        if values.single() {
-            f64::from((value as f32 / interval as f32).floor())
+        if !value.is_finite() {
+            None
+        } else if values.single() {
+            Some(f64::from((value as f32 / interval as f32).floor()))
         } else {
-            (value / interval).floor()
+            Some((value / interval).floor())
         }
     };
-    let mut edges = vec![false; cells];
-    edges
-        .par_iter_mut()
+    let thick = thickness >= 2.0;
+    let ink = [color[0], color[1], color[2], 255];
+    let band_height = height.min(32);
+    rgba.as_chunks_mut::<4>()
+        .0
+        .par_chunks_mut(width * band_height)
         .enumerate()
-        .with_min_len(4096)
-        .for_each(|(index, edge)| {
-            if !values.value(index).is_finite() {
-                return;
+        .for_each(|(i, pixels)| {
+            let start = i * band_height;
+            let end = start + pixels.len() / width;
+            // Walk up and left so adjacent pixels can reuse each level.
+            let mut below = vec![None; width];
+            if end < height {
+                for (x, entry) in below.iter_mut().enumerate() {
+                    *entry = level(end * width + x);
+                }
             }
-            let current = level(index);
-            *edge = (index % width + 1 < width
-                && values.value(index + 1).is_finite()
-                && current != level(index + 1))
-                || (index / width + 1 < height
-                    && values.value(index + width).is_finite()
-                    && current != level(index + width));
-        });
-    rgba.par_chunks_mut(4)
-        .enumerate()
-        .with_min_len(4096)
-        .for_each(|(index, pixel)| {
-            let edge = edges[index]
-                || (thickness >= 2.0
-                    && ((index >= width && edges[index - width])
-                        || (index % width > 0 && edges[index - 1])));
-            if edge {
-                pixel.copy_from_slice(&[color[0], color[1], color[2], 255]);
+            // A thick line in the preceding row can reach the first row of this band.
+            for y in (start.saturating_sub(usize::from(thick))..end).rev() {
+                let mut right = None;
+                for (x, down) in below.iter_mut().enumerate().rev() {
+                    let current = level(y * width + x);
+                    let edge = current.is_some_and(|v| {
+                        right.is_some_and(|r| r != v) || down.is_some_and(|d| d != v)
+                    });
+                    *down = current;
+                    right = current;
+                    if !edge {
+                        continue;
+                    }
+                    if y >= start {
+                        let local = (y - start) * width + x;
+                        pixels[local] = ink;
+                        if thick && x + 1 < width {
+                            pixels[local + 1] = ink;
+                        }
+                    }
+                    if thick && y + 1 < end {
+                        pixels[(y + 1 - start) * width + x] = ink;
+                    }
+                }
             }
         });
 }

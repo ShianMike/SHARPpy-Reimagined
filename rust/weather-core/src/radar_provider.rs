@@ -103,15 +103,22 @@ fn merge_sites(bundled: &[RadarSite], opera: Vec<RadarSite>) -> Vec<RadarSite> {
         .filter(|site| {
             site.provider.as_deref() != Some("MRRL")
                 || !opera.iter().any(|candidate| {
+                    let same_country = candidate.country == site.country
+                        || (candidate.country.as_deref() == Some("FR")
+                            && matches!(site.country.as_deref(), Some("GP" | "MQ" | "RE" | "NC")));
+                    if !same_country {
+                        return false;
+                    }
+                    let Some((name, other)) = site.name.as_ref().zip(candidate.name.as_ref())
+                    else {
+                        return false;
+                    };
+                    if name.to_lowercase() != other.to_lowercase() {
+                        return false;
+                    }
                     let distance: f64 =
                         earth.inverse(site.lat, site.lon, candidate.lat, candidate.lon);
-                    (candidate.country == site.country
-                        || (candidate.country.as_deref() == Some("FR")
-                            && matches!(site.country.as_deref(), Some("GP" | "MQ" | "RE" | "NC"))))
-                        && distance <= 500.0
-                        && site.name.as_ref().zip(candidate.name.as_ref()).is_some_and(
-                            |(name, other)| name.to_lowercase() == other.to_lowercase(),
-                        )
+                    distance <= 500.0
                 })
         })
         .cloned()
@@ -215,6 +222,35 @@ mod tests {
         assert!(!merged.iter().any(|site| site.id == "MF94"));
         assert!(merged.iter().any(|site| site.id == "0-250-0-frnou"));
         assert!(merged.iter().any(|site| site.id == "MF90"));
+    }
+
+    #[test]
+    fn matching_names_still_require_a_compatible_country_and_nearby_antenna() {
+        let noumea = crate::radar_sites::sites()
+            .iter()
+            .find(|site| site.id == "MF94")
+            .unwrap();
+        let candidate = RadarSite {
+            id: "0-250-0-frnou".into(),
+            name: Some("NOUMÉA".into()),
+            country: Some("FR".into()),
+            provider: Some("OPERA".into()),
+            ..noumea.clone()
+        };
+        let mut far = candidate.clone();
+        far.lat += 0.005;
+        let mut foreign = candidate.clone();
+        foreign.country = Some("DE".into());
+        let mut unnamed = candidate.clone();
+        unnamed.name = None;
+        for other in [far, foreign, unnamed] {
+            let merged = merge_sites(std::slice::from_ref(noumea), vec![other]);
+            assert_eq!(merged.len(), 2);
+            assert_eq!(merged[0].id, noumea.id);
+        }
+        let merged = merge_sites(std::slice::from_ref(noumea), vec![candidate]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id, "0-250-0-frnou");
     }
 
     #[test]

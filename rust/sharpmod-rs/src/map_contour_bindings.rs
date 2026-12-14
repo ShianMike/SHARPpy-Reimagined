@@ -2,15 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use numpy::ndarray::Array2;
-use numpy::{
-    AllowTypeChange, IntoPyArray, PyArray2, PyArrayLikeDyn, PyReadonlyArray2, PyUntypedArrayMethods,
-};
+use numpy::ndarray::{Array2, Ix2};
+use numpy::{AllowTypeChange, IntoPyArray, PyArray2, PyArrayLikeDyn, PyReadonlyArray2};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
 use crate::{
     contours::{self, Projection, Segment},
     isobar_paths::smooth_paths,
+    numeric_grid::copy_grid_rows,
     pressure_centers,
 };
 
@@ -249,18 +248,16 @@ fn map_contour_frame(
     let (geometry, centers) = match values {
         None => (Geometry::default(), Vec::new()),
         Some(field) => {
-            if field.ndim() != 2 {
-                return Err(PyValueError::new_err(
-                    "contour field must be a two-dimensional grid",
-                ));
-            }
+            let field = field.as_array().into_dimensionality::<Ix2>().map_err(|_| {
+                PyValueError::new_err("contour field must be a two-dimensional grid")
+            })?;
             let Some(bounds) = bounds else {
                 return Err(PyValueError::new_err(
                     "contour bounds are required with a contour field",
                 ));
             };
-            let (height, width) = (field.shape()[0], field.shape()[1]);
-            let values: Vec<f64> = field.as_array().iter().copied().collect();
+            let (height, width) = field.dim();
+            let values = copy_grid_rows(field);
             let isobars = unit == "hPa";
             let kind = match unit {
                 "hPa" => ContourKind::Pressure,
@@ -296,23 +293,21 @@ fn map_contour_frame(
     let thickness = match thickness_values {
         None => None,
         Some(field) => {
-            if field.ndim() != 2 {
-                return Err(PyValueError::new_err(
-                    "thickness field must be a two-dimensional grid",
-                ));
-            }
+            let field = field.as_array().into_dimensionality::<Ix2>().map_err(|_| {
+                PyValueError::new_err("thickness field must be a two-dimensional grid")
+            })?;
             let Some(bounds) = bounds else {
                 return Err(PyValueError::new_err(
                     "contour bounds are required with a thickness field",
                 ));
             };
-            let (height, width) = (field.shape()[0], field.shape()[1]);
+            let (height, width) = field.dim();
             if height < 2 || width < 2 {
                 return Err(PyValueError::new_err(
                     "thickness field must span at least two cells per side",
                 ));
             }
-            let values: Vec<f64> = field.as_array().iter().copied().collect();
+            let values = copy_grid_rows(field);
             let t_interval = thickness_interval.unwrap_or(6.0);
             // Thickness contours are exactly what the isobar pipeline draws
             // well: levels of a smooth field, joined and rounded in place.

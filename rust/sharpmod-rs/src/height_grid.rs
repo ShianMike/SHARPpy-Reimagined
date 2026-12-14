@@ -1,5 +1,7 @@
 //! First finite height bracket for terrain-relative model fields.
 
+use rayon::prelude::*;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Precision {
     pub heights_f32: bool,
@@ -17,7 +19,8 @@ pub(crate) fn interpolate(
 ) -> Vec<f64> {
     let cells = target.len();
     target
-        .iter()
+        .par_iter()
+        .with_min_len(4096)
         .enumerate()
         .map(|(cell, &target)| {
             for level in 0..levels.saturating_sub(1) {

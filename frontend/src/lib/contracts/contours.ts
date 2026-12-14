@@ -51,13 +51,18 @@ function parseWindGrid(value: unknown, path: string): WindBarbGrid {
   return { width, height, bounds, data };
 }
 
-function parsePoint(value: unknown, path: string): readonly [number, number] {
+const longitude = { min: -180, max: 180 };
+const latitude = { min: -90, max: 90 };
+
+function parsePoint(value: unknown, parent: string, key: number | "position"): readonly [number, number] {
+  // Dense paths contain up to 200,000 points. Only rejected coordinates
+  // need the full indexed path for a contract error.
   if (!Array.isArray(value) || value.length !== 2) {
-    throw new ContractError(path, "expected a [lon, lat] pair");
+    throw new ContractError(at(parent, key), "expected a [lon, lat] pair");
   }
   return [
-    expectFiniteNumber(value[0], at(path, 0), { min: -180, max: 180 }),
-    expectFiniteNumber(value[1], at(path, 1), { min: -90, max: 90 }),
+    expectFiniteNumber(value[0], () => at(at(parent, key), 0), longitude),
+    expectFiniteNumber(value[1], () => at(at(parent, key), 1), latitude),
   ];
 }
 
@@ -68,7 +73,7 @@ function parseSegment(
   if (!Array.isArray(value) || value.length !== 2) {
     throw new ContractError(path, "expected two endpoints");
   }
-  return [parsePoint(value[0], at(path, 0)), parsePoint(value[1], at(path, 1))];
+  return [parsePoint(value[0], path, 0), parsePoint(value[1], path, 1)];
 }
 
 /** A joined display path with at least two on-globe points, shared by every level set. */
@@ -76,7 +81,7 @@ function parsePath(value: unknown, path: string, budget: { remaining: number }):
   if (!Array.isArray(value) || value.length < 2) throw new ContractError(path, "expected a path with at least two points");
   budget.remaining -= value.length;
   if (budget.remaining < 0) throw new ContractError(path, "has too many contour path points");
-  return value.map((point: unknown, index: number) => parsePoint(point, at(path, index)));
+  return value.map((point: unknown, index: number) => parsePoint(point, path, index));
 }
 
 /** One labelled contour level of `interval`, at its on-globe anchor. */
@@ -89,7 +94,7 @@ function parseContourLevel(value: unknown, path: string, interval: number): { po
     throw new ContractError(at(path, "value"), "label is not a contour level");
   }
   return {
-    position: parsePoint(label.position, at(path, "position")),
+    position: parsePoint(label.position, path, "position"),
     value: level,
   };
 }

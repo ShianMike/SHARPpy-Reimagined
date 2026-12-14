@@ -158,6 +158,52 @@ pub(crate) fn regular_global_ptype(
         .for_each(|(y, row)| {
             let (top, ty) = global_row(y, height, south, north, rows);
             let bottom = (top + 1).min(rows - 1);
+            if top > 0 && top + 2 < rows && span * columns as f64 <= 360.0 * width as f64 {
+                // Each wet pixel reuses the previous 4x4 stencil, advances it
+                // one column (including across the seam), or reloads after a
+                // gap. Keep this inside the sampler so dry cells skip the work.
+                let rates = |x: usize| -> [f64; 4] {
+                    std::array::from_fn(|i| decode_ptype(field[[top - 1 + i, x]], scale.stride).1)
+                };
+                let mut previous = None;
+                let mut stencil = [[0.0; 4]; 4];
+                for (cell, &(left, right, tx)) in row.iter_mut().zip(&columns_map) {
+                    let inner = [
+                        field[[top, left]],
+                        field[[top, right]],
+                        field[[bottom, left]],
+                        field[[bottom, right]],
+                    ];
+                    if inner.iter().all(|v| !v.is_finite()) {
+                        continue;
+                    }
+                    // A constant inner square fixes both the clamped rate
+                    // and the winning category regardless of the outer ring.
+                    if inner[1..].iter().all(|&v| v == inner[0]) {
+                        if let (Some(cat), rate) = decode_ptype(inner[0], scale.stride) {
+                            if rate >= scale.floor {
+                                *cell = (cat as f64 * scale.stride + rate.min(scale.clamp)) as f32;
+                            }
+                        }
+                        continue;
+                    }
+                    *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
+                        if previous != Some(left) {
+                            let start = if left == 0 { columns - 1 } else { left - 1 };
+                            let end = if right + 1 == columns { 0 } else { right + 1 };
+                            if previous == Some(start) {
+                                stencil.rotate_left(1);
+                                stencil[3] = rates(end);
+                            } else {
+                                stencil = [start, left, right, end].map(rates);
+                            }
+                            previous = Some(left);
+                        }
+                        stencil[sx][(oy + 1) as usize]
+                    });
+                }
+                return;
+            }
             for (cell, &(left, right, tx)) in row.iter_mut().zip(&columns_map) {
                 let inner = [
                     field[[top, left]],
@@ -372,7 +418,7 @@ fn bicubic_ptype(
     inner: [f32; 4],
     (tx, ty): (f64, f64),
     scale: PtypeScale,
-    rate_at: impl Fn(usize, isize) -> f64,
+    mut rate_at: impl FnMut(usize, isize) -> f64,
 ) -> f32 {
     let decoded = inner.map(|value| decode_ptype(value, scale.stride));
     let mut low = f64::INFINITY;
@@ -642,6 +688,47 @@ mod tests {
         assert_eq!((band[[0, 2]] / 10.0).floor() as i32, 2);
         assert_eq!((band[[0, 3]] / 10.0).floor() as i32, 0);
         assert_eq!((band[[0, 4]] / 10.0).floor() as i32, 0);
+    }
+
+    #[test]
+    fn magnified_precipitation_matches_individual_pixels_across_gaps_and_wraps() {
+        let scale = PtypeScale {
+            stride: 10.,
+            floor: 0.01,
+            clamp: 9.9,
+        };
+        let field = Array2::from_shape_fn((7, 16), |(y, x)| match x {
+            0..=1 => 12.5,
+            4..=7 => f32::NAN,
+            9..=12 => 0.0,
+            _ => ((x + y) % 4) as f32 * 10. + (x + y) as f32 / 4.,
+        });
+        let bounds = (90., 450., -60., 60.);
+        let frame = regular_global_ptype(field.view(), (64, 12), bounds, scale).unwrap();
+        for y in 0..12 {
+            let (top, ty) = global_row(y, 12, -60., 60., 7);
+            for (x, (left, right, tx)) in global_columns(64, 90., 360., 16).into_iter().enumerate()
+            {
+                let xs = [(left + 15) % 16, left, right, (right + 1) % 16];
+                let inner = [
+                    field[[top, left]],
+                    field[[top, right]],
+                    field[[top + 1, left]],
+                    field[[top + 1, right]],
+                ];
+                let expected = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
+                    extrap_axis(top as isize + oy, 7, |row| {
+                        decode_ptype(field[[row, xs[sx]]], scale.stride).1
+                    })
+                    .max(0.)
+                });
+                assert_eq!(
+                    frame[[y, x]].to_bits(),
+                    expected.to_bits(),
+                    "pixel ({x}, {y})"
+                );
+            }
+        }
     }
 
     #[test]

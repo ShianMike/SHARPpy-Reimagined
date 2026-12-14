@@ -47,11 +47,27 @@ describe("outlook geometry", () => {
     expect(containsPoint([square], [11, 5])).toBe(false);
   });
 
+  it("counts a scan through a vertex only once, including the closing edge", () => {
+    const diamond: Ring = [[0, 5], [5, 0], [10, 5], [5, 10]];
+    for (const ring of [diamond, [...diamond, [0, 5] as const]]) {
+      expect(labelPoint([ring])).toEqual([5, 5]);
+      expect(containsPoint([ring], [0, 5])).toBe(false);
+      expect(containsPoint([ring], [10, 5])).toBe(true);
+      expect(containsPoint([ring], [5, 10])).toBe(false);
+    }
+  });
+
   it("puts the label inside convex, holed, and concave areas", () => {
     expect(labelPoint([square])).toEqual([5, 5]);
     expect(labelPoint([square, hole])).toEqual([2, 5]);
     expect(labelPoint([notched])).toEqual([1.5, 5]);
     expect(labelPoint([[[1, 2]]])).toEqual([1, 2]);
+  });
+
+  it("keeps label positions on a detailed outline with a horizontal edge", () => {
+    const ring: Ring = [...Array.from({ length: 99_997 }, (_, i) => [i / 10_000, 0] as const), [10, 0], [10, 10], [0, 10]];
+    expect(labelPoint([ring], 0.25)).toEqual([5, 2.5]);
+    expect(bandLabelPoints([ring], [[hole]], [0.5])).toEqual([[2, 5], [8, 5]]);
   });
 
   it("keeps alternate badge positions inside concave and holed areas", () => {

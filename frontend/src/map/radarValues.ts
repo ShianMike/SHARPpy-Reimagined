@@ -1,4 +1,5 @@
 import { expectArray, expectExactKeys, expectFiniteNumber, expectInteger, expectNullable, expectObject } from "../lib/contracts/guards";
+import { decodePackedGrid } from "../lib/contracts/packedGrid";
 import type { Bounds } from "../types/soundings";
 
 export interface RadarValues {
@@ -126,15 +127,9 @@ export async function decodeRadarValues(png: Blob): Promise<RadarValues | null> 
   }
   if (wide) {
     if (typeof object.codes !== "string") throw new Error("Invalid radar gate codes");
-    const raw = atob(object.codes);
-    if (raw.length !== width * height * 2) throw new Error("Radar gate codes do not match dimensions");
-    const cells = new Uint16Array(width * height);
-    for (let i = 0; i < cells.length; i += 1) {
-      // The binary string holds exactly two little-endian bytes per gate.
-      const entry = raw.charCodeAt(i * 2) | (raw.charCodeAt(i * 2 + 1) << 8);
-      if (entry >= values.length) throw new Error("Radar gate code out of range");
-      cells[i] = entry;
-    }
+    const cells = decodePackedGrid(object.codes, width * height, { max: values.length - 1 });
+    if (cells === "size") throw new Error("Radar gate codes do not match dimensions");
+    if (cells === "value") throw new Error("Radar gate code out of range");
     return { width, height, rows, cells, values, folded, lowerBounds };
   }
   return { width, height, rows, values, folded, lowerBounds };

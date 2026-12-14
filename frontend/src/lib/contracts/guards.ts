@@ -155,6 +155,21 @@ export function expectArray<T>(value: unknown, path: string, parseItem: (item: u
   return value.map((item: unknown, index) => parseItem(item, at(path, index)));
 }
 
+/** Copy valid vertices directly. Only malformed points need indexed paths and contract-specific diagnostics. */
+export function expectLonLatRing(
+  value: unknown, path: string, diagnose: (point: unknown, path: string) => readonly [number, number],
+): (readonly [number, number])[] {
+  if (!Array.isArray(value)) fail(path, "an array", value);
+  return value.map((point: unknown, index): readonly [number, number] => {
+    if (Array.isArray(point) && point.length === 2) {
+      const lon: unknown = point[0], lat: unknown = point[1];
+      if (typeof lon === "number" && lon >= -180 && lon <= 180 &&
+          typeof lat === "number" && lat >= -90 && lat <= 90) return [lon, lat];
+    }
+    return diagnose(point, at(path, index));
+  });
+}
+
 export function expectNullable<T>(value: unknown, path: string, parse: (value: unknown, path: string) => T): T | null {
   return value === null ? null : parse(value, path);
 }

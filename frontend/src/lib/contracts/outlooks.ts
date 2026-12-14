@@ -1,6 +1,6 @@
 import { WPC_PRODUCTS, type Outlook, type OutlookArea, type OutlookDiscussion, type OutlookDiscussionSection, type SpcOutlook, type WpcOutlook, type WpcProduct } from "../../types/outlooks";
 import {
-  at, ContractError, expectArray, expectBoolean, expectFiniteNumber, expectInteger, expectNullable,
+  at, ContractError, expectArray, expectBoolean, expectFiniteNumber, expectInteger, expectLonLatRing, expectNullable,
   expectObject, expectExactKeys, expectString, expectTimestamp,
 } from "./guards";
 
@@ -35,7 +35,7 @@ export function parseOutlookArea(value: unknown, path: string): OutlookArea {
     rank: expectInteger(obj.rank, at(path, "rank")),
     hatch: expectBoolean(obj.hatch, at(path, "hatch")),
     hatchLevel: expectInteger(obj.hatchLevel, at(path, "hatchLevel"), { min: 0, max: 255 }),
-    rings: expectArray(obj.rings, at(path, "rings"), (ring, p) => expectArray(ring, p, lonLat)),
+    rings: expectArray(obj.rings, at(path, "rings"), (ring, p) => expectLonLatRing(ring, p, lonLat)),
   };
 }
 

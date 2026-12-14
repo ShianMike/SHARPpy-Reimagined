@@ -7,6 +7,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Sped up desktop decoding of radar images and model fields by writing
+  decoded bytes straight into the frame with a vectorized base64 decoder.
+
 ## [v3.11.2] - 2026-12-11
 
 ### Changed

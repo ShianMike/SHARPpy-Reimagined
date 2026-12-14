@@ -137,9 +137,16 @@ pub fn shrf_frame<H: serde::Serialize>(
     out.extend_from_slice(&length.to_le_bytes());
     out.extend_from_slice(&json);
     let body_offset = out.len();
-    base64::engine::general_purpose::STANDARD
-        .decode_vec(encoded, &mut out)
-        .map_err(|e| format!("base64: {e}"))?;
+    if base64_simd::STANDARD
+        .decode_append(encoded, &mut out)
+        .is_err()
+    {
+        // Preserve the bridge's detailed error and byte offset for malformed input.
+        out.truncate(body_offset);
+        base64::engine::general_purpose::STANDARD
+            .decode_vec(encoded, &mut out)
+            .map_err(|e| format!("base64: {e}"))?;
+    }
     Ok((out, body_offset))
 }
 
@@ -147,6 +154,29 @@ pub fn shrf_frame<H: serde::Serialize>(
 mod tests {
     use super::*;
     use crate::python::protocol::BridgeStation;
+
+    #[test]
+    fn shrf_preserves_large_bodies_and_reports_corruption_at_the_original_offset() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+
+        let data: Vec<u8> = (0..=255).cycle().take(65_537).collect();
+        for length in [65_535, 65_536, 65_537] {
+            let body = &data[..length];
+            let encoded = STANDARD.encode(body);
+            let (frame, offset) = shrf_frame(&"雷", &encoded).unwrap();
+            assert_eq!(&frame[offset..], body);
+            assert!(offset.is_multiple_of(8));
+            for index in [0, 31, 32, 4095, encoded.len() - 4] {
+                let mut invalid = encoded.clone();
+                invalid.replace_range(index..=index, "!");
+                let expected = STANDARD.decode(&invalid).unwrap_err();
+                assert_eq!(
+                    shrf_frame(&"雷", &invalid).unwrap_err(),
+                    format!("base64: {expected}")
+                );
+            }
+        }
+    }
 
     fn station(id: &str, lat: f64) -> BridgeStation {
         BridgeStation {

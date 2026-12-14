@@ -318,6 +318,8 @@ fn unpack(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, String> {
             Err("Archive II decompressed byte limit exceeded".into())
         };
     }
+    // Keep the index bounded even for archives with many tiny streams.
+    let mut blocks = Vec::new();
     let mut output = Vec::new();
     let mut offset = 0;
     while offset < bytes.len() {
@@ -331,21 +333,75 @@ fn unpack(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, String> {
         let block = bytes
             .get(offset..offset + length)
             .ok_or("truncated Archive II compression block")?;
+        blocks.push(block);
+        offset += length;
+        if blocks.len() == 1024 {
+            inflate_blocks(&blocks, &mut output, limit)?;
+            blocks.clear();
+        }
+    }
+    if output.is_empty() && bytes.len() >= 64 * 1024 && blocks.len() >= 4 {
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        if workers > 1 {
+            if let Some(bytes) = inflate_parallel(&blocks, limit, workers) {
+                return Ok(Cow::Owned(bytes));
+            }
+        }
+    }
+    inflate_blocks(&blocks, &mut output, limit)?;
+    Ok(Cow::Owned(output))
+}
+
+// Archive II blocks are independent BZip2 streams. Split the output budget
+// as well as the work. If a group needs more than its share or a thread
+// cannot start, release the partial results and retry with the shared limit.
+fn inflate_parallel(blocks: &[&[u8]], limit: usize, workers: usize) -> Option<Vec<u8>> {
+    let share = limit / workers;
+    let group = |i: usize| &blocks[i * blocks.len() / workers..(i + 1) * blocks.len() / workers];
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for i in 1..workers {
+            let group = group(i);
+            handles.push(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || {
+                        let mut part = Vec::new();
+                        inflate_blocks(group, &mut part, share).ok()?;
+                        Some(part)
+                    })
+                    .ok()?,
+            );
+        }
+        let mut output = Vec::new();
+        inflate_blocks(group(0), &mut output, share).ok()?;
+        let parts: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().ok().flatten())
+            .collect::<Option<_>>()?;
+        output.reserve_exact(parts.iter().map(Vec::len).sum());
+        for part in parts {
+            output.extend(part);
+        }
+        Some(output)
+    })
+}
+
+fn inflate_blocks(blocks: &[&[u8]], output: &mut Vec<u8>, limit: usize) -> Result<(), String> {
+    for &block in blocks {
         let mut decoder = BzDecoder::new(block);
         decoder
             .by_ref()
             .take((limit - output.len() + 1) as u64)
-            .read_to_end(&mut output)
+            .read_to_end(output)
             .map_err(|e| format!("invalid Archive II BZip2 block: {e}"))?;
         if output.len() > limit {
             return Err("Archive II decompressed byte limit exceeded".into());
         }
-        if decoder.total_in() != length as u64 {
+        if decoder.total_in() != block.len() as u64 {
             return Err("trailing bytes in Archive II compression block".into());
         }
-        offset += length;
     }
-    Ok(Cow::Owned(output))
+    Ok(())
 }
 
 fn read_ray(bytes: &[u8], site: &[u8]) -> Result<ParsedRadial, String> {
@@ -512,4 +568,68 @@ fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, String> {
 
 fn f32_at(bytes: &[u8], offset: usize) -> Result<f32, String> {
     field(bytes, offset).map(f32::from_be_bytes)
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use super::*;
+    use bzip2::{write::BzEncoder, Compression};
+    use std::io::Write;
+
+    #[test]
+    fn ordered_streams_preserve_the_shared_byte_limit_and_reject_corruption() {
+        let bytes = include_bytes!("../../resources/mrrl_mf94_20261111_100933.ar2v");
+        let mut input = &bytes[24..];
+        let mut blocks = Vec::new();
+        while !input.is_empty() {
+            let len = i32::from_be_bytes(input[..4].try_into().unwrap()).unsigned_abs() as usize;
+            blocks.push(&input[4..4 + len]);
+            input = &input[4 + len..];
+        }
+        let mut expected = Vec::new();
+        inflate_blocks(&blocks, &mut expected, MAX_DECOMPRESSED_BYTES).unwrap();
+        for workers in [2, 3, 4] {
+            assert_eq!(
+                inflate_parallel(&blocks, MAX_DECOMPRESSED_BYTES, workers).unwrap(),
+                expected
+            );
+        }
+        // The largest group exceeds its equal share, but the full volume fits.
+        assert!(inflate_parallel(&blocks, expected.len(), 4).is_none());
+        assert_eq!(
+            unpack(&bytes[24..], expected.len()).unwrap().as_ref(),
+            expected
+        );
+        assert_eq!(
+            unpack(&bytes[24..], expected.len() - 1).unwrap_err(),
+            "Archive II decompressed byte limit exceeded"
+        );
+
+        let mut bad = bytes[24..].to_vec();
+        let last = bad.len() - blocks.last().unwrap().len();
+        bad[last] = 0;
+        assert!(unpack(&bad, MAX_DECOMPRESSED_BYTES)
+            .unwrap_err()
+            .starts_with("invalid Archive II BZip2 block"));
+        bad[last] = b'B';
+        let longer = -((bad.len() - last + 1) as i32);
+        bad[last - 4..last].copy_from_slice(&longer.to_be_bytes());
+        bad.push(0);
+        assert_eq!(
+            unpack(&bad, MAX_DECOMPRESSED_BYTES).unwrap_err(),
+            "trailing bytes in Archive II compression block"
+        );
+    }
+
+    #[test]
+    fn block_index_flush_keeps_prior_bytes_in_the_budget() {
+        let mut encoder = BzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(b"X").unwrap();
+        let stream = encoder.finish().unwrap();
+        let mut block = (stream.len() as i32).to_be_bytes().to_vec();
+        block.extend(stream);
+        let bytes = block.repeat(1025);
+        assert_eq!(unpack(&bytes, 1025).unwrap().as_ref(), vec![b'X'; 1025]);
+        assert!(unpack(&bytes, 1024).is_err());
+    }
 }

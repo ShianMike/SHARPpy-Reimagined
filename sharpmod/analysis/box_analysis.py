@@ -21,9 +21,8 @@ example sounding with the native backend active:
 
 The tiers are separate so the common case -- draw a box, look at a CAPE or
 shear gradient -- is instant, and the expensive composites are only paid for
-when asked for. They are *not* recomputed through a second, faster parcel path:
-the composites come from the same cached oracle the rest of the application
-reads, so a box field and a Skew-T opened from that same cell cannot disagree.
+when asked for. Wind-dependent composites use the same profile calculation
+as the Skew-T opened from that cell.
 
 The complete fast tier is submitted through the backend's bounded batch path;
 small boxes stay serial and larger boxes use its measured worker cap. The

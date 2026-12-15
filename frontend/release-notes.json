@@ -1,4 +1,13 @@
 {
+  "3.11.4": {
+    "summary": "Compare storm diagnostics across a forecast box and its individual soundings.",
+    "highlights": [
+      {
+        "title": "Consistent storm diagnostics",
+        "description": "Box Analysis now uses the same effective inflow layer and storm motion as the sounding you open at that point. This keeps effective helicity and the supercell and tornado parameters consistent."
+      }
+    ]
+  },
   "3.11.3": {
     "summary": "Spend less time waiting for radar scans, detailed weather maps and soundings.",
     "highlights": [

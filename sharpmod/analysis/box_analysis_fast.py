@@ -324,28 +324,26 @@ def _fast_effective_stp_cin(prof, convective) -> float | None:
 def composite_values(prof) -> dict[str, float]:
     """Return the SPC/AMS composite tier for one profile.
 
-    Reads the cached upstream ``ConvectiveProfile`` that the rest of the
-    application already uses, so a box field and the corresponding Skew-T
-    report the same numbers.
+    Use the sounding's motion and inflow bounds for the wind-dependent
+    composites. Keep the cached reference profile for the other fields.
     """
+    from sharpmod import backends
     from sharpmod.sharptab import derived
 
     values: dict[str, float] = {}
     oracle = derived._convective_oracle_profile(prof)
     if oracle is not None:
+        motion = oracle
+        if backends.get_backend().name == "rust":
+            from sharpmod_rs import box_motion_profile
+
+            motion = box_motion_profile(prof)
         for key, attribute in (
-            ("stp_cin", "stp_cin"),
-            ("stp_fixed", "stp_fixed"),
-            ("scp", "scp"),
             ("ship", "ship"),
             ("sig_severe", "sig_severe"),
             ("mmp", "mmp"),
             ("wndg", "wndg"),
             ("esp", "esp"),
-            ("sherbe", "sherbe"),
-            ("ebwd", "ebwspd"),
-            ("critical_angle", "right_critical_angle"),
-            ("left_scp", "left_scp"),
             ("pwat", "pwat"),
             ("mean_mixr", "mean_mixr"),
             ("low_rh", "low_rh"),
@@ -364,8 +362,20 @@ def composite_values(prof) -> dict[str, float]:
             number = _api._finite(raw)
             if number is not None:
                 values[key] = number
+        for key, attribute in (
+            ("stp_cin", "stp_cin"),
+            ("stp_fixed", "stp_fixed"),
+            ("scp", "scp"),
+            ("sherbe", "sherbe"),
+            ("ebwd", "ebwspd"),
+            ("critical_angle", "right_critical_angle"),
+            ("left_scp", "left_scp"),
+        ):
+            number = _api._finite(getattr(motion, attribute, None))
+            if number is not None:
+                values[key] = number
         # Effective SRH arrives as (total, positive, negative).
-        esrh = getattr(oracle, "right_esrh", None)
+        esrh = getattr(motion, "right_esrh", None)
         if isinstance(esrh, Sequence) and len(esrh) >= 1:
             number = _api._finite(esrh[0])
             if number is not None:

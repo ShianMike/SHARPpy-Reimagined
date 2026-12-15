@@ -7,6 +7,13 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Match Box Analysis effective storm-relative helicity, bulk wind difference,
+  critical angle and storm-motion composites to the sounding opened at the
+  same point. A single qualifying level keeps zero effective helicity, while
+  an unavailable inflow layer keeps helicity missing.
+
 ## [v3.11.3] - 2026-12-14
 
 ### Changed

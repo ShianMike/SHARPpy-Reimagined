@@ -1,6 +1,83 @@
-//! Optional integration with the installed SHARPpy pipeline, not a Python test path.
+//! Box integration checks against the installed SHARPpy pipeline.
 use super::*;
 use pyo3::types::PyList;
+
+#[test]
+fn box_motion_diagnostics_match_opening_the_same_sounding() {
+    Python::initialize();
+    Python::attach(|py| -> PyResult<()> {
+        let analysis = py.import("sharpmod.analysis.box_analysis")?;
+        let profile = py.import("sharppy.sharptab.profile")?.getattr("Profile")?;
+        let accelerated = py
+            .import("sharpmod.sharptab.accelerated_profile")?
+            .getattr("AcceleratedConvectiveProfile")?;
+        let sharppy: std::path::PathBuf = py.import("sharppy")?.getattr("__file__")?.extract()?;
+        let pit = std::fs::read_to_string(
+            sharppy
+                .parent()
+                .unwrap()
+                .join("databases/sars/hail/02051500.PIT"),
+        )?;
+        let oax = include_str!("../../../../examples/soundings/14061619.OAX");
+        for (data, zero_depth) in [(pit.as_str(), true), (oax, false)] {
+            let text = data
+                .split_once("%RAW%")
+                .unwrap()
+                .1
+                .split_once("%END%")
+                .unwrap()
+                .0;
+            let rows = crate::parsing::parse_sounding_rows(text, -9999.).unwrap();
+            let fields = PyDict::new(py);
+            for (i, name) in ["pres", "hght", "tmpc", "dwpc", "wdir", "wspd"]
+                .iter()
+                .enumerate()
+            {
+                fields.set_item(*name, rows.iter().map(|row| row[i]).collect::<Vec<_>>())?;
+            }
+            fields.set_item("strictQC", false)?;
+            fields.set_item("location", "")?;
+            fields.set_item(
+                "date",
+                py.import("datetime")?
+                    .getattr("datetime")?
+                    .call1((2002, 5, 15))?,
+            )?;
+            let raw = profile.call((), Some(&fields))?;
+            let opened = accelerated.call_method1("copy", (&raw,))?;
+            assert!(box_motion_profile(&opened)?.is(&opened));
+            let srh: f64 = opened.getattr("right_esrh")?.get_item(0)?.extract()?;
+            // PIT has a valid 0 C dewpoint at 925 hPa. OAX has a deep layer
+            // whose parcel equilibrium height affects the Bunkers motion.
+            assert_eq!(srh == 0., zero_depth);
+            let tiers = PyDict::new(py);
+            tiers.set_item("tiers", ("fast", "composite"))?;
+            for source in [&raw, &opened] {
+                let values = analysis.call_method("analyze_profile", (source,), Some(&tiers))?;
+                assert_eq!(values.get_item("esrh")?.extract::<f64>()?, srh);
+                for (key, field) in [
+                    ("eff_inflow_base", "ebottom"),
+                    ("eff_inflow_top", "etop"),
+                    ("ebwd", "ebwspd"),
+                    ("critical_angle", "right_critical_angle"),
+                    ("scp", "scp"),
+                    ("left_scp", "left_scp"),
+                    ("stp_cin", "stp_cin"),
+                    ("stp_fixed", "stp_fixed"),
+                    ("sherbe", "sherbe"),
+                ] {
+                    assert_eq!(
+                        values.get_item(key)?.extract::<f64>()?,
+                        opened.getattr(field)?.extract::<f64>()?,
+                        "{key}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+}
 
 #[test]
 #[ignore = "requires SHARPMOD_BOX_DIAGNOSTIC_FIXTURE and the existing Python environment"]

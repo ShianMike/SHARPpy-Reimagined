@@ -72,6 +72,7 @@ REQUIRED_RUST_CAPABILITIES = (
     "parcel_trajectory",
     "profile_thermo",
     "profile_wind_layers",
+    "box_motion_profile",
     "igra_header",
     "igra_headers",
     "igra_level",

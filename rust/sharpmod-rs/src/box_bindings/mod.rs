@@ -272,7 +272,21 @@ fn extract_box_sounding<'py>(
     }
 }
 
+/// Resolve the same wind and parcel diagnostics as opening this box cell.
+/// A prepared sounding can carry user-adjusted storm motion. Rebuilding it
+/// from columns would silently reset that motion.
+#[pyfunction]
+fn box_motion_profile<'py>(prof: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let accelerated = PyModule::import(prof.py(), "sharpmod.sharptab.accelerated_profile")?
+        .getattr("AcceleratedConvectiveProfile")?;
+    if prof.is_instance(&accelerated)? {
+        return Ok(prof.clone());
+    }
+    accelerated.call_method1("copy", (prof,))
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(box_motion_profile, module)?)?;
     module.add_function(wrap_pyfunction!(decode_grib_box, module)?)?;
     module.add_function(wrap_pyfunction!(extract_box_sounding, module)?)?;
     trace_render::register(module)?;

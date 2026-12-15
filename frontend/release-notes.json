@@ -1,4 +1,13 @@
 {
+  "3.11.4": {
+    "summary": "Open more HRRR soundings where a pressure level overlaps the ground.",
+    "highlights": [
+      {
+        "title": "Keep the model surface",
+        "description": "When a near-surface level overlaps the ground, the app keeps the surface temperature, moisture and wind and skips the overlapping level. It still checks the rest of the sounding for height errors."
+      }
+    ]
+  },
   "3.11.3": {
     "summary": "Spend less time waiting for radar scans, detailed weather maps and soundings.",
     "highlights": [

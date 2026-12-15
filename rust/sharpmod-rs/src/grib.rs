@@ -1214,6 +1214,32 @@ impl RecordAssembler {
                     None,
                 )
             });
+        let height_m = |record: &LevelRecord| {
+            if self.saw_geopotential_height {
+                usable(record.geopotential_height, missing)
+            } else {
+                usable(record.geopotential, missing).map(|value| value / G0)
+            }
+        };
+        let original_level_count = self.levels.len();
+        if let Some(ground) = surface {
+            // HRRR can place the first lower-pressure isobar just under the
+            // terrain (up to 2.1 hPa and 18.4 m in the 2026-12-15 12Z F012
+            // 1013.2 hPa field). Exclude only this boundary overlap, including
+            // its vorticity. Leave deeper discrepancies and inversions to QC.
+            const MAX_PRESSURE_GAP_HPA: f64 = 2.5;
+            const MAX_DEPTH_M: f64 = 20.0;
+            let first = self
+                .levels
+                .partition_point(|record| record.pressure >= ground.pressure());
+            if self.levels.get(first).is_some_and(|record| {
+                ground.pressure() - record.pressure <= MAX_PRESSURE_GAP_HPA
+                    && height_m(record)
+                        .is_some_and(|z| (0.0..=MAX_DEPTH_M).contains(&(ground.height() - z)))
+            }) {
+                self.levels.remove(first);
+            }
+        }
         // Preserve a vorticity sample that is exactly coincident with the
         // verified ground. The profile row at that pressure is replaced by
         // the 2 m/10 m merge, but the pressure-level vorticity is still the
@@ -1243,7 +1269,6 @@ impl RecordAssembler {
             )
             .map(|absolute| absolute - coriolis_parameter(selected.latitude))
         });
-        let original_level_count = self.levels.len();
         if let Some(ground) = surface {
             self.levels
                 .retain(|record| record.pressure < ground.pressure());
@@ -1267,14 +1292,7 @@ impl RecordAssembler {
                 .map(|value| value - KELVIN_OFFSET)
                 .unwrap_or(output_missing);
 
-            let height = if self.saw_geopotential_height {
-                usable(record.geopotential_height, missing)
-            } else if self.saw_geopotential {
-                usable(record.geopotential, missing).map(|value| value / G0)
-            } else {
-                None
-            }
-            .unwrap_or(output_missing);
+            let height = height_m(record).unwrap_or(output_missing);
 
             let dewpoint = if self.saw_relative_humidity {
                 usable(record.relative_humidity, missing)

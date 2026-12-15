@@ -7,6 +7,8 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v3.11.4] - 2026-12-15
+
 ### Fixed
 
 - HRRR soundings can now open when the first pressure level sits at or

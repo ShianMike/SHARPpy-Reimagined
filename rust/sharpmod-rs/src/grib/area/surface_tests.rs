@@ -48,6 +48,11 @@ fn hrrr_surface_overlap_preserves_the_ground_and_checks_the_remaining_column() {
             )
             .unwrap();
         assert_eq!(point.below_ground_levels_removed, removed);
+        let mut samples = vec![(1025.0, 1.0), (1013.7, 2.0), (pressure, 3.0), (1000.0, 4.0)];
+        super::columns::retain_profile_vorticity(&mut samples, &point);
+        assert_eq!(samples.first(), Some(&(1013.7, 2.0)));
+        assert_eq!(samples.last(), Some(&(1000.0, 4.0)));
+        assert_eq!(samples.contains(&(pressure, 3.0)), removed == 0);
         let cols: Vec<_> = point.matrix.chunks_exact(point.level_count).collect();
         if removed == 1 {
             assert_eq!(cols[0], [1013.7, 1000.0, 975.0]);

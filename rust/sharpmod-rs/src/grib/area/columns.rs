@@ -5,6 +5,17 @@ use crate::box_soundings::grid::Cell;
 
 type Columns = (Vec<DecodedPoint>, Vec<Vec<(f64, f64)>>, f64, f64);
 
+pub(super) fn retain_profile_vorticity(values: &mut Vec<(f64, f64)>, profile: &DecodedPoint) {
+    if !profile.surface_merged {
+        values.clear();
+        return;
+    }
+    // Assembly removes a prefix of the descending isobars. Keep the sample
+    // exactly at ground pressure, but never interpolate across a discarded row.
+    let pressures = &profile.matrix[..profile.level_count];
+    values.retain(|(p, _)| p == &pressures[0] || pressures.get(1).is_some_and(|first| p <= first));
+}
+
 pub(super) fn decode(
     api: &EccodesApi,
     mapping: &[u8],
@@ -86,11 +97,7 @@ pub(super) fn decode(
         .into_iter()
         .zip(&profiles)
         .map(|(mut values, profile)| {
-            if profile.surface_merged {
-                values.retain(|(pressure, _)| *pressure <= profile.matrix[0]);
-            } else {
-                values.clear();
-            }
+            retain_profile_vorticity(&mut values, profile);
             values
         })
         .collect();

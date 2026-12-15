@@ -10,16 +10,22 @@
 ![Python 3.11–3.13 + Rust](https://img.shields.io/badge/Analysis-Python_+_Rust-3776AB)
 [![BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue)](LICENSE)
 
-[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3113---2026-12-14)
+[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#unreleased)
 
 If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of this GitHub page to support the project.
 
 </div>
 
-## What's new in 3.11.3
+## What's new in 3.11.4 (unreleased)
 
 The [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
 shows the version available to download.
+
+- **HRRR soundings.** When a near-surface pressure level overlaps the ground,
+  the decoder keeps the model surface and skips the overlapping level.
+  The rest of the sounding still has to pass physical quality checks.
+
+**Highlights from the published 3.11.3 release**
 
 - **Radar.** NEXRAD Level II scans decode in parallel on multicore systems.
   Matching radar frames share the work of projecting measurements onto the map.

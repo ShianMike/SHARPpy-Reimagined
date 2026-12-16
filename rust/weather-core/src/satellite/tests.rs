@@ -3567,6 +3567,50 @@ fn large_cmi_dqf_pairs_fit_peak_limit_via_compact_bitmask_and_streamed_cmi() {
         is_full_dataset: true,
     };
 
+    // Force streamed dispatch through the real shared frame renderer (`render_goes_frame_file`)
+    // on the 8 KiB CMI + 4 KiB DQF HDF5 fixture using a 10 KiB peak budget that rejects whole-grid
+    // `plan_goes_render_window` (~12.3 KiB minimum) while admitting `plan_streamed_cmi_render`,
+    // and assert decoded PNG pixels and coverage match `render_goes_frame` bit-for-bit.
+    let small_stream_budget = ReadBudget {
+        parallel_total_bytes: 0,
+        parallel_scratch_bytes: 4 * 1024,
+        serial_slice_peak_bytes: 10 * 1024,
+        max_peak_bytes: 10 * 1024,
+    };
+    assert!(plan_goes_render_window(
+        cmi_spec,
+        Some(dqf_spec),
+        false,
+        ny,
+        nx,
+        0,
+        ny,
+        0,
+        nx,
+        2,
+        small_stream_budget,
+    )
+    .is_err());
+    for channel in ["visible", "infrared"] {
+        let (ref_png, ref_cov, _) = render_goes_frame(&h5_with_dqf, bounds, channel, 256).unwrap();
+        let (unmasked_png, unmasked_cov, _) =
+            render_goes_frame(&h5_no_dqf, bounds, channel, 256).unwrap();
+        let (stream_png, stream_cov, _) =
+            render_goes_frame_with_budget(&h5_with_dqf, bounds, channel, 256, small_stream_budget)
+                .unwrap();
+        let (ref_meta, ref_decoded) = decode_test_png(&ref_png);
+        let (_, unmasked_decoded) = decode_test_png(&unmasked_png);
+        let (stream_meta, stream_decoded) = decode_test_png(&stream_png);
+        assert_eq!(stream_meta, ref_meta, "PNG metadata mismatch for {channel}");
+        assert_eq!(
+            stream_decoded, ref_decoded,
+            "streamed frame renderer pixels must match ordinary render_goes_frame for {channel}"
+        );
+        assert_eq!(stream_cov, ref_cov);
+        assert!(stream_cov < unmasked_cov);
+        assert_ne!(stream_decoded, unmasked_decoded);
+    }
+
     let semi_major = 6_378_137.0;
     let semi_minor = 6_356_752.314_14;
     let geom = ProjectionGeom {
@@ -3826,16 +3870,27 @@ fn large_cmi_dqf_pairs_fit_peak_limit_via_compact_bitmask_and_streamed_cmi() {
 fn chunk_index_working_sets_and_retained_caches_are_budgeted_and_inspected() {
     // 1. Heavy chunk-index working sets throttle parallel worker fan-out and reject pathological
     //    chunk counts whose index traversal + retained cache exceeds `max_peak_bytes`.
-    let heavy_btree = RegionPlanSpec {
+    //    Use 4,096 records so `MAX_FULL_INDEX_WALK_RECORDS` (16,384) permits 4 parallel calls:
+    //    with 0 fixed traversal bytes all 4 bands run, whereas a 12 MiB per-traversal working set
+    //    throttles 4 workers down to 2 bands under a 28 MiB parallel scratch ceiling.
+    let unthrottled_btree = RegionPlanSpec {
         chunks: Some(&[4, 4]),
         chunk_index: ChunkIndexProfile::FullWalk {
-            dataset_chunks: 262_144,
-            total_records: 262_144,
-            call_fixed_bytes: 12 * 1024 * 1024, // 12 MiB per concurrent traversal
+            dataset_chunks: 4_096,
+            total_records: 4_096,
+            call_fixed_bytes: 0,
         },
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 2,
         is_full_dataset: false,
+    };
+    let heavy_btree = RegionPlanSpec {
+        chunk_index: ChunkIndexProfile::FullWalk {
+            dataset_chunks: 4_096,
+            total_records: 4_096,
+            call_fixed_bytes: 12 * 1024 * 1024, // 12 MiB per concurrent traversal
+        },
+        ..unthrottled_btree
     };
     let tight_scratch = ReadBudget {
         parallel_total_bytes: 128 * 1024 * 1024,
@@ -3843,20 +3898,29 @@ fn chunk_index_working_sets_and_retained_caches_are_budgeted_and_inspected() {
         serial_slice_peak_bytes: MAX_READ_BYTES,
         max_peak_bytes: MAX_SINGLE_READ_PEAK_BYTES,
     };
-    let throttled = plan_region_read(heavy_btree, 0, 64, 0, 64, 4, tight_scratch).unwrap();
-    match throttled {
-        ReadPlan::Serial { .. } => {}
+    let unthrottled = plan_region_read(unthrottled_btree, 0, 64, 0, 64, 4, tight_scratch).unwrap();
+    match unthrottled {
         ReadPlan::Bands {
             bands_count,
             peak_bytes,
             ..
         } => {
-            assert!(bands_count <= 2);
+            assert_eq!(bands_count, 4);
             assert!(peak_bytes <= tight_scratch.parallel_total_bytes);
         }
-        other => {
-            panic!("expected Serial or <=2-worker Bands under 12 MiB index walk, got {other:?}")
+        other => panic!("expected 4-band parallel plan without traversal charge, got {other:?}"),
+    }
+    let throttled = plan_region_read(heavy_btree, 0, 64, 0, 64, 4, tight_scratch).unwrap();
+    match throttled {
+        ReadPlan::Bands {
+            bands_count,
+            peak_bytes,
+            ..
+        } => {
+            assert_eq!(bands_count, 2);
+            assert!(peak_bytes <= tight_scratch.parallel_total_bytes);
         }
+        other => panic!("expected 2-band parallel plan under 12 MiB index walk, got {other:?}"),
     }
 
     // Pathological B-tree chunk count whose per-traversal working set + retained cache exceeds
@@ -4049,4 +4113,1095 @@ fn chunk_index_working_sets_and_retained_caches_are_budgeted_and_inspected() {
         }
         other => panic!("expected FullWalk profile for B-tree v1 HDF5 dataset, got {other:?}"),
     }
+}
+
+fn decode_test_png(png_bytes: &[u8]) -> ((u32, u32, png::ColorType, png::BitDepth), Vec<u8>) {
+    let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0_u8; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    buf.truncate(info.buffer_size());
+    (
+        (info.width, info.height, info.color_type, info.bit_depth),
+        buf,
+    )
+}
+
+struct TestChunkedU8Dataset<'a> {
+    chunk_dims: (u32, u32),
+    filters: &'a [(u16, &'a [u32])],
+    /// Stored chunks as `(off_y, off_x, filter_mask, payload)`.
+    chunks: Vec<(u64, u64, u32, Vec<u8>)>,
+    use_single_chunk_layout: bool,
+    fill: u8,
+    scale: f64,
+    offset: f64,
+}
+
+enum TestCmiSpec<'a> {
+    I16Implicit {
+        values: &'a [i16],
+        chunk_dims: (u32, u32),
+        scale: f64,
+        offset: f64,
+    },
+    U8Filtered(TestChunkedU8Dataset<'a>),
+}
+
+fn pack_u8_btree_chunks<F>(
+    values: &[u8],
+    ny: usize,
+    nx: usize,
+    cy: u32,
+    cx: u32,
+    fill: u8,
+    mut transform: F,
+) -> Vec<(u64, u64, u32, Vec<u8>)>
+where
+    F: FnMut(usize, usize, Vec<u8>) -> (u32, Vec<u8>),
+{
+    let cy_u = cy as usize;
+    let cx_u = cx as usize;
+    let n_cr = ny.div_ceil(cy_u);
+    let n_cc = nx.div_ceil(cx_u);
+    let mut out = Vec::with_capacity(n_cr * n_cc);
+    for cr in 0..n_cr {
+        for cc in 0..n_cc {
+            let mut raw = Vec::with_capacity(cy_u * cx_u);
+            for lr in 0..cy_u {
+                for lc in 0..cx_u {
+                    let r = cr * cy_u + lr;
+                    let c = cc * cx_u + lc;
+                    raw.push(if r < ny && c < nx {
+                        values[r * nx + c]
+                    } else {
+                        fill
+                    });
+                }
+            }
+            let (mask, payload) = transform(cr, cc, raw);
+            out.push(((cr * cy_u) as u64, (cc * cx_u) as u64, mask, payload));
+        }
+    }
+    out
+}
+
+fn build_filtered_goes_hdf5(
+    x_axis: &[f64],
+    y_axis: &[f64],
+    cmi: TestCmiSpec<'_>,
+    dqf: Option<TestChunkedU8Dataset<'_>>,
+    lon_origin: f64,
+) -> Vec<u8> {
+    use hdf5_reader::checksum::jenkins_lookup3;
+    use hdf5_reader::superblock::HDF5_MAGIC;
+
+    let nx = x_axis.len();
+    let ny = y_axis.len();
+    let pad8 = |bytes: &[u8]| -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        out.resize((bytes.len() + 7) & !7, 0);
+        out
+    };
+    let ohdr_msg = |msg_type: u8, payload: &[u8]| -> Vec<u8> {
+        let mut m = Vec::with_capacity(4 + payload.len());
+        m.push(msg_type);
+        m.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        m.push(0);
+        m.extend_from_slice(payload);
+        m
+    };
+    let build_ohdr = |msgs: &[Vec<u8>]| -> Vec<u8> {
+        let body_len: usize = msgs.iter().map(Vec::len).sum();
+        let mut out = Vec::with_capacity(10 + body_len + 4);
+        out.extend_from_slice(b"OHDR");
+        out.push(2);
+        out.push(0x02);
+        out.extend_from_slice(&(body_len as u32).to_le_bytes());
+        for m in msgs {
+            out.extend_from_slice(m);
+        }
+        let csum = jenkins_lookup3(&out);
+        out.extend_from_slice(&csum.to_le_bytes());
+        out
+    };
+    let ds_bytes = |dims: &[u64]| -> Vec<u8> {
+        let mut b = vec![1, dims.len() as u8, 0, 0, 0, 0, 0, 0];
+        for &d in dims {
+            b.extend_from_slice(&d.to_le_bytes());
+        }
+        b
+    };
+    let dt_f64 = || -> Vec<u8> {
+        let mut b = Vec::with_capacity(20);
+        b.extend_from_slice(&(1_u32 | (1 << 4) | (0x20 << 8)).to_le_bytes());
+        b.extend_from_slice(&8_u32.to_le_bytes());
+        b.extend_from_slice(&0_u16.to_le_bytes());
+        b.extend_from_slice(&64_u16.to_le_bytes());
+        b.extend_from_slice(&[52, 11, 0, 52]);
+        b.extend_from_slice(&1023_u32.to_le_bytes());
+        b
+    };
+    let dt_int = |size: u8, signed: bool| -> Vec<u8> {
+        let mut b = Vec::with_capacity(12);
+        let flags = if signed { 0x08_u32 } else { 0 };
+        b.extend_from_slice(&((1 << 4) | (flags << 8)).to_le_bytes());
+        b.extend_from_slice(&(u32::from(size)).to_le_bytes());
+        b.extend_from_slice(&0_u16.to_le_bytes());
+        b.extend_from_slice(&(u16::from(size) * 8).to_le_bytes());
+        b
+    };
+    let dt_str = |len: usize| -> Vec<u8> {
+        let mut b = Vec::with_capacity(8);
+        b.extend_from_slice(&(3_u32 | (1 << 4)).to_le_bytes());
+        b.extend_from_slice(&(len as u32).to_le_bytes());
+        b
+    };
+    let attr_msg = |name: &str, dt: &[u8], raw_val: &[u8]| -> Vec<u8> {
+        let ds = ds_bytes(&[]);
+        let mut p = Vec::new();
+        p.push(1);
+        p.push(0);
+        p.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        p.extend_from_slice(&(dt.len() as u16).to_le_bytes());
+        p.extend_from_slice(&(ds.len() as u16).to_le_bytes());
+        p.extend_from_slice(&pad8(name.as_bytes()));
+        p.extend_from_slice(&pad8(dt));
+        p.extend_from_slice(&pad8(&ds));
+        p.extend_from_slice(raw_val);
+        ohdr_msg(0x0C, &p)
+    };
+    let link_msg = |name: &str, addr: u64| -> Vec<u8> {
+        let mut p = Vec::with_capacity(3 + name.len() + 8);
+        p.push(1);
+        p.push(0);
+        p.push(name.len() as u8);
+        p.extend_from_slice(name.as_bytes());
+        p.extend_from_slice(&addr.to_le_bytes());
+        ohdr_msg(0x06, &p)
+    };
+    let layout_contig = |addr: u64, size: usize| -> Vec<u8> {
+        let mut p = vec![4, 1];
+        p.extend_from_slice(&addr.to_le_bytes());
+        p.extend_from_slice(&(size as u64).to_le_bytes());
+        ohdr_msg(0x08, &p)
+    };
+    let layout_implicit_2d = |cy: u32, cx: u32, addr: u64| -> Vec<u8> {
+        let mut p = vec![4, 2, 0, 2, 4];
+        p.extend_from_slice(&cy.to_le_bytes());
+        p.extend_from_slice(&cx.to_le_bytes());
+        p.push(2);
+        p.extend_from_slice(&addr.to_le_bytes());
+        ohdr_msg(0x08, &p)
+    };
+    let filter_pipeline_msg = |filters: &[(u16, &[u32])]| -> Vec<u8> {
+        let mut p = vec![2_u8, filters.len() as u8];
+        for &(id, cd) in filters {
+            p.extend_from_slice(&id.to_le_bytes());
+            if id >= 256 {
+                p.extend_from_slice(&0_u16.to_le_bytes());
+            }
+            p.extend_from_slice(&1_u16.to_le_bytes());
+            p.extend_from_slice(&(cd.len() as u16).to_le_bytes());
+            for &val in cd {
+                p.extend_from_slice(&val.to_le_bytes());
+            }
+        }
+        ohdr_msg(0x0B, &p)
+    };
+
+    let mut file = vec![0_u8; 48];
+    let push_blob = |buf: &mut Vec<u8>, bytes: &[u8]| -> u64 {
+        buf.resize((buf.len() + 7) & !7, 0);
+        let addr = buf.len() as u64;
+        buf.extend_from_slice(bytes);
+        addr
+    };
+    let emit_u8_chunked_layout = |buf: &mut Vec<u8>, spec: &TestChunkedU8Dataset<'_>| -> Vec<u8> {
+        let (cy, cx) = spec.chunk_dims;
+        if spec.use_single_chunk_layout {
+            assert_eq!(spec.chunks.len(), 1);
+            let (_, _, mask, ref payload) = spec.chunks[0];
+            let chunk_addr = push_blob(buf, payload);
+            let mut p = vec![4, 2, 0x02, 2, 4];
+            p.extend_from_slice(&cy.to_le_bytes());
+            p.extend_from_slice(&cx.to_le_bytes());
+            p.push(1);
+            p.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+            p.extend_from_slice(&mask.to_le_bytes());
+            p.extend_from_slice(&chunk_addr.to_le_bytes());
+            ohdr_msg(0x08, &p)
+        } else {
+            let mut placed = Vec::with_capacity(spec.chunks.len());
+            for (off_y, off_x, mask, payload) in &spec.chunks {
+                let addr = push_blob(buf, payload);
+                placed.push((*off_y, *off_x, *mask, payload.len() as u32, addr));
+            }
+            let mut node = Vec::new();
+            node.extend_from_slice(b"TREE");
+            node.push(1);
+            node.push(0);
+            node.extend_from_slice(&(placed.len() as u16).to_le_bytes());
+            node.extend_from_slice(&u64::MAX.to_le_bytes());
+            node.extend_from_slice(&u64::MAX.to_le_bytes());
+            for &(off_y, off_x, mask, chunk_size, addr) in &placed {
+                node.extend_from_slice(&chunk_size.to_le_bytes());
+                node.extend_from_slice(&mask.to_le_bytes());
+                node.extend_from_slice(&off_y.to_le_bytes());
+                node.extend_from_slice(&off_x.to_le_bytes());
+                node.extend_from_slice(&0_u64.to_le_bytes());
+                node.extend_from_slice(&addr.to_le_bytes());
+            }
+            node.extend_from_slice(&0_u32.to_le_bytes());
+            node.extend_from_slice(&0_u32.to_le_bytes());
+            node.extend_from_slice(&(ny as u64).to_le_bytes());
+            node.extend_from_slice(&(nx as u64).to_le_bytes());
+            node.extend_from_slice(&0_u64.to_le_bytes());
+            let btree_addr = push_blob(buf, &node);
+            let mut p = vec![3, 2, 3];
+            p.extend_from_slice(&btree_addr.to_le_bytes());
+            p.extend_from_slice(&cy.to_le_bytes());
+            p.extend_from_slice(&cx.to_le_bytes());
+            p.extend_from_slice(&1_u32.to_le_bytes());
+            ohdr_msg(0x08, &p)
+        }
+    };
+
+    let x_raw: Vec<u8> = x_axis.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let y_raw: Vec<u8> = y_axis.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let x_data_addr = push_blob(&mut file, &x_raw);
+    let y_data_addr = push_blob(&mut file, &y_raw);
+    let proj_data_addr = push_blob(&mut file, &0_i32.to_le_bytes());
+
+    let f64_dt = dt_f64();
+    let i16_dt = dt_int(2, true);
+    let u8_dt = dt_int(1, false);
+
+    let x_ohdr = build_ohdr(&[
+        ohdr_msg(0x01, &ds_bytes(&[nx as u64])),
+        ohdr_msg(0x03, &f64_dt),
+        layout_contig(x_data_addr, x_raw.len()),
+    ]);
+    let x_addr = push_blob(&mut file, &x_ohdr);
+
+    let y_ohdr = build_ohdr(&[
+        ohdr_msg(0x01, &ds_bytes(&[ny as u64])),
+        ohdr_msg(0x03, &f64_dt),
+        layout_contig(y_data_addr, y_raw.len()),
+    ]);
+    let y_addr = push_blob(&mut file, &y_ohdr);
+
+    let proj_ohdr = build_ohdr(&[
+        ohdr_msg(0x01, &ds_bytes(&[])),
+        ohdr_msg(0x03, &dt_int(4, true)),
+        layout_contig(proj_data_addr, 4),
+        attr_msg(
+            "perspective_point_height",
+            &f64_dt,
+            &35_786_023.0_f64.to_le_bytes(),
+        ),
+        attr_msg(
+            "longitude_of_projection_origin",
+            &f64_dt,
+            &lon_origin.to_le_bytes(),
+        ),
+        attr_msg("sweep_angle_axis", &dt_str(1), b"x"),
+        attr_msg("semi_major_axis", &f64_dt, &6_378_137.0_f64.to_le_bytes()),
+        attr_msg(
+            "semi_minor_axis",
+            &f64_dt,
+            &6_356_752.314_14_f64.to_le_bytes(),
+        ),
+    ]);
+    let proj_addr = push_blob(&mut file, &proj_ohdr);
+
+    let cmi_ohdr = match &cmi {
+        TestCmiSpec::I16Implicit {
+            values,
+            chunk_dims: (cy, cx),
+            scale,
+            offset,
+        } => {
+            assert_eq!(values.len(), ny * nx);
+            let cy_u = *cy as usize;
+            let cx_u = *cx as usize;
+            let n_cr = ny.div_ceil(cy_u);
+            let n_cc = nx.div_ceil(cx_u);
+            let mut cmi_bytes = Vec::with_capacity(n_cr * n_cc * cy_u * cx_u * 2);
+            for cr in 0..n_cr {
+                for cc in 0..n_cc {
+                    for lr in 0..cy_u {
+                        for lc in 0..cx_u {
+                            let r = cr * cy_u + lr;
+                            let c = cc * cx_u + lc;
+                            let v = if r < ny && c < nx {
+                                values[r * nx + c]
+                            } else {
+                                32767
+                            };
+                            cmi_bytes.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                }
+            }
+            let cmi_data_addr = push_blob(&mut file, &cmi_bytes);
+            build_ohdr(&[
+                ohdr_msg(0x01, &ds_bytes(&[ny as u64, nx as u64])),
+                ohdr_msg(0x03, &i16_dt),
+                layout_implicit_2d(*cy, *cx, cmi_data_addr),
+                attr_msg("_FillValue", &i16_dt, &32767_i16.to_le_bytes()),
+                attr_msg("scale_factor", &f64_dt, &scale.to_le_bytes()),
+                attr_msg("add_offset", &f64_dt, &offset.to_le_bytes()),
+            ])
+        }
+        TestCmiSpec::U8Filtered(spec) => {
+            let layout_msg = emit_u8_chunked_layout(&mut file, spec);
+            let mut msgs = vec![
+                ohdr_msg(0x01, &ds_bytes(&[ny as u64, nx as u64])),
+                ohdr_msg(0x03, &u8_dt),
+                layout_msg,
+            ];
+            if !spec.filters.is_empty() {
+                msgs.push(filter_pipeline_msg(spec.filters));
+            }
+            msgs.push(attr_msg("_FillValue", &u8_dt, &[spec.fill]));
+            msgs.push(attr_msg("scale_factor", &f64_dt, &spec.scale.to_le_bytes()));
+            msgs.push(attr_msg("add_offset", &f64_dt, &spec.offset.to_le_bytes()));
+            build_ohdr(&msgs)
+        }
+    };
+    let cmi_addr = push_blob(&mut file, &cmi_ohdr);
+
+    let mut root_links = vec![
+        link_msg("x", x_addr),
+        link_msg("y", y_addr),
+        link_msg("goes_imager_projection", proj_addr),
+        link_msg("CMI", cmi_addr),
+    ];
+
+    if let Some(ref dqf_spec) = dqf {
+        let layout_msg = emit_u8_chunked_layout(&mut file, dqf_spec);
+        let mut msgs = vec![
+            ohdr_msg(0x01, &ds_bytes(&[ny as u64, nx as u64])),
+            ohdr_msg(0x03, &u8_dt),
+            layout_msg,
+        ];
+        if !dqf_spec.filters.is_empty() {
+            msgs.push(filter_pipeline_msg(dqf_spec.filters));
+        }
+        msgs.push(attr_msg("_FillValue", &u8_dt, &[dqf_spec.fill]));
+        let dqf_ohdr = build_ohdr(&msgs);
+        let dqf_addr = push_blob(&mut file, &dqf_ohdr);
+        root_links.push(link_msg("DQF", dqf_addr));
+    }
+
+    let root_ohdr = build_ohdr(&root_links);
+    let root_addr = push_blob(&mut file, &root_ohdr);
+
+    let total_len = file.len() as u64;
+    let mut sb = Vec::with_capacity(48);
+    sb.extend_from_slice(&HDF5_MAGIC);
+    sb.extend_from_slice(&[2, 8, 8, 0]);
+    sb.extend_from_slice(&0_u64.to_le_bytes());
+    sb.extend_from_slice(&u64::MAX.to_le_bytes());
+    sb.extend_from_slice(&total_len.to_le_bytes());
+    sb.extend_from_slice(&root_addr.to_le_bytes());
+    let sb_csum = jenkins_lookup3(&sb);
+    sb.extend_from_slice(&sb_csum.to_le_bytes());
+    file[..48].copy_from_slice(&sb);
+    file
+}
+
+#[test]
+fn unsupported_dqf_filter_omits_dqf_and_renders_cmi_cleanly() {
+    let ny = 64;
+    let nx = 64;
+    let x_axis: Vec<f64> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let y_axis: Vec<f64> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .collect();
+    let cmi_vals: Vec<i16> = (0..(ny * nx))
+        .map(|i| ((i * 37 + 11) % 1100) as i16)
+        .collect();
+    let dqf_vals: Vec<u8> = (0..(ny * nx))
+        .map(|i| if i % 4 == 0 { 2 } else { 0 })
+        .collect();
+    let bounds = Bounds {
+        west: -78.0,
+        east: -72.0,
+        south: 30.0,
+        north: 40.0,
+    };
+
+    // Baseline without DQF and baseline with a bounded readable DQF.
+    let h5_no_dqf = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Implicit {
+            values: &cmi_vals,
+            chunk_dims: (16, 16),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        None,
+        -75.0,
+    );
+    let h5_valid_dqf = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Implicit {
+            values: &cmi_vals,
+            chunk_dims: (16, 16),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: &[],
+            chunks: pack_u8_btree_chunks(&dqf_vals, ny, nx, 16, 16, 255, |_, _, raw| (0, raw)),
+            use_single_chunk_layout: false,
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+
+    // Shape-matched 64x64 DQF declaring an active unsupported user-defined filter (id = 32000,
+    // `filter_mask = 0`) with garbage filtered chunk bytes that would fail if DQF were read.
+    let unsupported_filters: &[(u16, &[u32])] = &[(32_000, &[])];
+    let h5_bad_dqf = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Implicit {
+            values: &cmi_vals,
+            chunk_dims: (16, 16),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: unsupported_filters,
+            chunks: pack_u8_btree_chunks(&dqf_vals, ny, nx, 16, 16, 255, |_, _, _| {
+                (0, vec![0xde, 0xad, 0xbe, 0xef])
+            }),
+            use_single_chunk_layout: false,
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+
+    let parsed = Hdf5File::from_bytes_with_options(&h5_bad_dqf, hdf5_open_options()).unwrap();
+    let bad_dqf_ds = parsed.dataset("DQF").unwrap();
+    assert_eq!(
+        dataset_region_chunk_filter_scratch(&parsed, &bad_dqf_ds, 1, 0, ny, 0, nx),
+        ChunkFilterScratch::Unbounded
+    );
+
+    let (png_no_dqf, cov_no_dqf, _) =
+        render_goes_frame(&h5_no_dqf, bounds, "visible", 4096).unwrap();
+    let (_, cov_valid_dqf, _) = render_goes_frame(&h5_valid_dqf, bounds, "visible", 4096).unwrap();
+    assert!(cov_valid_dqf < cov_no_dqf);
+
+    let (png_borrowed, cov_borrowed, _) =
+        render_goes_frame(&h5_bad_dqf, bounds, "visible", 4096).unwrap();
+    let (png_owned, cov_owned, _) =
+        render_goes_frame_owned(h5_bad_dqf, bounds, "visible", 4096).unwrap();
+    assert_eq!(cov_borrowed, cov_no_dqf);
+    assert_eq!(cov_owned, cov_no_dqf);
+    assert_eq!(decode_test_png(&png_borrowed), decode_test_png(&png_no_dqf));
+    assert_eq!(decode_test_png(&png_owned), decode_test_png(&png_no_dqf));
+}
+
+#[test]
+fn skipped_filter_mask_chunks_render_cleanly_while_active_unknown_filter_rejects() {
+    use std::io::Write;
+
+    let ny = 64;
+    let nx = 64;
+    let x_axis: Vec<f64> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let y_axis: Vec<f64> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .collect();
+    let cmi_u8: Vec<u8> = (0..(ny * nx))
+        .map(|i| {
+            if i % 31 == 0 {
+                255
+            } else {
+                ((i * 19 + 7) % 240) as u8
+            }
+        })
+        .collect();
+    let bounds = Bounds {
+        west: -78.0,
+        east: -72.0,
+        south: 30.0,
+        north: 40.0,
+    };
+
+    // Unfiltered u8 CMI reference.
+    let h5_ref = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: &[],
+            chunks: pack_u8_btree_chunks(&cmi_u8, ny, nx, 16, 16, 255, |_, _, raw| (0, raw)),
+            use_single_chunk_layout: false,
+            fill: 255,
+            scale: 0.005,
+            offset: 0.0,
+        }),
+        None,
+        -75.0,
+    );
+    let (ref_vis_png, ref_vis_cov, _) =
+        render_goes_frame(&h5_ref, bounds, "visible", 4096).unwrap();
+    let (ref_ir_png, ref_ir_cov, _) = render_goes_frame(&h5_ref, bounds, "infrared", 4096).unwrap();
+
+    // 1. B-tree v1 u8 CMI declaring unsupported filter ID 32000 where every stored chunk skips
+    //    bit 0 (`filter_mask = 0b01`): both `render_goes_frame` and `render_goes_frame_owned`
+    //    succeed and match the unfiltered reference bit-for-bit.
+    let unknown_only: &[(u16, &[u32])] = &[(32_000, &[])];
+    let h5_skipped_btree = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: unknown_only,
+            chunks: pack_u8_btree_chunks(&cmi_u8, ny, nx, 16, 16, 255, |_, _, raw| (0b01, raw)),
+            use_single_chunk_layout: false,
+            fill: 255,
+            scale: 0.005,
+            offset: 0.0,
+        }),
+        None,
+        -75.0,
+    );
+    let file_skipped =
+        Hdf5File::from_bytes_with_options(&h5_skipped_btree, hdf5_open_options()).unwrap();
+    let ds_skipped = file_skipped.dataset("CMI").unwrap();
+    assert_eq!(
+        dataset_region_chunk_filter_scratch(&file_skipped, &ds_skipped, 1, 0, ny, 0, nx),
+        ChunkFilterScratch::SingleBuffer
+    );
+    let (got_vis_png, got_vis_cov, _) =
+        render_goes_frame(&h5_skipped_btree, bounds, "visible", 4096).unwrap();
+    let (got_owned_ir_png, got_owned_ir_cov, _) =
+        render_goes_frame_owned(h5_skipped_btree, bounds, "infrared", 4096).unwrap();
+    assert_eq!(got_vis_cov, ref_vis_cov);
+    assert_eq!(got_owned_ir_cov, ref_ir_cov);
+    assert_eq!(decode_test_png(&got_vis_png), decode_test_png(&ref_vis_png));
+    assert_eq!(
+        decode_test_png(&got_owned_ir_png),
+        decode_test_png(&ref_ir_png)
+    );
+
+    // 2. SingleChunk v4 layout + two-stage pipeline `[Filter(32000), DEFLATE]` where stage 0 is
+    //    skipped (`filter_mask = 0b01`) and stage 1 (DEFLATE) is active on the stored chunk.
+    let unknown_plus_deflate: &[(u16, &[u32])] = &[
+        (32_000, &[]),
+        (hdf5_reader::messages::filter_pipeline::FILTER_DEFLATE, &[6]),
+    ];
+    let deflate_bytes = |raw: &[u8]| -> Vec<u8> {
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(raw).unwrap();
+        enc.finish().unwrap()
+    };
+    let h5_single_chunk_skipped = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
+            chunk_dims: (64, 64),
+            filters: unknown_plus_deflate,
+            chunks: vec![(0, 0, 0b01, deflate_bytes(&cmi_u8))],
+            use_single_chunk_layout: true,
+            fill: 255,
+            scale: 0.005,
+            offset: 0.0,
+        }),
+        None,
+        -75.0,
+    );
+    let (sc_borrowed_png, sc_borrowed_cov, _) =
+        render_goes_frame(&h5_single_chunk_skipped, bounds, "visible", 4096).unwrap();
+    let (sc_owned_png, sc_owned_cov, _) =
+        render_goes_frame_owned(h5_single_chunk_skipped, bounds, "visible", 4096).unwrap();
+    assert_eq!(sc_borrowed_cov, ref_vis_cov);
+    assert_eq!(sc_owned_cov, ref_vis_cov);
+    assert_eq!(
+        decode_test_png(&sc_borrowed_png),
+        decode_test_png(&ref_vis_png)
+    );
+    assert_eq!(
+        decode_test_png(&sc_owned_png),
+        decode_test_png(&ref_vis_png)
+    );
+
+    // 3. Region-scoped inspection: when chunks in `[0, 32) x [0, 32)` skip `Filter(32000)` while
+    //    the bottom-right chunk `(48, 48)` leaves `Filter(32000)` active (`filter_mask = 0`),
+    //    `dataset_region_chunk_filter_scratch` admits `[0, 32) x [0, 32)` and rejects the full
+    //    grid `[0, 64) x [0, 64)`, and full-grid rendering rejects cleanly.
+    let h5_partial_active = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: unknown_only,
+            chunks: pack_u8_btree_chunks(&cmi_u8, ny, nx, 16, 16, 255, |cr, cc, raw| {
+                let mask = if cr == 3 && cc == 3 { 0 } else { 0b01 };
+                (mask, raw)
+            }),
+            use_single_chunk_layout: false,
+            fill: 255,
+            scale: 0.005,
+            offset: 0.0,
+        }),
+        None,
+        -75.0,
+    );
+    let file_partial =
+        Hdf5File::from_bytes_with_options(&h5_partial_active, hdf5_open_options()).unwrap();
+    let ds_partial = file_partial.dataset("CMI").unwrap();
+    assert_eq!(
+        dataset_region_chunk_filter_scratch(&file_partial, &ds_partial, 1, 0, 32, 0, 32),
+        ChunkFilterScratch::SingleBuffer
+    );
+    assert_eq!(
+        dataset_region_chunk_filter_scratch(&file_partial, &ds_partial, 1, 0, ny, 0, nx),
+        ChunkFilterScratch::Unbounded
+    );
+    assert!(render_goes_frame(&h5_partial_active, bounds, "visible", 4096).is_err());
+    assert!(render_goes_frame_owned(h5_partial_active, bounds, "visible", 4096).is_err());
+}
+
+#[test]
+fn cold_raw_full_peak_counts_both_working_and_cached_chunk_indexes() {
+    // 30 MiB full dataset (`3840 x 4096` u16 = 31,457,280 B <= 32 MiB hot full-dataset cache cap)
+    // with `32 x 32` chunks (`120 x 128 = 15,360` chunks) on a legacy B-tree (`FullWalk(15,360)`).
+    // During cold `read_raw_bytes()`, `hdf5-reader` clones `dst` into `full_dataset_bytes` while
+    // BOTH the working `entries: Vec<ChunkEntry>` (`15,360 * 64` B) and cached
+    // `full_chunk_entries` (`15,360 * 64 + 128` B) are live alongside the two 30 MiB grid buffers,
+    // then drops the working index when `read_raw_bytes()` returns.
+    let ny = 3840_usize;
+    let nx = 4096_usize;
+    let elem_size = 2_usize;
+    let total_bytes = ny * nx * elem_size; // 30 MiB
+    assert_eq!(total_bytes, 30 * 1024 * 1024);
+    let num_chunks = (ny / 32) * (nx / 32);
+    assert_eq!(num_chunks, 15_360);
+
+    let spec = RegionPlanSpec {
+        chunks: Some(&[32, 32]),
+        chunk_index: ChunkIndexProfile::full_walk(num_chunks),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size,
+        is_full_dataset: true,
+    };
+
+    let working_index_bytes = num_chunks * 64;
+    let cached_index_bytes = num_chunks * 64 + 128;
+    let expected_retained = 2 * total_bytes + cached_index_bytes;
+    let expected_clone_peak = expected_retained + working_index_bytes;
+
+    // Force single-worker branch 3b (`RawFull` <= 32 MiB): `serial_slice_peak_bytes = 60 MiB`
+    // excludes whole-window `Serial` (> 63 MiB), and `FullWalk(15,360)` limits slice calls to 1 so
+    // multi-call `Bands` / `Tiles` cannot split the B-tree.
+    let admit_budget = ReadBudget {
+        parallel_total_bytes: 0,
+        parallel_scratch_bytes: 0,
+        serial_slice_peak_bytes: 60 * 1024 * 1024,
+        max_peak_bytes: expected_clone_peak,
+    };
+    let plan = plan_region_read(spec, 0, ny, 0, nx, 1, admit_budget).unwrap();
+    match plan {
+        ReadPlan::RawFull {
+            peak_bytes,
+            retained_bytes,
+            ..
+        } => {
+            assert_eq!(retained_bytes, expected_retained);
+            assert_eq!(peak_bytes, expected_clone_peak);
+            assert_eq!(plan.retained_bytes(total_bytes), expected_retained);
+        }
+        other => panic!("expected cold RawFull plan at exact clone peak, got {other:?}"),
+    }
+
+    // A budget covering `retained_bytes` (one index copy + 2 grids) without the live working index
+    // copy (`expected_clone_peak - 1`) must reject cold `RawFull`.
+    let under_clone_peak_budget = ReadBudget {
+        max_peak_bytes: expected_clone_peak - 1,
+        ..admit_budget
+    };
+    assert!(plan_region_read(spec, 0, ny, 0, nx, 1, under_clone_peak_budget).is_err());
+}
+
+#[test]
+fn cumulative_btree_index_walk_limit_blocks_oversized_multi_tile_streams() {
+    let budget = ReadBudget::default_goes();
+
+    // 1. 4096 x 5120 f64 (160 MiB) with 4 x 5 chunks = 1,048,576 chunks:
+    //    Whether classified as `UnboundedLayout` (> 512 B-tree v1 nodes) or `FullWalk(1,048,576)`,
+    //    multi-tile splitting in `plan_dqf_bitmask`, `plan_cmi_dqf_for_window`, and
+    //    `plan_streamed_cmi_render` must be refused so the 1M-entry v1 index is never walked
+    //    11+ times across tiles.
+    for btree_1m in [
+        ChunkIndexProfile::UnboundedLayout {
+            dataset_chunks: 1_048_576,
+        },
+        ChunkIndexProfile::full_walk(1_048_576),
+    ] {
+        let spec_1m = RegionPlanSpec {
+            chunks: Some(&[4, 5]),
+            chunk_index: btree_1m,
+            chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+            elem_size: 8,
+            is_full_dataset: true,
+        };
+        assert!(plan_dqf_bitmask(spec_1m, 0, 4096, 0, 5120, 4, budget).is_err());
+        assert!(plan_cmi_dqf_for_window(
+            spec_1m,
+            Some(spec_1m),
+            4096,
+            5120,
+            0,
+            4096,
+            0,
+            5120,
+            4,
+            budget
+        )
+        .is_err());
+        assert!(plan_streamed_cmi_render(
+            spec_1m,
+            Some(spec_1m),
+            4096,
+            5120,
+            0,
+            4096,
+            0,
+            5120,
+            MAX_OUTPUT_PIXELS * 4,
+            4,
+            budget,
+        )
+        .is_err());
+    }
+
+    // 2. Cumulative frame-level enforcement across tiles where each individual tile walk (`2,048`
+    //    records <= `MAX_FULL_INDEX_WALK_RECORDS = 16,384`) would pass an isolated per-tile check,
+    //    yet an 11-tile streamed sequence (`11 * 2,048 = 22,528 > 16,384`) exceeds the dataset's
+    //    cumulative walk allowance on both the outer CMI tile loop and the outer DQF tile loop!
+    let btree_160m_2k = RegionPlanSpec {
+        chunks: Some(&[64, 160]),
+        chunk_index: ChunkIndexProfile::full_walk(2_048),
+        chunk_filter_scratch: ChunkFilterScratch::BoundedBytes(64 * 160 * 8 * 2),
+        elem_size: 8,
+        is_full_dataset: false,
+    };
+    let direct_160m = RegionPlanSpec {
+        chunks: Some(&[2048, 2048]),
+        chunk_index: ChunkIndexProfile::direct(),
+        chunk_filter_scratch: ChunkFilterScratch::BoundedBytes(64 * 1024 * 1024),
+        elem_size: 8,
+        is_full_dataset: true,
+    };
+    // Single tile on `btree_160m_2k` fits easily (1 * 2,048 <= 16,384), while 11 streamed tiles
+    // across a 4096 x 5120 crop of a 4200 x 5120 dataset walk 11 * 2,048 = 22,528 > 16,384 records
+    // and must be rejected in both `plan_dqf_bitmask` (outer DQF tile loop) and
+    // `plan_streamed_cmi_render` (outer CMI and outer DQF tile loops).
+    assert!(plan_region_read(btree_160m_2k, 0, 384, 0, 5120, 1, budget).is_ok());
+    assert!(plan_dqf_bitmask(btree_160m_2k, 0, 4096, 0, 5120, 4, budget).is_err());
+    assert!(plan_streamed_cmi_render(
+        btree_160m_2k,
+        Some(direct_160m),
+        4200,
+        5120,
+        0,
+        4096,
+        0,
+        5120,
+        MAX_OUTPUT_PIXELS * 4,
+        4,
+        budget,
+    )
+    .is_err());
+    assert!(plan_streamed_cmi_render(
+        direct_160m,
+        Some(btree_160m_2k),
+        4200,
+        5120,
+        0,
+        4096,
+        0,
+        5120,
+        MAX_OUTPUT_PIXELS * 4,
+        4,
+        budget,
+    )
+    .is_err());
+
+    // Small v1 B-tree index (`4 x 2 = 8` chunks of `1024 x 2560`, 8 tiles * 8 records = 64 <=
+    // 16,384, or 8 tiles * 1,500 records = 12,000 <= 16,384) preserves multi-tile streamed plans.
+    let small_btree_ok_spec = RegionPlanSpec {
+        chunks: Some(&[1024, 2560]),
+        chunk_index: ChunkIndexProfile::full_walk(1_500),
+        chunk_filter_scratch: ChunkFilterScratch::BoundedBytes(40 * 1024 * 1024),
+        elem_size: 8,
+        is_full_dataset: true,
+    };
+    let (_, small_btree_ok) = plan_streamed_cmi_render(
+        small_btree_ok_spec,
+        Some(small_btree_ok_spec),
+        4096,
+        5120,
+        0,
+        4096,
+        0,
+        5120,
+        MAX_OUTPUT_PIXELS * 4,
+        4,
+        budget,
+    )
+    .unwrap();
+    assert!(small_btree_ok.peak_bytes <= MAX_SINGLE_READ_PEAK_BYTES);
+}
+
+#[test]
+fn streamed_tile_dest_rects_skip_empty_tiles_and_match_reference_render() {
+    let ny = 64_usize;
+    let nx = 64_usize;
+    let x_axis: Vec<f64> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let y_axis: Vec<f64> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .collect();
+    let cmi_vals: Vec<i16> = (0..(ny * nx))
+        .map(|i| {
+            if i % 23 == 0 {
+                32767
+            } else {
+                ((i * 53 + 17) % 1180) as i16
+            }
+        })
+        .collect();
+    let dqf_vals: Vec<u8> = (0..(ny * nx))
+        .map(|i| match i % 7 {
+            0 => 2,
+            1 => 255,
+            2 => 1,
+            _ => 0,
+        })
+        .collect();
+    // Sub-sector bounds mapping into a strict subset of the 16 (4x4) 16x16 tiles on the full grid.
+    let sub_bounds = Bounds {
+        west: -77.0,
+        east: -73.0,
+        south: 31.0,
+        north: 38.0,
+    };
+    let h5 = build_test_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        &cmi_vals,
+        Some(&dqf_vals),
+        Some((16, 16)),
+        -75.0,
+        "x",
+    );
+    let file = Hdf5File::from_bytes_with_options(&h5, hdf5_open_options()).unwrap();
+    let cmi_ds = file.dataset("CMI").unwrap();
+    let dqf_ds = file.dataset("DQF").unwrap();
+    let cmi_chunks = cmi_ds.chunks();
+    let dqf_chunks = dqf_ds.chunks();
+    let budget = ReadBudget::default_goes();
+    let cmi_spec = RegionPlanSpec {
+        chunks: cmi_chunks.as_deref(),
+        chunk_index: dataset_chunk_index_profile(&file, &cmi_ds),
+        chunk_filter_scratch: dataset_chunk_filter_scratch(&file, &cmi_ds, 2),
+        elem_size: 2,
+        is_full_dataset: true,
+    };
+    let dqf_spec = RegionPlanSpec {
+        chunks: dqf_chunks.as_deref(),
+        chunk_index: dataset_chunk_index_profile(&file, &dqf_ds),
+        chunk_filter_scratch: dataset_chunk_filter_scratch(&file, &dqf_ds, 1),
+        elem_size: 1,
+        is_full_dataset: true,
+    };
+
+    let semi_major = 6_378_137.0;
+    let semi_minor = 6_356_752.314_14;
+    let geom = ProjectionGeom {
+        e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
+        ratio_sq: (semi_minor / semi_major).powi(2),
+        inv_ratio_sq: (semi_major / semi_minor).powi(2),
+        semi_minor,
+        r_sat: semi_major + 35_786_023.0,
+        sweep_y: false,
+    };
+    let x_lookup = AxisLookup::new(&x_axis, false);
+    let y_lookup = AxisLookup::new(&y_axis, true);
+    let width = 48_usize;
+    let height_px = 48_usize;
+    let total_pixels = width * height_px;
+    let longitude: Vec<_> = (0..width)
+        .map(|col| {
+            let lon = sub_bounds.west
+                + (sub_bounds.east - sub_bounds.west) * (col as f64) / ((width - 1) as f64);
+            let lam = (lon - (-75.0)).to_radians();
+            (lam.sin(), lam.cos())
+        })
+        .collect();
+    let grid_2w = RenderGrid {
+        width,
+        height_px,
+        bounds: sub_bounds,
+        longitude: &longitude,
+        x_lookup: &x_lookup,
+        y_lookup: &y_lookup,
+        y_off: 0,
+        x_off: 0,
+        sub_ny: ny,
+        sub_nx: nx,
+        geom: &geom,
+        workers: 2,
+    };
+    let grid_1w = RenderGrid {
+        workers: 1,
+        ..grid_2w
+    };
+
+    let tile_grid = StreamTileGrid::new(0, ny, 0, nx, cmi_spec.chunks, 16, 16);
+    assert_eq!(tile_grid.num_tiles(), 16);
+
+    let rects_1w = compute_stream_tile_dest_rects(&grid_1w, tile_grid)
+        .unwrap()
+        .unwrap();
+    let rects_2w = compute_stream_tile_dest_rects(&grid_2w, tile_grid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rects_1w, rects_2w);
+    let empty_tiles = rects_2w.iter().filter(|r| r.is_empty()).count();
+    let scanned_pixels: usize = rects_2w
+        .iter()
+        .filter(|r| !r.is_empty())
+        .map(|r| (r.row_end - r.row_start) * (r.col_end - r.col_start))
+        .sum();
+    assert!(
+        empty_tiles >= 8,
+        "expected majority of full-disk tiles to have 0 destination pixels, got {empty_tiles}/16 empty"
+    );
+    assert!(
+        scanned_pixels < total_pixels * 3,
+        "expected per-tile destination rectangles to avoid 16x full-frame scans, got {scanned_pixels} vs {}",
+        total_pixels * 16
+    );
+
+    // Compare streamed per-rectangle rendering against whole-grid reference for both Visible & IR.
+    let base_sched = plan_cmi_dqf_reads(cmi_spec, Some(dqf_spec), 0, ny, 0, nx, 2, budget).unwrap();
+    let (base_cmi, base_dqf, _) = execute_cmi_dqf_reads(
+        &cmi_ds,
+        Some(&dqf_ds),
+        Some(dqf_spec),
+        ny,
+        nx,
+        0,
+        ny,
+        0,
+        nx,
+        &base_sched,
+    )
+    .unwrap();
+    let ref_check = DqfCheck::from_source_with_stride(base_dqf.as_ref(), None, &grid_2w);
+
+    let full_bitmask = read_dqf_bitmask(
+        &dqf_ds,
+        dqf_spec,
+        0,
+        ny,
+        0,
+        nx,
+        &plan_dqf_bitmask(dqf_spec, 0, ny, 0, nx, 2, budget).unwrap(),
+    )
+    .unwrap();
+    let bitmask_src = DqfSource::Bitmask(full_bitmask);
+    let stream_check = DqfCheck::from_source_with_stride(Some(&bitmask_src), None, &grid_2w);
+
+    for (visible, bpp) in [(true, 2_usize), (false, 4_usize)] {
+        let mut ref_px = vec![0_u8; total_pixels * bpp];
+        let ref_valid = render_samples_into::<false>(
+            &mut ref_px,
+            &base_cmi,
+            &ref_check,
+            &grid_2w,
+            (0, ny, 0, nx),
+            visible,
+            total_pixels,
+        )
+        .unwrap();
+
+        let mut stream_px = vec![0_u8; total_pixels * bpp];
+        let mut stream_valid = 0_usize;
+        let mut reads_executed = 0_usize;
+        for (tile @ (ty0, ty1, tx0, tx1), &dest_rect) in
+            iter_stream_tiles(0, ny, 0, nx, cmi_spec.chunks, 16, 16).zip(rects_2w.iter())
+        {
+            if dest_rect.is_empty() {
+                continue;
+            }
+            reads_executed += 1;
+            let tp = plan_region_read(
+                RegionPlanSpec {
+                    is_full_dataset: false,
+                    ..cmi_spec
+                },
+                ty0,
+                ty1,
+                tx0,
+                tx1,
+                1,
+                budget,
+            )
+            .unwrap();
+            let tile_samples =
+                read_grid_samples_with_plan(&cmi_ds, &tp, ty0, ty1, tx0, tx1, None).unwrap();
+            stream_valid += render_samples_into_rect::<true>(
+                &mut stream_px,
+                &tile_samples,
+                &stream_check,
+                &grid_2w,
+                tile,
+                dest_rect,
+                visible,
+                total_pixels,
+            )
+            .unwrap();
+        }
+        assert_eq!(reads_executed, 16 - empty_tiles);
+        assert_eq!(stream_valid, ref_valid);
+        assert_eq!(stream_px, ref_px);
+    }
+
+    // Crop-miss detection on `compute_stream_tile_dest_rects`: `(20, 48, 20, 48)` clips projected
+    // pixels of `sub_bounds` and must return `Ok(None)` so the frame renderer retries `(0, ny, 0, nx)`.
+    let clipped_grid = RenderGrid {
+        y_off: 20,
+        x_off: 20,
+        sub_ny: 28,
+        sub_nx: 28,
+        ..grid_2w
+    };
+    let clipped_tile_grid = StreamTileGrid::new(20, 48, 20, 48, cmi_spec.chunks, 16, 16);
+    assert_eq!(
+        compute_stream_tile_dest_rects(&clipped_grid, clipped_tile_grid).unwrap(),
+        None
+    );
 }

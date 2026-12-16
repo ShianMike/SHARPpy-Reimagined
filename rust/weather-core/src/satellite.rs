@@ -1,6 +1,7 @@
 //! GOES ABI-L2-CMIPC S3 discovery, NetCDF4/HDF5 decoding, and fixed-grid PNG rendering.
 
 mod decode;
+mod hdf5_inspect;
 
 use crate::format_rfc3339_utc;
 use crate::polar_radar::Bounds;
@@ -787,15 +788,28 @@ fn render_rows_impl<const BPP: usize, const TILED: bool, F>(
     out: &mut [u8],
     grid: &RenderGrid<'_>,
     tile: SourceWindow,
+    dest_rect: StreamTileDestRect,
     sample_pixel: F,
 ) -> Option<usize>
 where
     F: Fn(usize, usize, &mut [u8]) -> bool + Sync,
 {
+    if dest_rect.is_empty() {
+        return Some(0);
+    }
+    let row_start_abs = dest_rect.row_start;
+    let row_end_abs = dest_rect.row_end.min(grid.height_px);
+    let col_start = dest_rect.col_start;
+    let col_end = dest_rect.col_end.min(grid.width);
+    if row_start_abs >= row_end_abs || col_start >= col_end {
+        return Some(0);
+    }
+    let active_rows = row_end_abs - row_start_abs;
     let (ty0, ty1, tx0, tx1) = tile;
     let tile_ny = ty1.saturating_sub(ty0);
     let tile_nx = tx1.saturating_sub(tx0);
     let row_bytes = grid.width * BPP;
+    let out_sub = &mut out[row_start_abs * row_bytes..row_end_abs * row_bytes];
     let sample_ref = &sample_pixel;
     let out_of_window = AtomicBool::new(false);
     let oow_ref = &out_of_window;
@@ -818,7 +832,8 @@ where
             let row_slice = &mut chunk[local_row * row_bytes..(local_row + 1) * row_bytes];
             let mut x_cursor = AxisCursor::new();
             let mut y_cursor = AxisCursor::new();
-            for (col, &(sin_lam, cos_lam)) in grid.longitude.iter().enumerate() {
+            for col in col_start..col_end {
+                let (sin_lam, cos_lam) = grid.longitude[col];
                 let Some((xi, yi)) = grid.geom.project_cell(
                     r_xy,
                     sz,
@@ -842,7 +857,7 @@ where
                 if local_y >= grid.sub_ny || local_x >= grid.sub_nx {
                     oow_ref.store(true, Ordering::Relaxed);
                     return 0;
-                }
+                };
                 let window_cell = local_y * grid.sub_nx + local_x;
                 let tile_cell = if TILED {
                     let (Some(ty), Some(tx)) = (yi.checked_sub(ty0), xi.checked_sub(tx0)) else {
@@ -864,8 +879,8 @@ where
         local_valid
     };
 
-    if grid.workers <= 1 || grid.height_px <= 1 {
-        let valid = render_chunk(0, out);
+    if grid.workers <= 1 || active_rows <= 1 {
+        let valid = render_chunk(row_start_abs, out_sub);
         return if out_of_window.load(Ordering::Relaxed) {
             None
         } else {
@@ -873,9 +888,9 @@ where
         };
     }
 
-    let rows_per_chunk = grid.height_px.div_ceil(grid.workers).max(1);
-    let mut row_start = 0;
-    let chunks: Vec<(usize, &mut [u8])> = out
+    let rows_per_chunk = active_rows.div_ceil(grid.workers).max(1);
+    let mut row_start = row_start_abs;
+    let chunks: Vec<(usize, &mut [u8])> = out_sub
         .chunks_mut(rows_per_chunk * row_bytes)
         .map(|chunk| {
             let chunk_rows = chunk.len() / row_bytes;
@@ -930,6 +945,120 @@ where
     }
 }
 
+fn compute_stream_tile_dest_rects(
+    grid: &RenderGrid<'_>,
+    tile_grid: StreamTileGrid,
+) -> Result<Option<Vec<StreamTileDestRect>>, String> {
+    let num_tiles = tile_grid.num_tiles();
+    let mut rects = try_alloc_dest_rects(num_tiles)?;
+    if num_tiles == 0 || grid.width == 0 || grid.height_px == 0 {
+        return Ok(Some(rects));
+    }
+    let out_of_window = AtomicBool::new(false);
+    let oow_ref = &out_of_window;
+    let scan_rows = |row_start: usize, row_end: usize, dst: &mut [StreamTileDestRect]| {
+        for row in row_start..row_end {
+            if oow_ref.load(Ordering::Relaxed) {
+                return;
+            }
+            let lat = if grid.height_px > 1 {
+                grid.bounds.north
+                    + (grid.bounds.south - grid.bounds.north) * (row as f64)
+                        / ((grid.height_px - 1) as f64)
+            } else {
+                grid.bounds.north
+            };
+            let (r_xy, sz, sz2, sz2_scaled) = grid.geom.row_constants(lat);
+            let mut x_cursor = AxisCursor::new();
+            let mut y_cursor = AxisCursor::new();
+            for (col, &(sin_lam, cos_lam)) in grid.longitude.iter().enumerate() {
+                let Some((xi, yi)) = grid.geom.project_cell(
+                    r_xy,
+                    sz,
+                    sz2,
+                    sz2_scaled,
+                    sin_lam,
+                    cos_lam,
+                    grid.x_lookup,
+                    grid.y_lookup,
+                    &mut x_cursor,
+                    &mut y_cursor,
+                ) else {
+                    continue;
+                };
+                let (Some(local_y), Some(local_x)) =
+                    (yi.checked_sub(grid.y_off), xi.checked_sub(grid.x_off))
+                else {
+                    oow_ref.store(true, Ordering::Relaxed);
+                    return;
+                };
+                if local_y >= grid.sub_ny || local_x >= grid.sub_nx {
+                    oow_ref.store(true, Ordering::Relaxed);
+                    return;
+                }
+                dst[tile_grid.tile_index(yi, xi)].record(row, col);
+            }
+        }
+    };
+
+    if grid.workers <= 1 || grid.height_px <= 1 {
+        scan_rows(0, grid.height_px, &mut rects);
+        return Ok((!out_of_window.load(Ordering::Relaxed)).then_some(rects));
+    }
+
+    let rows_per_chunk = grid.height_px.div_ceil(grid.workers).max(1);
+    let mut ranges = Vec::new();
+    let mut r0 = 0_usize;
+    while r0 < grid.height_px {
+        let r1 = r0.saturating_add(rows_per_chunk).min(grid.height_px);
+        ranges.push((r0, r1));
+        r0 = r1;
+    }
+    if ranges.len() <= 1 {
+        scan_rows(0, grid.height_px, &mut rects);
+        return Ok((!out_of_window.load(Ordering::Relaxed)).then_some(rects));
+    }
+    let extra_workers = ranges.len() - 1;
+    let mut worker_slots = Vec::with_capacity(extra_workers);
+    for _ in 0..extra_workers {
+        worker_slots.push(try_alloc_dest_rects(num_tiles)?);
+    }
+    let queue = std::sync::Mutex::new(ranges);
+    let queue_ref = &queue;
+    let drain_into = |local_rects: &mut [StreamTileDestRect]| loop {
+        if oow_ref.load(Ordering::Relaxed) {
+            return;
+        }
+        let next = queue_ref.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let Some((start, end)) = next else {
+            break;
+        };
+        scan_rows(start, end, local_rects);
+    };
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(extra_workers);
+        for slot in &mut worker_slots {
+            match spawn_scoped_worker(scope, || drain_into(slot)) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => break,
+            }
+        }
+        drain_into(&mut rects);
+        for handle in handles {
+            handle.join().expect("satellite prepass worker");
+        }
+    });
+    if out_of_window.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    for local in &worker_slots {
+        for (dst, &src) in rects.iter_mut().zip(local.iter()) {
+            dst.merge_from(src);
+        }
+    }
+    Ok(Some(rects))
+}
+
 #[cfg(test)]
 fn render_rows<const BPP: usize, F>(
     out: &mut [u8],
@@ -939,32 +1068,43 @@ fn render_rows<const BPP: usize, F>(
 where
     F: Fn(usize, &mut [u8]) -> bool + Sync,
 {
-    render_rows_impl::<BPP, false, _>(out, grid, (0, 0, 0, 0), |cell, _, dst| {
-        sample_pixel(cell, dst)
-    })
+    render_rows_impl::<BPP, false, _>(
+        out,
+        grid,
+        (0, 0, 0, 0),
+        StreamTileDestRect::full(grid.width, grid.height_px),
+        |cell, _, dst| sample_pixel(cell, dst),
+    )
 }
 
 fn render_lut_grid<const BPP: usize, const TILED: bool>(
     out: &mut [u8],
     grid: &RenderGrid<'_>,
     tile: SourceWindow,
+    dest_rect: StreamTileDestRect,
     data: &TypedData,
     lut: &[[u8; BPP]],
     dqf: &DqfCheck<'_>,
 ) -> Option<usize> {
     macro_rules! run_lut {
         ($raw:expr, $conv:expr) => {
-            render_rows_impl::<BPP, TILED, _>(out, grid, tile, |tile_cell, window_cell, dst| {
-                if !dqf.is_ok(window_cell) {
-                    return false;
-                }
-                let px = lut[$conv($raw[tile_cell])];
-                if px[BPP - 1] == 0 {
-                    return false;
-                }
-                dst.copy_from_slice(&px);
-                true
-            })
+            render_rows_impl::<BPP, TILED, _>(
+                out,
+                grid,
+                tile,
+                dest_rect,
+                |tile_cell, window_cell, dst| {
+                    if !dqf.is_ok(window_cell) {
+                        return false;
+                    }
+                    let px = lut[$conv($raw[tile_cell])];
+                    if px[BPP - 1] == 0 {
+                        return false;
+                    }
+                    dst.copy_from_slice(&px);
+                    true
+                },
+            )
         };
     }
     match data {
@@ -990,6 +1130,61 @@ fn render_lut_grid<const BPP: usize, const TILED: bool>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_samples_into_rect<const TILED: bool>(
+    out: &mut [u8],
+    data: &GridSamples,
+    dqf_check: &DqfCheck<'_>,
+    grid: &RenderGrid<'_>,
+    tile: SourceWindow,
+    dest_rect: StreamTileDestRect,
+    visible: bool,
+    total_pixels: usize,
+) -> Option<usize> {
+    if visible {
+        if let Some(lut) = data.build_visible_lut(total_pixels) {
+            render_lut_grid::<2, TILED>(out, grid, tile, dest_rect, &data.data, &lut, dqf_check)
+        } else {
+            render_rows_impl::<2, TILED, _>(
+                out,
+                grid,
+                tile,
+                dest_rect,
+                |tile_cell, window_cell, dst| {
+                    let val = data.value(tile_cell);
+                    if !val.is_finite() || !dqf_check.is_ok(window_cell) {
+                        return false;
+                    }
+                    dst[0] = colour_visible_grey(val);
+                    dst[1] = 255;
+                    true
+                },
+            )
+        }
+    } else if let Some(lut) = data.build_infrared_lut(total_pixels) {
+        render_lut_grid::<4, TILED>(out, grid, tile, dest_rect, &data.data, &lut, dqf_check)
+    } else {
+        render_rows_impl::<4, TILED, _>(
+            out,
+            grid,
+            tile,
+            dest_rect,
+            |tile_cell, window_cell, dst| {
+                let val = data.value(tile_cell);
+                if !val.is_finite() || !dqf_check.is_ok(window_cell) {
+                    return false;
+                }
+                let rgb = colour_infrared(val);
+                dst[0] = rgb[0];
+                dst[1] = rgb[1];
+                dst[2] = rgb[2];
+                dst[3] = 255;
+                true
+            },
+        )
+    }
+}
+
 fn render_samples_into<const TILED: bool>(
     out: &mut [u8],
     data: &GridSamples,
@@ -999,36 +1194,16 @@ fn render_samples_into<const TILED: bool>(
     visible: bool,
     total_pixels: usize,
 ) -> Option<usize> {
-    if visible {
-        if let Some(lut) = data.build_visible_lut(total_pixels) {
-            render_lut_grid::<2, TILED>(out, grid, tile, &data.data, &lut, dqf_check)
-        } else {
-            render_rows_impl::<2, TILED, _>(out, grid, tile, |tile_cell, window_cell, dst| {
-                let val = data.value(tile_cell);
-                if !val.is_finite() || !dqf_check.is_ok(window_cell) {
-                    return false;
-                }
-                dst[0] = colour_visible_grey(val);
-                dst[1] = 255;
-                true
-            })
-        }
-    } else if let Some(lut) = data.build_infrared_lut(total_pixels) {
-        render_lut_grid::<4, TILED>(out, grid, tile, &data.data, &lut, dqf_check)
-    } else {
-        render_rows_impl::<4, TILED, _>(out, grid, tile, |tile_cell, window_cell, dst| {
-            let val = data.value(tile_cell);
-            if !val.is_finite() || !dqf_check.is_ok(window_cell) {
-                return false;
-            }
-            let rgb = colour_infrared(val);
-            dst[0] = rgb[0];
-            dst[1] = rgb[1];
-            dst[2] = rgb[2];
-            dst[3] = 255;
-            true
-        })
-    }
+    render_samples_into_rect::<TILED>(
+        out,
+        data,
+        dqf_check,
+        grid,
+        tile,
+        StreamTileDestRect::full(grid.width, grid.height_px),
+        visible,
+        total_pixels,
+    )
 }
 
 #[cfg(test)]
@@ -1114,7 +1289,14 @@ pub fn render_goes_frame(
     let source_resolution = validate_render_inputs(payload.len(), bounds, channel)?;
     let file = Hdf5File::from_bytes_with_options(payload, hdf5_open_options())
         .map_err(|e| format!("GOES netCDF could not be opened: {e}"))?;
-    render_goes_frame_file(file, bounds, channel, source_resolution, max_output_pixels)
+    render_goes_frame_file(
+        file,
+        bounds,
+        channel,
+        source_resolution,
+        max_output_pixels,
+        ReadBudget::default_goes(),
+    )
 }
 
 /// Owned-buffer counterpart to [`render_goes_frame`] with the same per-dataset (`160 MiB`),
@@ -1128,7 +1310,35 @@ pub fn render_goes_frame_owned(
     let source_resolution = validate_render_inputs(payload.len(), bounds, channel)?;
     let file = Hdf5File::from_vec_with_options(payload, hdf5_open_options())
         .map_err(|e| format!("GOES netCDF could not be opened: {e}"))?;
-    render_goes_frame_file(file, bounds, channel, source_resolution, max_output_pixels)
+    render_goes_frame_file(
+        file,
+        bounds,
+        channel,
+        source_resolution,
+        max_output_pixels,
+        ReadBudget::default_goes(),
+    )
+}
+
+#[cfg(test)]
+fn render_goes_frame_with_budget(
+    payload: &[u8],
+    bounds: Bounds,
+    channel: &str,
+    max_output_pixels: usize,
+    budget: ReadBudget,
+) -> Result<(Vec<u8>, f64, f64), String> {
+    let source_resolution = validate_render_inputs(payload.len(), bounds, channel)?;
+    let file = Hdf5File::from_bytes_with_options(payload, hdf5_open_options())
+        .map_err(|e| format!("GOES netCDF could not be opened: {e}"))?;
+    render_goes_frame_file(
+        file,
+        bounds,
+        channel,
+        source_resolution,
+        max_output_pixels,
+        budget,
+    )
 }
 
 fn render_goes_frame_file(
@@ -1137,6 +1347,7 @@ fn render_goes_frame_file(
     channel: &str,
     source_resolution: f64,
     max_output_pixels: usize,
+    budget: ReadBudget,
 ) -> Result<(Vec<u8>, f64, f64), String> {
     let x_ds = file
         .dataset("x")
@@ -1240,26 +1451,76 @@ fn render_goes_frame_file(
     let io_workers = std::thread::available_parallelism()
         .map(|n| n.get().clamp(1, 8))
         .unwrap_or(1);
-    let budget = ReadBudget::default_goes();
+    let crop_is_full = (crop_y0, crop_y1, crop_x0, crop_x1) == (0, ny, 0, nx);
     let cmi_chunks = cmi_ds.chunks();
-    let cmi_spec = RegionPlanSpec {
+    let cmi_chunk_index = dataset_chunk_index_profile(&file, &cmi_ds);
+    let cmi_crop_scratch = dataset_region_chunk_filter_scratch(
+        &file,
+        &cmi_ds,
+        cmi_elem_size,
+        crop_y0,
+        crop_y1,
+        crop_x0,
+        crop_x1,
+    );
+    let cmi_full_scratch = if crop_is_full {
+        cmi_crop_scratch
+    } else {
+        dataset_region_chunk_filter_scratch(&file, &cmi_ds, cmi_elem_size, 0, ny, 0, nx)
+    };
+    let cmi_crop_spec = RegionPlanSpec {
         chunks: cmi_chunks.as_deref(),
-        chunk_index: dataset_chunk_index_profile(&file, &cmi_ds),
-        chunk_filter_scratch: dataset_chunk_filter_scratch(&file, &cmi_ds, cmi_elem_size),
+        chunk_index: cmi_chunk_index,
+        chunk_filter_scratch: cmi_crop_scratch,
         elem_size: cmi_elem_size,
-        is_full_dataset: false,
+        is_full_dataset: crop_is_full,
+    };
+    let cmi_full_spec = RegionPlanSpec {
+        chunks: cmi_chunks.as_deref(),
+        chunk_index: cmi_chunk_index,
+        chunk_filter_scratch: cmi_full_scratch,
+        elem_size: cmi_elem_size,
+        is_full_dataset: true,
     };
     let dqf_chunks = dqf_ds.as_ref().and_then(|ds| ds.chunks());
-    let dqf_spec = dqf_ds
+    let dqf_chunk_index = dqf_ds
+        .as_ref()
+        .map(|ds| dataset_chunk_index_profile(&file, ds));
+    let dqf_crop_spec = dqf_ds
         .as_ref()
         .zip(dqf_elem_size)
-        .map(|(ds, elem_size)| RegionPlanSpec {
+        .zip(dqf_chunk_index)
+        .map(|((ds, elem_size), chunk_index)| RegionPlanSpec {
             chunks: dqf_chunks.as_deref(),
-            chunk_index: dataset_chunk_index_profile(&file, ds),
-            chunk_filter_scratch: dataset_chunk_filter_scratch(&file, ds, elem_size),
+            chunk_index,
+            chunk_filter_scratch: dataset_region_chunk_filter_scratch(
+                &file, ds, elem_size, crop_y0, crop_y1, crop_x0, crop_x1,
+            ),
             elem_size,
-            is_full_dataset: false,
-        });
+            is_full_dataset: crop_is_full,
+        })
+        .filter(|spec| spec.chunk_filter_scratch != ChunkFilterScratch::Unbounded);
+    let dqf_full_spec = if crop_is_full {
+        dqf_crop_spec.map(|spec| RegionPlanSpec {
+            is_full_dataset: true,
+            ..spec
+        })
+    } else {
+        dqf_ds
+            .as_ref()
+            .zip(dqf_elem_size)
+            .zip(dqf_chunk_index)
+            .map(|((ds, elem_size), chunk_index)| RegionPlanSpec {
+                chunks: dqf_chunks.as_deref(),
+                chunk_index,
+                chunk_filter_scratch: dataset_region_chunk_filter_scratch(
+                    &file, ds, elem_size, 0, ny, 0, nx,
+                ),
+                elem_size,
+                is_full_dataset: true,
+            })
+            .filter(|spec| spec.chunk_filter_scratch != ChunkFilterScratch::Unbounded)
+    };
 
     let (bpp, color_type) = if visible {
         (2, png::ColorType::GrayscaleAlpha)
@@ -1276,10 +1537,22 @@ fn render_goes_frame_file(
                          y_lookup: &mut AxisLookup<'_>|
      -> Result<Option<(Vec<u8>, usize)>, String> {
         let (y0, y1, x0, x1) = win;
+        let active_dqf_spec = match sched {
+            PairReadSchedule::Sequential {
+                dqf_window: DqfReadWindow::FullGrid,
+                ..
+            }
+            | PairReadSchedule::CompactDqf {
+                dqf_window: DqfReadWindow::FullGrid,
+                ..
+            } => dqf_full_spec,
+            _ if win == (0, ny, 0, nx) => dqf_full_spec,
+            _ => dqf_crop_spec,
+        };
         let (data, dqf, dqf_window) = execute_cmi_dqf_reads(
             &cmi_ds,
             dqf_ds.as_ref(),
-            dqf_spec,
+            active_dqf_spec,
             ny,
             nx,
             y0,
@@ -1327,7 +1600,13 @@ fn render_goes_frame_file(
                                   y_lookup: &mut AxisLookup<'_>|
      -> Result<Option<(Vec<u8>, usize)>, String> {
         let (y0, y1, x0, x1) = win;
-        let dqf_source = dqf_ds.as_ref().zip(dqf_spec).and_then(|(ds, spec)| {
+        let win_is_full = win == (0, ny, 0, nx);
+        let active_dqf_spec = match stream_plan.dqf_window {
+            DqfReadWindow::FullGrid => dqf_full_spec,
+            DqfReadWindow::SameAsCmi if win_is_full => dqf_full_spec,
+            DqfReadWindow::SameAsCmi => dqf_crop_spec,
+        };
+        let dqf_source = dqf_ds.as_ref().zip(active_dqf_spec).and_then(|(ds, spec)| {
             let (dy0, dy1, dx0, dx1) = match stream_plan.dqf_window {
                 DqfReadWindow::SameAsCmi => (y0, y1, x0, x1),
                 DqfReadWindow::FullGrid => (0, ny, 0, nx),
@@ -1342,7 +1621,6 @@ fn render_goes_frame_file(
         });
         x_lookup.prepare_ratio_table();
         y_lookup.prepare_ratio_table();
-        let mut pixels = try_alloc_output_bytes(output_pixels_bytes)?;
         let grid = RenderGrid {
             width,
             height_px,
@@ -1357,22 +1635,46 @@ fn render_goes_frame_file(
             geom: &geom,
             workers,
         };
-        let dqf_full_nx = (stream_plan.dqf_window == DqfReadWindow::FullGrid).then_some(nx);
-        let dqf_check = DqfCheck::from_source_with_stride(dqf_source.as_ref(), dqf_full_nx, &grid);
-        let tile_spec = RegionPlanSpec {
-            is_full_dataset: false,
-            ..cmi_spec
+        let base_cmi_spec = if win_is_full {
+            cmi_full_spec
+        } else {
+            cmi_crop_spec
         };
-        let mut total_valid = 0_usize;
-        for tile @ (ty0, ty1, tx0, tx1) in iter_stream_tiles(
+        let tile_grid = StreamTileGrid::new(
             y0,
             y1,
             x0,
             x1,
-            cmi_spec.chunks,
+            base_cmi_spec.chunks,
             stream_plan.cmi_step_y,
             stream_plan.cmi_step_x,
-        ) {
+        );
+        let Some(tile_rects) = compute_stream_tile_dest_rects(&grid, tile_grid)? else {
+            return Ok(None);
+        };
+        let mut pixels = try_alloc_output_bytes(output_pixels_bytes)?;
+        let dqf_full_nx = (stream_plan.dqf_window == DqfReadWindow::FullGrid).then_some(nx);
+        let dqf_check = DqfCheck::from_source_with_stride(dqf_source.as_ref(), dqf_full_nx, &grid);
+        let tile_spec = RegionPlanSpec {
+            is_full_dataset: false,
+            ..base_cmi_spec
+        };
+        let mut total_valid = 0_usize;
+        for (tile_idx, tile @ (ty0, ty1, tx0, tx1)) in iter_stream_tiles(
+            y0,
+            y1,
+            x0,
+            x1,
+            base_cmi_spec.chunks,
+            stream_plan.cmi_step_y,
+            stream_plan.cmi_step_x,
+        )
+        .enumerate()
+        {
+            let rect = tile_rects[tile_idx];
+            if rect.is_empty() {
+                continue;
+            }
             let tp = plan_region_read(
                 tile_spec,
                 ty0,
@@ -1383,12 +1685,13 @@ fn render_goes_frame_file(
                 stream_plan.cmi_tile_budget,
             )?;
             let tile_samples = read_grid_samples_with_plan(&cmi_ds, &tp, ty0, ty1, tx0, tx1, None)?;
-            let Some(tile_valid) = render_samples_into::<true>(
+            let Some(tile_valid) = render_samples_into_rect::<true>(
                 &mut pixels,
                 &tile_samples,
                 &dqf_check,
                 &grid,
                 tile,
+                rect,
                 visible,
                 total_pixels,
             ) else {
@@ -1402,9 +1705,11 @@ fn render_goes_frame_file(
     // Plan the source window up front: expand large contiguous crops when the full window fits,
     // fall back to full-grid DQF, full-window `RawFull`, compact 1-bit DQF bitmask, or streamed
     // CMI tiles when a pair exceeds simultaneous retention limits.
-    let (pixels, valid_count) = match plan_goes_render_window(
-        cmi_spec,
-        dqf_spec,
+    let (pixels, valid_count) = match plan_goes_render_window_with_full_specs(
+        cmi_crop_spec,
+        cmi_full_spec,
+        dqf_crop_spec,
+        dqf_full_spec,
         cmi_chunks.is_none(),
         ny,
         nx,
@@ -1438,9 +1743,11 @@ fn render_goes_frame_file(
                         budget,
                         schedule.hdf5_cached_bytes(cmi_crop_bytes, dqf_win_bytes),
                     );
-                    match plan_cmi_dqf_for_window(
-                        cmi_spec,
-                        dqf_spec,
+                    match plan_cmi_dqf_for_window_with_full_specs(
+                        cmi_full_spec,
+                        cmi_full_spec,
+                        dqf_full_spec,
+                        dqf_full_spec,
                         ny,
                         nx,
                         0,
@@ -1459,10 +1766,12 @@ fn render_goes_frame_file(
                         .ok_or_else(|| {
                             "GOES projected cell fell outside coordinate grid".to_owned()
                         })?,
-                        Err(full_err) if dqf_spec.is_some() => {
-                            let (full_win, full_stream) = plan_streamed_cmi_render(
-                                cmi_spec,
-                                dqf_spec,
+                        Err(full_err) if dqf_full_spec.is_some() => {
+                            let (full_win, full_stream) = plan_streamed_cmi_render_with_full_specs(
+                                cmi_full_spec,
+                                cmi_full_spec,
+                                dqf_full_spec,
+                                dqf_full_spec,
                                 ny,
                                 nx,
                                 0,
@@ -1490,10 +1799,12 @@ fn render_goes_frame_file(
                 None => return Err("GOES projected cell fell outside coordinate grid".into()),
             }
         }
-        Err(primary_err) if dqf_spec.is_some() => {
-            let (stream_win, stream_plan) = plan_streamed_cmi_render(
-                cmi_spec,
-                dqf_spec,
+        Err(primary_err) if dqf_crop_spec.is_some() || dqf_full_spec.is_some() => {
+            let (stream_win, stream_plan) = plan_streamed_cmi_render_with_full_specs(
+                cmi_crop_spec,
+                cmi_full_spec,
+                dqf_crop_spec,
+                dqf_full_spec,
                 ny,
                 nx,
                 crop_y0,
@@ -1510,23 +1821,51 @@ fn render_goes_frame_file(
                 None if stream_win != (0, ny, 0, nx) => {
                     let retry_budget =
                         budget_after_retained(budget, stream_plan.hdf5_cached_bytes());
-                    let (full_win, full_stream) = plan_streamed_cmi_render(
-                        cmi_spec,
-                        dqf_spec,
-                        ny,
-                        nx,
-                        0,
-                        ny,
-                        0,
-                        nx,
-                        output_pixels_bytes,
-                        io_workers,
-                        retry_budget,
-                    )?;
-                    render_streamed_window(full_win, &full_stream, &mut x_lookup, &mut y_lookup)?
+                    if dqf_full_spec.is_some() {
+                        let (full_win, full_stream) = plan_streamed_cmi_render_with_full_specs(
+                            cmi_full_spec,
+                            cmi_full_spec,
+                            dqf_full_spec,
+                            dqf_full_spec,
+                            ny,
+                            nx,
+                            0,
+                            ny,
+                            0,
+                            nx,
+                            output_pixels_bytes,
+                            io_workers,
+                            retry_budget,
+                        )?;
+                        render_streamed_window(
+                            full_win,
+                            &full_stream,
+                            &mut x_lookup,
+                            &mut y_lookup,
+                        )?
                         .ok_or_else(|| {
                             "GOES projected cell fell outside coordinate grid".to_owned()
                         })?
+                    } else {
+                        let (full_win, full_sched) = plan_cmi_dqf_for_window_with_full_specs(
+                            cmi_full_spec,
+                            cmi_full_spec,
+                            None,
+                            None,
+                            ny,
+                            nx,
+                            0,
+                            ny,
+                            0,
+                            nx,
+                            io_workers,
+                            retry_budget,
+                        )?;
+                        render_window(full_win, &full_sched, &mut x_lookup, &mut y_lookup)?
+                            .ok_or_else(|| {
+                                "GOES projected cell fell outside coordinate grid".to_owned()
+                            })?
+                    }
                 }
                 None => return Err("GOES projected cell fell outside coordinate grid".into()),
             }

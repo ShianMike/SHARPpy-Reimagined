@@ -142,10 +142,36 @@ struct SlantGateTable {
 impl SlantGateTable {
     const EARTH_RADIUS: f64 = 6_371_000.0 * 4.0 / 3.0;
     const MARGIN_M: f64 = 1e-3;
+    // Cap precomputed edge arrays per render so scans with many distinct
+    // per-ray elevations fall back to exact trigonometry instead of retaining
+    // tens of megabytes of edge tables.
+    const MAX_EDGE_BYTES: usize = 2 * 1024 * 1024;
 
+    #[cfg(test)]
     fn new(elevation_deg: f64, first_gate_m: f64, gate_spacing_m: f64, len: usize) -> Self {
+        let mut budget = usize::MAX;
+        Self::with_budget(
+            elevation_deg,
+            first_gate_m,
+            gate_spacing_m,
+            len,
+            &mut budget,
+        )
+    }
+
+    fn with_budget(
+        elevation_deg: f64,
+        first_gate_m: f64,
+        gate_spacing_m: f64,
+        len: usize,
+        remaining_edge_bytes: &mut usize,
+    ) -> Self {
         let elevation_rad = elevation_deg.to_radians();
+        let required_bytes = len
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(std::mem::size_of::<f64>()));
         let (edges, d_min, d_origin, d_max, inv_step) = if len > 0
+            && required_bytes.is_some_and(|bytes| bytes <= *remaining_edge_bytes)
             && gate_spacing_m > 0.0
             && gate_spacing_m.is_finite()
             && first_gate_m.is_finite()
@@ -182,6 +208,8 @@ impl SlantGateTable {
                 edges.push(edge);
             }
             if valid && edges[len] > edges[0].max(0.0) {
+                let actual_bytes = edges.capacity().saturating_mul(std::mem::size_of::<f64>());
+                *remaining_edge_bytes = remaining_edge_bytes.saturating_sub(actual_bytes);
                 let d_min = edges[0];
                 let d_origin = d_min.max(0.0);
                 let d_max = edges[len];
@@ -638,7 +666,7 @@ pub(crate) fn render_with_options(
     } else {
         let opaque = values.len() - opaque_start;
         let slots = opaque.min(253);
-        let denom = (opaque - 1).max(1);
+        let denom = opaque.saturating_sub(1).max(1);
         (0..values.len())
             .map(|index| {
                 if index < opaque_start {
@@ -656,6 +684,7 @@ pub(crate) fn render_with_options(
     let mut metas = Vec::with_capacity(azimuths.starts.len());
     let mut slant_tables: Vec<SlantGateTable> = Vec::new();
     let mut slant_keys: Vec<(u64, u64, u64, usize)> = Vec::new();
+    let mut slant_edge_budget = SlantGateTable::MAX_EDGE_BYTES;
     let mut has_slant = false;
     let has_folded = folded.is_some();
     let num_radials = azimuths.starts.len();
@@ -707,11 +736,12 @@ pub(crate) fn render_with_options(
             } else {
                 let pos = slant_tables.len();
                 slant_keys.push(key);
-                slant_tables.push(SlantGateTable::new(
+                slant_tables.push(SlantGateTable::with_budget(
                     el,
                     radial.first_gate_m,
                     radial.gate_spacing_m,
                     len,
+                    &mut slant_edge_budget,
                 ));
                 pos
             }
@@ -1525,7 +1555,7 @@ mod azimuth_tests {
             ceiling: None,
             ticks: vec![0.0, 50.0],
         };
-        let (_, png) = render_with_options(
+        let (bounds, png) = render_with_options(
             &sweep,
             &site,
             &palette,
@@ -1537,7 +1567,7 @@ mod azimuth_tests {
         .unwrap();
         let mut dec = png::Decoder::new(std::io::Cursor::new(&png));
         dec.set_transformations(png::Transformations::IDENTITY);
-        let reader = dec.read_info().unwrap();
+        let mut reader = dec.read_info().unwrap();
         let text = reader
             .info()
             .compressed_latin1_text
@@ -1546,12 +1576,247 @@ mod azimuth_tests {
             .unwrap()
             .get_text()
             .unwrap();
+        let mut pixels = vec![0_u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        let pixels = &pixels[..info.buffer_size()];
         let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
         let codes_b64 = parsed["codes"].as_str().unwrap();
         let decoded = base64_simd::STANDARD
             .decode_to_vec(codes_b64.as_bytes())
             .unwrap();
+        let values = parsed["values"].as_array().unwrap();
         assert_eq!(decoded.len(), 64 * 64 * 2);
-        assert!(parsed["values"].as_array().unwrap().len() > 256);
+        assert!(values.len() > 256);
+
+        // Corner pixel lies outside the circular sweep and keeps missing code 0.
+        assert_eq!(u16::from_le_bytes([decoded[0], decoded[1]]), 0);
+        assert_eq!(pixels[0], 0);
+
+        // Verify a sampled pixel east of the site (radial 9, code > 255) for both
+        // little-endian u16 byte order and exact physical value lookup.
+        let (row, col) = (31_usize, 48_usize);
+        let lat = bounds.north - (row as f64 + 0.5) * (bounds.north - bounds.south) / 64.0;
+        let lon = bounds.west + (col as f64 + 0.5) * (bounds.east - bounds.west) / 64.0;
+        let (distance, bearing, _, _): (f64, f64, f64, f64) =
+            Geodesic::wgs84().inverse(site.lat, site.lon, lat, lon);
+        let bearing = f64::from(bearing.rem_euclid(360.0) as f32);
+        assert!((85.0..95.0).contains(&bearing), "bearing={bearing}");
+        let r = SlantGateTable::EARTH_RADIUS;
+        let arc = f64::from(distance as f32) / r;
+        let slant = r * arc.sin() / (1.5_f64.to_radians() + arc).cos();
+        let expected_gi = ((slant - 1_000.0) / 1_000.0 + 0.5).floor() as usize;
+        let expected_value = f64::from(sweep.radials[9].values[expected_gi]);
+        let idx = row * 64 + col;
+        let code = u16::from_le_bytes([decoded[idx * 2], decoded[idx * 2 + 1]]);
+        assert!(code > 255, "expected wide code > 255, got {code}");
+        assert_eq!(values[usize::from(code)].as_f64(), Some(expected_value));
+        assert!(
+            pixels[idx] >= 3,
+            "expected visible pixel, got {}",
+            pixels[idx]
+        );
+    }
+
+    #[test]
+    fn wide_render_with_all_levels_below_floor_keeps_hidden_visual_and_quantitative_codes() {
+        let site = crate::radar_sites::sites()[0].clone();
+        let radials: Vec<Radial> = (0..36)
+            .map(|ri| Radial {
+                azimuth: f64::from(ri) * 10.0,
+                width: 10.0,
+                elevation_angle: Some(1.5),
+                first_gate_m: 1_000.0,
+                gate_spacing_m: 2_000.0,
+                values: (0..16)
+                    .map(|gi| (ri * 16 + gi) as f32 * 0.1 - 60.0)
+                    .collect(),
+            })
+            .collect();
+        let sweep = Sweep {
+            site_id: site.id.clone(),
+            valid_time: "2026-12-16T00:00:00Z".into(),
+            elevation_angle: 1.5,
+            radials,
+        };
+        let palette = Palette {
+            stops: vec![
+                (-60.0, "#0000ff".into()),
+                (0.0, "#00ff00".into()),
+                (60.0, "#ff0000".into()),
+            ],
+            units: "dBZ".into(),
+            display: "Reflectivity".into(),
+            stepped: false,
+            floor: Some(0.0),
+            ceiling: None,
+            ticks: vec![0.0, 30.0],
+        };
+        let (bounds, png) = render_with_options(
+            &sweep,
+            &site,
+            &palette,
+            RenderOptions {
+                pixels: 64,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut dec = png::Decoder::new(std::io::Cursor::new(&png));
+        dec.set_transformations(png::Transformations::IDENTITY);
+        let mut reader = dec.read_info().unwrap();
+        let text = reader
+            .info()
+            .compressed_latin1_text
+            .iter()
+            .find(|t| t.keyword == "sharppy-radar")
+            .unwrap()
+            .get_text()
+            .unwrap();
+        assert_eq!(reader.info().trns.as_deref().unwrap()[2], 0);
+        let mut pixels = vec![0_u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        let pixels = &pixels[..info.buffer_size()];
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let codes_b64 = parsed["codes"].as_str().unwrap();
+        let decoded = base64_simd::STANDARD
+            .decode_to_vec(codes_b64.as_bytes())
+            .unwrap();
+        let values = parsed["values"].as_array().unwrap();
+        assert_eq!(decoded.len(), 64 * 64 * 2);
+        assert_eq!(values.len(), 2 + 36 * 16);
+
+        // Corner pixel outside sweep has missing code 0.
+        assert_eq!(pixels[0], 0);
+        assert_eq!(u16::from_le_bytes([decoded[0], decoded[1]]), 0);
+
+        // Sampled pixel south of the site (radial 18, code > 255) retains hidden visual
+        // code 2 and its exact quantitative code.
+        let (row, col) = (48_usize, 32_usize);
+        let lat = bounds.north - (row as f64 + 0.5) * (bounds.north - bounds.south) / 64.0;
+        let lon = bounds.west + (col as f64 + 0.5) * (bounds.east - bounds.west) / 64.0;
+        let (distance, bearing, _, _): (f64, f64, f64, f64) =
+            Geodesic::wgs84().inverse(site.lat, site.lon, lat, lon);
+        let bearing = f64::from(bearing.rem_euclid(360.0) as f32);
+        assert!((175.0..185.0).contains(&bearing), "bearing={bearing}");
+        let r = SlantGateTable::EARTH_RADIUS;
+        let arc = f64::from(distance as f32) / r;
+        let slant = r * arc.sin() / (1.5_f64.to_radians() + arc).cos();
+        let expected_gi = ((slant - 1_000.0) / 2_000.0 + 0.5).floor() as usize;
+        let expected_value = f64::from(sweep.radials[18].values[expected_gi]);
+        let idx = row * 64 + col;
+        let code = u16::from_le_bytes([decoded[idx * 2], decoded[idx * 2 + 1]]);
+        assert_eq!(pixels[idx], 2);
+        assert!(code > 255, "expected wide code > 255, got {code}");
+        assert_eq!(values[usize::from(code)].as_f64(), Some(expected_value));
+
+        let mut hidden_count = 0;
+        for (i, &visual) in pixels.iter().enumerate() {
+            let code = u16::from_le_bytes([decoded[i * 2], decoded[i * 2 + 1]]);
+            if visual == 0 {
+                assert_eq!(code, 0);
+            } else {
+                assert_eq!(visual, 2);
+                assert!(code >= 2);
+                assert!(values[usize::from(code)].as_f64().unwrap() < 0.0);
+                hidden_count += 1;
+            }
+        }
+        assert!(hidden_count > 0);
+    }
+
+    #[test]
+    fn slant_gate_table_enforces_edge_budget_and_falls_back_to_exact_trig() {
+        let len = 100_usize;
+        let table_bytes = (len + 1) * std::mem::size_of::<f64>();
+        let mut budget = table_bytes * 2 + 64;
+        let t0 = SlantGateTable::with_budget(0.5, 125.0, 250.0, len, &mut budget);
+        let t1 = SlantGateTable::with_budget(1.5, 125.0, 250.0, len, &mut budget);
+        assert_eq!(t0.edges.len(), len + 1);
+        assert_eq!(t1.edges.len(), len + 1);
+        let remaining_after_two = budget;
+        assert!(remaining_after_two <= 64);
+
+        let t2 = SlantGateTable::with_budget(2.5, 125.0, 250.0, len, &mut budget);
+        assert!(t2.edges.is_empty());
+        assert_eq!(budget, remaining_after_two);
+
+        let unbudgeted = SlantGateTable::new(2.5, 125.0, 250.0, len);
+        for &edge in &unbudgeted.edges {
+            if edge >= 0.0 {
+                for d in [
+                    (edge - 0.01).max(0.0),
+                    edge.next_down().max(0.0),
+                    edge,
+                    edge.next_up(),
+                    edge + 0.01,
+                ] {
+                    assert_eq!(t2.lookup_gate(d), unbudgeted.lookup_gate(d));
+                }
+            }
+        }
+        for step in 0..120 {
+            let d = f64::from(step) * 250.0;
+            assert_eq!(t2.lookup_gate(d), unbudgeted.lookup_gate(d));
+        }
+
+        // End-to-end render with distinct per-ray elevations exceeding MAX_EDGE_BYTES
+        // still selects the exact slant-range gate on fallback rays.
+        let site = crate::radar_sites::sites()[0].clone();
+        let radials: Vec<Radial> = (0..72)
+            .map(|ri| Radial {
+                azimuth: f64::from(ri) * 5.0,
+                width: 5.0,
+                elevation_angle: Some(0.5 + f64::from(ri) * 0.1),
+                first_gate_m: 50.0,
+                gate_spacing_m: 100.0,
+                values: (0..4096).map(|gi| (gi % 16) as f32 * 4.0).collect(),
+            })
+            .collect();
+        let sweep = Sweep {
+            site_id: site.id.clone(),
+            valid_time: "2026-12-16T00:00:00Z".into(),
+            elevation_angle: 0.5,
+            radials,
+        };
+        let palette = Palette {
+            stops: vec![(0.0, "#0000ff".into()), (64.0, "#ff0000".into())],
+            units: "dBZ".into(),
+            display: "Reflectivity".into(),
+            stepped: false,
+            floor: None,
+            ceiling: None,
+            ticks: vec![0.0, 32.0, 64.0],
+        };
+        let (bounds, png) = render_with_options(
+            &sweep,
+            &site,
+            &palette,
+            RenderOptions {
+                pixels: 64,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut dec = png::Decoder::new(std::io::Cursor::new(&png));
+        dec.set_transformations(png::Transformations::IDENTITY);
+        let mut reader = dec.read_info().unwrap();
+        let mut pixels = vec![0_u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        let pixels = &pixels[..info.buffer_size()];
+        // Check a pixel on radial 71 (azimuth 355 deg, elevation 7.6 deg), which is
+        // guaranteed past the 2 MiB edge budget (63 * 4097 * 8 bytes).
+        let (row, col) = (16_usize, 30_usize);
+        let lat = bounds.north - (row as f64 + 0.5) * (bounds.north - bounds.south) / 64.0;
+        let lon = bounds.west + (col as f64 + 0.5) * (bounds.east - bounds.west) / 64.0;
+        let (distance, bearing, _, _): (f64, f64, f64, f64) =
+            Geodesic::wgs84().inverse(site.lat, site.lon, lat, lon);
+        let bearing = f64::from(bearing.rem_euclid(360.0) as f32);
+        assert!((352.5..357.5).contains(&bearing), "bearing={bearing}");
+        let r = SlantGateTable::EARTH_RADIUS;
+        let arc = f64::from(distance as f32) / r;
+        let slant = r * arc.sin() / ((0.5 + 71.0 * 0.1_f64).to_radians() + arc).cos();
+        let expected_gi = ((slant - 50.0) / 100.0 + 0.5).floor() as usize;
+        assert!(expected_gi < 4096);
+        assert_eq!(pixels[row * 64 + col], (expected_gi % 16) as u8 + 2);
     }
 }

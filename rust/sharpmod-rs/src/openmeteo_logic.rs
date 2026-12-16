@@ -9,7 +9,9 @@
 //! the Python source, because the credential containment here is a safety
 //! boundary rather than a convenience.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::io::Write as _;
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -121,9 +123,55 @@ fn is_apikey_value_char(value: char) -> bool {
     value != '&' && value != '"' && value != '\'' && !python_is_space(value)
 }
 
+#[inline]
+fn is_ascii_apikey_value_byte(byte: u8) -> bool {
+    byte != b'&'
+        && byte != b'"'
+        && byte != b'\''
+        && !(byte as char).is_whitespace()
+        && !(0x1c..=0x1f).contains(&byte)
+}
+
 /// Port of ``openmeteo_access.redact``: every ``apikey=`` query value becomes
 /// ``<redacted>`` while the matched ``apikey=`` spelling is preserved.
 pub(crate) fn redact_core(text: &str) -> String {
+    let bytes = text.as_bytes();
+    if memchr::memchr(b'=', bytes).is_none() {
+        return text.to_owned();
+    }
+    if text.is_ascii() {
+        let mut pos = 0usize;
+        let mut last_copied = 0usize;
+        let mut out: Option<String> = None;
+        while let Some(rel) = memchr::memchr(b'=', &bytes[pos..]) {
+            let eq = pos + rel;
+            if rel >= 6 && bytes[eq - 6..eq].eq_ignore_ascii_case(b"apikey") {
+                let val_start = eq + 1;
+                let mut end = val_start;
+                while end < bytes.len() && is_ascii_apikey_value_byte(bytes[end]) {
+                    end += 1;
+                }
+                if end > val_start {
+                    let buf = out
+                        .get_or_insert_with(|| String::with_capacity(text.len() + REDACTED.len()));
+                    buf.push_str(&text[last_copied..val_start]);
+                    buf.push_str(REDACTED);
+                    last_copied = end;
+                    pos = end;
+                    continue;
+                }
+            }
+            pos = eq + 1;
+        }
+        return match out {
+            Some(mut buf) => {
+                buf.push_str(&text[last_copied..]);
+                buf
+            }
+            None => text.to_owned(),
+        };
+    }
+
     const MARKER: [char; 7] = ['a', 'p', 'i', 'k', 'e', 'y', '='];
     let characters: Vec<char> = text.chars().collect();
     let mut output = String::with_capacity(text.len() + REDACTED.len());
@@ -161,20 +209,27 @@ pub(crate) fn redact_core(text: &str) -> String {
 // URL parsing, matching urllib.parse.urlsplit (3.11.4+ behaviour)
 // ---------------------------------------------------------------------------
 
-/// Scheme and netloc of ``url`` exactly as ``urlsplit`` extracts them: leading
-/// WHATWG C0-control-or-space characters are dropped (trailing ones are kept
-/// and tab/newline/carriage-return are removed anywhere, per the CPython
-/// security fixes), the scheme must start with an ASCII letter and consist only
-/// of scheme characters before the first colon, and the netloc ends at the
-/// first ``/``, ``?`` or ``#`` after ``//``.
-fn url_split_parts(url: &str) -> (String, String) {
+fn strip_and_clean_url(url: &str) -> Cow<'_, str> {
     let stripped = url.trim_start_matches(|value: char| value <= '\u{20}');
-    let cleaned: String = stripped
-        .chars()
-        .filter(|value| !matches!(*value, '\t' | '\n' | '\r'))
-        .collect();
-    let mut scheme = String::new();
-    let mut rest = cleaned.as_str();
+    if !stripped
+        .as_bytes()
+        .iter()
+        .any(|&b| matches!(b, b'\t' | b'\n' | b'\r'))
+    {
+        return Cow::Borrowed(stripped);
+    }
+    Cow::Owned(
+        stripped
+            .chars()
+            .filter(|value| !matches!(*value, '\t' | '\n' | '\r'))
+            .collect(),
+    )
+}
+
+/// Borrowed raw scheme and netloc from already-cleaned URL text.
+fn split_scheme_netloc_borrowed(cleaned: &str) -> (&str, &str) {
+    let mut scheme = "";
+    let mut rest = cleaned;
     if let Some(colon) = cleaned.find(':') {
         let head = &cleaned[..colon];
         if colon > 0
@@ -186,7 +241,7 @@ fn url_split_parts(url: &str) -> (String, String) {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
         {
-            scheme = head.to_lowercase();
+            scheme = head;
             rest = &cleaned[colon + 1..];
         }
     }
@@ -197,15 +252,10 @@ fn url_split_parts(url: &str) -> (String, String) {
         }
         None => "",
     };
-    (scheme, netloc.to_string())
+    (scheme, netloc)
 }
 
-/// Hostname of a netloc exactly as ``urlsplit(...).hostname`` computes it:
-/// everything after the last ``@``; with a bracket, everything inside the
-/// brackets; otherwise, everything before the first ``:``. Empty means ``None``
-/// in Python. The address part is lower-cased while a ``%zone`` suffix for
-/// scoped IPv6 addresses is kept verbatim.
-fn netloc_hostname(netloc: &str) -> Option<String> {
+fn extract_rawhostname(netloc: &str) -> Option<&str> {
     if netloc.is_empty() {
         return None;
     }
@@ -220,13 +270,7 @@ fn netloc_hostname(netloc: &str) -> Option<String> {
             None => hostinfo,
         },
     };
-    if rawhostname.is_empty() {
-        return None;
-    }
-    match rawhostname.split_once('%') {
-        Some((address, zone)) => Some(format!("{}%{zone}", address.to_lowercase())),
-        None => Some(rawhostname.to_lowercase()),
-    }
+    (!rawhostname.is_empty()).then_some(rawhostname)
 }
 
 /// Accept/reject port of ``ipaddress.IPv4Address`` text parsing: exactly four
@@ -441,10 +485,16 @@ fn check_netloc(netloc: &str) -> Result<(), String> {
 
 /// Port of ``_host_of``: the fully lower-cased hostname, empty when absent.
 pub(crate) fn host_of_core(url: &str) -> String {
-    let (_, netloc) = url_split_parts(url);
-    // ``urlsplit(...).hostname`` keeps scoped-IPv6 zone ids verbatim, but the
-    // Python helper lower-cases the whole result afterwards.
-    netloc_hostname(&netloc).unwrap_or_default().to_lowercase()
+    let cleaned = strip_and_clean_url(url);
+    let (_, netloc) = split_scheme_netloc_borrowed(&cleaned);
+    let Some(rawhostname) = extract_rawhostname(netloc) else {
+        return String::new();
+    };
+    if rawhostname.is_ascii() {
+        rawhostname.to_ascii_lowercase()
+    } else {
+        rawhostname.to_lowercase()
+    }
 }
 
 /// Port of ``_normalise_base_url``. The receiver is the trimmed text; the
@@ -454,17 +504,18 @@ pub(crate) fn normalise_base_url_core(url: &str) -> Result<String, String> {
     if text.is_empty() {
         return Err("Open-Meteo base URL is empty".to_string());
     }
-    let (scheme, netloc) = url_split_parts(text);
+    let cleaned = strip_and_clean_url(text);
+    let (scheme, netloc) = split_scheme_netloc_borrowed(&cleaned);
     // urlsplit validates the bracketed netloc before any caller judgement is
     // made, and its ValueError propagates uncaught in the Python source.
-    check_netloc(&netloc)?;
-    if scheme != "http" && scheme != "https" {
+    check_netloc(netloc)?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return Err(format!(
             "Open-Meteo base URL must be http or https: {}",
             redact_core(text)
         ));
     }
-    if netloc_hostname(&netloc).is_none() {
+    if extract_rawhostname(netloc).is_none() {
         return Err(format!(
             "Open-Meteo base URL has no host: {}",
             redact_core(text)
@@ -477,25 +528,27 @@ pub(crate) fn normalise_base_url_core(url: &str) -> Result<String, String> {
 // Access resolution
 // ---------------------------------------------------------------------------
 
-fn sha256_hex(data: &[u8]) -> String {
-    digest(&SHA256, data)
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+fn format_scope_digest(prefix: &str, data: &[u8]) -> String {
+    let sum = digest(&SHA256, data);
+    let mut out = String::with_capacity(prefix.len() + 16);
+    out.push_str(prefix);
+    for &byte in &sum.as_ref()[..8] {
+        out.push(HEX_LOWER[(byte >> 4) as usize] as char);
+        out.push(HEX_LOWER[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// Port of ``OpenMeteoAccess.credential_scope``. The digests are one-way so two
 /// subscriptions can be told apart without ever storing either key.
 pub(crate) fn credential_scope_core(mode: &str, api_key: Option<&str>, host: &str) -> String {
     if mode == MODE_CUSTOMER && api_key.is_some() {
-        return format!(
-            "customer-{}",
-            &sha256_hex(api_key.unwrap_or("").as_bytes())[..16]
-        );
+        return format_scope_digest("customer-", api_key.unwrap_or("").as_bytes());
     }
     if mode == MODE_SELF_HOSTED {
-        return format!("self-hosted-{}", &sha256_hex(host.as_bytes())[..16]);
+        return format_scope_digest("self-hosted-", host.as_bytes());
     }
     "free".to_string()
 }
@@ -567,15 +620,43 @@ pub(crate) fn resolve_access_core(
 
 /// Port of ``namespaced_key``.
 pub(crate) fn namespaced_key_core(api_model: &str) -> String {
-    format!(
-        "openmeteo-{}",
-        normalised_identifier(api_model).replace('_', "-")
-    )
+    let trimmed = python_trim(api_model);
+    if trimmed.is_ascii() {
+        let mut out = String::with_capacity(10 + trimmed.len());
+        out.push_str("openmeteo-");
+        for &byte in trimmed.as_bytes() {
+            out.push(if byte == b'_' {
+                '-'
+            } else {
+                byte.to_ascii_lowercase() as char
+            });
+        }
+        return out;
+    }
+    format!("openmeteo-{}", trimmed.to_lowercase().replace('_', "-"))
 }
 
 /// Port of ``_api_model_for_key``.
 pub(crate) fn api_model_for_key_core(model_key: &str) -> String {
-    let text = normalised_identifier(model_key);
+    let trimmed = python_trim(model_key);
+    if trimmed.is_ascii() {
+        let bytes = trimmed.as_bytes();
+        let tail = if bytes.len() >= 10 && bytes[..10].eq_ignore_ascii_case(b"openmeteo-") {
+            &bytes[10..]
+        } else {
+            bytes
+        };
+        let mut out = String::with_capacity(tail.len());
+        for &byte in tail {
+            out.push(if byte == b'-' {
+                '_'
+            } else {
+                byte.to_ascii_lowercase() as char
+            });
+        }
+        return out;
+    }
+    let text = trimmed.to_lowercase();
     let stripped = text.strip_prefix("openmeteo-").unwrap_or(&text);
     stripped.replace('-', "_")
 }
@@ -588,17 +669,30 @@ pub(crate) fn is_selectable_api_model_core(
     enabled_api_models: &[String],
     withheld_api_models: &[String],
 ) -> bool {
-    let text = normalised_identifier(api_model);
-    if text.is_empty() || withheld_api_models.contains(&text) {
+    let trimmed = python_trim(api_model);
+    if trimmed.is_empty() {
         return false;
     }
-    if text == "best_match" || text.ends_with("_seamless") {
+    let mut stack = [0u8; 64];
+    let heap: String;
+    let text: &str = if trimmed.is_ascii() && trimmed.len() <= stack.len() {
+        for (dst, &src) in stack.iter_mut().zip(trimmed.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        std::str::from_utf8(&stack[..trimmed.len()]).expect("ASCII lower is UTF-8")
+    } else {
+        heap = trimmed.to_lowercase();
+        heap.as_str()
+    };
+    if text == "best_match"
+        || text.ends_with("_seamless")
+        || text.contains("ensemble")
+        || text.contains("_member")
+        || withheld_api_models.iter().any(|entry| entry == text)
+    {
         return false;
     }
-    if text.contains("ensemble") || text.contains("_member") {
-        return false;
-    }
-    enabled_api_models.contains(&text)
+    enabled_api_models.iter().any(|entry| entry == text)
 }
 
 /// Port of ``hourly_variables``: one variable per pressure family and level,
@@ -607,9 +701,22 @@ pub(crate) fn hourly_variables_core(pressure_levels: &[i64]) -> Vec<String> {
     let mut names = Vec::with_capacity(
         PRESSURE_FAMILIES.len() * pressure_levels.len() + SURFACE_VARIABLES.len(),
     );
+    let mut suffixes: Vec<([u8; 32], u8)> = Vec::with_capacity(pressure_levels.len());
+    for &level in pressure_levels {
+        let mut buf = [0u8; 32];
+        let mut cur = std::io::Cursor::new(&mut buf[..]);
+        let _ = write!(cur, "_{level}hPa");
+        let len = cur.position() as u8;
+        suffixes.push((buf, len));
+    }
     for family in PRESSURE_FAMILIES {
-        for level in pressure_levels {
-            names.push(format!("{family}_{level}hPa"));
+        for (buf, len) in &suffixes {
+            let len = usize::from(*len);
+            let suffix = std::str::from_utf8(&buf[..len]).expect("ASCII suffix");
+            let mut item = String::with_capacity(family.len() + len);
+            item.push_str(family);
+            item.push_str(suffix);
+            names.push(item);
         }
     }
     for variable in SURFACE_VARIABLES {
@@ -1596,5 +1703,58 @@ mod tests {
         assert_eq!(python_str_repr(""), "''");
         assert_eq!(python_str_repr("tab\tnew\n"), "'tab\\tnew\\n'");
         assert_eq!(python_str_repr("back\\slash"), "'back\\\\slash'");
+    }
+
+    #[test]
+    fn redaction_url_key_and_hourly_edge_cases() {
+        assert_eq!(
+            redact_core("https://h.test?apikey=oneapikey=two"),
+            "https://h.test?apikey=<redacted>"
+        );
+        assert_eq!(
+            redact_core("https://h.test/m\u{00fc}nchen?apikey=sec1&b=2"),
+            "https://h.test/m\u{00fc}nchen?apikey=<redacted>&b=2"
+        );
+        assert_eq!(
+            redact_core("https://host/p?a=1&b=2"),
+            "https://host/p?a=1&b=2"
+        );
+        assert_eq!(
+            namespaced_key_core("  M\u{00fc}nchen_01  "),
+            "openmeteo-m\u{00fc}nchen-01"
+        );
+        assert_eq!(
+            api_model_for_key_core("OPENMETEO-ICON-Global"),
+            "icon_global"
+        );
+        let long_model = "m".repeat(72);
+        let enabled = vec![long_model.clone(), "icon_global".to_string()];
+        let withheld = vec!["best_match".to_string()];
+        assert!(is_selectable_api_model_core(
+            &long_model.to_ascii_uppercase(),
+            &enabled,
+            &withheld,
+        ));
+        assert!(!is_selectable_api_model_core(
+            &"b".repeat(72),
+            &enabled,
+            &withheld,
+        ));
+        assert!(is_selectable_api_model_core(
+            "icon_global",
+            &enabled,
+            &withheld
+        ));
+
+        let vars = hourly_variables_core(&[i64::MIN, 1000]);
+        assert_eq!(
+            &vars[..4],
+            &[
+                "temperature_-9223372036854775808hPa",
+                "temperature_1000hPa",
+                "dew_point_-9223372036854775808hPa",
+                "dew_point_1000hPa",
+            ]
+        );
     }
 }

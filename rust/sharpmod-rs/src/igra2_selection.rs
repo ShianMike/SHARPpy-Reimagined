@@ -36,6 +36,71 @@ fn py_repr_str(text: &str) -> String {
 // Station resolution
 // ---------------------------------------------------------------------------
 
+/// Track up to 1 vs 2+ matches without heap-allocating on 0 or 1 matches.
+enum MatchState {
+    None,
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl MatchState {
+    #[inline]
+    fn push(&mut self, index: usize) {
+        match self {
+            Self::None => *self = Self::One(index),
+            Self::One(first) => *self = Self::Many(vec![*first, index]),
+            Self::Many(indices) => indices.push(index),
+        }
+    }
+}
+
+#[inline]
+fn to_ascii_case_into<'a>(
+    bytes: &[u8],
+    upper: bool,
+    stack: &'a mut [u8; 64],
+    heap: &'a mut Vec<u8>,
+) -> &'a str {
+    let map_byte = if upper {
+        u8::to_ascii_uppercase
+    } else {
+        u8::to_ascii_lowercase
+    };
+    if bytes.len() <= stack.len() {
+        for (dst, &src) in stack.iter_mut().zip(bytes) {
+            *dst = map_byte(&src);
+        }
+        std::str::from_utf8(&stack[..bytes.len()]).expect("ASCII case conversion stays UTF-8")
+    } else {
+        heap.clear();
+        heap.extend(bytes.iter().map(map_byte));
+        std::str::from_utf8(heap).expect("ASCII case conversion stays UTF-8")
+    }
+}
+
+#[inline]
+fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if needle_lower.len() > haystack.len() {
+        return false;
+    }
+    let first = needle_lower[0];
+    let limit = haystack.len() - needle_lower.len();
+    for start in 0..=limit {
+        if haystack[start].to_ascii_lowercase() == first
+            && haystack[start + 1..start + needle_lower.len()]
+                .iter()
+                .zip(&needle_lower[1..])
+                .all(|(&h, &n)| h.to_ascii_lowercase() == n)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Port of ``IGRA_Decoder.resolve_station`` against parallel identifier/name
 /// columns: the full IGRA id first, then a bare WMO number zero-padded to
 /// five digits, then a 3-4 character ICAO callsign, then a name substring,
@@ -46,12 +111,12 @@ fn py_repr_str(text: &str) -> String {
 /// like Python's ``len(exact) == 1`` check.  A Unicode-digit query can never
 /// equal an ASCII identifier column, so gating the WMO stage on ASCII digits
 /// cannot drift from Python's wider ``str.isdigit``.
-pub(crate) fn resolve_station_index_core(
+pub(crate) fn resolve_station_index_core<S: AsRef<str>>(
     query: &str,
-    station_ids: &[&str],
-    wmo_ids: &[&str],
-    icao_ids: &[&str],
-    names: &[&str],
+    station_ids: &[S],
+    wmo_ids: &[S],
+    icao_ids: &[S],
+    names: &[S],
 ) -> Result<usize, String> {
     for (column, length) in [
         ("wmo_ids", wmo_ids.len()),
@@ -69,90 +134,161 @@ pub(crate) fn resolve_station_index_core(
     if requested.is_empty() {
         return Err("no station query given".to_string());
     }
-    let normalized = requested.to_uppercase();
-    let count = station_ids.len();
+    let is_ascii = requested.is_ascii();
+    let mut stack_upper = [0u8; 64];
+    let mut heap_upper = Vec::new();
+    let unicode_upper: String;
+    let norm_upper: &str = if is_ascii {
+        to_ascii_case_into(
+            requested.as_bytes(),
+            true,
+            &mut stack_upper,
+            &mut heap_upper,
+        )
+    } else {
+        unicode_upper = requested.to_uppercase();
+        unicode_upper.as_str()
+    };
 
-    let exact: Vec<usize> = (0..count)
-        .filter(|&index| station_ids[index] == normalized)
-        .collect();
-    if exact.len() == 1 {
-        return Ok(exact[0]);
+    let mut exact_index: Option<usize> = None;
+    let mut exact_duplicate = false;
+    for (index, id) in station_ids.iter().enumerate() {
+        if id.as_ref() == norm_upper {
+            if exact_index.is_none() {
+                exact_index = Some(index);
+            } else {
+                exact_duplicate = true;
+                break;
+            }
+        }
+    }
+    if !exact_duplicate {
+        if let Some(index) = exact_index {
+            return Ok(index);
+        }
     }
 
-    if !normalized.is_empty() && normalized.chars().all(|c| c.is_ascii_digit()) {
+    let norm_bytes = norm_upper.as_bytes();
+    if is_ascii && !norm_bytes.is_empty() && norm_bytes.iter().all(u8::is_ascii_digit) {
         // ``str.zfill(5)`` of a digit string is exactly the 0-padded form.
-        let padded = format!("{normalized:0>5}");
-        let by_wmo: Vec<usize> = (0..count)
-            .filter(|&index| wmo_ids[index] == padded)
-            .collect();
-        if by_wmo.len() == 1 {
-            return Ok(by_wmo[0]);
+        let mut padded_stack = [b'0'; 5];
+        let padded: &str = if norm_bytes.len() < 5 {
+            let offset = 5 - norm_bytes.len();
+            padded_stack[offset..].copy_from_slice(norm_bytes);
+            std::str::from_utf8(&padded_stack).expect("ASCII digits")
+        } else {
+            norm_upper
+        };
+        let mut by_wmo = MatchState::None;
+        for (index, wmo) in wmo_ids.iter().enumerate() {
+            if wmo.as_ref() == padded {
+                by_wmo.push(index);
+            }
         }
-        if by_wmo.len() > 1 {
-            return Err(ambiguous_station_message(
-                requested,
-                &by_wmo,
-                station_ids,
-                names,
-            ));
+        match by_wmo {
+            MatchState::One(index) => return Ok(index),
+            MatchState::Many(indices) => {
+                return Err(ambiguous_station_message(
+                    requested,
+                    &indices,
+                    station_ids,
+                    names,
+                ));
+            }
+            MatchState::None => {}
         }
     }
 
-    if (3..=4).contains(&normalized.chars().count())
-        && normalized.chars().all(char::is_alphanumeric)
-    {
+    let icao_shape = if is_ascii {
+        (3..=4).contains(&norm_bytes.len()) && norm_bytes.iter().all(u8::is_ascii_alphanumeric)
+    } else {
+        (3..=4).contains(&norm_upper.chars().count())
+            && norm_upper.chars().all(char::is_alphanumeric)
+    };
+    if icao_shape {
         // ``normalized[-4:]`` of a 3-4 character string is the string itself.
-        let by_icao: Vec<usize> = (0..count)
-            .filter(|&index| icao_ids[index] == normalized)
-            .collect();
-        if by_icao.len() == 1 {
-            return Ok(by_icao[0]);
+        let mut by_icao = MatchState::None;
+        for (index, icao) in icao_ids.iter().enumerate() {
+            if icao.as_ref() == norm_upper {
+                by_icao.push(index);
+            }
         }
-        if by_icao.len() > 1 {
-            return Err(ambiguous_station_message(
-                requested,
-                &by_icao,
-                station_ids,
-                names,
-            ));
+        match by_icao {
+            MatchState::One(index) => return Ok(index),
+            MatchState::Many(indices) => {
+                return Err(ambiguous_station_message(
+                    requested,
+                    &indices,
+                    station_ids,
+                    names,
+                ));
+            }
+            MatchState::None => {}
         }
     }
 
-    let folded = requested.to_lowercase();
-    let by_name: Vec<usize> = (0..count)
-        .filter(|&index| names[index].to_lowercase().contains(&folded))
-        .collect();
-    if by_name.len() == 1 {
-        return Ok(by_name[0]);
+    let mut stack_lower = [0u8; 64];
+    let mut heap_lower = Vec::new();
+    let unicode_lower: String;
+    let needle_lower: &str = if is_ascii {
+        to_ascii_case_into(
+            requested.as_bytes(),
+            false,
+            &mut stack_lower,
+            &mut heap_lower,
+        )
+    } else {
+        unicode_lower = requested.to_lowercase();
+        unicode_lower.as_str()
+    };
+    let needle_bytes = needle_lower.as_bytes();
+    let mut by_name = MatchState::None;
+    for (index, name) in names.iter().enumerate() {
+        let name_str = name.as_ref();
+        let matched = if is_ascii && name_str.is_ascii() {
+            contains_ascii_case_insensitive(name_str.as_bytes(), needle_bytes)
+        } else {
+            name_str.to_lowercase().contains(needle_lower)
+        };
+        if matched {
+            by_name.push(index);
+        }
     }
-    if by_name.len() > 1 {
-        return Err(ambiguous_station_message(
+    match by_name {
+        MatchState::One(index) => Ok(index),
+        MatchState::Many(indices) => Err(ambiguous_station_message(
             requested,
-            &by_name,
+            &indices,
             station_ids,
             names,
-        ));
+        )),
+        MatchState::None => Err(format!(
+            "station query {} matched no IGRA station",
+            py_repr_str(requested)
+        )),
     }
-    Err(format!(
-        "station query {} matched no IGRA station",
-        py_repr_str(requested)
-    ))
 }
 
 /// Port of ``IGRA_Decoder._ambiguous``: list up to eight matches sorted by
 /// station id, then summarise whatever remains.
-fn ambiguous_station_message(
+fn ambiguous_station_message<S: AsRef<str>>(
     requested: &str,
     matches: &[usize],
-    station_ids: &[&str],
-    names: &[&str],
+    station_ids: &[S],
+    names: &[S],
 ) -> String {
     let mut ordered: Vec<usize> = matches.to_vec();
-    ordered.sort_by(|&left, &right| station_ids[left].cmp(station_ids[right]));
+    ordered.sort_by(|&left, &right| station_ids[left].as_ref().cmp(station_ids[right].as_ref()));
     let listed = ordered
         .iter()
         .take(8)
-        .map(|&index| format!("{} ({})", station_ids[index], names[index]))
+        .map(|&index| {
+            format!(
+                "{} ({})",
+                station_ids[index].as_ref(),
+                names[index].as_ref()
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let suffix = if matches.len() <= 8 {
@@ -175,10 +311,6 @@ fn igra2_resolve_station_index(
     icao_ids: Vec<String>,
     names: Vec<String>,
 ) -> PyResult<usize> {
-    let station_ids: Vec<&str> = station_ids.iter().map(String::as_str).collect();
-    let wmo_ids: Vec<&str> = wmo_ids.iter().map(String::as_str).collect();
-    let icao_ids: Vec<&str> = icao_ids.iter().map(String::as_str).collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
     resolve_station_index_core(query, &station_ids, &wmo_ids, &icao_ids, &names)
         .map_err(value_error)
 }
@@ -824,5 +956,95 @@ mod tests {
         assert_eq!(untouched.1, None);
         assert!(untouched.2.unwrap().is_nan());
         assert_eq!(untouched.3, None);
+    }
+
+    #[test]
+    fn resolve_station_index_handles_unicode_long_queries_and_owned_slices() {
+        let long_station = format!("{}UPPERAIR", "A".repeat(72));
+        let station_ids = vec![
+            "USM00072357".to_string(),
+            "GMM00010868".to_string(),
+            "USM00000001".to_string(),
+            long_station.clone(),
+        ];
+        let wmo_ids = vec![
+            "72357".to_string(),
+            "10868".to_string(),
+            "00001".to_string(),
+            "99999".to_string(),
+        ];
+        let icao_ids = vec![
+            "KOUN".to_string(),
+            "EDDM".to_string(),
+            "KELV".to_string(),
+            "".to_string(),
+        ];
+        let names = vec![
+            "NORMAN WESTHEIMER".to_string(),
+            "M\u{00fc}nchen S\u{0130}TE Obs".to_string(),
+            "Kelvin Sounding".to_string(),
+            format!("{} Site", "a".repeat(72)),
+        ];
+
+        // Generic AsRef<str> allows owned Vec<String> without temporary &[&str] copies.
+        assert_eq!(
+            resolve_station_index_core("72357", &station_ids, &wmo_ids, &icao_ids, &names),
+            Ok(0)
+        );
+        // Unicode lowercase folding in name matching (Kelvin sign & German umlaut / dotted I).
+        assert_eq!(
+            resolve_station_index_core(
+                "  m\u{00dc}nchen  ",
+                &station_ids,
+                &wmo_ids,
+                &icao_ids,
+                &names
+            ),
+            Ok(1)
+        );
+        assert_eq!(
+            resolve_station_index_core("s\u{0130}te", &station_ids, &wmo_ids, &icao_ids, &names),
+            Ok(1)
+        );
+        assert_eq!(
+            resolve_station_index_core("\u{212a}elvin", &station_ids, &wmo_ids, &icao_ids, &names),
+            Ok(2)
+        );
+        // Query longer than 64-byte stack fast-path buffer hits station ID and name fallback.
+        assert_eq!(
+            resolve_station_index_core(
+                &long_station.to_ascii_lowercase(),
+                &station_ids,
+                &wmo_ids,
+                &icao_ids,
+                &names,
+            ),
+            Ok(3)
+        );
+        assert_eq!(
+            resolve_station_index_core(&"A".repeat(72), &station_ids, &wmo_ids, &icao_ids, &names),
+            Ok(3)
+        );
+        let no_match =
+            resolve_station_index_core(&"Z".repeat(72), &station_ids, &wmo_ids, &icao_ids, &names)
+                .unwrap_err();
+        assert!(no_match.contains("matched no IGRA station"));
+
+        let dup_names = vec![
+            format!("{} One", "X".repeat(72)),
+            format!("{} Two", "X".repeat(72)),
+            "Three".to_string(),
+            "Four".to_string(),
+        ];
+        let ambig = resolve_station_index_core(
+            &"X".repeat(72),
+            &station_ids,
+            &wmo_ids,
+            &icao_ids,
+            &dup_names,
+        )
+        .unwrap_err();
+        assert!(ambig.contains("USM00072357"));
+        assert!(ambig.contains("GMM00010868"));
     }
 }

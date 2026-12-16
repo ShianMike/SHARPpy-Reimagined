@@ -25,6 +25,7 @@ const MS_TO_KT: f64 = 1.943_844_492_440_604_6;
 const HIGH_RES_LEVEL_THRESHOLD: usize = 400;
 const THIN_MIN_DP_HPA: f64 = 2.0;
 const MAX_ANALYSIS_LEVELS: usize = 300;
+const MAX_INITIAL_COLUMN_CAPACITY: usize = 4_096;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StationRecord {
@@ -331,13 +332,19 @@ pub fn decode_uwyo_text(text: &str) -> Result<UwyoDecoded, DecodeError> {
     }
 
     let field_cols = [0_usize, 1, 2, 3, 6, 7];
-    let cap = end - bgn;
-    let mut cols: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::with_capacity(cap));
+    let cap = lines[bgn..end]
+        .iter()
+        .filter(|row| !row.trim().is_empty())
+        .take(MAX_INITIAL_COLUMN_CAPACITY)
+        .count();
+    let mut cols: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::new());
+    reserve_columns(&mut cols, cap)?;
     let mut n_levels = 0;
     for (offset, row) in lines[bgn..end].iter().enumerate() {
         if row.trim().is_empty() {
             continue;
         }
+        let mut values = [MISSING; 6];
         if row.is_ascii() {
             for (k, &col_idx) in field_cols.iter().enumerate() {
                 let start = 7 * col_idx;
@@ -348,15 +355,12 @@ pub fn decode_uwyo_text(text: &str) -> Result<UwyoDecoded, DecodeError> {
                     ""
                 };
                 let trimmed = slice.trim();
-                if trimmed.is_empty() {
-                    cols[k].push(MISSING);
-                } else {
-                    let num = trimmed.parse::<f64>().map_err(|error| {
+                if !trimmed.is_empty() {
+                    values[k] = trimmed.parse::<f64>().map_err(|error| {
                         DecodeError::Parse(format!(
                             "could not parse UWyo sounding level {offset}: {error}"
                         ))
                     })?;
-                    cols[k].push(num);
                 }
             }
         } else {
@@ -370,17 +374,18 @@ pub fn decode_uwyo_text(text: &str) -> Result<UwyoDecoded, DecodeError> {
                     String::new()
                 };
                 let trimmed = val.trim();
-                if trimmed.is_empty() {
-                    cols[k].push(MISSING);
-                } else {
-                    let num = trimmed.parse::<f64>().map_err(|error| {
+                if !trimmed.is_empty() {
+                    values[k] = trimmed.parse::<f64>().map_err(|error| {
                         DecodeError::Parse(format!(
                             "could not parse UWyo sounding level {offset}: {error}"
                         ))
                     })?;
-                    cols[k].push(num);
                 }
             }
+        }
+        reserve_columns(&mut cols, 1)?;
+        for (col, value) in cols.iter_mut().zip(values) {
+            col.push(value);
         }
         n_levels += 1;
     }
@@ -430,6 +435,14 @@ pub fn decode_uwyo_text(text: &str) -> Result<UwyoDecoded, DecodeError> {
         lat,
         lon,
     })
+}
+
+fn reserve_columns(cols: &mut [Vec<f64>; 6], additional: usize) -> Result<(), DecodeError> {
+    for col in cols {
+        col.try_reserve(additional)
+            .map_err(|_| DecodeError::Parse("UWyo sounding exceeded available memory".into()))?;
+    }
+    Ok(())
 }
 
 fn looks_unavailable(text: &str) -> bool {
@@ -833,5 +846,65 @@ mod tests {
         assert_eq!(decoded.lon, -96.37);
         assert_eq!(decoded.pres, vec![1000.0, 500.0]);
         assert_eq!(decoded.wspd, vec![12.0, 25.0]);
+    }
+
+    #[test]
+    fn bounds_initial_column_capacity_on_blank_line_flood_and_grows_fallibly() {
+        let mut padded = String::from(
+            "<PRE>\n-\n   PRES   HGHT   TEMP   DWPT   RELH   MIXR   DRCT   SKNT\n    hPa     m      C      C      %    g/kg    deg   knot\n-\n",
+        );
+        padded.push_str(&"\n".repeat(10_000));
+        padded.push_str(" 1000.0    110   24.0   20.0     78   14.8    160   12.0\n");
+        padded.push_str(&"   \n".repeat(5_000));
+        padded.push_str("  500.0   5760  -12.0  -18.0     40    2.1    270   25.0\n");
+        padded.push_str(&"\n".repeat(5_000));
+        padded.push_str("</PRE>\n");
+
+        let decoded = decode_uwyo_text(&padded).unwrap();
+        assert_eq!(decoded.pres, vec![1000.0, 500.0]);
+        assert_eq!(decoded.hght, vec![110.0, 5760.0]);
+        for col in [
+            &decoded.pres,
+            &decoded.hght,
+            &decoded.tmpc,
+            &decoded.dwpc,
+            &decoded.wdir,
+            &decoded.wspd,
+        ] {
+            assert_eq!(col.len(), 2);
+            assert!(
+                col.capacity() <= MAX_INITIAL_COLUMN_CAPACITY,
+                "expected bounded column capacity <= {MAX_INITIAL_COLUMN_CAPACITY}, got {}",
+                col.capacity()
+            );
+        }
+
+        let mut oversized_levels = String::from(
+            "<PRE>\n-\nPRES HGHT TEMP DWPT RELH MIXR DRCT SKNT\n hPa m C C % g/kg deg knot\n-\n",
+        );
+        for i in 0..4_500 {
+            let p = 1050.0 - (i as f64) * 0.2;
+            let z = 100.0 + (i as f64) * 5.0;
+            oversized_levels.push_str(&format!(
+                "{p:7.1}{z:7.0}{t:7.1}{d:7.1}{r:7.1}{m:7.1}{dir:7.1}{spd:7.1}\n",
+                t = 15.0,
+                d = 8.0,
+                r = 60.0,
+                m = 6.0,
+                dir = 210.0,
+                spd = 20.0
+            ));
+        }
+        oversized_levels.push_str("</PRE>\n");
+        let grown = decode_uwyo_text(&oversized_levels).unwrap();
+        assert!(grown.pres.len() <= MAX_ANALYSIS_LEVELS);
+        assert_eq!(grown.pres[0], 1050.0);
+
+        let mut cols: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::new());
+        let err = reserve_columns(&mut cols, usize::MAX).unwrap_err();
+        assert!(
+            matches!(&err, DecodeError::Parse(msg) if msg == "UWyo sounding exceeded available memory"),
+            "unexpected error: {err:?}"
+        );
     }
 }

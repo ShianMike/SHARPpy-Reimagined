@@ -12,7 +12,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
-use time::{format_description::well_known::Rfc3339, OffsetDateTime, PrimitiveDateTime};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const BASE: &str = "https://feeds.mrrl.net/polling";
 const LIST_LIMIT: usize = 2 * 1024 * 1024;
@@ -235,19 +235,12 @@ impl RadarClient {
 }
 
 fn parse_listing(bytes: &[u8], site: &str) -> Vec<(OffsetDateTime, String)> {
-    let underscored =
-        time::format_description::parse_borrowed::<2>("[year][month][day]_[hour][minute][second]")
-            .expect("static radar filename format");
-    let compact =
-        time::format_description::parse_borrowed::<2>("[year][month][day][hour][minute][second]")
-            .expect("static compact radar filename format");
     let text = String::from_utf8_lossy(bytes);
-    let mut scans = Vec::new();
-    for link in text
-        .split("href=\"")
-        .skip(1)
-        .filter_map(|entry| entry.split_once('"').map(|(link, _)| link))
-    {
+    let mut scans = Vec::with_capacity(64);
+    for entry in text.split("href=\"").skip(1) {
+        let Some((link, _)) = entry.split_once('"') else {
+            continue;
+        };
         let file = link.rsplit('/').next().unwrap_or("");
         let Some(prefix) = file.get(..site.len()) else {
             continue;
@@ -255,31 +248,30 @@ fn parse_listing(bytes: &[u8], site: &str) -> Vec<(OffsetDateTime, String)> {
         if !prefix.eq_ignore_ascii_case(site) {
             continue;
         }
-        let rest = &file[site.len()..];
-        let parsed =
-            if let Some(stamp) = rest.strip_prefix('_').and_then(|s| s.strip_suffix(".ar2v")) {
-                match stamp.len() {
-                    15 => PrimitiveDateTime::parse(stamp, &underscored).ok(),
-                    14 => PrimitiveDateTime::parse(stamp, &compact).ok(),
-                    _ => None,
-                }
-            } else if let Some(stamp) = rest.strip_suffix(".ar2v") {
-                (stamp.len() == 15)
-                    .then(|| PrimitiveDateTime::parse(stamp, &underscored).ok())
-                    .flatten()
-            } else if let Some(stamp) = rest.strip_suffix("_V06") {
-                (stamp.len() == 18 && stamp.as_bytes()[..3].iter().all(u8::is_ascii_uppercase))
-                    .then(|| PrimitiveDateTime::parse(&stamp[3..], &underscored).ok())
-                    .flatten()
-            } else {
-                None
-            };
+        let suffix_part = &file[site.len()..];
+        let parsed = if let Some(stamp) = suffix_part
+            .strip_prefix('_')
+            .and_then(|s| s.strip_suffix(".ar2v"))
+        {
+            match stamp.len() {
+                15 => crate::radar_time::parse_ymdhms_bytes(stamp.as_bytes(), true),
+                14 => crate::radar_time::parse_ymdhms_bytes(stamp.as_bytes(), false),
+                _ => None,
+            }
+        } else if let Some(stamp) = suffix_part.strip_suffix(".ar2v") {
+            crate::radar_time::parse_ymdhms_bytes(stamp.as_bytes(), true)
+        } else if let Some(stamp) = suffix_part.strip_suffix("_V06") {
+            (stamp.len() == 18 && stamp.as_bytes()[..3].iter().all(u8::is_ascii_uppercase))
+                .then(|| crate::radar_time::parse_ymdhms_bytes(&stamp.as_bytes()[3..], true))
+                .flatten()
+        } else {
+            None
+        };
         if let Some(time) = parsed {
-            scans.push((time.assume_utc(), file.to_owned()));
+            scans.push((time, file.to_owned()));
         }
     }
-    scans.sort_unstable();
-    scans.dedup();
+    crate::radar_time::sort_and_dedup_scans(&mut scans);
     scans
 }
 

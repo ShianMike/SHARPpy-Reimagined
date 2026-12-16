@@ -6,7 +6,6 @@
 
 use crate::polar_radar::{Radial, Sweep};
 use crate::radar_sites::RadarSite;
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub(super) fn decode(bytes: &[u8], site: &RadarSite) -> Result<Sweep, String> {
     if bytes.len() > 512 * 1024 {
@@ -34,6 +33,26 @@ pub(super) fn decode(bytes: &[u8], site: &RadarSite) -> Result<Sweep, String> {
     if declared.abs_diff(bytes.len()) > 1 {
         return Err("DWD scan byte count does not match".into());
     }
+    let hb = header.as_bytes();
+    let (Some(yy), Some(mo), Some(dy), Some(hr), Some(mn)) = (
+        crate::radar_time::parse_ascii_digits::<2>(&hb[15..17]),
+        crate::radar_time::parse_ascii_digits::<2>(&hb[13..15]),
+        crate::radar_time::parse_ascii_digits::<2>(&hb[2..4]),
+        crate::radar_time::parse_ascii_digits::<2>(&hb[4..6]),
+        crate::radar_time::parse_ascii_digits::<2>(&hb[6..8]),
+    ) else {
+        return Err("Invalid DWD scan time".into());
+    };
+    crate::radar_time::utc_from_parts(
+        2000 + yy as i32,
+        mo as u8,
+        dy as u8,
+        hr as u8,
+        mn as u8,
+        0,
+        0,
+    )
+    .ok_or("Invalid DWD scan time")?;
     let valid_time = format!(
         "20{}-{}-{}T{}:{}:00Z",
         &header[15..17],
@@ -42,7 +61,6 @@ pub(super) fn decode(bytes: &[u8], site: &RadarSite) -> Result<Sweep, String> {
         &header[4..6],
         &header[6..8]
     );
-    OffsetDateTime::parse(&valid_time, &Rfc3339).map_err(|_| "Invalid DWD scan time")?;
     let mut start = end + 1;
     while bytes.get(start) == Some(&3) {
         start += 1;
@@ -51,58 +69,68 @@ pub(super) fn decode(bytes: &[u8], site: &RadarSite) -> Result<Sweep, String> {
     if data.len() % 2 == 1 && matches!(data.last(), Some(3 | 4)) {
         data = &data[..data.len() - 1];
     }
-    let (words, remainder) = data.as_chunks::<2>();
+    let (raw_words, remainder) = data.as_chunks::<2>();
     if !remainder.is_empty() {
         return Err("Truncated DWD scan word".into());
     }
-    let words = words
-        .iter()
-        .map(|word| u16::from_le_bytes(*word))
-        .collect::<Vec<_>>();
-    if words.first() != Some(&0x2000) {
+    const RAY_MARKER_LE: [u8; 2] = 0x2000_u16.to_le_bytes();
+    if raw_words.first() != Some(&RAY_MARKER_LE) {
         return Err("DWD scan has no first ray".into());
     }
-    let starts = words
-        .iter()
-        .enumerate()
-        .filter_map(|(index, word)| (*word == 0x2000).then_some(index))
-        .collect::<Vec<_>>();
-    if starts.is_empty() || starts.len() > 720 {
+    let mut starts = [0usize; 720];
+    let mut ray_count = 0usize;
+    for (index, &pair) in raw_words.iter().enumerate() {
+        if pair == RAY_MARKER_LE {
+            if ray_count == 720 {
+                return Err("Invalid DWD ray count".into());
+            }
+            starts[ray_count] = index;
+            ray_count += 1;
+        }
+    }
+    if ray_count == 0 {
         return Err("Invalid DWD ray count".into());
     }
-    let mut radials = Vec::with_capacity(starts.len());
-    for (index, &start) in starts.iter().enumerate() {
-        let stop = starts.get(index + 1).copied().unwrap_or(words.len());
-        let ray = words.get(start..stop).ok_or("Truncated DWD ray")?;
+    let mut radials = Vec::with_capacity(ray_count);
+    for (index, &start) in starts[..ray_count].iter().enumerate() {
+        let stop = if index + 1 < ray_count {
+            starts[index + 1]
+        } else {
+            raw_words.len()
+        };
+        let ray = raw_words.get(start..stop).ok_or("Truncated DWD ray")?;
         if ray.len() < 3 {
             return Err("Truncated DWD ray header".into());
         }
-        let azimuth = f64::from(ray[1] & 0x0fff) / 10.0;
-        let elevation = f64::from(ray[2] & 0x0fff) / 10.0;
+        let azimuth = f64::from(u16::from_le_bytes(ray[1]) & 0x0fff) / 10.0;
+        let elevation = f64::from(u16::from_le_bytes(ray[2]) & 0x0fff) / 10.0;
         if azimuth > 360.0 || elevation > 30.0 {
             return Err("Invalid DWD ray angles".into());
         }
-        let mut values = Vec::with_capacity(128);
-        for &word in &ray[3..] {
+        let mut values = vec![-32.5_f32; 128];
+        let mut gate_idx = 0usize;
+        for &word_bytes in &ray[3..] {
+            let word = u16::from_le_bytes(word_bytes);
             if word & 0x1000 != 0 {
                 let count = usize::from(word & 0x0fff);
-                if count == 0 || values.len() + count > 128 {
+                if count == 0 || gate_idx + count > 128 {
                     return Err("Invalid DWD zero run".into());
                 }
-                values.resize(values.len() + count, -32.5);
+                gate_idx += count;
             } else {
                 let code = word & 0x1fff;
-                if code > 255 || values.len() == 128 {
+                if code > 255 || gate_idx >= 128 {
                     return Err("Invalid DWD reflectivity gate".into());
                 }
-                values.push(if word & 0x8000 != 0 {
+                values[gate_idx] = if word & 0x8000 != 0 {
                     f32::NAN
                 } else {
                     f32::from(code) * 0.5 - 32.5
-                });
+                };
+                gate_idx += 1;
             }
         }
-        if values.len() != 128 {
+        if gate_idx != 128 {
             return Err("DWD ray does not contain 128 gates".into());
         }
         radials.push(Radial {
@@ -114,7 +142,12 @@ pub(super) fn decode(bytes: &[u8], site: &RadarSite) -> Result<Sweep, String> {
             values,
         });
     }
-    radials.sort_by(|a, b| a.azimuth.total_cmp(&b.azimuth));
+    if !radials
+        .windows(2)
+        .all(|w| w[0].azimuth.total_cmp(&w[1].azimuth).is_le())
+    {
+        radials.sort_by(|a, b| a.azimuth.total_cmp(&b.azimuth));
+    }
     radials.dedup_by(|a, b| (a.azimuth - b.azimuth).abs() < 0.05);
     let elevation_angle = radials
         .iter()

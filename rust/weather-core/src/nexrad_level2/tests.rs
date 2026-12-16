@@ -476,7 +476,15 @@ fn listing_rejects_external_keys_bad_xml_and_incomplete_results() {
         b"broken".as_slice(),
         b"<!DOCTYPE x><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
             .as_slice(),
+        b"<!dOcTyPe x><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+            .as_slice(),
+        b"<!eNtItY x \"y\"><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+            .as_slice(),
         b"<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>".as_slice(),
+        b"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>2026/10/17/KTLX/KTLX20261017_115000_V06</Key><Contents><Key>2026/10/17/KTLX/KTLX20261017_115500_V06</Key><Size>128</Size></Contents></ListBucketResult>"
+            .as_slice(),
+        b"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>2026/10/17/KTLX/KTLX20261017_115000_V06</Key><Size>64</Size><Contents><Key>2026/10/17/KTLX/KTLX20261017_115500_V06</Key><Size>128</Size></Contents></ListBucketResult>"
+            .as_slice(),
     ] {
         assert!(parse_listing(bad, "2026/10/17/KTLX/", "KTLX").is_err());
     }

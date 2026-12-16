@@ -1,10 +1,11 @@
 //! Complete display geometry and real contour-level label anchors for map frames.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use numpy::ndarray::{Array2, Ix2};
 use numpy::{AllowTypeChange, IntoPyArray, PyArray2, PyArrayLikeDyn, PyReadonlyArray2};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use rayon::prelude::*;
 
 use crate::{
     contours::{self, Projection, Segment},
@@ -36,14 +37,27 @@ fn label_anchors(
     bounds: (f64, f64, f64, f64),
 ) -> Vec<Label> {
     let (west, east, south, north) = bounds;
-    let mut occupied = HashSet::new();
+    let mut grid_occupied = [0u64; 6]; // 384 bits >= 25 * 13 = 325 bounded cells (0..=24 x 0..=12)
+    let mut overflow_occupied: Option<HashSet<(i32, i32)>> = None;
     let mut labels = Vec::new();
     for (value, position) in candidates {
         let cell = (
             ((position[0] - west) / (east - west) * 24.0).floor() as i32,
             ((position[1] - south) / (north - south) * 12.0).floor() as i32,
         );
-        if occupied.insert(cell) {
+        let inserted = if (0..=24).contains(&cell.0) && (0..=12).contains(&cell.1) {
+            let idx = (cell.1 as usize) * 25 + (cell.0 as usize);
+            let mask = 1u64 << (idx & 63);
+            let word = &mut grid_occupied[idx >> 6];
+            let fresh = (*word & mask) == 0;
+            *word |= mask;
+            fresh
+        } else {
+            overflow_occupied
+                .get_or_insert_with(HashSet::new)
+                .insert(cell)
+        };
+        if inserted {
             labels.push(Label { position, value });
             if labels.len() == 256 {
                 break;
@@ -64,8 +78,9 @@ fn pressure_label_anchors(
     const ROWS: usize = 18;
     let scale_x = COLUMNS as f64 / (east - west);
     let scale_y = ROWS as f64 / (north - south);
-    let mut tiles = vec![HashMap::new(); COLUMNS * ROWS];
+    let mut tiles: Vec<Vec<(u64, f64, [f64; 2])>> = vec![Vec::new(); COLUMNS * ROWS];
     for (value, path) in paths {
+        let value_bits = value.to_bits();
         for pair in path.windows(2) {
             let [a, b] = [pair[0], pair[1]];
             let dx = b[0] - a[0];
@@ -81,30 +96,43 @@ fn pressure_label_anchors(
                 let col = (x as usize).min(COLUMNS - 1);
                 let row = (y as usize).min(ROWS - 1);
                 let distance = (x - col as f64 - 0.5).powi(2) + (y - row as f64 - 0.5).powi(2);
-                let closest = tiles[row * COLUMNS + col]
-                    .entry(value.to_bits())
-                    .or_insert((distance, position));
-                if distance < closest.0 {
-                    *closest = (distance, position);
+                let tile = &mut tiles[row * COLUMNS + col];
+                if let Some(last) = tile.last_mut().filter(|entry| entry.0 == value_bits) {
+                    if distance < last.1 {
+                        last.1 = distance;
+                        last.2 = position;
+                    }
+                } else if let Some(entry) = tile.iter_mut().find(|entry| entry.0 == value_bits) {
+                    if distance < entry.1 {
+                        entry.1 = distance;
+                        entry.2 = position;
+                    }
+                } else {
+                    tile.push((value_bits, distance, position));
                 }
             }
         }
     }
 
     let mut labels = Vec::new();
-    for levels in tiles {
-        let mut levels: Vec<Label> = levels
-            .into_iter()
-            .map(|(value, (_, position))| Label {
-                position,
-                value: f64::from_bits(value),
-            })
-            .collect();
-        levels.sort_unstable_by(|a, b| a.value.total_cmp(&b.value));
+    for mut levels in tiles {
+        if levels.is_empty() {
+            continue;
+        }
+        levels.sort_unstable_by(|a, b| {
+            f64::from_bits(a.0)
+                .total_cmp(&f64::from_bits(b.0))
+                .then_with(|| a.0.cmp(&b.0))
+        });
         let count = levels.len();
-        labels.extend(levels.into_iter().enumerate().filter_map(|(index, label)| {
-            (index == 0 || index == count / 2 || index + 1 == count).then_some(label)
-        }));
+        for (index, &(bits, _, position)) in levels.iter().enumerate() {
+            if index == 0 || index == count / 2 || index + 1 == count {
+                labels.push(Label {
+                    position,
+                    value: f64::from_bits(bits),
+                });
+            }
+        }
     }
     labels
 }
@@ -271,7 +299,19 @@ fn map_contour_frame(
                     return geometry().map(|lines| (lines, Vec::new()));
                 }
                 let centers = || {
-                    let field: Vec<f32> = values.iter().map(|&value| value as f32).collect();
+                    let field: Vec<f32> = if values.len() >= 65_536 {
+                        let mut out = vec![0.0_f32; values.len()];
+                        out.par_chunks_mut(4096)
+                            .zip(values.par_chunks(4096))
+                            .for_each(|(dst, src)| {
+                                for (slot, &value) in dst.iter_mut().zip(src) {
+                                    *slot = value as f32;
+                                }
+                            });
+                        out
+                    } else {
+                        values.iter().map(|&value| value as f32).collect()
+                    };
                     // Pressure centers keep [west, south, east, north]
                     // order; the frame tuple lists its longitudes first.
                     pressure_centers::detect(
@@ -598,45 +638,47 @@ mod tests {
     #[test]
     fn pressure_frame_matches_one_worker_including_holes_and_centers() {
         Python::initialize();
-        let render = |threads| {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .unwrap();
-            pool.install(|| {
-                Python::attach(|py| {
-                    let field = Array2::from_shape_fn((256, 256), |(row, col)| {
-                        if row == 80 && col < 100 {
-                            return f64::NAN;
-                        }
-                        let r2 = (row as f64 - 120.0).powi(2) + (col as f64 - 140.0).powi(2);
-                        1010.0 + (30.0 - r2 / 8.0).max(0.0)
-                    });
-                    map_contour_frame(
-                        py,
-                        "mslp",
-                        "2026-11-06T00:00:00Z",
-                        0,
-                        "hPa",
-                        4.0,
-                        Some(field.into_pyarray(py).extract().unwrap()),
-                        Some((-100.0, -60.0, 25.0, 50.0)),
-                        None,
-                        None,
-                        None,
-                    )
-                    .unwrap()
+        for shape in [(256, 256), (257, 257)] {
+            let render = |threads| {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                pool.install(|| {
+                    Python::attach(|py| {
+                        let field = Array2::from_shape_fn(shape, |(row, col)| {
+                            if row == 80 && col < 100 {
+                                return f64::NAN;
+                            }
+                            let r2 = (row as f64 - 120.0).powi(2) + (col as f64 - 140.0).powi(2);
+                            1010.0 + (30.0 - r2 / 8.0).max(0.0)
+                        });
+                        map_contour_frame(
+                            py,
+                            "mslp",
+                            "2026-11-06T00:00:00Z",
+                            0,
+                            "hPa",
+                            4.0,
+                            Some(field.into_pyarray(py).extract().unwrap()),
+                            Some((-100.0, -60.0, 25.0, 50.0)),
+                            None,
+                            None,
+                            None,
+                        )
+                        .unwrap()
+                    })
                 })
-            })
-        };
-        let serial = render(1);
-        let parallel = render(2);
-        Python::attach(|py| {
-            let frame = parallel.bind(py);
-            assert!(frame.get_item("paths").unwrap().len().unwrap() > 0);
-            assert!(frame.get_item("centers").unwrap().len().unwrap() > 0);
-            assert!(frame.eq(serial.bind(py)).unwrap());
-        });
+            };
+            let serial = render(1);
+            let parallel = render(2);
+            Python::attach(|py| {
+                let frame = parallel.bind(py);
+                assert!(frame.get_item("paths").unwrap().len().unwrap() > 0);
+                assert!(frame.get_item("centers").unwrap().len().unwrap() > 0);
+                assert!(frame.eq(serial.bind(py)).unwrap());
+            });
+        }
     }
 
     #[test]
@@ -762,5 +804,116 @@ mod tests {
             assert!(bare.get_item("centers").unwrap().is_none());
             assert!(bare.get_item("thickness").unwrap().is_none());
         });
+    }
+
+    #[test]
+    fn label_anchors_and_pressure_anchors_match_hash_reference_bit_for_bit() {
+        use std::collections::HashMap;
+
+        let bounds = (-125.0, -65.0, 24.0, 50.0);
+        let mut candidates = Vec::with_capacity(600);
+        for i in 0..600 {
+            // Include out-of-bounds negative, exact east/north boundary (cell 24/12), >24/>12, and interior duplicates.
+            let lon = if i == 1 {
+                bounds.1
+            } else {
+                -130.0 + (i % 75) as f64 * 0.95
+            };
+            let lat = if i == 2 {
+                bounds.3
+            } else {
+                22.0 + ((i * 7) % 34) as f64 * 0.9
+            };
+            candidates.push((500.0 + (i % 12) as f64 * 6.0, [lon, lat]));
+        }
+        let got_labels = label_anchors(candidates.iter().copied(), bounds);
+        let mut ref_occ = HashSet::new();
+        let mut exp_labels = Vec::new();
+        for (value, position) in &candidates {
+            let cell = (
+                ((position[0] - bounds.0) / (bounds.1 - bounds.0) * 24.0).floor() as i32,
+                ((position[1] - bounds.2) / (bounds.3 - bounds.2) * 12.0).floor() as i32,
+            );
+            if ref_occ.insert(cell) {
+                exp_labels.push(Label {
+                    position: *position,
+                    value: *value,
+                });
+                if exp_labels.len() == 256 {
+                    break;
+                }
+            }
+        }
+        assert_eq!(got_labels.len(), exp_labels.len());
+        for (g, e) in got_labels.iter().zip(&exp_labels) {
+            assert_eq!(g.value.to_bits(), e.value.to_bits());
+            assert_eq!(g.position[0].to_bits(), e.position[0].to_bits());
+            assert_eq!(g.position[1].to_bits(), e.position[1].to_bits());
+        }
+
+        // Interleaved multi-path pressure levels including repeated values and 1..=7 levels per tile.
+        let mut paths = Vec::new();
+        for idx in 0..28 {
+            let level = 988.0 + ((idx * 3) % 9) as f64 * 4.0;
+            let pts: Vec<[f64; 2]> = (0..18)
+                .map(|k| {
+                    [
+                        -124.0 + k as f64 * 3.3 + (idx % 3) as f64 * 0.2,
+                        25.0 + ((idx + k) % 23) as f64 * 1.05,
+                    ]
+                })
+                .collect();
+            paths.push((level, pts));
+        }
+        let got_p = pressure_label_anchors(&paths, bounds);
+
+        let scale_x = 36.0 / (bounds.1 - bounds.0);
+        let scale_y = 18.0 / (bounds.3 - bounds.2);
+        let mut ref_tiles: Vec<HashMap<u64, (f64, [f64; 2])>> = vec![HashMap::new(); 36 * 18];
+        for (value, path) in &paths {
+            for pair in path.windows(2) {
+                let [a, b] = [pair[0], pair[1]];
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let steps = ((dx.abs() * scale_x).max(dy.abs() * scale_y).ceil() as usize).max(1);
+                for step in 0..steps {
+                    let t = (step as f64 + 0.5) / steps as f64;
+                    let position = [a[0] + t * dx, a[1] + t * dy];
+                    let x = (position[0] - bounds.0) * scale_x;
+                    let y = (position[1] - bounds.2) * scale_y;
+                    let col = (x as usize).min(35);
+                    let row = (y as usize).min(17);
+                    let dist = (x - col as f64 - 0.5).powi(2) + (y - row as f64 - 0.5).powi(2);
+                    let closest = ref_tiles[row * 36 + col]
+                        .entry(value.to_bits())
+                        .or_insert((dist, position));
+                    if dist < closest.0 {
+                        *closest = (dist, position);
+                    }
+                }
+            }
+        }
+        let mut exp_p = Vec::new();
+        for tile in ref_tiles {
+            let mut lvls: Vec<Label> = tile
+                .into_iter()
+                .map(|(v, (_, position))| Label {
+                    position,
+                    value: f64::from_bits(v),
+                })
+                .collect();
+            lvls.sort_unstable_by(|a, b| a.value.total_cmp(&b.value));
+            let count = lvls.len();
+            exp_p.extend(
+                lvls.into_iter()
+                    .enumerate()
+                    .filter_map(|(i, l)| (i == 0 || i == count / 2 || i + 1 == count).then_some(l)),
+            );
+        }
+        assert_eq!(got_p.len(), exp_p.len());
+        for (g, e) in got_p.iter().zip(&exp_p) {
+            assert_eq!(g.value.to_bits(), e.value.to_bits());
+            assert_eq!(g.position[0].to_bits(), e.position[0].to_bits());
+            assert_eq!(g.position[1].to_bits(), e.position[1].to_bits());
+        }
     }
 }

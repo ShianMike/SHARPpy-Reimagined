@@ -5,7 +5,7 @@ mod decode;
 use crate::format_rfc3339_utc;
 use crate::polar_radar::Bounds;
 use decode::*;
-use hdf5_reader::{Hdf5File, OpenOptions};
+use hdf5_reader::{ByteOrder, Hdf5File, OpenOptions};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -23,7 +23,10 @@ pub const FRAME_BOUNDS: Bounds = Bounds {
 pub const MAX_OUTPUT_PIXELS: usize = 4_000_000;
 pub const MAX_SOURCE_BYTES: usize = 96 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 160 * 1024 * 1024;
-const MAX_PARALLEL_DECODE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CHUNK_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PARALLEL_DECODE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_PARALLEL_SCRATCH_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SINGLE_READ_PEAK_BYTES: usize = MAX_READ_BYTES + MAX_CHUNK_BYTES;
 const MAX_LISTING_BYTES: usize = 4 * 1024 * 1024;
 const DEFAULT_TIME_TOLERANCE: time::Duration = time::Duration::minutes(20);
 pub const ATTRIBUTION: &str = "NOAA/NESDIS GOES · NOAA Open Data Dissemination";
@@ -668,13 +671,21 @@ impl<'a> DqfCheck<'a> {
         };
         if let Some(lut) = dqf.build_dqf_ok_byte_lut() {
             match &dqf.data {
-                TypedData::U8(v) => {
+                TypedData::U8(v)
+                | TypedData::Raw {
+                    bytes: v,
+                    kind: SampleKind::U8,
+                } => {
                     if lut[0] && lut[1] && lut[2..].iter().all(|&ok| !ok) {
                         return Self::U8MaxOne(v);
                     }
                     return Self::U8(v, lut);
                 }
                 TypedData::I8(v) => return Self::I8(v, lut),
+                TypedData::Raw {
+                    bytes: v,
+                    kind: SampleKind::I8,
+                } => return Self::U8(v, lut),
                 _ => {}
             }
         }
@@ -813,9 +824,11 @@ where
     let queue_ref = &queue;
     let run_worker = move || {
         let mut local_valid = 0_usize;
-        while let Some((first_row, chunk)) =
-            queue_ref.lock().unwrap_or_else(|e| e.into_inner()).pop()
-        {
+        loop {
+            let next = queue_ref.lock().unwrap_or_else(|e| e.into_inner()).pop();
+            let Some((first_row, chunk)) = next else {
+                break;
+            };
             local_valid += render_chunk(first_row, chunk);
         }
         local_valid
@@ -868,6 +881,20 @@ fn render_lut_grid<const BPP: usize>(
         TypedData::U16(raw) => run_lut!(raw, |v: u16| v as usize),
         TypedData::U8(raw) => run_lut!(raw, |v: u8| v as usize),
         TypedData::I8(raw) => run_lut!(raw, |v: i8| v as u8 as usize),
+        TypedData::Raw { bytes, kind } => match kind {
+            SampleKind::U8 | SampleKind::I8 => run_lut!(bytes, |v: u8| v as usize),
+            SampleKind::U16(ByteOrder::LittleEndian) | SampleKind::I16(ByteOrder::LittleEndian) => {
+                let pairs = bytes.as_chunks::<2>().0;
+                run_lut!(pairs, |b: [u8; 2]| u16::from_le_bytes(b) as usize)
+            }
+            SampleKind::U16(ByteOrder::BigEndian) | SampleKind::I16(ByteOrder::BigEndian) => {
+                let pairs = bytes.as_chunks::<2>().0;
+                run_lut!(pairs, |b: [u8; 2]| u16::from_be_bytes(b) as usize)
+            }
+            SampleKind::F32(_) | SampleKind::F64(_) => {
+                unreachable!("LUT only built for integer data")
+            }
+        },
         TypedData::F32(_) | TypedData::F64(_) => unreachable!("LUT only built for integer data"),
     }
 }
@@ -921,7 +948,7 @@ fn render_samples_window(
 fn hdf5_open_options() -> OpenOptions {
     OpenOptions {
         chunk_cache_bytes: 0,
-        max_chunk_bytes: 32 * 1024 * 1024,
+        max_chunk_bytes: MAX_CHUNK_BYTES,
         max_read_bytes: MAX_READ_BYTES,
         max_object_header_bytes: 4 * 1024 * 1024,
         ..Default::default()
@@ -1120,12 +1147,14 @@ fn render_goes_frame_file(
             cmi_elem_size,
             dqf_ds.as_ref(),
             dqf_elem_size,
+            ny,
+            nx,
             y0,
             y1,
             x0,
             x1,
             io_workers,
-            MAX_PARALLEL_DECODE_BYTES,
+            ReadBudget::default_goes(),
         )?;
         x_lookup.prepare_ratio_table();
         y_lookup.prepare_ratio_table();

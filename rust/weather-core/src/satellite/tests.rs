@@ -247,7 +247,7 @@ fn read_typed_region_enforces_decoded_limit_before_splitting_and_allows_crops() 
         0,
         8192,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
         |_, _, _, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(Vec::new())
@@ -266,7 +266,7 @@ fn read_typed_region_enforces_decoded_limit_before_splitting_and_allows_crops() 
         0,
         16_384,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
         |_, _, _, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(Vec::new())
@@ -283,7 +283,7 @@ fn read_typed_region_enforces_decoded_limit_before_splitting_and_allows_crops() 
         0,
         4,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
         |_, _, _, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(Vec::new())
@@ -306,7 +306,7 @@ fn read_typed_region_enforces_decoded_limit_before_splitting_and_allows_crops() 
         2000,
         2512,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
         |r0, r1, c0, c1| {
             calls.fetch_add(1, Ordering::SeqCst);
             let mut out = Vec::with_capacity((r1 - r0) * (c1 - c0));
@@ -331,20 +331,26 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
         |r: usize, c: usize| ((r.wrapping_mul(131) ^ c.wrapping_mul(17)) & 0xffff) as u16;
     let elem_size = std::mem::size_of::<u16>();
 
-    // Band path (num_cr = 9 >= workers = 4) with a tight concurrent decode budget.
+    // Band path (num_cr = 9 >= workers = 4) with a tight concurrent decode budget that
+    // includes the live destination (128 * 64 * 2 = 16,384 B) plus 10,240 B scratch.
     // Assert the deterministic per-call worst-case byte bound independent of thread scheduling.
-    let band_budget = 10_240;
+    let band_dest = (135 - 7) * (75 - 11) * elem_size;
+    let band_scratch = 10_240;
+    let band_budget = band_dest + band_scratch;
     let band_chunk_bytes = 16 * 16 * elem_size;
     let band_plan = plan_region_read(
-        Some(&[16, 16]),
-        None,
+        RegionPlanSpec {
+            chunks: Some(&[16, 16]),
+            full_walk_chunks: None,
+            elem_size,
+            is_full_dataset: false,
+        },
         7,
         135,
         11,
         75,
-        elem_size,
         4,
-        band_budget,
+        ReadBudget::with_parallel_total(band_budget),
     )
     .unwrap();
     let (bands_count, max_cr_per_call, band_peak) = match band_plan {
@@ -358,8 +364,9 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
     };
     assert_eq!(bands_count, 2);
     assert_eq!(max_cr_per_call, 1);
+    assert!(band_peak >= band_dest);
     assert!(band_peak <= band_budget);
-    let band_per_worker_limit = band_budget / bands_count;
+    let band_per_worker_limit = band_scratch / bands_count;
     let band_max_call = AtomicUsize::new(0);
     let band_out = execute_read_plan(&band_plan, 7, 135, 11, 75, |r0, r1, c0, c1| {
         assert!(r1 - r0 <= max_cr_per_call * 16);
@@ -368,7 +375,7 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
         assert!(
             call_bytes <= band_per_worker_limit,
             "band call {call_bytes} bytes exceeded per-worker limit {band_per_worker_limit} \
-             (budget {band_budget} / {bands_count} workers)"
+             (scratch {band_scratch} / {bands_count} workers)"
         );
         band_max_call.fetch_max(call_bytes, Ordering::SeqCst);
         let mut out = Vec::with_capacity((r1 - r0) * (c1 - c0));
@@ -380,29 +387,35 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
         Ok(out)
     })
     .unwrap();
-    assert!(band_max_call.load(Ordering::SeqCst) * bands_count <= band_budget);
+    assert!(band_dest + band_max_call.load(Ordering::SeqCst) * bands_count <= band_budget);
     for r in 7..135 {
         for c in 11..75 {
             assert_eq!(band_out[(r - 7) * 64 + (c - 11)], cell_val(r, c));
         }
     }
 
-    // Tile path (num_cr = 2 < workers = 4, num_cc = 8 > 1) with tight decode budget.
-    // With 2 workers and 3,584-byte budget (1,792 bytes/worker), an incorrect 2-column
+    // Tile path (num_cr = 2 < workers = 4, num_cc = 8 > 1) with tight decode budget
+    // including the live destination (25 * 116 * 2 = 5,800 B) plus 3,584 B scratch.
+    // With 2 workers and 3,584-byte scratch (1,792 bytes/worker), an incorrect 2-column
     // group would charge 2 * (16*32*2) + 512 = 2,560 bytes > 1,792 and fail immediately
     // regardless of whether callbacks happen to overlap in time.
-    let tile_budget = 3_584;
+    let tile_dest = (30 - 5) * (125 - 9) * elem_size;
+    let tile_scratch = 3_584;
+    let tile_budget = tile_dest + tile_scratch;
     let tile_chunk_bytes = 16 * 16 * elem_size;
     let tile_plan = plan_region_read(
-        Some(&[16, 16]),
-        None,
+        RegionPlanSpec {
+            chunks: Some(&[16, 16]),
+            full_walk_chunks: None,
+            elem_size,
+            is_full_dataset: false,
+        },
         5,
         30,
         9,
         125,
-        elem_size,
         4,
-        tile_budget,
+        ReadBudget::with_parallel_total(tile_budget),
     )
     .unwrap();
     let (tile_workers, cc_per_group, tile_peak) = match tile_plan {
@@ -416,8 +429,9 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
     };
     assert_eq!(tile_workers, 2);
     assert_eq!(cc_per_group, 1);
+    assert!(tile_peak >= tile_dest);
     assert!(tile_peak <= tile_budget);
-    let tile_per_worker_limit = tile_budget / tile_workers;
+    let tile_per_worker_limit = tile_scratch / tile_workers;
     let tile_max_call = AtomicUsize::new(0);
     let tile_out = execute_read_plan(&tile_plan, 5, 30, 9, 125, |r0, r1, c0, c1| {
         assert!(r1 - r0 <= 16);
@@ -427,7 +441,7 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
         assert!(
             call_bytes <= tile_per_worker_limit,
             "tile call {call_bytes} bytes exceeded per-worker limit {tile_per_worker_limit} \
-             (budget {tile_budget} / {tile_workers} workers)"
+             (scratch {tile_scratch} / {tile_workers} workers)"
         );
         tile_max_call.fetch_max(call_bytes, Ordering::SeqCst);
         let mut out = Vec::with_capacity((r1 - r0) * (c1 - c0));
@@ -439,7 +453,7 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
         Ok(out)
     })
     .unwrap();
-    assert!(tile_max_call.load(Ordering::SeqCst) * tile_workers <= tile_budget);
+    assert!(tile_dest + tile_max_call.load(Ordering::SeqCst) * tile_workers <= tile_budget);
     for r in 5..30 {
         for c in 9..125 {
             assert_eq!(tile_out[(r - 5) * 116 + (c - 9)], cell_val(r, c));
@@ -457,7 +471,7 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
         0,
         2048,
         4,
-        4096,
+        ReadBudget::with_parallel_total(2048 + 4096),
         |r0, r1, c0, c1| {
             calls.fetch_add(1, Ordering::SeqCst);
             let mut out = Vec::with_capacity((r1 - r0) * (c1 - c0));
@@ -482,7 +496,7 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
         0,
         64,
         4,
-        6_000,
+        ReadBudget::with_parallel_total(32 * 64 * 2 + 6_000),
         |r0, r1, c0, c1| {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(vec![7_u16; (r1 - r0) * (c1 - c0)])
@@ -501,7 +515,7 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
         0,
         32,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
         |r0, r1, c0, c1| {
             if r0 >= 32 {
                 Err("band boom".into())
@@ -520,7 +534,7 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
         0,
         128,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
         |r0, r1, c0, c1| {
             if c0 >= 64 {
                 Err("tile boom".into())
@@ -816,20 +830,25 @@ fn axis_lookup_bounds_and_defers_ratio_table_allocation() {
 
 #[test]
 fn planners_budget_separate_raw_and_typed_slice_buffers() {
-    // 4096 x 4096 f32 with 64 x 4 chunks and direct-lookup index:
-    // Each strip is 64 * 4096 * 4 = 1 MiB. Charging raw + typed (2 MiB/strip)
-    // limits 4 workers under 32 MiB to max_cr_per_call = 3 (6 MiB/worker, 24 MiB total)
-    // instead of 7 MiB raw + 7 MiB typed = 56 MiB.
+    // 4096 x 4096 f32 (64 MiB destination) with 64 x 4 chunks and direct-lookup index:
+    // Under the default budget (128 MiB live total, 32 MiB transient scratch), each strip
+    // is 64 * 4096 * 4 = 1 MiB. Charging raw + typed (2 MiB/strip) limits 4 workers to
+    // max_cr_per_call = 3 (6 MiB/worker, 24 MiB scratch, 88 MiB total including live
+    // destination) instead of 7 MiB raw + 7 MiB typed = 56 MiB scratch.
+    let dest_bytes = 4096 * 4096 * 4;
     let plan = plan_region_read(
-        Some(&[64, 4]),
-        None,
+        RegionPlanSpec {
+            chunks: Some(&[64, 4]),
+            full_walk_chunks: None,
+            elem_size: 4,
+            is_full_dataset: true,
+        },
         0,
         4096,
         0,
         4096,
         4,
-        4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
     )
     .unwrap();
     match plan {
@@ -841,21 +860,37 @@ fn planners_budget_separate_raw_and_typed_slice_buffers() {
         } => {
             assert_eq!(bands_count, 4);
             assert_eq!(max_cr_per_call, 3);
+            assert!(peak_bytes >= dest_bytes);
             assert!(peak_bytes <= MAX_PARALLEL_DECODE_BYTES);
+            assert!(peak_bytes - dest_bytes <= MAX_PARALLEL_SCRATCH_BYTES);
             let strip_bytes = 64 * 4096 * 4;
             let chunk_bytes = 64 * 4 * 4;
             assert!(
                 bands_count * (max_cr_per_call * strip_bytes * 2 + chunk_bytes)
-                    <= MAX_PARALLEL_DECODE_BYTES
+                    <= MAX_PARALLEL_SCRATCH_BYTES
             );
         }
         other => panic!("expected subdivided bands plan, got {other:?}"),
     }
 
-    // Tile path with 2-buffer accounting: a 2,560-byte budget on 16x16 u16 tiles
-    // (chunk = 512 B, 2*tile + chunk = 1,536 B/worker) fits at most 1 worker and
-    // must fall back to serial rather than launching two workers that would peak at 3,072 B.
-    let tight_tile = plan_region_read(Some(&[16, 16]), None, 5, 30, 9, 125, 2, 4, 2_560).unwrap();
+    // Tile path with 2-buffer accounting: destination (5,800 B) + 2,560-byte scratch on
+    // 16x16 u16 tiles (chunk = 512 B, 2*tile + chunk = 1,536 B/worker) fits at most 1 worker
+    // and must fall back to serial rather than launching two workers (3,072 B scratch).
+    let tight_tile = plan_region_read(
+        RegionPlanSpec {
+            chunks: Some(&[16, 16]),
+            full_walk_chunks: None,
+            elem_size: 2,
+            is_full_dataset: false,
+        },
+        5,
+        30,
+        9,
+        125,
+        4,
+        ReadBudget::with_parallel_total((30 - 5) * (125 - 9) * 2 + 2_560),
+    )
+    .unwrap();
     assert!(matches!(tight_tile, ReadPlan::Serial { .. }));
 }
 
@@ -865,69 +900,112 @@ fn full_walk_btree_index_limits_subdivisions_without_hurting_goes_or_direct_inde
     // each distinct read_slice walks the entire tree; avoid splitting so the index
     // is walked once rather than 12+ times.
     let btree_plan = plan_region_read(
-        Some(&[64, 4]),
-        Some(65_536),
+        RegionPlanSpec {
+            chunks: Some(&[64, 4]),
+            full_walk_chunks: Some(65_536),
+            elem_size: 4,
+            is_full_dataset: true,
+        },
         0,
         4096,
         0,
         4096,
         4,
-        4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
     )
     .unwrap();
     assert!(matches!(btree_plan, ReadPlan::Serial { .. }));
 
     // Direct-lookup index (FixedArray / ExtensibleArray / Implicit) keeps splitting.
     let direct_plan = plan_region_read(
-        Some(&[64, 4]),
-        None,
+        RegionPlanSpec {
+            chunks: Some(&[64, 4]),
+            full_walk_chunks: None,
+            elem_size: 4,
+            is_full_dataset: true,
+        },
         0,
         4096,
         0,
         4096,
         4,
-        4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
     )
     .unwrap();
     assert!(matches!(direct_plan, ReadPlan::Bands { .. }));
 
-    // Real NOAA GOES CONUS IR (1500 x 2500 i16, 226 x 226 chunks => 84 chunks)
-    // and VIS (3000 x 5000 i16, 226 x 226 chunks => 322 chunks) stay well within
-    // MAX_FULL_INDEX_WALK_RECORDS and retain full parallel band decoding on v1 B-trees.
+    // Real NOAA GOES CONUS IR (1500 x 2500 i16, 226 x 226 chunks => 84 chunks),
+    // CONUS VIS (3000 x 5000 i16, 226 x 226 chunks => 322 chunks), and Full Disk IR
+    // (5424 x 5424 i16, 226 x 226 chunks => 576 chunks) stay well within
+    // MAX_FULL_INDEX_WALK_RECORDS and retain parallel band decoding on v1 B-trees.
     let goes_ir = plan_region_read(
-        Some(&[226, 226]),
-        Some(84),
+        RegionPlanSpec {
+            chunks: Some(&[226, 226]),
+            full_walk_chunks: Some(84),
+            elem_size: 2,
+            is_full_dataset: true,
+        },
         0,
         1500,
         0,
         2500,
-        2,
         6,
-        MAX_PARALLEL_DECODE_BYTES * 3 / 4,
+        ReadBudget::default_goes(),
     )
     .unwrap();
     assert!(matches!(goes_ir, ReadPlan::Bands { bands_count, .. } if bands_count >= 4));
 
     let goes_vis = plan_region_read(
-        Some(&[226, 226]),
-        Some(322),
+        RegionPlanSpec {
+            chunks: Some(&[226, 226]),
+            full_walk_chunks: Some(322),
+            elem_size: 2,
+            is_full_dataset: true,
+        },
         0,
         3000,
         0,
         5000,
-        2,
         6,
-        MAX_PARALLEL_DECODE_BYTES * 3 / 4,
+        ReadBudget::default_goes(),
     )
     .unwrap();
     assert!(matches!(goes_vis, ReadPlan::Bands { bands_count, .. } if bands_count >= 4));
 
+    let goes_fd_ir = plan_region_read(
+        RegionPlanSpec {
+            chunks: Some(&[226, 226]),
+            full_walk_chunks: Some(576),
+            elem_size: 2,
+            is_full_dataset: true,
+        },
+        0,
+        5424,
+        0,
+        5424,
+        6,
+        ReadBudget::default_goes(),
+    )
+    .unwrap();
+    assert!(matches!(goes_fd_ir, ReadPlan::Bands { bands_count, .. } if bands_count >= 4));
+
     // Tile path also bounds total full-index walks: 1 x 2048 with 1x1 chunks
     // (2,048 chunks) caps total_items to MAX_FULL_INDEX_WALK_RECORDS / 2048 = 8.
-    let tile_capped =
-        plan_region_read(Some(&[1, 1]), Some(2048), 0, 1, 0, 2048, 1, 4, 4096).unwrap();
+    let tile_capped = plan_region_read(
+        RegionPlanSpec {
+            chunks: Some(&[1, 1]),
+            full_walk_chunks: Some(2048),
+            elem_size: 1,
+            is_full_dataset: true,
+        },
+        0,
+        1,
+        0,
+        2048,
+        4,
+        ReadBudget::with_parallel_total(2048 + 4096),
+    )
+    .unwrap();
     match tile_capped {
         ReadPlan::Tiles { total_items, .. } => {
             assert!(total_items * 2048 <= MAX_FULL_INDEX_WALK_RECORDS);
@@ -936,8 +1014,21 @@ fn full_walk_btree_index_limits_subdivisions_without_hurting_goes_or_direct_inde
         other => panic!("expected capped tile plan, got {other:?}"),
     }
 
-    let tile_serial =
-        plan_region_read(Some(&[1, 1]), Some(16_384), 0, 1, 0, 2048, 1, 4, 4096).unwrap();
+    let tile_serial = plan_region_read(
+        RegionPlanSpec {
+            chunks: Some(&[1, 1]),
+            full_walk_chunks: Some(16_384),
+            elem_size: 1,
+            is_full_dataset: true,
+        },
+        0,
+        1,
+        0,
+        2048,
+        4,
+        ReadBudget::with_parallel_total(2048 + 4096),
+    )
+    .unwrap();
     assert!(matches!(tile_serial, ReadPlan::Serial { .. }));
 }
 
@@ -1013,18 +1104,20 @@ fn contiguous_crop_expansion_preserves_fitting_dqf_mask() {
 
 #[test]
 fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked_dqf() {
-    // With 4 I/O workers, a full 4096 x 4096 chunked f32 DQF gets 1 worker / 8 MiB
-    // and falls back to a whole-window read (128 MiB >> 8 MiB). Must run sequentially
-    // without dropping DQF, and give both sequential reads full worker parallelism.
+    // 4096 x 4096 f32 CMI (64 MiB) + f32 DQF (64 MiB) = 128 MiB live destinations alone.
+    // Must run sequentially without dropping DQF; CMI gets parallel bands within 128 MiB,
+    // and sequential DQF reserves CMI's 64 MiB destination so it stays memory-bounded.
     let cmi_f32 = RegionPlanSpec {
         chunks: Some(&[64, 64]),
         full_walk_chunks: None,
         elem_size: 4,
+        is_full_dataset: true,
     };
     let dqf_f32 = RegionPlanSpec {
         chunks: Some(&[64, 64]),
         full_walk_chunks: None,
         elem_size: 4,
+        is_full_dataset: true,
     };
     let sched_4w = plan_cmi_dqf_reads(
         cmi_f32,
@@ -1034,25 +1127,30 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
         0,
         4096,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
     )
     .unwrap();
+    let f32_dest = 4096 * 4096 * 4;
     match sched_4w {
         PairReadSchedule::Sequential { cmi, dqf } => {
             assert!(matches!(cmi, ReadPlan::Bands { bands_count: 4, .. }));
-            assert!(matches!(dqf, ReadPlan::Bands { bands_count: 4, .. }));
+            assert!(cmi.peak_bytes() >= f32_dest);
             assert!(cmi.peak_bytes() <= MAX_PARALLEL_DECODE_BYTES);
-            assert!(dqf.peak_bytes() <= MAX_PARALLEL_DECODE_BYTES);
+            // Holding CMI (64 MiB) leaves 0 parallel scratch under 128 MiB and 96 MiB for
+            // serial slices under 160 MiB, so full-dataset DQF uses single-buffer RawFull.
+            assert!(matches!(dqf, ReadPlan::RawFull { .. }));
+            assert!(f32_dest + dqf.peak_bytes() <= MAX_READ_BYTES);
         }
         other => panic!("expected sequential schedule for 4096x4096 f32 pair, got {other:?}"),
     }
 
     // Unchunked 4096 x 4096 f32 DQF (64 MiB) must also run sequentially with chunked CMI
-    // rather than overlapping against a zero DQF budget.
+    // rather than overlapping past the live destination budget.
     let dqf_unchunked_big = RegionPlanSpec {
         chunks: None,
         full_walk_chunks: None,
         elem_size: 4,
+        is_full_dataset: true,
     };
     let sched_unchunked = plan_cmi_dqf_reads(
         cmi_f32,
@@ -1062,55 +1160,88 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
         0,
         4096,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
     )
     .unwrap();
     assert!(matches!(
         sched_unchunked,
-        PairReadSchedule::Sequential { .. }
+        PairReadSchedule::Sequential {
+            cmi: ReadPlan::Bands { .. },
+            dqf: ReadPlan::RawFull { .. },
+        }
     ));
 
-    // Real NOAA GOES CONUS IR (1500 x 2500 i16 CMI + u8 DQF, 226 x 226 chunks => 84)
-    // fits within 32 MiB combined budget for both 4 and 8 I/O workers and stays concurrent.
-    let goes_cmi = RegionPlanSpec {
-        chunks: Some(&[226, 226]),
-        full_walk_chunks: Some(84),
-        elem_size: 2,
-    };
-    let goes_dqf = RegionPlanSpec {
-        chunks: Some(&[226, 226]),
-        full_walk_chunks: Some(84),
-        elem_size: 1,
-    };
-    for io_workers in [4, 8] {
-        let sched = plan_cmi_dqf_reads(
-            goes_cmi,
-            Some(goes_dqf),
-            0,
-            1500,
-            0,
-            2500,
-            io_workers,
-            MAX_PARALLEL_DECODE_BYTES,
-        )
-        .unwrap();
-        match sched {
-            PairReadSchedule::Concurrent { cmi, dqf } => {
-                assert!(cmi.peak_bytes() + dqf.peak_bytes() <= MAX_PARALLEL_DECODE_BYTES);
-            }
-            other => {
-                panic!("expected concurrent GOES IR schedule for {io_workers}w, got {other:?}")
+    // Real NOAA GOES CONUS IR (1500 x 2500 i16 + u8, 226 x 226 chunks => 84),
+    // GOES CONUS VIS (3000 x 5000 i16 + u8, 226 x 226 => 322), and GOES Full Disk IR
+    // (5424 x 5424 i16 + u8, 226 x 226 => 576) stay concurrent with live destinations
+    // included in peak_bytes and transient scratch capped at MAX_PARALLEL_SCRATCH_BYTES.
+    for (label, ny, nx, walk_chunks) in [
+        ("goes_conus_ir", 1500, 2500, 84),
+        ("goes_conus_vis", 3000, 5000, 322),
+        ("goes_fulldisk_ir", 5424, 5424, 576),
+    ] {
+        let cmi_spec = RegionPlanSpec {
+            chunks: Some(&[226, 226]),
+            full_walk_chunks: Some(walk_chunks),
+            elem_size: 2,
+            is_full_dataset: true,
+        };
+        let dqf_spec = RegionPlanSpec {
+            chunks: Some(&[226, 226]),
+            full_walk_chunks: Some(walk_chunks),
+            elem_size: 1,
+            is_full_dataset: true,
+        };
+        let cmi_dest = ny * nx * 2;
+        let dqf_dest = ny * nx;
+        for io_workers in [4, 8] {
+            let sched = plan_cmi_dqf_reads(
+                cmi_spec,
+                Some(dqf_spec),
+                0,
+                ny,
+                0,
+                nx,
+                io_workers,
+                ReadBudget::default_goes(),
+            )
+            .unwrap();
+            match sched {
+                PairReadSchedule::Concurrent { cmi, dqf } => {
+                    assert!(cmi.peak_bytes() >= cmi_dest, "{label} {io_workers}w");
+                    assert!(dqf.peak_bytes() >= dqf_dest, "{label} {io_workers}w");
+                    assert!(
+                        cmi.peak_bytes() + dqf.peak_bytes() <= MAX_PARALLEL_DECODE_BYTES,
+                        "{label} {io_workers}w combined peak exceeded"
+                    );
+                    assert!(
+                        (cmi.peak_bytes() - cmi_dest) + (dqf.peak_bytes() - dqf_dest)
+                            <= MAX_PARALLEL_SCRATCH_BYTES,
+                        "{label} {io_workers}w combined scratch exceeded"
+                    );
+                }
+                other => {
+                    panic!("expected concurrent {label} schedule for {io_workers}w, got {other:?}")
+                }
             }
         }
     }
 
     // Small unchunked DQF (1500 x 2500 u8) + chunked GOES IR CMI also stays concurrent
-    // within the 32 MiB combined budget.
+    // even under a tight 32 MiB combined budget (including live destinations).
+    let goes_cmi = RegionPlanSpec {
+        chunks: Some(&[226, 226]),
+        full_walk_chunks: Some(84),
+        elem_size: 2,
+        is_full_dataset: true,
+    };
     let goes_dqf_contig = RegionPlanSpec {
         chunks: None,
         full_walk_chunks: None,
         elem_size: 1,
+        is_full_dataset: true,
     };
+    let tight_32m = ReadBudget::with_parallel_total(32 * 1024 * 1024);
     let sched_mixed = plan_cmi_dqf_reads(
         goes_cmi,
         Some(goes_dqf_contig),
@@ -1119,12 +1250,12 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
         0,
         2500,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        tight_32m,
     )
     .unwrap();
     match sched_mixed {
         PairReadSchedule::Concurrent { cmi, dqf } => {
-            assert!(cmi.peak_bytes() + dqf.peak_bytes() <= MAX_PARALLEL_DECODE_BYTES);
+            assert!(cmi.peak_bytes() + dqf.peak_bytes() <= 32 * 1024 * 1024);
         }
         other => panic!("expected concurrent mixed GOES schedule, got {other:?}"),
     }
@@ -1134,11 +1265,13 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
         chunks: Some(&[256, 256]),
         full_walk_chunks: None,
         elem_size: 1,
+        is_full_dataset: true,
     };
     let dqf_f32_8k = RegionPlanSpec {
         chunks: Some(&[256, 256]),
         full_walk_chunks: None,
         elem_size: 4,
+        is_full_dataset: true,
     };
     let sched_cmi_only = plan_cmi_dqf_reads(
         cmi_u8_8k,
@@ -1148,14 +1281,14 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
         0,
         8192,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
     )
     .unwrap();
     assert!(matches!(sched_cmi_only, PairReadSchedule::CmiOnly(_)));
 }
 
 #[test]
-fn fallible_thread_spawning_falls_back_to_serial_in_band_tile_dqf_and_render_paths() {
+fn fallible_thread_spawning_drains_budgeted_work_in_band_tile_dqf_and_render_paths() {
     let cell_val =
         |r: usize, c: usize| ((r.wrapping_mul(137) ^ c.wrapping_mul(29)) & 0xffff) as u16;
     let slice_reader = |r0: usize, r1: usize, c0: usize, c1: usize| {
@@ -1168,76 +1301,106 @@ fn fallible_thread_spawning_falls_back_to_serial_in_band_tile_dqf_and_render_pat
         Ok(out)
     };
 
-    // Band path with 4 planned bands: test both immediate failure (limit=0) and
-    // partial failure after one worker already started (limit=1).
+    // Band path with 4 planned bands: test immediate failure (limit=0) and partial
+    // failure (limit=1). Must drain budgeted sub-bands without whole-window fallback.
     let band_plan = plan_region_read(
-        Some(&[16, 16]),
-        None,
+        RegionPlanSpec {
+            chunks: Some(&[16, 16]),
+            full_walk_chunks: None,
+            elem_size: 2,
+            is_full_dataset: false,
+        },
         3,
         67,
         5,
         37,
-        2,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
     )
     .unwrap();
-    assert!(matches!(band_plan, ReadPlan::Bands { bands_count, .. } if bands_count >= 3));
+    let max_cr_per_call = match band_plan {
+        ReadPlan::Bands {
+            bands_count,
+            max_cr_per_call,
+            ..
+        } if bands_count >= 3 => max_cr_per_call,
+        other => panic!("expected multi-band plan, got {other:?}"),
+    };
     let expected_band = slice_reader(3, 67, 5, 37).unwrap();
     for limit in [0, 1] {
-        let saw_full_serial = AtomicBool::new(false);
+        let saw_whole_window = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
         let got = with_test_spawn_limit(limit, || {
             execute_read_plan(&band_plan, 3, 67, 5, 37, |r0, r1, c0, c1| {
+                calls.fetch_add(1, Ordering::SeqCst);
                 if (r0, r1, c0, c1) == (3, 67, 5, 37) {
-                    saw_full_serial.store(true, Ordering::SeqCst);
+                    saw_whole_window.store(true, Ordering::SeqCst);
                 }
+                assert!(r1 - r0 <= max_cr_per_call * 16);
                 slice_reader(r0, r1, c0, c1)
             })
         })
         .unwrap();
         assert!(
-            saw_full_serial.load(Ordering::SeqCst),
-            "band limit={limit} should fall back to serial full-region read"
+            !saw_whole_window.load(Ordering::SeqCst),
+            "band limit={limit} must drain budgeted bands without whole-window read"
         );
+        assert!(calls.load(Ordering::SeqCst) >= 3);
         assert_eq!(got, expected_band);
     }
 
-    // Tile path with 4 workers: test both limit=0 and partial failure limit=1.
+    // Tile path with 4 workers: test limit=0 and partial failure limit=1.
+    // Must drain budgeted tiles without whole-window fallback.
     let tile_plan = plan_region_read(
-        Some(&[16, 16]),
-        None,
+        RegionPlanSpec {
+            chunks: Some(&[16, 16]),
+            full_walk_chunks: None,
+            elem_size: 2,
+            is_full_dataset: false,
+        },
         5,
         30,
         9,
         125,
-        2,
         4,
-        MAX_PARALLEL_DECODE_BYTES,
+        ReadBudget::default_goes(),
     )
     .unwrap();
-    assert!(matches!(tile_plan, ReadPlan::Tiles { active_workers, .. } if active_workers >= 3));
+    let cc_per_group = match tile_plan {
+        ReadPlan::Tiles {
+            active_workers,
+            cc_per_group,
+            ..
+        } if active_workers >= 3 => cc_per_group,
+        other => panic!("expected multi-worker tile plan, got {other:?}"),
+    };
     let expected_tile = slice_reader(5, 30, 9, 125).unwrap();
     for limit in [0, 1] {
-        let saw_full_serial = AtomicBool::new(false);
+        let saw_whole_window = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
         let got = with_test_spawn_limit(limit, || {
             execute_read_plan(&tile_plan, 5, 30, 9, 125, |r0, r1, c0, c1| {
+                calls.fetch_add(1, Ordering::SeqCst);
                 if (r0, r1, c0, c1) == (5, 30, 9, 125) {
-                    saw_full_serial.store(true, Ordering::SeqCst);
+                    saw_whole_window.store(true, Ordering::SeqCst);
                 }
+                assert!(r1 - r0 <= 16);
+                assert!(c1 - c0 <= cc_per_group * 16);
                 slice_reader(r0, r1, c0, c1)
             })
         })
         .unwrap();
         assert!(
-            saw_full_serial.load(Ordering::SeqCst),
-            "tile limit={limit} should fall back to serial full-region read"
+            !saw_whole_window.load(Ordering::SeqCst),
+            "tile limit={limit} must drain budgeted tiles without whole-window read"
         );
+        assert!(calls.load(Ordering::SeqCst) >= 2);
         assert_eq!(got, expected_tile);
     }
 
     // Nested exhaustion: Concurrent CMI + DQF schedule with limit=0 (DQF cannot start)
     // and limit=1 (DQF starts on the single remaining slot, then nested CMI band workers
-    // cannot start and fall back serially without unwinding).
+    // cannot start). Neither limit may issue an oversized whole-window CMI read.
     let schedule = PairReadSchedule::Concurrent {
         cmi: band_plan.clone(),
         dqf: ReadPlan::Serial {
@@ -1246,10 +1409,19 @@ fn fallible_thread_spawning_falls_back_to_serial_in_band_tile_dqf_and_render_pat
         },
     };
     for limit in [0, 1] {
+        let saw_whole_window = AtomicBool::new(false);
         let (cmi_res, dqf_opt) = with_test_spawn_limit(limit, || {
             execute_cmi_dqf_schedule(
                 &schedule,
-                |plan| execute_read_plan(plan, 3, 67, 5, 37, slice_reader),
+                |plan| {
+                    execute_read_plan(plan, 3, 67, 5, 37, |r0, r1, c0, c1| {
+                        if (r0, r1, c0, c1) == (3, 67, 5, 37) {
+                            saw_whole_window.store(true, Ordering::SeqCst);
+                        }
+                        assert!(r1 - r0 <= max_cr_per_call * 16);
+                        slice_reader(r0, r1, c0, c1)
+                    })
+                },
                 |plan| {
                     execute_read_plan(plan, 3, 67, 5, 37, |r0, r1, c0, c1| {
                         Ok(vec![0_u8; (r1 - r0) * (c1 - c0)])
@@ -1257,6 +1429,7 @@ fn fallible_thread_spawning_falls_back_to_serial_in_band_tile_dqf_and_render_pat
                 },
             )
         });
+        assert!(!saw_whole_window.load(Ordering::SeqCst));
         assert_eq!(cmi_res.unwrap(), expected_band);
         assert_eq!(dqf_opt.unwrap().len(), 64 * 32);
     }
@@ -1328,5 +1501,708 @@ fn fallible_thread_spawning_falls_back_to_serial_in_band_tile_dqf_and_render_pat
         .unwrap();
         assert_eq!(valid, ref_valid);
         assert_eq!(out, ref_out);
+    }
+}
+
+#[test]
+fn render_rows_releases_queue_lock_before_rendering_chunks() {
+    use std::collections::HashSet;
+    use std::sync::{Condvar, Mutex};
+    use std::thread::ThreadId;
+
+    let ny = 64;
+    let nx = 64;
+    let x_axis: Vec<f64> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let y_axis: Vec<f64> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .collect();
+    let bounds = Bounds {
+        west: -78.0,
+        east: -72.0,
+        south: 30.0,
+        north: 40.0,
+    };
+    let semi_major = 6_378_137.0;
+    let semi_minor = 6_356_752.314_14;
+    let geom = ProjectionGeom {
+        e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
+        ratio_sq: (semi_minor / semi_major).powi(2),
+        inv_ratio_sq: (semi_major / semi_minor).powi(2),
+        semi_minor,
+        r_sat: semi_major + 35_786_023.0,
+        sweep_y: false,
+    };
+    let x_lookup = AxisLookup::new(&x_axis, false);
+    let y_lookup = AxisLookup::new(&y_axis, true);
+    let longitude: Vec<_> = (0..16)
+        .map(|col| {
+            let lon = bounds.west + (bounds.east - bounds.west) * (col as f64) / 15.0;
+            let lam = (lon - (-75.0)).to_radians();
+            (lam.sin(), lam.cos())
+        })
+        .collect();
+    let grid = RenderGrid {
+        width: 16,
+        height_px: 16,
+        bounds,
+        longitude: &longitude,
+        x_lookup: &x_lookup,
+        y_lookup: &y_lookup,
+        y_off: 0,
+        x_off: 0,
+        sub_ny: ny,
+        sub_nx: nx,
+        geom: &geom,
+        workers: 2,
+    };
+
+    // Each worker registers its ThreadId and waits until a second worker is also inside
+    // `render_chunk`. If the queue MutexGuard were held across `render_chunk`, the second
+    // worker could not pop its chunk until the first worker timed out.
+    let state = (Mutex::new(HashSet::<ThreadId>::new()), Condvar::new());
+    let observed_concurrent = AtomicBool::new(false);
+    let mut out = vec![0_u8; 16 * 16 * 2];
+    let valid = render_rows::<2, _>(&mut out, &grid, |cell, dst| {
+        if !observed_concurrent.load(Ordering::Acquire) {
+            let (lock, cvar) = &state;
+            let mut entered = lock.lock().unwrap();
+            entered.insert(std::thread::current().id());
+            if entered.len() >= 2 {
+                observed_concurrent.store(true, Ordering::Release);
+                cvar.notify_all();
+            } else {
+                let (guard, _) = cvar
+                    .wait_timeout_while(entered, Duration::from_secs(2), |set| set.len() < 2)
+                    .unwrap();
+                if guard.len() >= 2 {
+                    observed_concurrent.store(true, Ordering::Release);
+                }
+            }
+        }
+        dst[0] = (cell & 0xff) as u8;
+        dst[1] = 255;
+        true
+    })
+    .unwrap();
+    assert!(valid > 0);
+    assert!(
+        observed_concurrent.load(Ordering::Acquire),
+        "render_rows must release the queue mutex before executing render_chunk"
+    );
+}
+
+#[test]
+fn parallel_decode_budget_accounts_for_live_destinations_and_sequential_cmi_retention() {
+    // 4096 x 4096 i16 CMI (32 MiB dest) + u8 DQF (16 MiB dest) = 48 MiB live destinations.
+    // Under a 32 MiB concurrent budget, this must NOT pass the concurrent check and neither
+    // dataset may launch parallel workers that ignore its live destination.
+    let cmi_i16 = RegionPlanSpec {
+        chunks: Some(&[256, 256]),
+        full_walk_chunks: None,
+        elem_size: 2,
+        is_full_dataset: true,
+    };
+    let dqf_u8 = RegionPlanSpec {
+        chunks: Some(&[256, 256]),
+        full_walk_chunks: None,
+        elem_size: 1,
+        is_full_dataset: true,
+    };
+    let budget_32m = ReadBudget::with_parallel_total(32 * 1024 * 1024);
+    let sched = plan_cmi_dqf_reads(cmi_i16, Some(dqf_u8), 0, 4096, 0, 4096, 4, budget_32m).unwrap();
+    match sched {
+        PairReadSchedule::Sequential { cmi, dqf } => {
+            assert!(matches!(cmi, ReadPlan::Serial { .. }));
+            assert!(matches!(dqf, ReadPlan::Serial { .. }));
+        }
+        other => panic!("48 MiB live destinations must not fit 32 MiB budget, got {other:?}"),
+    }
+
+    // Sequential DQF planning must reserve the completed CMI destination:
+    // 1024 x 1024 contiguous f32 CMI (4 MiB dest) + chunked u8 DQF (1 MiB dest).
+    // With a 5.5 MiB parallel total budget, CMI retains 4 MiB, leaving 1.5 MiB total
+    // (1 MiB dest + 0.5 MiB scratch) for parallel DQF.
+    let cmi_contig_4m = RegionPlanSpec {
+        chunks: None,
+        full_walk_chunks: None,
+        elem_size: 4,
+        is_full_dataset: false,
+    };
+    let dqf_chunked_1m = RegionPlanSpec {
+        chunks: Some(&[64, 64]),
+        full_walk_chunks: None,
+        elem_size: 1,
+        is_full_dataset: false,
+    };
+    let cmi_dest = 1024 * 1024 * 4;
+    let dqf_dest = 1024 * 1024;
+    let tight_seq_budget = ReadBudget {
+        parallel_total_bytes: cmi_dest + dqf_dest + 512 * 1024,
+        parallel_scratch_bytes: 1024 * 1024,
+        serial_slice_peak_bytes: MAX_READ_BYTES,
+        max_peak_bytes: MAX_SINGLE_READ_PEAK_BYTES,
+    };
+    let sched_seq = plan_cmi_dqf_reads(
+        cmi_contig_4m,
+        Some(dqf_chunked_1m),
+        0,
+        1024,
+        0,
+        1024,
+        4,
+        tight_seq_budget,
+    )
+    .unwrap();
+    match sched_seq {
+        PairReadSchedule::Sequential { dqf, .. } => {
+            assert!(matches!(dqf, ReadPlan::Bands { bands_count, .. } if bands_count >= 2));
+            assert!(dqf.peak_bytes() >= dqf_dest);
+            assert!(
+                cmi_dest + dqf.peak_bytes() <= tight_seq_budget.parallel_total_bytes,
+                "live CMI ({cmi_dest}) + sequential parallel DQF ({}) exceeded budget ({})",
+                dqf.peak_bytes(),
+                tight_seq_budget.parallel_total_bytes
+            );
+        }
+        other => panic!("expected sequential schedule with bounded parallel DQF, got {other:?}"),
+    }
+
+    // When live CMI + DQF destination alone exceeds parallel_total_bytes, sequential DQF
+    // must not spawn parallel workers.
+    let no_room_budget = ReadBudget {
+        parallel_total_bytes: cmi_dest + dqf_dest - 1,
+        parallel_scratch_bytes: 1024 * 1024,
+        serial_slice_peak_bytes: MAX_READ_BYTES,
+        max_peak_bytes: MAX_SINGLE_READ_PEAK_BYTES,
+    };
+    let sched_no_room = plan_cmi_dqf_reads(
+        cmi_contig_4m,
+        Some(dqf_chunked_1m),
+        0,
+        1024,
+        0,
+        1024,
+        4,
+        no_room_budget,
+    )
+    .unwrap();
+    assert!(matches!(
+        sched_no_room,
+        PairReadSchedule::Sequential {
+            dqf: ReadPlan::Serial { .. },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn concurrent_tile_spawn_failure_stays_within_budget_without_whole_window_fallback() {
+    // 1024 x 2048 big-endian f64 CMI (16 MiB dest) + contiguous u8 DQF (2 MiB dest) under
+    // 32 MiB concurrent budget: tile buffers + destinations fit concurrently, while a
+    // whole-window f64 fallback would hold 32 MiB + 2 MiB DQF = 34 MiB (> 32 MiB).
+    let cmi_big = RegionPlanSpec {
+        chunks: Some(&[256, 256]),
+        full_walk_chunks: None,
+        elem_size: 8,
+        is_full_dataset: false,
+    };
+    let dqf_contig = RegionPlanSpec {
+        chunks: None,
+        full_walk_chunks: None,
+        elem_size: 1,
+        is_full_dataset: false,
+    };
+    let budget_32m = ReadBudget::with_parallel_total(32 * 1024 * 1024);
+    let big_sched =
+        plan_cmi_dqf_reads(cmi_big, Some(dqf_contig), 0, 1024, 0, 2048, 4, budget_32m).unwrap();
+    match &big_sched {
+        PairReadSchedule::Concurrent {
+            cmi: ReadPlan::Tiles { active_workers, .. },
+            dqf: ReadPlan::Serial { .. },
+        } => {
+            assert!(*active_workers >= 2);
+            assert!(
+                match &big_sched {
+                    PairReadSchedule::Concurrent { cmi, dqf } =>
+                        cmi.peak_bytes() + dqf.peak_bytes(),
+                    _ => unreachable!(),
+                } <= 32 * 1024 * 1024
+            );
+        }
+        other => panic!("expected concurrent Tiles + Serial schedule, got {other:?}"),
+    }
+
+    // Scaled-down execution of the exact same Concurrent(Tiles, Serial) topology under spawn
+    // limits 0 (outer DQF spawn fails), 1 (DQF spawns, nested CMI tile workers fail), and
+    // 2 (partial nested tile workers): zero whole-window reads and exact data assembly.
+    let cmi_small = RegionPlanSpec {
+        chunks: Some(&[16, 16]),
+        full_walk_chunks: None,
+        elem_size: 8,
+        is_full_dataset: false,
+    };
+    let budget_small = ReadBudget::with_parallel_total(128 * 1024);
+    let sched =
+        plan_cmi_dqf_reads(cmi_small, Some(dqf_contig), 0, 64, 0, 128, 4, budget_small).unwrap();
+    let cc_per_group = match &sched {
+        PairReadSchedule::Concurrent {
+            cmi: ReadPlan::Tiles { cc_per_group, .. },
+            dqf: ReadPlan::Serial { .. },
+        } => *cc_per_group,
+        other => panic!("expected concurrent scaled Tiles + Serial schedule, got {other:?}"),
+    };
+    let cell_f64 = |r: usize, c: usize| (r * 1000 + c) as f64;
+    let expected_cmi: Vec<f64> = (0..64)
+        .flat_map(|r| (0..128).map(move |c| cell_f64(r, c)))
+        .collect();
+    for limit in [0, 1, 2] {
+        let saw_whole_window = AtomicBool::new(false);
+        let cmi_calls = AtomicUsize::new(0);
+        let (cmi_res, dqf_opt) = with_test_spawn_limit(limit, || {
+            execute_cmi_dqf_schedule(
+                &sched,
+                |plan| {
+                    execute_read_plan(plan, 0, 64, 0, 128, |r0, r1, c0, c1| {
+                        cmi_calls.fetch_add(1, Ordering::SeqCst);
+                        if (r0, r1, c0, c1) == (0, 64, 0, 128) {
+                            saw_whole_window.store(true, Ordering::SeqCst);
+                        }
+                        assert!(r1 - r0 <= 16);
+                        assert!(c1 - c0 <= cc_per_group * 16);
+                        let mut out = Vec::with_capacity((r1 - r0) * (c1 - c0));
+                        for r in r0..r1 {
+                            for c in c0..c1 {
+                                out.push(cell_f64(r, c));
+                            }
+                        }
+                        Ok(out)
+                    })
+                },
+                |plan| {
+                    execute_read_plan(plan, 0, 64, 0, 128, |r0, r1, c0, c1| {
+                        Ok(vec![1_u8; (r1 - r0) * (c1 - c0)])
+                    })
+                },
+            )
+        });
+        assert!(
+            !saw_whole_window.load(Ordering::SeqCst),
+            "spawn limit={limit} must not fall back to a whole-window CMI read"
+        );
+        assert!(cmi_calls.load(Ordering::SeqCst) > 1);
+        assert_eq!(cmi_res.unwrap(), expected_cmi);
+        assert_eq!(dqf_opt.unwrap().len(), 64 * 128);
+    }
+}
+
+#[test]
+fn serial_fallback_enforces_peak_memory_via_raw_full_streaming_and_rejection() {
+    let budget = ReadBudget::default_goes();
+
+    // 1-worker host reading an admitted 128 MiB selection (4096 x 4096 big-endian f64):
+    // whole-window typed `read_slice` would peak at 256 MiB (> 160 MiB MAX_READ_BYTES).
+    // Full-dataset reads (even with 65,536-chunk B-trees or contiguous layouts) must select
+    // single-buffer `RawFull` matching the merge base's memory footprint.
+    for (chunks, walk) in [
+        (Some(&[256_u32, 256][..]), None),
+        (Some(&[64_u32, 4][..]), Some(65_536)),
+        (None, None),
+    ] {
+        let plan = plan_region_read(
+            RegionPlanSpec {
+                chunks,
+                full_walk_chunks: walk,
+                elem_size: 8,
+                is_full_dataset: true,
+            },
+            0,
+            4096,
+            0,
+            4096,
+            1,
+            budget,
+        )
+        .unwrap();
+        assert!(
+            matches!(plan, ReadPlan::RawFull { .. }),
+            "expected RawFull for full 128 MiB dataset (chunks={chunks:?}), got {plan:?}"
+        );
+        assert!(plan.peak_bytes() <= MAX_READ_BYTES);
+    }
+
+    // Partial 128 MiB crops cannot use `read_raw_bytes()` on a larger file, so a 1-worker
+    // host must stream bounded single-worker bands/tiles instead of a 256 MiB `read_slice`.
+    let crop_bands = plan_region_read(
+        RegionPlanSpec {
+            chunks: Some(&[256, 256]),
+            full_walk_chunks: None,
+            elem_size: 8,
+            is_full_dataset: false,
+        },
+        0,
+        4096,
+        0,
+        4096,
+        1,
+        budget,
+    )
+    .unwrap();
+    assert!(matches!(
+        crop_bands,
+        ReadPlan::Bands {
+            bands_count: 1,
+            peak_bytes,
+            ..
+        } if peak_bytes <= MAX_READ_BYTES
+    ));
+
+    // Wide-strip partial 128 MiB crop (1 strip = 64 MiB logical -> 128 MiB scratch) drops
+    // to single-worker streamed tiles.
+    let crop_tiles = plan_region_read(
+        RegionPlanSpec {
+            chunks: Some(&[2048, 256]),
+            full_walk_chunks: None,
+            elem_size: 8,
+            is_full_dataset: false,
+        },
+        0,
+        4096,
+        0,
+        4096,
+        1,
+        budget,
+    )
+    .unwrap();
+    assert!(matches!(
+        crop_tiles,
+        ReadPlan::Tiles {
+            active_workers: 1,
+            peak_bytes,
+            ..
+        } if peak_bytes <= MAX_READ_BYTES
+    ));
+
+    // Contiguous partial 128 MiB crop streams bounded row strips (cy = 1).
+    let crop_contig = plan_region_read(
+        RegionPlanSpec {
+            chunks: None,
+            full_walk_chunks: None,
+            elem_size: 8,
+            is_full_dataset: false,
+        },
+        0,
+        4096,
+        0,
+        4096,
+        1,
+        budget,
+    )
+    .unwrap();
+    assert!(matches!(
+        crop_contig,
+        ReadPlan::Bands {
+            bands_count: 1,
+            cy: 1,
+            peak_bytes,
+            ..
+        } if peak_bytes <= MAX_READ_BYTES
+    ));
+
+    // Adversarial 160 MiB partial crop with 32 MiB chunks (2048 x 2048 f64): even a single
+    // tile requires 2 * 32 + 32 = 96 MiB scratch > 32 MiB headroom above 160 MiB. Must
+    // reject cleanly before allocating rather than running a 352 MiB whole-window read.
+    let impossible = plan_region_read(
+        RegionPlanSpec {
+            chunks: Some(&[2048, 2048]),
+            full_walk_chunks: None,
+            elem_size: 8,
+            is_full_dataset: false,
+        },
+        0,
+        8192,
+        0,
+        2560,
+        1,
+        budget,
+    );
+    assert!(impossible.is_err());
+
+    // Execute 1-worker streamed chunked bands, contiguous bands (cy = 1), and tiles on
+    // non-origin crops and assert exact assembly and bounded slice calls.
+    let cell_val = |r: usize, c: usize| ((r * 97 + c * 13) & 0xffff) as u16;
+    let reader = |r0: usize, r1: usize, c0: usize, c1: usize| {
+        let mut out = Vec::with_capacity((r1 - r0) * (c1 - c0));
+        for r in r0..r1 {
+            for c in c0..c1 {
+                out.push(cell_val(r, c));
+            }
+        }
+        Ok(out)
+    };
+    let expected = reader(7, 71, 11, 75).unwrap();
+    let tight_serial_budget = ReadBudget {
+        parallel_total_bytes: 0,
+        parallel_scratch_bytes: 4_096,
+        serial_slice_peak_bytes: 12_288,
+        max_peak_bytes: 12_288,
+    };
+    // 64 x 64 u16 = 8,192 B dest; whole-window serial = 16,384 + unit > 12,288 B.
+    for (chunks, expected_is_tile) in [
+        (Some(&[8_u32, 16][..]), false),
+        (Some(&[32_u32, 8][..]), true),
+        (None, false),
+    ] {
+        let plan = plan_region_read(
+            RegionPlanSpec {
+                chunks,
+                full_walk_chunks: None,
+                elem_size: 2,
+                is_full_dataset: false,
+            },
+            7,
+            71,
+            11,
+            75,
+            1,
+            tight_serial_budget,
+        )
+        .unwrap();
+        if expected_is_tile {
+            assert!(matches!(
+                plan,
+                ReadPlan::Tiles {
+                    active_workers: 1,
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(plan, ReadPlan::Bands { bands_count: 1, .. }));
+        }
+        assert!(plan.peak_bytes() <= tight_serial_budget.max_peak_bytes);
+        let calls = AtomicUsize::new(0);
+        let got = execute_read_plan(&plan, 7, 71, 11, 75, |r0, r1, c0, c1| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            assert_ne!((r0, r1, c0, c1), (7, 71, 11, 75));
+            reader(r0, r1, c0, c1)
+        })
+        .unwrap();
+        assert!(calls.load(Ordering::SeqCst) > 1);
+        assert_eq!(got, expected);
+    }
+
+    // Verify TypedData::Raw (big- and little-endian) matches typed GridSamples bit-for-bit
+    // through scalar value(), visible/IR LUTs, DqfCheck, and full render_samples_window().
+    let ny = 40;
+    let nx = 40;
+    let vals_i16: Vec<i16> = (0..(ny * nx))
+        .map(|i| {
+            if i % 37 == 0 {
+                32767
+            } else {
+                ((i as i32 * 53 - 200) % 2000) as i16
+            }
+        })
+        .collect();
+    let dqf_u8: Vec<u8> = (0..(ny * nx))
+        .map(|i| match i % 11 {
+            0 => 2,
+            1 => 255,
+            2 => 1,
+            _ => 0,
+        })
+        .collect();
+    let dqf_i8: Vec<i8> = dqf_u8.iter().map(|&b| b as i8).collect();
+
+    for order in [ByteOrder::BigEndian, ByteOrder::LittleEndian] {
+        let raw_i16: Vec<u8> = vals_i16
+            .iter()
+            .flat_map(|&v| match order {
+                ByteOrder::BigEndian => v.to_be_bytes(),
+                ByteOrder::LittleEndian => v.to_le_bytes(),
+            })
+            .collect();
+        for (unsigned_attr, kind, visible, scale, offset) in [
+            (false, SampleKind::I16(order), false, 0.125, 195.0),
+            (true, SampleKind::U16(order), true, 0.0005, 0.0),
+        ] {
+            let typed = GridSamples {
+                data: TypedData::I16(vals_i16.clone()),
+                unsigned_attr,
+                fill: Some(32767.0),
+                scale,
+                offset,
+            };
+            let raw = GridSamples {
+                data: TypedData::Raw {
+                    bytes: raw_i16.clone(),
+                    kind,
+                },
+                unsigned_attr: false,
+                fill: Some(32767.0),
+                scale,
+                offset,
+            };
+            for i in 0..(ny * nx) {
+                let a = typed.value(i);
+                let b = raw.value(i);
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
+            assert_eq!(
+                typed.build_visible_lut(100_000),
+                raw.build_visible_lut(100_000)
+            );
+            assert_eq!(
+                typed.build_infrared_lut(100_000),
+                raw.build_infrared_lut(100_000)
+            );
+
+            let dqf_typed = GridSamples {
+                data: TypedData::I8(dqf_i8.clone()),
+                unsigned_attr: false,
+                fill: Some(-1.0),
+                scale: 1.0,
+                offset: 0.0,
+            };
+            let dqf_raw = GridSamples {
+                data: TypedData::Raw {
+                    bytes: dqf_u8.clone(),
+                    kind: SampleKind::I8,
+                },
+                unsigned_attr: false,
+                fill: Some(-1.0),
+                scale: 1.0,
+                offset: 0.0,
+            };
+            assert_eq!(
+                dqf_typed.build_dqf_ok_byte_lut(),
+                dqf_raw.build_dqf_ok_byte_lut()
+            );
+            let chk_typed = DqfCheck::from_opt(Some(&dqf_typed));
+            let chk_raw = DqfCheck::from_opt(Some(&dqf_raw));
+            for i in 0..(ny * nx) {
+                assert_eq!(chk_typed.is_ok(i), chk_raw.is_ok(i));
+            }
+
+            // Render via LUT path (total_pixels >= 65_536) and compare pixels bit-for-bit.
+            let x_axis: Vec<f64> = (0..nx)
+                .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+                .collect();
+            let y_axis: Vec<f64> = (0..ny)
+                .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+                .collect();
+            let bounds = Bounds {
+                west: -78.0,
+                east: -72.0,
+                south: 30.0,
+                north: 40.0,
+            };
+            let semi_major = 6_378_137.0;
+            let semi_minor = 6_356_752.314_14;
+            let geom = ProjectionGeom {
+                e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
+                ratio_sq: (semi_minor / semi_major).powi(2),
+                inv_ratio_sq: (semi_major / semi_minor).powi(2),
+                semi_minor,
+                r_sat: semi_major + 35_786_023.0,
+                sweep_y: false,
+            };
+            let x_lookup = AxisLookup::new(&x_axis, false);
+            let y_lookup = AxisLookup::new(&y_axis, true);
+            let width = 256;
+            let height_px = 256;
+            let longitude: Vec<_> = (0..width)
+                .map(|col| {
+                    let lon = bounds.west
+                        + (bounds.east - bounds.west) * (col as f64) / ((width - 1) as f64);
+                    let lam = (lon - (-75.0)).to_radians();
+                    (lam.sin(), lam.cos())
+                })
+                .collect();
+            let grid = RenderGrid {
+                width,
+                height_px,
+                bounds,
+                longitude: &longitude,
+                x_lookup: &x_lookup,
+                y_lookup: &y_lookup,
+                y_off: 0,
+                x_off: 0,
+                sub_ny: ny,
+                sub_nx: nx,
+                geom: &geom,
+                workers: 2,
+            };
+            let want =
+                render_samples_window(&typed, Some(&dqf_typed), &grid, visible, width * height_px)
+                    .unwrap();
+            let got =
+                render_samples_window(&raw, Some(&dqf_raw), &grid, visible, width * height_px)
+                    .unwrap();
+            assert_eq!(got.2, want.2);
+            assert_eq!(got.0, want.0);
+        }
+    }
+
+    // Also verify U8 DQF fast path and BigEndian F32/F64 through TypedData::Raw.
+    let dqf_u8_raw = GridSamples {
+        data: TypedData::Raw {
+            bytes: vec![0, 1, 2, 255],
+            kind: SampleKind::U8,
+        },
+        unsigned_attr: false,
+        fill: Some(255.0),
+        scale: 1.0,
+        offset: 0.0,
+    };
+    let dqf_u8_chk = DqfCheck::from_opt(Some(&dqf_u8_raw));
+    assert!(matches!(dqf_u8_chk, DqfCheck::U8MaxOne(_)));
+    assert!(
+        dqf_u8_chk.is_ok(0) && dqf_u8_chk.is_ok(1) && !dqf_u8_chk.is_ok(2) && !dqf_u8_chk.is_ok(3)
+    );
+
+    let f32_vals = vec![200.5_f32, 9999.0, 290.25];
+    let f32_raw = GridSamples {
+        data: TypedData::Raw {
+            bytes: f32_vals.iter().flat_map(|v| v.to_be_bytes()).collect(),
+            kind: SampleKind::F32(ByteOrder::BigEndian),
+        },
+        unsigned_attr: false,
+        fill: Some(9999.0),
+        scale: 1.0,
+        offset: 0.0,
+    };
+    let f32_typed = GridSamples {
+        data: TypedData::F32(f32_vals),
+        unsigned_attr: false,
+        fill: Some(9999.0),
+        scale: 1.0,
+        offset: 0.0,
+    };
+    for i in 0..3 {
+        assert_eq!(f32_raw.value(i).to_bits(), f32_typed.value(i).to_bits());
+    }
+
+    let f64_vals = vec![0.25_f64, -999.0, 1.1];
+    let f64_raw = GridSamples {
+        data: TypedData::Raw {
+            bytes: f64_vals.iter().flat_map(|v| v.to_be_bytes()).collect(),
+            kind: SampleKind::F64(ByteOrder::BigEndian),
+        },
+        unsigned_attr: false,
+        fill: Some(-999.0),
+        scale: 0.5,
+        offset: 0.1,
+    };
+    let f64_typed = GridSamples {
+        data: TypedData::F64(f64_vals),
+        unsigned_attr: false,
+        fill: Some(-999.0),
+        scale: 0.5,
+        offset: 0.1,
+    };
+    for i in 0..3 {
+        assert_eq!(f64_raw.value(i).to_bits(), f64_typed.value(i).to_bits());
     }
 }

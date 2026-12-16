@@ -7,10 +7,13 @@ use serde_json::json;
 
 use crate::backend::router::Router;
 use crate::backend::sounding_ops::{invalid, rejected};
-use crate::dto::map::{AvailabilityReport, FieldGridResult, MapCatalog, PlaceLabels, SpcOutlook};
+use crate::dto::map::{
+    AvailabilityReport, BorrowedFieldGridResult, MapCatalog, PlaceLabels, SpcOutlook,
+};
 use crate::dto::overlays::{DiscussionSection, Outlook, OutlookArea, OutlookDiscussion, Place};
 use crate::dto::stations::{Station, StationAvailability as StationAvailabilityState};
 use crate::error::{BackendError, ErrorCode, ErrorContext, PYTHON_PROVIDER};
+use crate::python::protocol::decode_payload_borrowed;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub const OP_MAP_CATALOG: &str = "get_map_catalog";
@@ -172,34 +175,42 @@ impl Router {
         if let Some(id) = request_id {
             params["request_id"] = json!(id);
         }
-        let grid: FieldGridResult = self
-            .call(&context, "fields.grid", params, FIELD_TIMEOUT)
+        let outcome = self
+            .call_with(&context, "fields.grid", params, FIELD_TIMEOUT, |raw| {
+                let grid: BorrowedFieldGridResult<'_> = decode_payload_borrowed(raw)?;
+                Ok(grid.validate().and_then(|()| {
+                    let width = grid.width;
+                    let height = grid.height;
+                    let value_min = grid.value_min;
+                    let value_max = grid.value_max;
+                    let (header, data_base64) = grid.into_header_and_data();
+                    let units = header.units.clone();
+                    let (frame, body_offset) = shrf_frame(&header, &data_base64)?;
+                    Ok((
+                        frame,
+                        body_offset,
+                        width,
+                        height,
+                        value_min,
+                        value_max,
+                        units,
+                    ))
+                }))
+            })
             .await?;
-        grid.validate()
-            .map_err(|reason| rejected(&context, "fields.grid", reason))?;
-        let (frame, body_offset) = shrf_frame(&grid.header(), &grid.data_base64)
-            .map_err(|reason| rejected(&context, "fields.grid", reason))?;
+        let (frame, body_offset, width, height, value_min, value_max, units) =
+            outcome.map_err(|reason| rejected(&context, "fields.grid", reason))?;
         let body = &frame[body_offset..];
-        let expected = u64::from(grid.width) * u64::from(grid.height) * 2;
+        let expected = u64::from(width) * u64::from(height) * 2;
         if u64::try_from(body.len()).ok() != Some(expected) {
             return Err(rejected(
                 &context,
                 "fields.grid",
-                format!(
-                    "{} bytes for a {}x{} grid",
-                    body.len(),
-                    grid.width,
-                    grid.height
-                ),
+                format!("{} bytes for a {}x{} grid", body.len(), width, height),
             ));
         }
         log::info!(
-            "{OP_FIELD}: {resource} -> {}x{}, {} to {} {}",
-            grid.width,
-            grid.height,
-            grid.value_min,
-            grid.value_max,
-            grid.units
+            "{OP_FIELD}: {resource} -> {width}x{height}, {value_min} to {value_max} {units}"
         );
         Ok(frame)
     }

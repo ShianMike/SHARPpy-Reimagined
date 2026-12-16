@@ -11,20 +11,22 @@
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
+use crate::backend::convert::decode_standard_base64;
 use crate::backend::router::Router;
 use crate::dto::analysis::SoundingAnalysis;
 use crate::dto::checks::check_text;
 use crate::dto::models::{ModelCatalog, ModelStatus};
 use crate::dto::sounding_progress::SoundingProgress;
 use crate::dto::soundings::{
-    ImageMode, OpenSoundingRequest, RenderParcel, RenderResult, SoundingColorStyle, SoundingSummary,
+    BorrowedRenderResult, ImageMode, OpenSoundingRequest, RenderParcel, SoundingColorStyle,
+    SoundingSummary,
 };
 use crate::dto::wrf::WrfFile;
 use crate::error::{BackendError, BridgeFailure, ErrorCode, ErrorContext, PYTHON_PROVIDER};
+use crate::python::protocol::{decode_payload_borrowed, RawPayload};
 
 pub const OP_MODELS: &str = "get_model_catalog";
 pub const OP_OPEN: &str = "open_sounding";
@@ -67,15 +69,16 @@ pub(crate) fn sounding_id_ok(id: &str) -> bool {
 const BAD_ID: &str = "soundingId must be 1 to 64 letters or digits";
 
 impl Router {
-    pub(crate) async fn call<T: DeserializeOwned>(
+    pub(crate) async fn call_with<R>(
         &self,
         context: &ErrorContext,
         method: &str,
         params: Value,
         limit: Duration,
-    ) -> Result<T, BackendError> {
+        decode: impl FnOnce(&RawPayload) -> Result<R, String>,
+    ) -> Result<R, BackendError> {
         self.supervisor()
-            .request_typed::<T>(method, params, limit)
+            .request_with(method, params, limit, decode)
             .await
             .map_err(|failure| {
                 let error = failure.into_backend_error(context);
@@ -98,6 +101,19 @@ impl Router {
                 );
                 error
             })
+    }
+
+    pub(crate) async fn call<T: DeserializeOwned>(
+        &self,
+        context: &ErrorContext,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<T, BackendError> {
+        self.call_with(context, method, params, limit, |raw| {
+            decode_payload_borrowed(raw)
+        })
+        .await
     }
 
     /// The forecast models that can produce a point sounding, with recent runs.
@@ -318,8 +334,7 @@ impl Router {
             return Ok(result);
         }
         let image = result.get("image").and_then(Value::as_str).unwrap_or("");
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(image)
+        let bytes = decode_standard_base64(image)
             .map_err(|e| rejected(&context, "soundings.view", e.to_string()))?;
         if !bytes.starts_with(PNG_SIGNATURE) {
             return Err(rejected(
@@ -343,8 +358,8 @@ impl Router {
         if !sounding_id_ok(sounding_id) {
             return Err(invalid(&context, BAD_ID));
         }
-        let result: RenderResult = self
-            .call(
+        let (meta, bytes_res) = self
+            .call_with(
                 &context,
                 "soundings.render",
                 json!({
@@ -354,14 +369,30 @@ impl Router {
                     "color_style": color_style,
                 }),
                 RENDER_TIMEOUT,
+                |raw| {
+                    let res: BorrowedRenderResult<'_> = decode_payload_borrowed(raw)?;
+                    let decoded = decode_standard_base64(&res.png_base64);
+                    Ok((
+                        (
+                            res.sounding_id,
+                            res.parcel,
+                            res.image_mode,
+                            res.width,
+                            res.height,
+                            res.byte_length,
+                        ),
+                        decoded,
+                    ))
+                },
             )
             .await?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(result.png_base64.as_bytes())
+        let (res_sounding_id, res_parcel, res_image_mode, res_width, res_height, res_byte_length) =
+            meta;
+        let bytes = bytes_res
             .map_err(|e| rejected(&context, "soundings.render", format!("png_base64: {e}")))?;
         if !bytes.starts_with(PNG_SIGNATURE)
-            || u64::try_from(bytes.len()).ok() != Some(result.byte_length)
-            || result.sounding_id != sounding_id
+            || u64::try_from(bytes.len()).ok() != Some(res_byte_length)
+            || res_sounding_id != sounding_id
         {
             return Err(rejected(
                 &context,
@@ -371,10 +402,10 @@ impl Router {
         }
         log::info!(
             "{OP_RENDER}: {sounding_id} {} {} -> {}x{}, {} bytes",
-            result.parcel.as_str(),
-            result.image_mode.as_str(),
-            result.width,
-            result.height,
+            res_parcel.as_str(),
+            res_image_mode.as_str(),
+            res_width,
+            res_height,
             bytes.len()
         );
         Ok(bytes)

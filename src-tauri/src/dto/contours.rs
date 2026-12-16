@@ -1,7 +1,6 @@
 //! Contour-line DTOs: the isolines of one product's contour field.
 //! Read from the bridge in snake_case, written to the webview in camelCase.
 
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 use crate::dto::checks::{check_lat_lon, check_text};
@@ -46,8 +45,8 @@ impl WindBarbGrid {
         if self.data_base64.len() as u64 != (count * 2).div_ceil(3) * 4 {
             return Err("wind grid has the wrong encoded length".into());
         }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&self.data_base64)
+        let bytes = base64_simd::STANDARD
+            .decode_to_vec(&self.data_base64)
             .map_err(|_| "wind grid is not base64")?;
         if bytes.len() as u64 != count * 2
             || bytes.as_chunks::<2>().0.iter().any(|pair| {
@@ -380,5 +379,51 @@ mod tests {
         let thickness = frame.thickness.as_ref().unwrap();
         assert!(thickness.paths.is_empty() && thickness.labels.is_empty());
         frame.validate().unwrap();
+    }
+
+    #[test]
+    fn wind_barb_grid_validates_cells_and_rejects_noncanonical_base64() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let bounds = Bounds {
+            west: -105.0,
+            south: 30.0,
+            east: -90.0,
+            north: 42.0,
+        };
+        let mut raw = Vec::with_capacity(6);
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        raw.extend_from_slice(&((12u16 << 9) | 359u16).to_le_bytes());
+        raw.extend_from_slice(&u16::MAX.to_le_bytes());
+        let valid = WindBarbGrid {
+            width: 3,
+            height: 1,
+            bounds,
+            data_base64: STANDARD.encode(&raw),
+        };
+        valid.validate().unwrap();
+
+        let noncanonical = WindBarbGrid {
+            width: 1,
+            height: 1,
+            bounds,
+            data_base64: "AAB=".to_owned(),
+        };
+        assert_eq!(
+            noncanonical.validate().unwrap_err(),
+            "wind grid is not base64"
+        );
+
+        let mut bad_dir = Vec::new();
+        bad_dir.extend_from_slice(&360u16.to_le_bytes());
+        let bad_cell = WindBarbGrid {
+            width: 1,
+            height: 1,
+            bounds,
+            data_base64: STANDARD.encode(&bad_dir),
+        };
+        assert_eq!(
+            bad_cell.validate().unwrap_err(),
+            "wind grid contains invalid cells"
+        );
     }
 }

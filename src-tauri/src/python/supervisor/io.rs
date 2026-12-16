@@ -5,7 +5,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 
 use super::*;
 use crate::python::launcher::{ChildControl, LaunchedProcess};
-use crate::python::protocol::{decode_envelope, read_line, CorruptFrame, LineRead};
+use crate::python::protocol::{decode_envelope_owned, read_line, CorruptFrame, LineRead};
 
 /// Stderr lines kept for the exit-before-handshake log entry.
 const STDERR_TAIL: usize = 20;
@@ -93,7 +93,7 @@ async fn read_frames(
     let mut reader = BufReader::with_capacity(64 * 1024, stdout);
     loop {
         match read_line(&mut reader).await {
-            Ok(LineRead::Line(line)) => match decode_envelope(&line) {
+            Ok(LineRead::Line(line)) => match decode_envelope_owned(line) {
                 Ok(envelope) => supervisor.route(generation, envelope),
                 Err(CorruptFrame(reason)) => {
                     log::error!("bridge stdout corrupt: {reason}");

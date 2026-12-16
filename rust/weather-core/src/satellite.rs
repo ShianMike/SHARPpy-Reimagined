@@ -1341,6 +1341,61 @@ fn render_goes_frame_with_budget(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_streamed_cmi_tiles(
+    cmi_ds: &hdf5_reader::Dataset,
+    base_cmi_spec: RegionPlanSpec<'_>,
+    y0: usize,
+    y1: usize,
+    x0: usize,
+    x1: usize,
+    step_y: usize,
+    step_x: usize,
+    cmi_tile_budget: ReadBudget,
+    dqf_check: &DqfCheck<'_>,
+    grid: &RenderGrid<'_>,
+    output_pixels_bytes: usize,
+    visible: bool,
+    total_pixels: usize,
+) -> Result<Option<(Vec<u8>, usize, usize)>, String> {
+    let tile_grid = StreamTileGrid::new(y0, y1, x0, x1, base_cmi_spec.chunks, step_y, step_x);
+    let Some(tile_rects) = compute_stream_tile_dest_rects(grid, tile_grid)? else {
+        return Ok(None);
+    };
+    let mut pixels = try_alloc_output_bytes(output_pixels_bytes)?;
+    let tile_spec = RegionPlanSpec {
+        is_full_dataset: false,
+        ..base_cmi_spec
+    };
+    let mut total_valid = 0_usize;
+    let mut tiles_read = 0_usize;
+    for (tile_idx, tile @ (ty0, ty1, tx0, tx1)) in
+        iter_stream_tiles(y0, y1, x0, x1, base_cmi_spec.chunks, step_y, step_x).enumerate()
+    {
+        let rect = tile_rects[tile_idx];
+        if rect.is_empty() {
+            continue;
+        }
+        tiles_read += 1;
+        let tp = plan_region_read(tile_spec, ty0, ty1, tx0, tx1, 1, cmi_tile_budget)?;
+        let tile_samples = read_grid_samples_with_plan(cmi_ds, &tp, ty0, ty1, tx0, tx1, None)?;
+        let Some(tile_valid) = render_samples_into_rect::<true>(
+            &mut pixels,
+            &tile_samples,
+            dqf_check,
+            grid,
+            tile,
+            rect,
+            visible,
+            total_pixels,
+        ) else {
+            return Ok(None);
+        };
+        total_valid += tile_valid;
+    }
+    Ok(Some((pixels, total_valid, tiles_read)))
+}
+
 fn render_goes_frame_file(
     file: Hdf5File,
     bounds: Bounds,
@@ -1454,7 +1509,7 @@ fn render_goes_frame_file(
     let crop_is_full = (crop_y0, crop_y1, crop_x0, crop_x1) == (0, ny, 0, nx);
     let cmi_chunks = cmi_ds.chunks();
     let cmi_chunk_index = dataset_chunk_index_profile(&file, &cmi_ds);
-    let cmi_crop_scratch = dataset_region_chunk_filter_scratch(
+    let cmi_crop_scratch = inspect_dataset_region_with_tile_fallback(
         &file,
         &cmi_ds,
         cmi_elem_size,
@@ -1462,11 +1517,13 @@ fn render_goes_frame_file(
         crop_y1,
         crop_x0,
         crop_x1,
-    );
+    )
+    .into_scratch_or_unbounded();
     let cmi_full_scratch = if crop_is_full {
         cmi_crop_scratch
     } else {
-        dataset_region_chunk_filter_scratch(&file, &cmi_ds, cmi_elem_size, 0, ny, 0, nx)
+        inspect_dataset_region_with_tile_fallback(&file, &cmi_ds, cmi_elem_size, 0, ny, 0, nx)
+            .into_scratch_or_unbounded()
     };
     let cmi_crop_spec = RegionPlanSpec {
         chunks: cmi_chunks.as_deref(),
@@ -1486,40 +1543,41 @@ fn render_goes_frame_file(
     let dqf_chunk_index = dqf_ds
         .as_ref()
         .map(|ds| dataset_chunk_index_profile(&file, ds));
-    let dqf_crop_spec = dqf_ds
+    // Omit a present shape-matched `DQF` dataset ONLY when inspection proves `hdf5-reader` 0.13.0
+    // itself fails decoding (`ReaderUnsupported`, or an unsupported `DQF` element dtype), matching
+    // `origin/main`'s `.ok()` fallback. When `DQF` hits an unverified inspection cap or an active
+    // reader-decodable unbounded pipeline, keep `Some(RegionPlanSpec { Unbounded })` so the
+    // planner refuses unscreened `CmiOnly` fallbacks instead of silently rendering `DQF > 1` cells.
+    let (dqf_crop_spec, dqf_full_spec) = match dqf_ds
         .as_ref()
         .zip(dqf_elem_size)
         .zip(dqf_chunk_index)
-        .map(|((ds, elem_size), chunk_index)| RegionPlanSpec {
-            chunks: dqf_chunks.as_deref(),
-            chunk_index,
-            chunk_filter_scratch: dataset_region_chunk_filter_scratch(
+    {
+        None => (None, None),
+        Some(((ds, elem_size), chunk_index)) => {
+            let crop_inspection = inspect_dataset_region_with_tile_fallback(
                 &file, ds, elem_size, crop_y0, crop_y1, crop_x0, crop_x1,
-            ),
-            elem_size,
-            is_full_dataset: crop_is_full,
-        })
-        .filter(|spec| spec.chunk_filter_scratch != ChunkFilterScratch::Unbounded);
-    let dqf_full_spec = if crop_is_full {
-        dqf_crop_spec.map(|spec| RegionPlanSpec {
-            is_full_dataset: true,
-            ..spec
-        })
-    } else {
-        dqf_ds
-            .as_ref()
-            .zip(dqf_elem_size)
-            .zip(dqf_chunk_index)
-            .map(|((ds, elem_size), chunk_index)| RegionPlanSpec {
-                chunks: dqf_chunks.as_deref(),
-                chunk_index,
-                chunk_filter_scratch: dataset_region_chunk_filter_scratch(
-                    &file, ds, elem_size, 0, ny, 0, nx,
-                ),
-                elem_size,
-                is_full_dataset: true,
-            })
-            .filter(|spec| spec.chunk_filter_scratch != ChunkFilterScratch::Unbounded)
+            );
+            let full_inspection =
+                if crop_is_full || crop_inspection == RegionFilterInspection::ReaderUnsupported {
+                    crop_inspection
+                } else {
+                    inspect_dataset_region_with_tile_fallback(&file, ds, elem_size, 0, ny, 0, nx)
+                };
+            let to_spec = |inspection: RegionFilterInspection, is_full_dataset: bool| {
+                (inspection != RegionFilterInspection::ReaderUnsupported).then(|| RegionPlanSpec {
+                    chunks: dqf_chunks.as_deref(),
+                    chunk_index,
+                    chunk_filter_scratch: inspection.into_scratch_or_unbounded(),
+                    elem_size,
+                    is_full_dataset,
+                })
+            };
+            (
+                to_spec(crop_inspection, crop_is_full),
+                to_spec(full_inspection, true),
+            )
+        }
     };
 
     let (bpp, color_type) = if visible {
@@ -1640,66 +1698,25 @@ fn render_goes_frame_file(
         } else {
             cmi_crop_spec
         };
-        let tile_grid = StreamTileGrid::new(
-            y0,
-            y1,
-            x0,
-            x1,
-            base_cmi_spec.chunks,
-            stream_plan.cmi_step_y,
-            stream_plan.cmi_step_x,
-        );
-        let Some(tile_rects) = compute_stream_tile_dest_rects(&grid, tile_grid)? else {
-            return Ok(None);
-        };
-        let mut pixels = try_alloc_output_bytes(output_pixels_bytes)?;
         let dqf_full_nx = (stream_plan.dqf_window == DqfReadWindow::FullGrid).then_some(nx);
         let dqf_check = DqfCheck::from_source_with_stride(dqf_source.as_ref(), dqf_full_nx, &grid);
-        let tile_spec = RegionPlanSpec {
-            is_full_dataset: false,
-            ..base_cmi_spec
-        };
-        let mut total_valid = 0_usize;
-        for (tile_idx, tile @ (ty0, ty1, tx0, tx1)) in iter_stream_tiles(
+        Ok(render_streamed_cmi_tiles(
+            &cmi_ds,
+            base_cmi_spec,
             y0,
             y1,
             x0,
             x1,
-            base_cmi_spec.chunks,
             stream_plan.cmi_step_y,
             stream_plan.cmi_step_x,
-        )
-        .enumerate()
-        {
-            let rect = tile_rects[tile_idx];
-            if rect.is_empty() {
-                continue;
-            }
-            let tp = plan_region_read(
-                tile_spec,
-                ty0,
-                ty1,
-                tx0,
-                tx1,
-                1,
-                stream_plan.cmi_tile_budget,
-            )?;
-            let tile_samples = read_grid_samples_with_plan(&cmi_ds, &tp, ty0, ty1, tx0, tx1, None)?;
-            let Some(tile_valid) = render_samples_into_rect::<true>(
-                &mut pixels,
-                &tile_samples,
-                &dqf_check,
-                &grid,
-                tile,
-                rect,
-                visible,
-                total_pixels,
-            ) else {
-                return Ok(None);
-            };
-            total_valid += tile_valid;
-        }
-        Ok(Some((pixels, total_valid)))
+            stream_plan.cmi_tile_budget,
+            &dqf_check,
+            &grid,
+            output_pixels_bytes,
+            visible,
+            total_pixels,
+        )?
+        .map(|(pixels, total_valid, _)| (pixels, total_valid)))
     };
 
     // Plan the source window up front: expand large contiguous crops when the full window fits,

@@ -2554,12 +2554,11 @@ pub(super) fn plan_cmi_dqf_for_window_with_full_specs(
         }
 
         // Fallback 2: retry the full window `(0, ny, 0, nx)` when the full grid fits via `RawFull`
-        // (preserving DQF whenever a bounded full-grid DQF exists and the crop had an in-budget
-        // DQF mask).
+        // (never accepting an unmasked full plan when the crop itself had a readable DQF mask).
         if let Ok(full_schedule) =
             plan_cmi_dqf_reads(cmi_full, dqf_full, 0, ny, 0, nx, io_workers, budget)
         {
-            let allow_unmasked_full = !crop_has_readable_dqf || dqf_full.is_none();
+            let allow_unmasked_full = !crop_has_readable_dqf;
             if allow_unmasked_full || !matches!(full_schedule, PairReadSchedule::CmiOnly(_)) {
                 return Ok(((0, ny, 0, nx), full_schedule));
             }
@@ -2666,7 +2665,7 @@ pub(super) fn plan_goes_render_window_with_full_specs(
         if let Ok((full_win, full_sched)) = plan_cmi_dqf_for_window_with_full_specs(
             cmi_full, cmi_full, dqf_full, dqf_full, ny, nx, 0, ny, 0, nx, io_workers, budget,
         ) {
-            let allow_unmasked_full = !crop_has_readable_dqf || dqf_full.is_none();
+            let allow_unmasked_full = !crop_has_readable_dqf;
             if allow_unmasked_full || !matches!(full_sched, PairReadSchedule::CmiOnly(_)) {
                 return Ok((full_win, full_sched));
             }

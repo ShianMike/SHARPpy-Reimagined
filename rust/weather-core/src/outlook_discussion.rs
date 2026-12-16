@@ -2,8 +2,19 @@
 
 use crate::format_rfc3339_utc;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
+
+#[inline]
+fn memchr(needle: u8, haystack: &[u8]) -> Option<usize> {
+    haystack.iter().position(|&b| b == needle)
+}
+
+#[inline]
+fn memchr2(n1: u8, n2: u8, haystack: &[u8]) -> Option<usize> {
+    haystack.iter().position(|&b| b == n1 || b == n2)
+}
 
 const MAX_HEADLINE_CHARS: usize = 550;
 const MAX_SUMMARY_CHARS: usize = 340;
@@ -36,61 +47,267 @@ pub struct ParsedWpcDayDiscussion {
     pub discussion: OutlookDiscussion,
 }
 
+struct NormalizedLines<'a> {
+    rest: &'a str,
+    done: bool,
+}
+
+impl<'a> NormalizedLines<'a> {
+    #[inline]
+    fn new(raw: &'a str) -> Self {
+        if raw.is_empty() {
+            return Self {
+                rest: "",
+                done: true,
+            };
+        }
+        let rest = if let Some(stripped) = raw.strip_suffix("\r\n") {
+            stripped
+        } else if let Some(stripped) = raw.strip_suffix(['\n', '\r']) {
+            stripped
+        } else {
+            raw
+        };
+        Self { rest, done: false }
+    }
+}
+
+impl<'a> Iterator for NormalizedLines<'a> {
+    type Item = &'a str;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let bytes = self.rest.as_bytes();
+        if let Some(pos) = memchr2(b'\n', b'\r', bytes) {
+            let line = &self.rest[..pos];
+            let skip = if bytes[pos] == b'\r' && bytes.get(pos + 1) == Some(&b'\n') {
+                2
+            } else {
+                1
+            };
+            self.rest = &self.rest[pos + skip..];
+            Some(line)
+        } else {
+            self.done = true;
+            let line = self.rest;
+            self.rest = "";
+            Some(line)
+        }
+    }
+}
+
+#[inline]
+fn find_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> {
+    if needle_lower.is_empty() {
+        return Some(0);
+    }
+    if haystack.len() < needle_lower.len() {
+        return None;
+    }
+    let first_lo = needle_lower[0];
+    let first_hi = first_lo.to_ascii_uppercase();
+    let last_start = haystack.len() - needle_lower.len();
+    let mut offset = 0;
+    while offset <= last_start {
+        let rel = if first_lo == first_hi {
+            memchr(first_lo, &haystack[offset..=last_start])?
+        } else {
+            memchr2(first_lo, first_hi, &haystack[offset..=last_start])?
+        };
+        let pos = offset + rel;
+        if haystack[pos + 1..pos + needle_lower.len()].eq_ignore_ascii_case(&needle_lower[1..]) {
+            return Some(pos);
+        }
+        offset = pos + 1;
+    }
+    None
+}
+
+#[inline]
+fn starts_with_ascii_case_insensitive(text: &str, prefix_lower: &[u8]) -> bool {
+    text.len() >= prefix_lower.len()
+        && text.as_bytes()[..prefix_lower.len()].eq_ignore_ascii_case(prefix_lower)
+}
+
 pub fn cap_text(text: &str, max_chars: usize) -> String {
     let trimmed = text.trim();
-    if trimmed.chars().count() <= max_chars {
+    if trimmed.len() <= max_chars {
         return trimmed.to_owned();
     }
     let keep = max_chars.saturating_sub(1);
-    let mut out: String = trimmed.chars().take(keep).collect();
-    if let Some(space) = out.rfind(' ') {
-        if space > keep / 2 {
-            out.truncate(space);
+    let mut char_count = 0usize;
+    let mut keep_end_byte = 0usize;
+    let mut exceeded = false;
+    for (byte_idx, ch) in trimmed.char_indices() {
+        if char_count == max_chars {
+            exceeded = true;
+            break;
+        }
+        char_count += 1;
+        if char_count == keep {
+            keep_end_byte = byte_idx + ch.len_utf8();
         }
     }
+    if !exceeded {
+        return trimmed.to_owned();
+    }
+    let kept = &trimmed[..keep_end_byte];
+    let cut = match kept.rfind(' ') {
+        Some(space) if space > keep / 2 => space,
+        _ => keep_end_byte,
+    };
+    let mut out = String::with_capacity(cut + '…'.len_utf8());
+    out.push_str(&trimmed[..cut]);
     out.push('…');
+    out
+}
+
+fn cap_text_owned(text: String, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() == text.len() && text.len() <= max_chars {
+        return text;
+    }
+    cap_text(trimmed, max_chars)
+}
+
+fn unwrap_paragraph_slice<S: AsRef<str>>(lines: &[S]) -> String {
+    let cap: usize = lines
+        .iter()
+        .map(|line| line.as_ref().len() + 1)
+        .sum::<usize>()
+        .min(65_536);
+    let mut out = String::with_capacity(cap);
+    let mut has_paragraph = false;
+    let mut in_paragraph = false;
+    for line in lines {
+        let mut words = line.as_ref().split_whitespace();
+        if let Some(first_word) = words.next() {
+            if !in_paragraph {
+                if has_paragraph {
+                    out.push_str("\n\n");
+                }
+                in_paragraph = true;
+                has_paragraph = true;
+            } else {
+                out.push(' ');
+            }
+            out.push_str(first_word);
+            for word in words {
+                out.push(' ');
+                out.push_str(word);
+            }
+        } else {
+            in_paragraph = false;
+        }
+    }
+    out
+}
+
+fn unwrap_paragraph_lines<'a>(lines: impl IntoIterator<Item = &'a str>, cap_hint: usize) -> String {
+    let mut out = String::with_capacity(cap_hint.min(65_536));
+    let mut has_paragraph = false;
+    let mut in_paragraph = false;
+    for line in lines {
+        let mut words = line.split_whitespace();
+        if let Some(first_word) = words.next() {
+            if !in_paragraph {
+                if has_paragraph {
+                    out.push_str("\n\n");
+                }
+                in_paragraph = true;
+                has_paragraph = true;
+            } else {
+                out.push(' ');
+            }
+            out.push_str(first_word);
+            for word in words {
+                out.push(' ');
+                out.push_str(word);
+            }
+        } else {
+            in_paragraph = false;
+        }
+    }
     out
 }
 
 /// Reflow NOAA 68-column hard-wrapped paragraphs into natural prose paragraphs.
 pub fn unwrap_paragraphs(raw: &str) -> String {
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
-    let mut paragraphs = Vec::new();
-    let mut current = Vec::new();
-    for line in normalized.lines() {
-        let trimmed = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        if trimmed.is_empty() {
-            if !current.is_empty() {
-                paragraphs.push(current.join(" "));
-                current.clear();
+    let mut out = String::with_capacity(raw.len().min(65_536));
+    let mut has_paragraph = false;
+    let mut in_paragraph = false;
+    for line in NormalizedLines::new(raw) {
+        let mut words = line.split_whitespace();
+        if let Some(first_word) = words.next() {
+            if !in_paragraph {
+                if has_paragraph {
+                    out.push_str("\n\n");
+                }
+                in_paragraph = true;
+                has_paragraph = true;
+            } else {
+                out.push(' ');
+            }
+            out.push_str(first_word);
+            for word in words {
+                out.push(' ');
+                out.push_str(word);
             }
         } else {
-            current.push(trimmed);
+            in_paragraph = false;
         }
     }
-    if !current.is_empty() {
-        paragraphs.push(current.join(" "));
-    }
-    paragraphs.join("\n\n")
+    out
 }
 
 fn is_abbreviation_ending(prefix: &str) -> bool {
-    let lower = prefix.to_ascii_lowercase();
-    const ABBREVS: &[&str] = &[
-        "u.s.", "st.", "mt.", "vs.", "approx.", "e.g.", "i.e.", "a.m.", "p.m.", "dr.", "mr.",
-        "ms.", "jr.", "sr.", "no.", "fig.", "est.", "max.", "min.", "ave.", "blvd.", "hwy.",
+    const ABBREVS: &[&[u8]] = &[
+        b"u.s.", b"st.", b"mt.", b"vs.", b"approx.", b"e.g.", b"i.e.", b"a.m.", b"p.m.", b"dr.",
+        b"mr.", b"ms.", b"jr.", b"sr.", b"no.", b"fig.", b"est.", b"max.", b"min.", b"ave.",
+        b"blvd.", b"hwy.",
     ];
-    ABBREVS.iter().any(|abbr| lower.ends_with(abbr))
+    let bytes = prefix.as_bytes();
+    ABBREVS.iter().any(|abbr| {
+        bytes.len() >= abbr.len() && bytes[bytes.len() - abbr.len()..].eq_ignore_ascii_case(abbr)
+    })
+}
+
+fn collapse_whitespace(text: &str) -> Cow<'_, str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Cow::Borrowed("");
+    }
+    let bytes = trimmed.as_bytes();
+    let already_collapsed = bytes.is_ascii()
+        && !bytes.iter().any(|&b| b != b' ' && b.is_ascii_whitespace())
+        && !bytes.windows(2).any(|w| w == b"  ");
+    if already_collapsed {
+        return Cow::Borrowed(trimmed);
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut words = trimmed.split_whitespace();
+    if let Some(first) = words.next() {
+        out.push_str(first);
+        for word in words {
+            out.push(' ');
+            out.push_str(word);
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// Extract the first 1-2 complete sentences from unwrapped prose.
 pub fn extract_summary_sentences(text: &str, max_chars: usize) -> String {
-    let single_space = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let single_space = collapse_whitespace(text);
     if single_space.is_empty() {
         return String::new();
     }
     let bytes = single_space.as_bytes();
-    let mut sentence_ends = Vec::new();
+    let mut sentence_ends = [0usize; 2];
+    let mut end_count = 0usize;
     let mut i = 0;
     while i < bytes.len() {
         let ch = bytes[i];
@@ -106,8 +323,9 @@ pub fn extract_summary_sentences(text: &str, max_chars: usize) -> String {
             if !decimal_dot && !ellipsis && at_boundary {
                 let prefix = &single_space[..end_pos];
                 if !is_abbreviation_ending(prefix) {
-                    sentence_ends.push(end_pos);
-                    if sentence_ends.len() == 2 {
+                    sentence_ends[end_count] = end_pos;
+                    end_count += 1;
+                    if end_count == 2 {
                         break;
                     }
                 }
@@ -115,90 +333,163 @@ pub fn extract_summary_sentences(text: &str, max_chars: usize) -> String {
         }
         i += 1;
     }
-    if let Some(&first_end) = sentence_ends.first() {
-        if let Some(&second_end) = sentence_ends.get(1) {
-            if single_space[..second_end].chars().count() <= max_chars {
+    if end_count > 0 {
+        let first_end = sentence_ends[0];
+        if end_count == 2 {
+            let second_end = sentence_ends[1];
+            if single_space[..second_end].len() <= max_chars
+                || single_space[..second_end].chars().count() <= max_chars
+            {
                 return single_space[..second_end].to_owned();
             }
         }
-        let first_len = single_space[..first_end].chars().count();
-        if first_len <= MAX_FIRST_SENTENCE_CHARS {
+        if single_space[..first_end].len() <= MAX_FIRST_SENTENCE_CHARS
+            || single_space[..first_end].chars().count() <= MAX_FIRST_SENTENCE_CHARS
+        {
             return single_space[..first_end].to_owned();
         }
     }
     cap_text(&single_space, max_chars)
 }
 
-/// Strip minimal HTML wrapper tags from WPC discussion pages.
-pub fn extract_pre_text(raw: &str) -> String {
-    let lower = raw.to_ascii_lowercase();
-    let content = if let Some(start) = lower.find("<pre") {
-        let after_tag = raw[start..].find('>').map_or(start, |gt| start + gt + 1);
-        let end = lower[after_tag..]
-            .find("</pre>")
+fn extract_pre_text_cow(raw: &str) -> Cow<'_, str> {
+    let raw_bytes = raw.as_bytes();
+    let content = if let Some(start) = find_ascii_case_insensitive(raw_bytes, b"<pre") {
+        let after_tag = memchr(b'>', &raw_bytes[start..]).map_or(start, |gt| start + gt + 1);
+        let end = find_ascii_case_insensitive(&raw_bytes[after_tag..], b"</pre>")
             .map_or(raw.len(), |rel| after_tag + rel);
         &raw[after_tag..end]
     } else {
         raw
     };
-    let mut stripped = String::with_capacity(content.len());
-    let mut in_tag = false;
-    for ch in content.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => stripped.push(ch),
-            _ => {}
+    let content_bytes = content.as_bytes();
+    let stripped: Cow<'_, str> = if let Some(first_lt) = memchr(b'<', content_bytes) {
+        let mut buf = String::with_capacity(content.len());
+        buf.push_str(&content[..first_lt]);
+        let mut pos = first_lt + 1;
+        let mut in_tag = true;
+        while pos < content_bytes.len() {
+            if in_tag {
+                if let Some(gt) = memchr(b'>', &content_bytes[pos..]) {
+                    pos += gt + 1;
+                    in_tag = false;
+                } else {
+                    break;
+                }
+            } else if let Some(lt) = memchr(b'<', &content_bytes[pos..]) {
+                buf.push_str(&content[pos..pos + lt]);
+                pos += lt + 1;
+                in_tag = true;
+            } else {
+                buf.push_str(&content[pos..]);
+                break;
+            }
+        }
+        Cow::Owned(buf)
+    } else {
+        Cow::Borrowed(content)
+    };
+    if memchr(b'&', stripped.as_bytes()).is_none() {
+        return stripped;
+    }
+    let mut text = stripped.into_owned();
+    for (entity, replacement) in [
+        ("&amp;", "&"),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&nbsp;", " "),
+    ] {
+        if text.contains(entity) {
+            text = text.replace(entity, replacement);
         }
     }
-    stripped
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
+    Cow::Owned(text)
+}
+
+/// Strip minimal HTML wrapper tags from WPC discussion pages.
+pub fn extract_pre_text(raw: &str) -> String {
+    extract_pre_text_cow(raw).into_owned()
 }
 
 fn parse_month(token: &str) -> Option<Month> {
-    match token.to_ascii_lowercase().as_str() {
-        "jan" | "january" => Some(Month::January),
-        "feb" | "february" => Some(Month::February),
-        "mar" | "march" => Some(Month::March),
-        "apr" | "april" => Some(Month::April),
-        "may" => Some(Month::May),
-        "jun" | "june" => Some(Month::June),
-        "jul" | "july" => Some(Month::July),
-        "aug" | "august" => Some(Month::August),
-        "sep" | "sept" | "september" => Some(Month::September),
-        "oct" | "october" => Some(Month::October),
-        "nov" | "november" => Some(Month::November),
-        "dec" | "december" => Some(Month::December),
-        _ => None,
+    if token.eq_ignore_ascii_case("jan") || token.eq_ignore_ascii_case("january") {
+        Some(Month::January)
+    } else if token.eq_ignore_ascii_case("feb") || token.eq_ignore_ascii_case("february") {
+        Some(Month::February)
+    } else if token.eq_ignore_ascii_case("mar") || token.eq_ignore_ascii_case("march") {
+        Some(Month::March)
+    } else if token.eq_ignore_ascii_case("apr") || token.eq_ignore_ascii_case("april") {
+        Some(Month::April)
+    } else if token.eq_ignore_ascii_case("may") {
+        Some(Month::May)
+    } else if token.eq_ignore_ascii_case("jun") || token.eq_ignore_ascii_case("june") {
+        Some(Month::June)
+    } else if token.eq_ignore_ascii_case("jul") || token.eq_ignore_ascii_case("july") {
+        Some(Month::July)
+    } else if token.eq_ignore_ascii_case("aug") || token.eq_ignore_ascii_case("august") {
+        Some(Month::August)
+    } else if token.eq_ignore_ascii_case("sep")
+        || token.eq_ignore_ascii_case("sept")
+        || token.eq_ignore_ascii_case("september")
+    {
+        Some(Month::September)
+    } else if token.eq_ignore_ascii_case("oct") || token.eq_ignore_ascii_case("october") {
+        Some(Month::October)
+    } else if token.eq_ignore_ascii_case("nov") || token.eq_ignore_ascii_case("november") {
+        Some(Month::November)
+    } else if token.eq_ignore_ascii_case("dec") || token.eq_ignore_ascii_case("december") {
+        Some(Month::December)
+    } else {
+        None
     }
 }
 
 fn tz_offset_hours(tz: &str) -> Option<i8> {
-    match tz.to_ascii_uppercase().as_str() {
-        "UTC" | "GMT" | "Z" => Some(0),
-        "EST" => Some(-5),
-        "EDT" | "AST" => Some(-4),
-        "CST" => Some(-6),
-        "CDT" => Some(-5),
-        "MST" => Some(-7),
-        "MDT" => Some(-6),
-        "PST" => Some(-8),
-        "PDT" => Some(-7),
-        "AKST" => Some(-9),
-        "AKDT" => Some(-8),
-        _ => None,
+    if tz.eq_ignore_ascii_case("UTC")
+        || tz.eq_ignore_ascii_case("GMT")
+        || tz.eq_ignore_ascii_case("Z")
+    {
+        Some(0)
+    } else if tz.eq_ignore_ascii_case("EST") || tz.eq_ignore_ascii_case("CDT") {
+        Some(-5)
+    } else if tz.eq_ignore_ascii_case("EDT") || tz.eq_ignore_ascii_case("AST") {
+        Some(-4)
+    } else if tz.eq_ignore_ascii_case("CST") || tz.eq_ignore_ascii_case("MDT") {
+        Some(-6)
+    } else if tz.eq_ignore_ascii_case("MST") || tz.eq_ignore_ascii_case("PDT") {
+        Some(-7)
+    } else if tz.eq_ignore_ascii_case("PST") || tz.eq_ignore_ascii_case("AKDT") {
+        Some(-8)
+    } else if tz.eq_ignore_ascii_case("AKST") {
+        Some(-9)
+    } else {
+        None
     }
 }
 
 /// Parse NWS bulletin header timestamp lines like `1159 PM CST Tue Nov 24 2026`.
 pub fn parse_nws_local_time(line: &str) -> Option<OffsetDateTime> {
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    if tokens.len() != 7 {
+    if !line
+        .trim_start()
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let mut it = line.split_whitespace();
+    let tokens = [
+        it.next()?,
+        it.next()?,
+        it.next()?,
+        it.next()?,
+        it.next()?,
+        it.next()?,
+        it.next()?,
+    ];
+    if it.next().is_some() {
         return None;
     }
     let hhmm = tokens[0];
@@ -208,18 +499,16 @@ pub fn parse_nws_local_time(line: &str) -> Option<OffsetDateTime> {
     let split = hhmm.len() - 2;
     let mut hour: u8 = hhmm[..split].parse().ok()?;
     let minute: u8 = hhmm[split..].parse().ok()?;
-    match tokens[1].to_ascii_uppercase().as_str() {
-        "AM" => {
-            if hour == 12 {
-                hour = 0;
-            }
+    if tokens[1].eq_ignore_ascii_case("AM") {
+        if hour == 12 {
+            hour = 0;
         }
-        "PM" => {
-            if hour != 12 {
-                hour = hour.checked_add(12)?;
-            }
+    } else if tokens[1].eq_ignore_ascii_case("PM") {
+        if hour != 12 {
+            hour = hour.checked_add(12)?;
         }
-        _ => return None,
+    } else {
+        return None;
     }
     let offset_hours = tz_offset_hours(tokens[2])?;
     let month = parse_month(tokens[4])?;
@@ -236,21 +525,24 @@ pub fn parse_nws_local_time(line: &str) -> Option<OffsetDateTime> {
 }
 
 fn parse_wpc_valid_endpoint(part: &str) -> Option<OffsetDateTime> {
-    let tokens: Vec<&str> = part.split_whitespace().collect();
-    if tokens.len() < 4 {
+    let mut it = part.split_whitespace();
+    let t0 = it.next()?;
+    let t1 = it.next()?;
+    let t2 = it.next()?;
+    let t3 = it.next()?;
+    let t4 = it.next();
+    if it.next().is_some() {
         return None;
     }
-    let z_token = tokens[0].trim_end_matches('Z').trim_end_matches('z');
+    let z_token = t0.trim_end_matches('Z').trim_end_matches('z');
     let (hour, minute): (u8, u8) = match z_token.len() {
         1 | 2 => (z_token.parse().ok()?, 0),
         4 => (z_token[..2].parse().ok()?, z_token[2..].parse().ok()?),
         _ => return None,
     };
-    let tail = &tokens[1..];
-    let (month_tok, day_tok, year_tok) = match tail {
-        [_, m, d, y] => (*m, *d, *y),
-        [m, d, y] => (*m, *d, *y),
-        _ => return None,
+    let (month_tok, day_tok, year_tok) = match t4 {
+        Some(y) => (t2, t3, y),
+        None => (t1, t2, t3),
     };
     let month = parse_month(month_tok)?;
     let day: u8 = day_tok.parse().ok()?;
@@ -285,16 +577,30 @@ fn is_spc_signature_line(trimmed: &str) -> bool {
     false
 }
 
+fn push_section_slice(sections: &mut Vec<DiscussionSection>, heading: String, body_lines: &[&str]) {
+    if sections.len() >= MAX_SECTIONS {
+        return;
+    }
+    let body = unwrap_paragraph_slice(body_lines);
+    let heading = cap_text_owned(heading, MAX_SECTION_HEADING_CHARS);
+    if !heading.is_empty() && !body.is_empty() {
+        sections.push(DiscussionSection {
+            heading,
+            body: cap_text_owned(body, MAX_SECTION_BODY_CHARS),
+        });
+    }
+}
+
 fn push_section(sections: &mut Vec<DiscussionSection>, heading: String, raw_body: &str) {
     if sections.len() >= MAX_SECTIONS {
         return;
     }
     let body = unwrap_paragraphs(raw_body);
-    let heading = cap_text(&heading, MAX_SECTION_HEADING_CHARS);
+    let heading = cap_text_owned(heading, MAX_SECTION_HEADING_CHARS);
     if !heading.is_empty() && !body.is_empty() {
         sections.push(DiscussionSection {
             heading,
-            body: cap_text(&body, MAX_SECTION_BODY_CHARS),
+            body: cap_text_owned(body, MAX_SECTION_BODY_CHARS),
         });
     }
 }
@@ -305,10 +611,9 @@ pub fn parse_spc_discussion(
     day: u8,
     issued_fallback: Option<String>,
 ) -> Option<OutlookDiscussion> {
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
     let mut issued: Option<OffsetDateTime> = None;
-    let mut lines: Vec<&str> = Vec::new();
-    for line in normalized.lines() {
+    let mut lines: Vec<&str> = Vec::with_capacity((raw.len() / 48 + 8).min(4_096));
+    for line in NormalizedLines::new(raw) {
         let trimmed = line.trim();
         if trimmed == "$$" || is_spc_signature_line(trimmed) {
             break;
@@ -324,22 +629,23 @@ pub fn parse_spc_discussion(
     let mut sections: Vec<DiscussionSection> = Vec::new();
     let mut current_heading: Option<String> = None;
     let mut current_body: Vec<&str> = Vec::new();
+    let mut header_parts: Vec<&str> = Vec::with_capacity(4);
 
     let mut idx = 0;
     while idx < lines.len() {
         let trimmed = lines[idx].trim();
         if trimmed.starts_with("...") && !trimmed.starts_with("....") {
             if let Some(heading) = current_heading.take() {
-                let raw_section = current_body.join("\n");
                 if heading.eq_ignore_ascii_case("SUMMARY") {
-                    summary = unwrap_paragraphs(&raw_section);
+                    summary = unwrap_paragraph_slice(&current_body);
                 } else {
-                    push_section(&mut sections, heading, &raw_section);
+                    push_section_slice(&mut sections, heading, &current_body);
                 }
                 current_body.clear();
             }
 
-            let mut header_parts = vec![trimmed];
+            header_parts.clear();
+            header_parts.push(trimmed);
             while !lines[idx].trim().ends_with("...") && idx + 1 < lines.len() {
                 let next_trimmed = lines[idx + 1].trim();
                 if next_trimmed.is_empty() || next_trimmed.starts_with("...") {
@@ -364,11 +670,10 @@ pub fn parse_spc_discussion(
         idx += 1;
     }
     if let Some(heading) = current_heading {
-        let raw_section = current_body.join("\n");
         if heading.eq_ignore_ascii_case("SUMMARY") {
-            summary = unwrap_paragraphs(&raw_section);
+            summary = unwrap_paragraph_slice(&current_body);
         } else {
-            push_section(&mut sections, heading, &raw_section);
+            push_section_slice(&mut sections, heading, &current_body);
         }
     }
 
@@ -382,8 +687,8 @@ pub fn parse_spc_discussion(
         return None;
     }
     Some(OutlookDiscussion {
-        headline: cap_text(&headline, MAX_HEADLINE_CHARS),
-        summary: cap_text(&summary, 1_450),
+        headline: cap_text_owned(headline, MAX_HEADLINE_CHARS),
+        summary: cap_text_owned(summary, 1_450),
         sections,
         issued: issued.map(format_rfc3339_utc).or(issued_fallback),
         source_url: format!("https://www.spc.noaa.gov/products/outlook/day{day}otlk.html"),
@@ -396,26 +701,26 @@ fn is_wpc_forecaster_line(trimmed: &str) -> bool {
     }
     if trimmed.is_empty()
         || trimmed.len() > 36
-        || trimmed.contains('.')
-        || trimmed.contains(',')
-        || trimmed.contains(':')
-        || trimmed.contains('!')
-        || trimmed.contains('?')
-        || trimmed.bytes().any(|b| b.is_ascii_digit())
+        || trimmed
+            .bytes()
+            .any(|b| matches!(b, b'.' | b',' | b':' | b'!' | b'?') || b.is_ascii_digit())
     {
         return false;
     }
-    let words: Vec<&str> = trimmed.split_whitespace().collect();
-    !words.is_empty()
-        && words.len() <= 3
-        && words
-            .iter()
-            .all(|w| w.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+    let mut count = 0usize;
+    for word in trimmed.split_whitespace() {
+        count += 1;
+        if count > 3 || !word.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) {
+            return false;
+        }
+    }
+    count > 0
 }
 
-fn strip_wpc_footer(lines: &mut Vec<&str>) {
-    while let Some(&last) = lines.last() {
-        let trimmed = last.trim();
+fn trimmed_block_end(lines: &[&str]) -> usize {
+    let mut end = lines.len();
+    while end > 0 {
+        let trimmed = lines[end - 1].trim();
         if trimmed.is_empty()
             || trimmed == "$$"
             || trimmed.starts_with("Day 1 threat area:")
@@ -423,27 +728,26 @@ fn strip_wpc_footer(lines: &mut Vec<&str>) {
             || trimmed.starts_with("Day 3 threat area:")
             || trimmed.contains("epoints.txt")
         {
-            lines.pop();
+            end -= 1;
             continue;
         }
-        let preceded_by_blank = lines
-            .len()
+        let preceded_by_blank = end
             .checked_sub(2)
-            .and_then(|i| lines.get(i))
-            .is_some_and(|line| line.trim().is_empty());
+            .is_some_and(|i| lines[i].trim().is_empty());
         if preceded_by_blank && is_wpc_forecaster_line(trimmed) {
-            lines.pop();
+            end -= 1;
             continue;
         }
         break;
     }
+    end
 }
 
 fn looks_like_wpc_risk_headline(text: &str) -> bool {
-    let upper = text.to_ascii_uppercase();
-    upper.contains("RISK OF EXCESSIVE RAINFALL")
-        || upper.contains("LESS THAN 5 PERCENT")
-        || upper.contains("LESS THAN 5%")
+    let bytes = text.as_bytes();
+    find_ascii_case_insensitive(bytes, b"risk of excessive rainfall").is_some()
+        || find_ascii_case_insensitive(bytes, b"less than 5 percent").is_some()
+        || find_ascii_case_insensitive(bytes, b"less than 5%").is_some()
 }
 
 fn parse_wpc_day_block(
@@ -464,20 +768,22 @@ fn parse_wpc_day_block(
         }
     }
 
-    let mut lines: Vec<&str> = block_lines[body_start..].to_vec();
-    strip_wpc_footer(&mut lines);
+    let body_slice = &block_lines[body_start..];
+    let lines = &body_slice[..trimmed_block_end(body_slice)];
 
     let mut headline = String::new();
     let mut sections: Vec<DiscussionSection> = Vec::new();
     let mut general_lines: Vec<&str> = Vec::new();
     let mut current_heading: Option<String> = None;
     let mut current_body: Vec<&str> = Vec::new();
+    let mut header_parts: Vec<&str> = Vec::with_capacity(4);
 
     let mut idx = 0;
     while idx < lines.len() {
         let trimmed = lines[idx].trim();
         if trimmed.starts_with("...") && !trimmed.starts_with("....") {
-            let mut header_parts = vec![trimmed];
+            header_parts.clear();
+            header_parts.push(trimmed);
             while idx + 1 < lines.len() {
                 let current = lines[idx].trim();
                 if current.len() > 3 && current.ends_with("...") {
@@ -503,11 +809,11 @@ fn parse_wpc_day_block(
                 headline = unwrap_paragraphs(stripped);
             } else {
                 if !general_lines.is_empty() {
-                    push_section(&mut sections, "Overview".into(), &general_lines.join("\n"));
+                    push_section_slice(&mut sections, "Overview".into(), &general_lines);
                     general_lines.clear();
                 }
                 if let Some(heading) = current_heading.take() {
-                    push_section(&mut sections, heading, &current_body.join("\n"));
+                    push_section_slice(&mut sections, heading, &current_body);
                     current_body.clear();
                 }
                 current_heading = Some(stripped.to_owned());
@@ -521,17 +827,25 @@ fn parse_wpc_day_block(
     }
 
     if let Some(heading) = current_heading {
-        push_section(&mut sections, heading, &current_body.join("\n"));
+        push_section_slice(&mut sections, heading, &current_body);
     } else if !general_lines.is_empty() {
-        let general_unwrapped = unwrap_paragraphs(&general_lines.join("\n"));
+        let general_unwrapped = unwrap_paragraph_slice(&general_lines);
         if !general_unwrapped.is_empty() {
-            let mut paras: Vec<&str> = general_unwrapped.split("\n\n").collect();
-            if headline.is_empty() && looks_like_wpc_risk_headline(paras[0]) {
-                headline = paras.remove(0).to_owned();
-            }
-            let remaining = paras.join("\n\n");
+            let remaining = if let Some((first_para, rest)) = general_unwrapped.split_once("\n\n") {
+                if headline.is_empty() && looks_like_wpc_risk_headline(first_para) {
+                    headline = first_para.to_owned();
+                    rest
+                } else {
+                    general_unwrapped.as_str()
+                }
+            } else if headline.is_empty() && looks_like_wpc_risk_headline(&general_unwrapped) {
+                headline = general_unwrapped;
+                ""
+            } else {
+                general_unwrapped.as_str()
+            };
             if !remaining.is_empty() {
-                push_section(&mut sections, "Discussion".into(), &remaining);
+                push_section(&mut sections, "Discussion".into(), remaining);
             }
         }
     }
@@ -550,8 +864,8 @@ fn parse_wpc_day_block(
         valid_to,
         issued,
         discussion: OutlookDiscussion {
-            headline: cap_text(&headline, MAX_HEADLINE_CHARS),
-            summary: cap_text(&summary, 1_450),
+            headline: cap_text_owned(headline, MAX_HEADLINE_CHARS),
+            summary: cap_text_owned(summary, 1_450),
             sections,
             issued: issued.map(format_rfc3339_utc),
             source_url: source_url.to_owned(),
@@ -560,21 +874,22 @@ fn parse_wpc_day_block(
 }
 
 fn day_heading(trimmed: &str) -> Option<u8> {
-    match trimmed.to_ascii_lowercase().as_str() {
-        "day 1" => Some(1),
-        "day 2" => Some(2),
-        "day 3" => Some(3),
-        _ => None,
+    if trimmed.eq_ignore_ascii_case("day 1") {
+        Some(1)
+    } else if trimmed.eq_ignore_ascii_case("day 2") {
+        Some(2)
+    } else if trimmed.eq_ignore_ascii_case("day 3") {
+        Some(3)
+    } else {
+        None
     }
 }
 
 /// Parse all Day 1-3 blocks from WPC `QPFERD` plain text or HTML wrapper.
 pub fn parse_wpc_qpferd(raw: &str) -> HashMap<u8, ParsedWpcDayDiscussion> {
-    let text = extract_pre_text(raw)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
+    let text = extract_pre_text_cow(raw);
     let mut issued: Option<OffsetDateTime> = None;
-    let lines: Vec<&str> = text.lines().collect();
+    let lines: Vec<&str> = NormalizedLines::new(&text).collect();
     for line in lines.iter().take(20) {
         if issued.is_none() {
             issued = parse_nws_local_time(line.trim());
@@ -584,11 +899,10 @@ pub fn parse_wpc_qpferd(raw: &str) -> HashMap<u8, ParsedWpcDayDiscussion> {
     let mut markers: Vec<(usize, Option<u8>)> = Vec::new();
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
         if let Some(day) = day_heading(trimmed) {
             markers.push((idx, Some(day)));
-        } else if lower.starts_with("day 4")
-            || lower.starts_with("day 1 threat area:")
+        } else if starts_with_ascii_case_insensitive(trimmed, b"day 4")
+            || starts_with_ascii_case_insensitive(trimmed, b"day 1 threat area:")
             || trimmed == "$$"
         {
             markers.push((idx, None));
@@ -613,10 +927,8 @@ pub fn parse_wpc_qpferd(raw: &str) -> HashMap<u8, ParsedWpcDayDiscussion> {
 
 /// Parse a single WPC `ero.php` page (`opt=prev&day=1` or `opt=curr&day=N`).
 pub fn parse_wpc_ero_page(raw: &str, day: u8, source_url: &str) -> Option<ParsedWpcDayDiscussion> {
-    let text = extract_pre_text(raw)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    let lines: Vec<&str> = text.lines().collect();
+    let text = extract_pre_text_cow(raw);
+    let lines: Vec<&str> = NormalizedLines::new(&text).collect();
     let mut issued: Option<OffsetDateTime> = None;
     let mut start_idx = None;
     for (idx, line) in lines.iter().enumerate() {
@@ -634,12 +946,12 @@ pub fn parse_wpc_ero_page(raw: &str, day: u8, source_url: &str) -> Option<Parsed
 }
 
 #[derive(Clone, Debug)]
-struct QpfhsdSection {
+struct QpfhsdSection<'a> {
     heading: String,
     days: [bool; 3],
     day_label: Option<String>,
     callout: Option<String>,
-    body_lines: Vec<String>,
+    body_lines: Vec<Cow<'a, str>>,
 }
 
 fn parse_qpfhsd_day_tag(trimmed: &str) -> Option<([bool; 3], String)> {
@@ -647,17 +959,17 @@ fn parse_qpfhsd_day_tag(trimmed: &str) -> Option<([bool; 3], String)> {
     if clean.is_empty() || clean.len() > 40 {
         return None;
     }
-    let lower = clean.to_ascii_lowercase();
-    if !lower.contains("day")
-        || lower.contains("day 4")
-        || lower.contains("day 5")
-        || lower.contains('%')
+    let bytes = clean.as_bytes();
+    if find_ascii_case_insensitive(bytes, b"day").is_none()
+        || find_ascii_case_insensitive(bytes, b"day 4").is_some()
+        || find_ascii_case_insensitive(bytes, b"day 5").is_some()
+        || memchr(b'%', bytes).is_some()
     {
         return None;
     }
-    let has1 = clean.contains('1');
-    let has2 = clean.contains('2');
-    let has3 = clean.contains('3');
+    let has1 = memchr(b'1', bytes).is_some();
+    let has2 = memchr(b'2', bytes).is_some();
+    let has3 = memchr(b'3', bytes).is_some();
     let days = if has1 && has3 {
         [true, true, true]
     } else if has1 && has2 {
@@ -673,10 +985,12 @@ fn parse_qpfhsd_day_tag(trimmed: &str) -> Option<([bool; 3], String)> {
     } else {
         return None;
     };
-    let label = clean
-        .replace("1-2", "1–2")
-        .replace("2-3", "2–3")
-        .replace("1-3", "1–3");
+    let mut label = clean.to_owned();
+    for (pat, rep) in [("1-2", "1–2"), ("2-3", "2–3"), ("1-3", "1–3")] {
+        if label.contains(pat) {
+            label = label.replace(pat, rep);
+        }
+    }
     Some((days, label))
 }
 
@@ -690,10 +1004,8 @@ pub fn parse_wpc_qpfhsd(
     Option<OffsetDateTime>,
     OutlookDiscussion,
 )> {
-    let text = extract_pre_text(raw)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    let all_lines: Vec<&str> = text.lines().collect();
+    let text = extract_pre_text_cow(raw);
+    let all_lines: Vec<&str> = NormalizedLines::new(&text).collect();
     let mut issued: Option<OffsetDateTime> = None;
     let mut valid_from: Option<OffsetDateTime> = None;
     let mut valid_to: Option<OffsetDateTime> = None;
@@ -712,18 +1024,20 @@ pub fn parse_wpc_qpfhsd(
         }
     }
 
-    let mut lines: Vec<&str> = all_lines[body_start..].to_vec();
-    strip_wpc_footer(&mut lines);
+    let body_slice = &all_lines[body_start..];
+    let lines = &body_slice[..trimmed_block_end(body_slice)];
 
-    let mut parsed_sections: Vec<QpfhsdSection> = Vec::new();
+    let mut parsed_sections: Vec<QpfhsdSection<'_>> = Vec::new();
     let mut general_lines: Vec<&str> = Vec::new();
-    let mut current: Option<QpfhsdSection> = None;
+    let mut current: Option<QpfhsdSection<'_>> = None;
+    let mut parts: Vec<&str> = Vec::with_capacity(4);
 
     let mut idx = 0;
     while idx < lines.len() {
         let trimmed = lines[idx].trim();
         if trimmed.starts_with("...") && !trimmed.starts_with("....") {
-            let mut parts = vec![trimmed];
+            parts.clear();
+            parts.push(trimmed);
             while idx + 1 < lines.len() {
                 let cur = lines[idx].trim();
                 if cur.len() > 3 && cur.ends_with("...") {
@@ -755,21 +1069,21 @@ pub fn parse_wpc_qpfhsd(
                     if sec.callout.is_none() {
                         sec.callout = Some(stripped.clone());
                     }
-                    sec.body_lines.push(stripped);
-                    sec.body_lines.push(String::new());
+                    sec.body_lines.push(Cow::Owned(stripped));
+                    sec.body_lines.push(Cow::Borrowed(""));
                 }
             } else {
                 if let Some(prev) = current.take() {
                     parsed_sections.push(prev);
                 } else if !general_lines.is_empty() {
-                    let body = unwrap_paragraphs(&general_lines.join("\n"));
+                    let body = unwrap_paragraph_slice(&general_lines);
                     if !body.is_empty() {
                         parsed_sections.push(QpfhsdSection {
                             heading: "Overview".into(),
                             days: [true, true, true],
                             day_label: None,
                             callout: None,
-                            body_lines: vec![body],
+                            body_lines: vec![Cow::Owned(body)],
                         });
                     }
                     general_lines.clear();
@@ -797,7 +1111,7 @@ pub fn parse_wpc_qpfhsd(
                     }
                 }
             }
-            sec.body_lines.push(lines[idx].to_owned());
+            sec.body_lines.push(Cow::Borrowed(lines[idx]));
         } else {
             general_lines.push(lines[idx]);
         }
@@ -806,22 +1120,22 @@ pub fn parse_wpc_qpfhsd(
     if let Some(prev) = current.take() {
         parsed_sections.push(prev);
     } else if !general_lines.is_empty() {
-        let body = unwrap_paragraphs(&general_lines.join("\n"));
+        let body = unwrap_paragraph_slice(&general_lines);
         if !body.is_empty() {
             parsed_sections.push(QpfhsdSection {
                 heading: "Discussion".into(),
                 days: [true, true, true],
                 day_label: None,
                 callout: None,
-                body_lines: vec![body],
+                body_lines: vec![Cow::Owned(body)],
             });
         }
     }
 
     let day_idx = day.and_then(|d| (1..=3).contains(&d).then_some((d - 1) as usize));
-    let selected: Vec<&QpfhsdSection> = match day_idx {
+    let selected: Vec<&QpfhsdSection<'_>> = match day_idx {
         Some(di) => {
-            let matching: Vec<&QpfhsdSection> =
+            let matching: Vec<&QpfhsdSection<'_>> =
                 parsed_sections.iter().filter(|sec| sec.days[di]).collect();
             if matching.is_empty() {
                 parsed_sections.iter().collect()
@@ -834,7 +1148,7 @@ pub fn parse_wpc_qpfhsd(
 
     let mut sections: Vec<DiscussionSection> = Vec::new();
     let mut headline = String::new();
-    let mut region_names: Vec<String> = Vec::new();
+    let mut region_names: Vec<&str> = Vec::new();
     for sec in selected {
         let heading = match &sec.day_label {
             Some(label) => format!("{} ({label})", sec.heading),
@@ -845,8 +1159,23 @@ pub fn parse_wpc_qpfhsd(
                 headline = callout.clone();
             }
         }
-        region_names.push(sec.heading.clone());
-        push_section(&mut sections, heading, &sec.body_lines.join("\n"));
+        region_names.push(sec.heading.as_str());
+        if sections.len() < MAX_SECTIONS {
+            let cap_hint: usize = sec.body_lines.iter().map(|line| line.len() + 1).sum();
+            let body = unwrap_paragraph_lines(
+                sec.body_lines
+                    .iter()
+                    .flat_map(|line| NormalizedLines::new(line.as_ref())),
+                cap_hint,
+            );
+            let capped_heading = cap_text_owned(heading, MAX_SECTION_HEADING_CHARS);
+            if !capped_heading.is_empty() && !body.is_empty() {
+                sections.push(DiscussionSection {
+                    heading: capped_heading,
+                    body: cap_text_owned(body, MAX_SECTION_BODY_CHARS),
+                });
+            }
+        }
     }
     if sections.is_empty() {
         return None;
@@ -866,8 +1195,8 @@ pub fn parse_wpc_qpfhsd(
         valid_from,
         valid_to,
         OutlookDiscussion {
-            headline: cap_text(&headline, MAX_HEADLINE_CHARS),
-            summary: cap_text(&summary, 1_450),
+            headline: cap_text_owned(headline, MAX_HEADLINE_CHARS),
+            summary: cap_text_owned(summary, 1_450),
             sections,
             issued: issued.map(format_rfc3339_utc),
             source_url: source_url.to_owned(),
@@ -1135,5 +1464,73 @@ $$
         assert_eq!(d3.sections[0].heading, "Central Appalachians (Day 3)");
         assert!(d3.headline.contains("Central Appalachians"));
         assert!(d3.summary.contains("Upslope snow develops"));
+    }
+
+    #[test]
+    fn normalized_lines_and_unwrap_match_reference_crlf_and_cr_semantics() {
+        let tokens = ["", "alpha", "  beta  gamma ", "\n", "\r", "\r\n"];
+        for a in tokens {
+            for b in tokens {
+                for c in tokens {
+                    for d in tokens {
+                        let input = format!("{a}{b}{c}{d}");
+                        let expected_norm = input.replace("\r\n", "\n").replace('\r', "\n");
+                        let expected_lines: Vec<&str> = expected_norm.lines().collect();
+                        let got_lines: Vec<&str> = NormalizedLines::new(&input).collect();
+                        assert_eq!(got_lines, expected_lines, "lines mismatch for {input:?}");
+
+                        let mut ref_paras = Vec::new();
+                        let mut cur = Vec::new();
+                        for line in expected_norm.lines() {
+                            let t = line.split_whitespace().collect::<Vec<_>>().join(" ");
+                            if t.is_empty() {
+                                if !cur.is_empty() {
+                                    ref_paras.push(cur.join(" "));
+                                    cur.clear();
+                                }
+                            } else {
+                                cur.push(t);
+                            }
+                        }
+                        if !cur.is_empty() {
+                            ref_paras.push(cur.join(" "));
+                        }
+                        assert_eq!(
+                            unwrap_paragraphs(&input),
+                            ref_paras.join("\n\n"),
+                            "unwrap mismatch for {input:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cap_text_and_pre_extraction_preserve_unicode_and_entity_semantics() {
+        assert_eq!(cap_text("  hello world  ", 0), "…");
+        assert_eq!(cap_text("  hello world  ", 1), "…");
+        assert_eq!(cap_text("éé", 2), "éé");
+        assert_eq!(cap_text("ééé", 2), "é…");
+        assert_eq!(cap_text("alpha beta gamma", 12), "alpha beta…");
+
+        let html = "<HTML><BODY><PRE class=\"bulletin\">Line 1 &amp; &lt;tag&gt; &quot;q&quot; &#39;s&#39;&nbsp;ok\r\n<b>Line 2</b> &amp;lt;kept</PRE>trailing</BODY></HTML>";
+        assert_eq!(
+            extract_pre_text(html),
+            "Line 1 & <tag> \"q\" 's' ok\r\nLine 2 <kept"
+        );
+        assert_eq!(
+            extract_pre_text("Plain bulletin text"),
+            "Plain bulletin text"
+        );
+
+        let summary = extract_summary_sentences(
+            "Rates near 1.5 in/hr across the U.S. by 6 a.m. CDT... Widespread flooding is possible. Second sentence follows. Third sentence dropped.",
+            340,
+        );
+        assert_eq!(
+            summary,
+            "Rates near 1.5 in/hr across the U.S. by 6 a.m. CDT... Widespread flooding is possible. Second sentence follows."
+        );
     }
 }

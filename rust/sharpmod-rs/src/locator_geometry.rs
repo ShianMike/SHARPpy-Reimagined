@@ -15,7 +15,6 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString};
-use std::collections::HashSet;
 
 /// Canonical locator bounds: ``(west, south, east, north)``.
 type Bounds = (f64, f64, f64, f64);
@@ -39,12 +38,39 @@ const MIN_LATITUDE_COSINE: f64 = 0.35;
 
 /// Every locator overlay family, in the order a control should offer them.
 const FAMILIES: [&str; 5] = ["risk", "reports", "hrrr", "radar-site", "radar-mosaic"];
-/// Families that may be shown at the same time as each other.
-const COMBINABLE: [&str; 3] = ["risk", "reports", "hrrr"];
-/// Families that displace every other selection.
-const EXCLUSIVE: [&str; 2] = ["radar-site", "radar-mosaic"];
-/// Storm reports exist to be read against the outlook that anticipated them.
-const REQUIRED_BY_REPORTS: &str = "risk";
+const FAMILY_COUNT: usize = FAMILIES.len();
+const RANK_RISK: usize = 0;
+const RANK_REPORTS: usize = 1;
+const RANK_RADAR_SITE: usize = 3;
+const RANK_RADAR_MOSAIC: usize = 4;
+
+const fn const_str_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < ab.len() {
+        if ab[i] != bb[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const _: () = {
+    assert!(const_str_eq(FAMILIES[RANK_RISK], "risk"));
+    assert!(const_str_eq(FAMILIES[RANK_REPORTS], "reports"));
+    assert!(const_str_eq(FAMILIES[RANK_RADAR_SITE], "radar-site"));
+    assert!(const_str_eq(FAMILIES[RANK_RADAR_MOSAIC], "radar-mosaic"));
+};
+
+#[inline]
+const fn is_exclusive_rank(rank: usize) -> bool {
+    rank == RANK_RADAR_SITE || rank == RANK_RADAR_MOSAIC
+}
 
 /// Plate-distance readout placeholder: an em dash.
 const NO_VALUE_TEXT: &str = "\u{2014}";
@@ -278,9 +304,42 @@ fn family_rank(family: &str) -> Result<usize, String> {
         })
 }
 
-/// The family ``family`` still needs before it can be shown, if any.
-fn prerequisite_for(family: &str) -> Option<&'static str> {
-    (family == "reports").then_some(REQUIRED_BY_REPORTS)
+fn family_rank_ignore_case(family: &str) -> Result<usize, String> {
+    if family.is_ascii() {
+        for (idx, &known) in FAMILIES.iter().enumerate() {
+            if known.eq_ignore_ascii_case(family) {
+                return Ok(idx);
+            }
+        }
+        return Err(format!(
+            "unknown locator overlay family '{}'; expected one of: {}",
+            family.to_ascii_lowercase(),
+            FAMILIES.join(", ")
+        ));
+    }
+    family_rank(&family.to_lowercase())
+}
+
+fn collect_slot_selections(
+    mut slots: [Option<Option<String>>; FAMILY_COUNT],
+    first_exclusive: Option<usize>,
+) -> Vec<Selection> {
+    if let Some(ex_rank) = first_exclusive {
+        let product = slots[ex_rank].take().flatten();
+        return vec![(FAMILIES[ex_rank].to_string(), product)];
+    }
+    // ``reports`` requires ``risk`` on screen.
+    if slots[RANK_RISK].is_none() {
+        slots[RANK_REPORTS] = None;
+    }
+    let count = slots.iter().filter(|slot| slot.is_some()).count();
+    let mut result = Vec::with_capacity(count);
+    for (rank, slot) in slots.into_iter().enumerate() {
+        if let Some(product) = slot {
+            result.push((FAMILIES[rank].to_string(), product));
+        }
+    }
+    result
 }
 
 /// Port of ``locator_overlay.py::enforce_exclusivity``: drop whatever cannot
@@ -292,41 +351,18 @@ fn prerequisite_for(family: &str) -> Option<&'static str> {
 pub(crate) fn enforce_overlay_exclusivity_core(
     selections: Vec<Selection>,
 ) -> Result<Vec<Selection>, String> {
-    for (family, _) in &selections {
-        family_rank(family)?;
-    }
-    let mut ordered: Vec<Selection> = Vec::with_capacity(selections.len());
-    let mut seen: HashSet<String> = HashSet::with_capacity(selections.len());
-    for selection in selections {
-        // One slot per family; the first mention wins.
-        if !seen.insert(selection.0.clone()) {
-            continue;
+    let mut slots: [Option<Option<String>>; FAMILY_COUNT] = [const { None }; FAMILY_COUNT];
+    let mut first_exclusive: Option<usize> = None;
+    for (family, product) in selections {
+        let rank = family_rank(&family)?;
+        if slots[rank].is_none() {
+            slots[rank] = Some(product);
+            if is_exclusive_rank(rank) && first_exclusive.is_none() {
+                first_exclusive = Some(rank);
+            }
         }
-        ordered.push(selection);
     }
-    if let Some(radar) = ordered
-        .iter()
-        .find(|(family, _)| EXCLUSIVE.contains(&family.as_str()))
-    {
-        return Ok(vec![radar.clone()]);
-    }
-    let present: HashSet<&str> = ordered
-        .iter()
-        .filter(|(family, _)| COMBINABLE.contains(&family.as_str()))
-        .map(|(family, _)| family.as_str())
-        .collect();
-    let mut satisfied: Vec<Selection> = ordered
-        .iter()
-        .filter(|(family, _)| match prerequisite_for(family) {
-            Some(required) => present.contains(required),
-            None => true,
-        })
-        .cloned()
-        .collect();
-    satisfied.sort_by_key(|(family, _)| {
-        family_rank(family).expect("selection families are validated above")
-    });
-    Ok(satisfied)
+    Ok(collect_slot_selections(slots, first_exclusive))
 }
 
 /// Port of ``locator_overlay.py::parse``: parse a selection string such as
@@ -338,26 +374,36 @@ pub(crate) fn parse_overlay_spec_core(text: Option<&str>) -> Result<Vec<Selectio
         return Ok(Vec::new());
     };
     let cleaned = text.trim();
-    if cleaned.is_empty() || cleaned.to_lowercase() == "none" {
+    let is_none = cleaned.is_empty()
+        || if cleaned.is_ascii() {
+            cleaned.eq_ignore_ascii_case("none")
+        } else {
+            cleaned.to_lowercase() == "none"
+        };
+    if is_none {
         return Ok(Vec::new());
     }
-    let mut selections: Vec<Selection> = Vec::new();
+    let mut slots: [Option<Option<String>>; FAMILY_COUNT] = [const { None }; FAMILY_COUNT];
+    let mut first_exclusive: Option<usize> = None;
     for part in cleaned.split(',') {
         let token = part.trim();
         if token.is_empty() {
             continue;
         }
         let (family, product) = match token.split_once(':') {
-            Some((family, product)) => (family.trim().to_lowercase(), Some(product.trim())),
-            None => (token.to_lowercase(), None),
+            Some((family, product)) => (family.trim(), Some(product.trim())),
+            None => (token, None),
         };
-        let product = match product {
-            Some(product) if !product.is_empty() => Some(product.to_string()),
-            _ => None,
-        };
-        selections.push((family, product));
+        let rank = family_rank_ignore_case(family)?;
+        if slots[rank].is_none() {
+            let stored = product.filter(|p| !p.is_empty()).map(str::to_string);
+            slots[rank] = Some(stored);
+            if is_exclusive_rank(rank) && first_exclusive.is_none() {
+                first_exclusive = Some(rank);
+            }
+        }
     }
-    enforce_overlay_exclusivity_core(selections)
+    Ok(collect_slot_selections(slots, first_exclusive))
 }
 
 #[pyfunction]
@@ -708,5 +754,36 @@ mod tests {
         assert_eq!(format_field_value_core(Some(-0.5)), "-0.50");
         assert_eq!(format_field_value_core(Some(0.567)), "0.57");
         assert_eq!(format_field_value_core(Some(99.99)), "100.0");
+    }
+
+    #[test]
+    fn overlay_spec_and_exclusivity_cover_none_non_ascii_and_late_unknowns() {
+        assert_eq!(
+            parse_overlay_spec_core(Some("  NoNe  ")).unwrap(),
+            Vec::new()
+        );
+        assert_eq!(parse_overlay_spec_core(Some("   ")).unwrap(), Vec::new());
+        assert_eq!(
+            parse_overlay_spec_core(Some("ris\u{212a}")).unwrap(),
+            vec![("risk".to_string(), None)]
+        );
+        assert_eq!(
+            parse_overlay_spec_core(Some("Hrrr:refc, , Risk:torn")).unwrap(),
+            vec![
+                ("risk".to_string(), Some("torn".to_string())),
+                ("hrrr".to_string(), Some("refc".to_string())),
+            ]
+        );
+
+        let err_after_valid = parse_overlay_spec_core(Some("radar-site:KTLX,BOGUS")).unwrap_err();
+        assert!(err_after_valid.contains("unknown locator overlay family 'bogus'"));
+
+        let err_enforce = enforce_overlay_exclusivity_core(vec![
+            ("reports".to_string(), None),
+            ("radar-site".to_string(), None),
+            ("bogus".to_string(), None),
+        ])
+        .unwrap_err();
+        assert!(err_enforce.contains("unknown locator overlay family 'bogus'"));
     }
 }

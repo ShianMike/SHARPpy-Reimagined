@@ -1,5 +1,7 @@
 use flate2::{read::GzDecoder, write::GzEncoder, Compression, GzBuilder};
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
+use std::fmt;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -74,16 +76,91 @@ pub fn compress_gzip_level1(data: &[u8]) -> io::Result<Vec<u8>> {
     encoder.finish()
 }
 
+struct LiteralValue(Value);
+
+impl<'de> Deserialize<'de> for LiteralValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = LiteralValue;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any valid JSON value")
+            }
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(LiteralValue(Value::Bool(v)))
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(LiteralValue(Value::Number(v.into())))
+            }
+            fn visit_i128<E: de::Error>(self, v: i128) -> Result<Self::Value, E> {
+                serde_json::Number::from_i128(v)
+                    .map(|n| LiteralValue(Value::Number(n)))
+                    .ok_or_else(|| E::custom("number out of range"))
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(LiteralValue(Value::Number(v.into())))
+            }
+            fn visit_u128<E: de::Error>(self, v: u128) -> Result<Self::Value, E> {
+                serde_json::Number::from_u128(v)
+                    .map(|n| LiteralValue(Value::Number(n)))
+                    .ok_or_else(|| E::custom("number out of range"))
+            }
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                serde_json::Number::from_f64(v)
+                    .map(|n| LiteralValue(Value::Number(n)))
+                    .ok_or_else(|| E::custom("number out of range"))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(LiteralValue(Value::String(v.to_owned())))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(LiteralValue(Value::String(v)))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LiteralValue(Value::Null))
+            }
+            fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+                Deserialize::deserialize(d)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LiteralValue(Value::Null))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+                while let Some(elem) = seq.next_element::<LiteralValue>()? {
+                    items.push(elem.0);
+                }
+                Ok(LiteralValue(Value::Array(items)))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut values = serde_json::Map::new();
+                while let Some((key, value)) = map.next_entry::<String, LiteralValue>()? {
+                    values.insert(key, value.0);
+                }
+                Ok(LiteralValue(Value::Object(values)))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+pub(crate) fn deserialize_literal_json_str(text: &str) -> Result<Value, serde_json::Error> {
+    serde_json::from_str::<LiteralValue>(text).map(|v| v.0)
+}
+
+fn parse_literal_json_object(decoded: &[u8]) -> Option<serde_json::Map<String, Value>> {
+    match serde_json::from_slice::<LiteralValue>(decoded).ok()?.0 {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
 pub fn read_gzip_json_object_from_bytes(
     compressed: &[u8],
     max_bytes: usize,
 ) -> Option<serde_json::Map<String, Value>> {
     let decoded = decompress_gzip_bounded(compressed, max_bytes).ok()?;
-    let value: Value = serde_json::from_slice(&decoded).ok()?;
-    match value {
-        Value::Object(map) => Some(map),
-        _ => None,
-    }
+    parse_literal_json_object(&decoded)
 }
 
 pub fn read_live_cache_file(
@@ -104,11 +181,7 @@ pub fn read_live_cache_file(
     }
     let file = File::open(path).ok()?;
     let decoded = decompress_gzip_bounded(file, max_bytes).ok()?;
-    let value: Value = serde_json::from_slice(&decoded).ok()?;
-    match value {
-        Value::Object(map) => Some(map),
-        _ => None,
-    }
+    parse_literal_json_object(&decoded)
 }
 
 #[derive(Clone, Debug)]
@@ -366,6 +439,50 @@ mod tests {
         ));
         let arr_gz = compress_gzip_level1(b"[1,2]").expect("compress arr");
         assert!(read_gzip_json_object_from_bytes(&arr_gz, 1024).is_none());
+    }
+
+    #[test]
+    fn raw_value_sentinel_maps_round_trip_unchanged() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("sharpmod_raw_val_cache_{nanos}"));
+        let cache_path = root.join("entry.json.gz");
+
+        for inner_text in ["null", "not-json"] {
+            let mut sentinel = serde_json::Map::new();
+            sentinel.insert(
+                "$serde_json::private::RawValue".to_owned(),
+                Value::String(inner_text.to_owned()),
+            );
+            let mut expected = serde_json::Map::new();
+            expected.insert("a".to_owned(), Value::Object(sentinel.clone()));
+
+            let payload = serde_json::to_vec(&Value::Object(expected.clone())).expect("serialize");
+            let compressed = compress_gzip_level1(&payload).expect("compress");
+            assert_eq!(
+                read_gzip_json_object_from_bytes(&compressed, 1024),
+                Some(expected.clone())
+            );
+
+            write_bytes_atomically(&cache_path, &compressed, inner_text).expect("atomic write");
+            let now = now_epoch_seconds() + 1.0;
+            assert_eq!(
+                read_live_cache_file(&cache_path, 3600.0, now, 1024),
+                Some(expected)
+            );
+
+            // Top-level single-key sentinel object also round-trips untouched.
+            let top_payload =
+                serde_json::to_vec(&Value::Object(sentinel.clone())).expect("serialize top");
+            let top_gz = compress_gzip_level1(&top_payload).expect("compress top");
+            assert_eq!(
+                read_gzip_json_object_from_bytes(&top_gz, 1024),
+                Some(sentinel)
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -198,9 +198,9 @@ struct TierCandidates {
 }
 
 impl TierCandidates {
-    fn push(&mut self, cand: TierCandidate) {
+    fn push(&mut self, mut cand: TierCandidate) {
         if cand.pts > MAX_POINTS_PER_LAYER {
-            return;
+            cand.area.rings = Vec::new();
         }
         if let Some((floor_area, pts_threshold)) = self.fast_floor {
             if cand.area_deg2.total_cmp(&floor_area).is_le() && cand.pts >= pts_threshold {
@@ -286,6 +286,9 @@ pub fn parse_wssi_geojson(
                     issued = props.issue_time.as_deref().and_then(parse_wssi_issue_time);
                 }
             }
+            if !geom.is_admitted() {
+                return Ok(());
+            }
             let impact_raw = props.and_then(|p| p.impact.as_deref()).unwrap_or("");
             let Some((code, desc, rank, fill, stroke)) = wssi_category(impact_raw) else {
                 return Ok(());
@@ -328,14 +331,14 @@ pub fn parse_wssi_geojson(
 
     // Reserve largest polygons per tier so every active impact level remains represented,
     // then fill remaining polygon budget highest-severity first.
-    let mut prioritized: Vec<(i64, f64, OutlookArea)> = Vec::new();
-    let mut overflow: Vec<(i64, f64, OutlookArea)> = Vec::new();
+    let mut prioritized: Vec<(i64, f64, usize, OutlookArea)> = Vec::new();
+    let mut overflow: Vec<(i64, f64, usize, OutlookArea)> = Vec::new();
     for (rank, tier) in by_tier {
         for (idx, cand) in tier.items.into_iter().enumerate() {
             if idx < RESERVE_PER_TIER {
-                prioritized.push((rank, cand.area_deg2, cand.area));
+                prioritized.push((rank, cand.area_deg2, cand.pts, cand.area));
             } else {
-                overflow.push((rank, cand.area_deg2, cand.area));
+                overflow.push((rank, cand.area_deg2, cand.pts, cand.area));
             }
         }
     }
@@ -344,12 +347,11 @@ pub fn parse_wssi_geojson(
 
     let mut selected = Vec::with_capacity(MAX_WSSI_SHAPES);
     let mut total_points = 0usize;
-    for (_, _, area) in prioritized.into_iter().chain(overflow) {
+    for (_, _, pts, area) in prioritized.into_iter().chain(overflow) {
         if selected.len() >= MAX_WSSI_SHAPES {
             break;
         }
-        let pts: usize = area.rings.iter().map(Vec::len).sum();
-        if total_points + pts > MAX_POINTS_PER_LAYER {
+        if pts > MAX_POINTS_PER_LAYER || total_points + pts > MAX_POINTS_PER_LAYER {
             continue;
         }
         total_points += pts;
@@ -730,6 +732,110 @@ mod tests {
         assert_eq!(layer.areas.last().map(|a| a.label.as_str()), Some("MAJOR"));
         assert_eq!(layer.valid_from.as_deref(), Some("2026-11-25T00:00:00Z"));
         assert_eq!(layer.valid_to.as_deref(), Some("2026-11-26T00:00:00Z"));
+    }
+
+    #[test]
+    fn oversized_wssi_polygon_preserves_tier_reserve_slot_without_retaining_coordinates() {
+        use std::fmt::Write;
+
+        let mut tier = TierCandidates::default();
+        tier.push(TierCandidate {
+            area_deg2: 400.0,
+            seq: 0,
+            pts: MAX_POINTS_PER_LAYER + 1,
+            area: OutlookArea {
+                rings: vec![vec![[-100.0, 35.0], [-99.0, 35.0], [-99.0, 36.0]]],
+                bounds: [-100.0, -99.0, 35.0, 36.0],
+                stroke: "#8F0E14".into(),
+                fill: "#E61F26".into(),
+                label: "MAJOR".into(),
+                description: "Major Impacts".into(),
+                rank: 4,
+                hatch: false,
+                hatch_level: 0,
+            },
+        });
+        assert_eq!(tier.items.len(), 1);
+        assert!(
+            tier.items[0].area.rings.is_empty(),
+            "oversized placeholder must drop coordinate rings"
+        );
+
+        let dense_ring_json = |pts: usize| -> String {
+            let mut s = String::with_capacity(pts * 18 + 16);
+            s.push('[');
+            for i in 0..pts {
+                if i > 0 {
+                    s.push(',');
+                }
+                let x = -119.0 + (i / 2) as f64 * 0.001;
+                let y = if i % 2 == 0 { 26.0 } else { 27.0 };
+                let _ = write!(s, "[{x:.3},{y:.0}]");
+            }
+            s.push_str(",[-119.000,26]]");
+            s
+        };
+        let box_ring_json = |side: f64| -> String {
+            let x2 = -120.0 + side;
+            let y2 = 25.0 + side;
+            format!("[[-120,25],[{x2},25],[{x2},{y2}],[-120,{y2}],[-120,25]]")
+        };
+
+        let hole_85k = dense_ring_json(85_000);
+        let hole_59996 = dense_ring_json(59_996);
+
+        // 1 MAJOR polygon > 500,000 points (4 + 6 * 85,000 = 510,004 pts, side = 20 -> largest area),
+        // 8 MAJOR polygons at 60,000 points each (4 + 59,996 = 60,000 pts, sides 12..=5),
+        // 1 MINOR polygon at 60,000 points (4 + 59,996 = 60,000 pts, side = 3).
+        let mut major_polys = Vec::with_capacity(9);
+        major_polys.push(format!(
+            "[{},{},{},{},{},{},{}]",
+            box_ring_json(20.0),
+            hole_85k,
+            hole_85k,
+            hole_85k,
+            hole_85k,
+            hole_85k,
+            hole_85k
+        ));
+        for idx in 0..8 {
+            let side = 12.0 - idx as f64;
+            major_polys.push(format!("[{},{}]", box_ring_json(side), hole_59996));
+        }
+        let minor_poly = format!("[{},{}]", box_ring_json(3.0), hole_59996);
+
+        let payload = format!(
+            r#"{{"type":"FeatureCollection","features":[{{"type":"Feature","properties":{{"impact":"MAJOR","issue_time":"2026-11-25 0515Z","start_time":"00Z 11/25/26","end_time":"00Z 11/26/26"}},"geometry":{{"type":"MultiPolygon","coordinates":[{}]}}}},{{"type":"Feature","properties":{{"impact":"MINOR","issue_time":"2026-11-25 0515Z","start_time":"00Z 11/25/26","end_time":"00Z 11/26/26"}},"geometry":{{"type":"Polygon","coordinates":{minor_poly}}}}}]}}"#,
+            major_polys.join(",")
+        );
+
+        let layer = parse_wssi_geojson(payload.as_bytes(), 1, "Overall impact")
+            .unwrap()
+            .unwrap();
+        assert_eq!(layer.areas.len(), 8);
+        let minor_areas: Vec<_> = layer.areas.iter().filter(|a| a.label == "MINOR").collect();
+        let major_areas: Vec<_> = layer.areas.iter().filter(|a| a.label == "MAJOR").collect();
+        assert_eq!(minor_areas.len(), 1);
+        assert_eq!(major_areas.len(), 7);
+
+        let minor_pts: usize = minor_areas
+            .iter()
+            .flat_map(|a| &a.rings)
+            .map(Vec::len)
+            .sum();
+        let major_pts: usize = major_areas
+            .iter()
+            .flat_map(|a| &a.rings)
+            .map(Vec::len)
+            .sum();
+        assert_eq!(minor_pts, 60_000);
+        assert_eq!(major_pts, 420_000);
+        assert_eq!(minor_pts + major_pts, 480_000);
+
+        // Neither the oversized MAJOR polygon (side 20 -> max_lon -100) nor the 8th MAJOR
+        // overflow polygon (side 5 -> max_lon -115) may appear in the selected output.
+        assert!(major_areas.iter().all(|a| a.bounds[1] != -100.0));
+        assert!(major_areas.iter().all(|a| a.bounds[1] != -115.0));
     }
 
     #[test]

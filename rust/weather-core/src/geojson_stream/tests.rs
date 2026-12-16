@@ -482,3 +482,38 @@ fn timestamps_are_scanned_after_256_feature_cap_and_point_budget_truncation() {
     );
     assert_eq!(trunc_layer.issued.as_deref(), Some("2026-05-14T11:30:00Z"));
 }
+
+#[test]
+fn json_errors_report_full_document_line_and_column_across_outlook_parsers() {
+    let cases = [
+        r#"{"features":[1e400]}"#.to_owned(),
+        "{\n  \"type\": \"FeatureCollection\",\n  \"features\": [\n    {\"properties\": {\"DN\": 1e400}}\n  ]\n}".to_owned(),
+        "{\n  \"features\": [\n    {\n      \"properties\": {\"DN\": 3, \"LABEL\": \"MRGL\", \"dn\": 1, \"impact\": \"MINOR\"},\n      \"geometry\": {\"type\": \"Polygon\", \"coordinates\": [[[1e400, 35.0]]]}\n    }\n  ]\n}".to_owned(),
+        r#"{"features":["\uD800"],"features":[]}"#.to_owned(),
+        r#"{"features":[{"properties":{"DN":3,"LABEL":"MRGL","dn":1,"impact":"MINOR"},"geometry":{"type":"Point","coordinates":["\uD800"]}}]}"#.to_owned(),
+        format!(
+            r#"{{"features":[{{"properties":{{"DN":3,"LABEL":"MRGL","dn":1,"impact":"MINOR"}},"geometry":{{"type":"Point","coordinates":{}}}}}]}}"#,
+            nested_arrays(124)
+        ),
+    ];
+
+    for (idx, payload) in cases.iter().enumerate() {
+        let expected = serde_json::from_str::<serde_json::Value>(payload)
+            .expect_err("payload must be invalid JSON");
+        assert_eq!(
+            parse_outlook(payload.as_bytes(), "u", 1, "Day 1", "cat").unwrap_err(),
+            format!("outlook payload is not valid JSON: {expected}"),
+            "SPC line/column mismatch on case {idx}"
+        );
+        assert_eq!(
+            parse_wpc_geojson(payload.as_bytes(), 1, "u").unwrap_err(),
+            format!("WPC outlook payload is not valid JSON: {expected}"),
+            "WPC ERO line/column mismatch on case {idx}"
+        );
+        assert_eq!(
+            parse_wssi_geojson(payload.as_bytes(), 1, "Overall impact").unwrap_err(),
+            format!("WPC WSSI payload is not valid JSON: {expected}"),
+            "WPC WSSI line/column mismatch on case {idx}"
+        );
+    }
+}

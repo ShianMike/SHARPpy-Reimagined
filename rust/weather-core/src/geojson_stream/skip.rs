@@ -140,6 +140,13 @@ pub(crate) fn drain_map<'de, A: MapAccess<'de>>(
 }
 
 #[inline]
+pub(crate) fn validate_document_str(text: &str) -> Result<(), serde_json::Error> {
+    let mut de = serde_json::Deserializer::from_str(text);
+    ValidatedSkipSeed::ROOT.deserialize(&mut de)?;
+    de.end()
+}
+
+#[inline]
 pub(crate) fn validate_raw_str(
     raw: &RawValue,
     remaining_depth: u8,
@@ -446,7 +453,8 @@ pub(crate) fn parse_spc_label_raw<'de, E: de::Error>(
             Ok(Some(num.to_string()))
         }
         _ => {
-            let val: serde_json::Value = serde_json::from_str(slice).map_err(E::custom)?;
+            let val =
+                crate::bridge_cache::deserialize_literal_json_str(slice).map_err(E::custom)?;
             Ok(Some(val.to_string().trim().to_owned()))
         }
     }

@@ -15,8 +15,8 @@ use geometry::stream_geometry_polygons;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 use skip::{
-    deserialize_raw_seed, drain_map, drain_seq, enter_depth, validate_raw_str, validate_raw_value,
-    ValidatedSkipSeed, ROOT_DEPTH,
+    deserialize_raw_seed, drain_map, drain_seq, enter_depth, validate_document_str,
+    validate_raw_str, validate_raw_value, ValidatedSkipSeed, ROOT_DEPTH,
 };
 use std::borrow::Cow;
 use std::fmt;
@@ -43,6 +43,14 @@ pub(crate) struct FeatureGeometry<'a, 'de> {
 }
 
 impl<'de> FeatureGeometry<'_, 'de> {
+    #[inline]
+    pub(crate) fn is_admitted(&self) -> bool {
+        !*self.truncated
+            && self
+                .raw
+                .is_some_and(|raw| raw.get().trim_start().starts_with('{'))
+    }
+
     pub(crate) fn for_each_polygon<G>(&mut self, mut on_polygon: G) -> Result<(), serde_json::Error>
     where
         G: FnMut(Vec<Vec<[f64; 2]>>) -> bool,
@@ -471,7 +479,10 @@ where
         de.end()?;
         Ok(res)
     })
-    .map_err(|error| format!("{prefix} is not valid JSON: {error}"))?;
+    .map_err(|stream_err| {
+        let error = validate_document_str(text).err().unwrap_or(stream_err);
+        format!("{prefix} is not valid JSON: {error}")
+    })?;
 
     match status {
         CollectionStatus::NotObject => Err(format!("{prefix} is not a GeoJSON object")),

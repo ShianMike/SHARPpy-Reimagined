@@ -1,6 +1,6 @@
 mod arcgis;
 mod cap;
-mod geometry;
+pub(super) mod geometry;
 mod record;
 
 use crate::geojson_stream::skip::{drain_map, drain_seq, enter_depth, ValidatedSkipSeed};

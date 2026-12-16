@@ -448,6 +448,125 @@ fn alert_decoders_accept_rfc7946_bbox_in_both_orders_and_enforce_validated_skip_
     assert!(parse::confirm_empty_bytes(ok_127.as_bytes(), now()).is_ok());
 }
 
+#[test]
+fn bounds_empty_ring_and_polygon_retention_while_still_validating_trailing_coordinates() {
+    use crate::alerts::parse::geometry::{AlertGeometrySeed, BoundedGeomOutcome};
+    use crate::geojson_stream::skip::ROOT_DEPTH;
+    use serde::de::DeserializeSeed;
+
+    let sc = colours(0);
+    let zc = colours(1);
+    let valid_ring = "[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]";
+    let many_empty = vec!["[]"; 10_000].join(",");
+
+    // (a) Thousands of empty `[]` rings and empty `[]` polygons retain only the valid prefix +
+    //     the first empty component, and produce the exact expected validation error kind.
+    let empty_rings_geom =
+        format!(r#"{{"type":"Polygon","coordinates":[{valid_ring},{many_empty}]}}"#);
+    let mut de = serde_json::Deserializer::from_str(&empty_rings_geom);
+    match AlertGeometrySeed::deserialize(
+        AlertGeometrySeed {
+            remaining_depth: ROOT_DEPTH,
+            max_store: 250_001,
+        },
+        &mut de,
+    )
+    .unwrap()
+    {
+        BoundedGeomOutcome::Valid(polygons) => {
+            assert_eq!(polygons.len(), 1);
+            assert_eq!(
+                polygons[0].len(),
+                2,
+                "must stop retaining past first empty ring"
+            );
+        }
+        BoundedGeomOutcome::Invalid => panic!("expected structurally valid empty rings"),
+    }
+
+    let empty_polys_geom =
+        format!(r#"{{"type":"MultiPolygon","coordinates":[[{valid_ring}],{many_empty}]}}"#);
+    let mut de = serde_json::Deserializer::from_str(&empty_polys_geom);
+    match AlertGeometrySeed::deserialize(
+        AlertGeometrySeed {
+            remaining_depth: ROOT_DEPTH,
+            max_store: 250_001,
+        },
+        &mut de,
+    )
+    .unwrap()
+    {
+        BoundedGeomOutcome::Valid(polygons) => {
+            assert_eq!(
+                polygons.len(),
+                2,
+                "must stop retaining past first empty polygon"
+            );
+        }
+        BoundedGeomOutcome::Invalid => panic!("expected structurally valid empty polygons"),
+    }
+
+    let wrap_alert = |geom_json: &str| {
+        format!(
+            r#"{{"features":[{{"properties":{{"cap_id":"emp","sig":"W","phenom":"TO","prod_type":"Tornado Warning","issuance":"2026-10-04T20:45:00Z","expiration":"2026-10-04T22:00:00Z","wfo":"KOUN","url":"https://api.weather.gov/alerts/emp"}},"geometry":{geom_json}}}]}}"#
+        )
+    };
+    assert_eq!(
+        parse::snapshot_bytes(
+            now(),
+            now(),
+            wrap_alert(&empty_rings_geom).as_bytes(),
+            br#"{"features":[]}"#,
+            &sc,
+            &zc
+        )
+        .unwrap_err(),
+        "NWS alert geometry exceeds the supported limits"
+    );
+    assert_eq!(
+        parse::snapshot_bytes(
+            now(),
+            now(),
+            wrap_alert(&empty_polys_geom).as_bytes(),
+            br#"{"features":[]}"#,
+            &sc,
+            &zc
+        )
+        .unwrap_err(),
+        "NWS supplied an empty alert polygon"
+    );
+
+    // (b) Trailing malformed coordinates after empty `[]` rings or empty `[]` polygons still
+    //     trigger invalid-geometry rejection.
+    let bad_after_empty_rings =
+        format!(r#"{{"type":"Polygon","coordinates":[{many_empty},[["bad"]]]}}"#);
+    let bad_ring_elem = format!(r#"{{"type":"Polygon","coordinates":[{many_empty},["bad"]]}}"#);
+    let bad_after_empty_polys =
+        format!(r#"{{"type":"MultiPolygon","coordinates":[{many_empty},[[["bad"]]]]}}"#);
+    let bad_poly_elem =
+        format!(r#"{{"type":"MultiPolygon","coordinates":[{many_empty},["bad"]]}}"#);
+    for bad_geom in [
+        &bad_after_empty_rings,
+        &bad_ring_elem,
+        &bad_after_empty_polys,
+        &bad_poly_elem,
+    ] {
+        assert_eq!(
+            parse::snapshot_bytes(
+                now(),
+                now(),
+                wrap_alert(bad_geom).as_bytes(),
+                br#"{"features":[]}"#,
+                &sc,
+                &zc
+            )
+            .unwrap_err(),
+            "NWS supplied an invalid alert geometry",
+            "expected invalid geometry for: {bad_geom}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn uncached_history_is_rejected_before_the_network() {
     let client = AlertsClient::default();

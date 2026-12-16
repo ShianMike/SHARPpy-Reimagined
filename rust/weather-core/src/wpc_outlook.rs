@@ -178,6 +178,9 @@ pub fn parse_wpc_geojson(
                 valid_to = valid_to.or_else(|| parse_sql_or_epoch_time(&props.end_time));
                 issued = issued.or_else(|| parse_sql_or_epoch_time(&props.issue_time));
             }
+            if !geom.is_admitted() {
+                return Ok(());
+            }
             let dn = props.and_then(|p| parse_ero_dn(&p.dn));
             let outlook_text = props
                 .and_then(|p| p.outlook.as_deref())

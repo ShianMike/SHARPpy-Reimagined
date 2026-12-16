@@ -10,7 +10,8 @@ use super::{
 };
 use crate::format_rfc3339_utc;
 use crate::geojson_stream::skip::{
-    deserialize_raw_seed, drain_seq, enter_depth, validate_raw_value, ValidatedSkipSeed, ROOT_DEPTH,
+    deserialize_raw_seed, drain_seq, enter_depth, validate_document_str, validate_raw_value,
+    ValidatedSkipSeed, ROOT_DEPTH,
 };
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
@@ -336,7 +337,12 @@ pub(super) fn decode_snapshot_layers(
                 de.end()?;
                 Ok(res)
             })
-            .map_err(|error| format!("NWS alerts could not be read: {error}"))?;
+            .map_err(|stream_err| {
+                let error = validate_document_str(payload_text)
+                    .err()
+                    .unwrap_or(stream_err);
+                format!("NWS alerts could not be read: {error}")
+            })?;
 
         match check {
             EnvelopeCheck::NotObjectOrHasError => {

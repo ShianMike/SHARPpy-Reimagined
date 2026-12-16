@@ -382,7 +382,7 @@ fn feature_style(
         };
         return (
             name,
-            SIGNIFICANT_RANK + i64::from(level),
+            SIGNIFICANT_RANK.saturating_add(i64::from(level)),
             stroke,
             fill,
             true,
@@ -396,7 +396,7 @@ fn feature_style(
         let name = if label.is_empty() { "Unknown" } else { label };
         return (
             name.to_owned(),
-            6 + dn.unwrap_or(0),
+            6_i64.saturating_add(dn.unwrap_or(0)),
             "#FFFFFF",
             "#FFFFFF",
             false,
@@ -597,6 +597,9 @@ pub fn parse_outlook(
                 valid_from = valid_from.or_else(|| parse_stamp(props.valid.as_deref()));
                 valid_to = valid_to.or_else(|| parse_stamp(props.expire.as_deref()));
                 issued = issued.or_else(|| parse_stamp(props.issue.as_deref()));
+            }
+            if !geom.is_admitted() {
+                return Ok(());
             }
             let dn = props.and_then(|p| p.dn);
             let code = props.and_then(|p| p.label.as_deref()).unwrap_or("");
@@ -1110,5 +1113,49 @@ mod tests {
         )
         .unwrap();
         assert!(same_day.subtitle.contains("valid 23 Sep 0000–1200Z"));
+    }
+
+    #[test]
+    fn defers_styling_past_feature_cap_and_saturates_extreme_dn_ranks() {
+        let poly = serde_json::json!({
+            "type": "Polygon",
+            "coordinates": [[[-98.0, 35.0], [-95.0, 35.0], [-95.0, 37.0], [-98.0, 37.0], [-98.0, 35.0]]]
+        });
+        let extreme_feature = serde_json::json!({
+            "type": "Feature",
+            "properties": {
+                "DN": i64::MAX,
+                "VALID": "202605141200",
+                "EXPIRE": "202605151200",
+                "ISSUE": "202605141130"
+            },
+            "geometry": poly
+        });
+
+        let mut features = vec![serde_json::Value::Null; MAX_SHAPES_PER_LAYER];
+        features.push(extreme_feature.clone());
+        let capped_payload =
+            serde_json::json!({ "type": "FeatureCollection", "features": features }).to_string();
+        let capped_layer =
+            parse_outlook(capped_payload.as_bytes(), "u", 1, "Day 1", "cat").unwrap();
+        assert!(capped_layer.areas.is_empty());
+        assert_eq!(
+            capped_layer.valid_from.as_deref(),
+            Some("2026-05-14T12:00:00Z")
+        );
+        assert_eq!(
+            capped_layer.valid_to.as_deref(),
+            Some("2026-05-15T12:00:00Z")
+        );
+        assert_eq!(capped_layer.issued.as_deref(), Some("2026-05-14T11:30:00Z"));
+
+        // Even when admitted as feature #1, extreme DN saturates cleanly without overflow.
+        let admitted_payload =
+            serde_json::json!({ "type": "FeatureCollection", "features": [extreme_feature] })
+                .to_string();
+        let admitted_layer =
+            parse_outlook(admitted_payload.as_bytes(), "u", 1, "Day 1", "cat").unwrap();
+        assert_eq!(admitted_layer.areas.len(), 1);
+        assert_eq!(admitted_layer.areas[0].rank, i64::MAX);
     }
 }

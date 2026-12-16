@@ -19,7 +19,7 @@ pub(super) type Polygons = Vec<Polygon>;
 
 pub(super) const MAX_ALERT_POINTS: usize = 250_000;
 
-pub(super) enum BoundedGeomOutcome {
+pub(in crate::alerts) enum BoundedGeomOutcome {
     Valid(Polygons),
     Invalid,
 }
@@ -228,6 +228,7 @@ impl<'de> DeserializeSeed<'de> for AlertRingSeed {
 struct AlertPolygonSeed<'a> {
     remaining_depth: u8,
     store_cap: &'a mut usize,
+    halted: &'a mut bool,
 }
 
 impl<'de> DeserializeSeed<'de> for AlertPolygonSeed<'_> {
@@ -237,6 +238,7 @@ impl<'de> DeserializeSeed<'de> for AlertPolygonSeed<'_> {
         struct V<'a> {
             remaining_depth: u8,
             store_cap: &'a mut usize,
+            halted: &'a mut bool,
         }
         impl<'de> Visitor<'de> for V<'_> {
             type Value = Option<Polygon>;
@@ -247,9 +249,10 @@ impl<'de> DeserializeSeed<'de> for AlertPolygonSeed<'_> {
                 let child = enter_depth(self.remaining_depth)?;
                 let mut polygon = Vec::new();
                 loop {
+                    let max_store = if *self.halted { 0 } else { *self.store_cap };
                     let Some(ring_opt) = seq.next_element_seed(AlertRingSeed {
                         remaining_depth: child,
-                        max_store: *self.store_cap,
+                        max_store,
                     })?
                     else {
                         break;
@@ -258,9 +261,13 @@ impl<'de> DeserializeSeed<'de> for AlertPolygonSeed<'_> {
                         drain_seq(&mut seq, child)?;
                         return Ok(None);
                     };
-                    *self.store_cap = self.store_cap.saturating_sub(ring.len());
-                    if *self.store_cap > 0 || polygon.is_empty() || !ring.is_empty() {
+                    if !*self.halted {
+                        let is_empty = ring.is_empty();
+                        *self.store_cap = self.store_cap.saturating_sub(ring.len());
                         polygon.push(ring);
+                        if is_empty || *self.store_cap == 0 {
+                            *self.halted = true;
+                        }
                     }
                 }
                 Ok(Some(polygon))
@@ -299,6 +306,7 @@ impl<'de> DeserializeSeed<'de> for AlertPolygonSeed<'_> {
         deserializer.deserialize_any(V {
             remaining_depth: self.remaining_depth,
             store_cap: self.store_cap,
+            halted: self.halted,
         })
     }
 }
@@ -325,10 +333,13 @@ impl<'de> DeserializeSeed<'de> for AlertMultiPolygonSeed {
                 let child = enter_depth(self.remaining_depth)?;
                 let mut polygons = Vec::new();
                 let mut cap = self.max_store;
+                let mut halted = false;
                 loop {
+                    let was_halted = halted;
                     let Some(poly_opt) = seq.next_element_seed(AlertPolygonSeed {
                         remaining_depth: child,
                         store_cap: &mut cap,
+                        halted: &mut halted,
                     })?
                     else {
                         break;
@@ -337,11 +348,10 @@ impl<'de> DeserializeSeed<'de> for AlertMultiPolygonSeed {
                         drain_seq(&mut seq, child)?;
                         return Ok(BoundedGeomOutcome::Invalid);
                     };
-                    if cap > 0
-                        || poly.is_empty()
-                        || polygons.is_empty()
-                        || !poly.iter().all(Vec::is_empty)
-                    {
+                    if !was_halted {
+                        if poly.is_empty() {
+                            halted = true;
+                        }
                         polygons.push(poly);
                     }
                 }
@@ -385,7 +395,7 @@ impl<'de> DeserializeSeed<'de> for AlertMultiPolygonSeed {
     }
 }
 
-pub(super) struct AlertGeometrySeed {
+pub(in crate::alerts) struct AlertGeometrySeed {
     pub remaining_depth: u8,
     pub max_store: usize,
 }
@@ -431,11 +441,13 @@ impl<'de> DeserializeSeed<'de> for AlertGeometrySeed {
                 match kind.as_ref().and_then(StrField::as_str) {
                     Some("Polygon") => {
                         let mut cap = self.max_store;
+                        let mut halted = false;
                         let poly = deserialize_raw_seed(
                             raw,
                             AlertPolygonSeed {
                                 remaining_depth: child,
                                 store_cap: &mut cap,
+                                halted: &mut halted,
                             },
                         )?;
                         Ok(match poly {

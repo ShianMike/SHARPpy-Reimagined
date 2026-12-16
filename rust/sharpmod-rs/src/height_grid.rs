@@ -17,6 +17,7 @@ pub(crate) enum TargetSlice<'a> {
 
 const TILE_CELLS: usize = 2048;
 const SCAN_BLOCK: usize = 64;
+const _: () = assert!(TILE_CELLS <= u16::MAX as usize);
 
 fn dispatch_tiles(output: &mut [f64], run_tile: impl Fn(usize, &mut [f64]) + Sync) {
     if output.len() >= TILE_CELLS * 2 {
@@ -34,18 +35,15 @@ fn dispatch_tiles(output: &mut [f64], run_tile: impl Fn(usize, &mut [f64]) + Syn
 #[inline(always)]
 fn finalize_missing(
     out_tile: &mut [f64],
-    resolved: &[bool; TILE_CELLS],
+    active: &[u16; TILE_CELLS],
     remaining: usize,
     missing_val: f64,
 ) {
-    let len = out_tile.len();
-    if remaining == len {
+    if remaining == out_tile.len() {
         out_tile.fill(missing_val);
     } else if remaining > 0 {
-        for i in 0..len {
-            if !resolved[i] {
-                out_tile[i] = missing_val;
-            }
+        for &idx in &active[..remaining] {
+            out_tile[usize::from(idx)] = missing_val;
         }
     }
 }
@@ -78,14 +76,17 @@ fn candidate_f64(
     v_lo + delta * weight
 }
 
-pub(crate) fn interpolate_into(
-    heights: &[f64],
-    values: &[f64],
-    target: &[f64],
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn interpolate_tiles<H: Copy + Sync, V: Copy + Sync, T: Copy + Sync>(
+    heights: &[H],
+    values: &[V],
+    target: &[T],
     levels: usize,
-    precision: Precision,
     missing: f64,
     output: &mut [f64],
+    brackets: impl Fn(H, H, T) -> bool + Sync,
+    eval: impl Fn(H, H, V, V, T) -> f64 + Sync,
 ) {
     let cells = target.len();
     assert_eq!(output.len(), cells);
@@ -107,7 +108,7 @@ pub(crate) fn interpolate_into(
         let start = tile_idx * TILE_CELLS;
         let len = out_tile.len();
         let target_tile = &target[start..start + len];
-        let mut resolved = [false; TILE_CELLS];
+        let mut active = [0u16; TILE_CELLS];
         let mut remaining = len;
         for level in 0..levels - 1 {
             let base = level * cells + start;
@@ -120,10 +121,7 @@ pub(crate) fn interpolate_into(
                     let block_end = (block + SCAN_BLOCK).min(len);
                     let mut any = false;
                     for i in block..block_end {
-                        let t = target_tile[i];
-                        let low = h_lo[i];
-                        let high = h_hi[i];
-                        any |= (low <= t) & (t <= high) & (high > low);
+                        any |= brackets(h_lo[i], h_hi[i], target_tile[i]);
                     }
                     if any {
                         first_block = block;
@@ -136,45 +134,75 @@ pub(crate) fn interpolate_into(
                 }
                 let v_lo = &values[base..base + len];
                 let v_hi = &values[base + cells..base + cells + len];
+                let mut write = first_block;
                 for i in first_block..len {
                     let t = target_tile[i];
                     let low = h_lo[i];
                     let high = h_hi[i];
-                    if low <= t && t <= high && high > low {
-                        let candidate = candidate_f64(low, high, v_lo[i], v_hi[i], t, precision);
+                    if brackets(low, high, t) {
+                        let candidate = eval(low, high, v_lo[i], v_hi[i], t);
                         if candidate.is_finite() {
                             out_tile[i] = candidate;
-                            resolved[i] = true;
-                            remaining -= 1;
+                            continue;
                         }
                     }
+                    active[write] = i as u16;
+                    write += 1;
+                }
+                if write < len {
+                    for (i, slot) in active[..first_block].iter_mut().enumerate() {
+                        *slot = i as u16;
+                    }
+                    remaining = write;
                 }
             } else {
                 let v_lo = &values[base..base + len];
                 let v_hi = &values[base + cells..base + cells + len];
-                for i in 0..len {
-                    if resolved[i] {
-                        continue;
-                    }
+                let mut write = 0;
+                for read in 0..remaining {
+                    let i = usize::from(active[read]);
                     let t = target_tile[i];
                     let low = h_lo[i];
                     let high = h_hi[i];
-                    if low <= t && t <= high && high > low {
-                        let candidate = candidate_f64(low, high, v_lo[i], v_hi[i], t, precision);
+                    if brackets(low, high, t) {
+                        let candidate = eval(low, high, v_lo[i], v_hi[i], t);
                         if candidate.is_finite() {
                             out_tile[i] = candidate;
-                            resolved[i] = true;
-                            remaining -= 1;
+                            continue;
                         }
                     }
+                    active[write] = i as u16;
+                    write += 1;
                 }
+                remaining = write;
             }
             if remaining == 0 {
                 break;
             }
         }
-        finalize_missing(out_tile, &resolved, remaining, missing_val);
+        finalize_missing(out_tile, &active, remaining, missing_val);
     });
+}
+
+pub(crate) fn interpolate_into(
+    heights: &[f64],
+    values: &[f64],
+    target: &[f64],
+    levels: usize,
+    precision: Precision,
+    missing: f64,
+    output: &mut [f64],
+) {
+    interpolate_tiles(
+        heights,
+        values,
+        target,
+        levels,
+        missing,
+        output,
+        |low, high, t| (low <= t) & (t <= high) & (high > low),
+        |low, high, v_lo, v_hi, t| candidate_f64(low, high, v_lo, v_hi, t, precision),
+    );
 }
 
 #[cfg(test)]
@@ -207,181 +235,40 @@ pub(crate) fn interpolate_f32_into(
     missing: f64,
     output: &mut [f64],
 ) {
-    let cells = output.len();
-    let target_len = match target {
-        TargetSlice::Single(slice) => slice.len(),
-        TargetSlice::Double(slice) => slice.len(),
-    };
-    assert_eq!(target_len, cells);
-    let missing_val = (missing as f32) as f64;
-    if cells == 0 {
-        return;
-    }
-    if levels < 2 {
-        output.fill(missing_val);
-        return;
-    }
-    let expected = levels
-        .checked_mul(cells)
-        .expect("height-grid dimensions overflow");
-    assert_eq!(heights.len(), expected);
-    assert_eq!(values.len(), expected);
-
     match target {
-        TargetSlice::Single(target) => dispatch_tiles(output, |tile_idx, out_tile| {
-            let start = tile_idx * TILE_CELLS;
-            let len = out_tile.len();
-            let target_tile = &target[start..start + len];
-            let mut resolved = [false; TILE_CELLS];
-            let mut remaining = len;
-            for level in 0..levels - 1 {
-                let base = level * cells + start;
-                let h_lo = &heights[base..base + len];
-                let h_hi = &heights[base + cells..base + cells + len];
-                if remaining == len {
-                    let mut first_block = len;
-                    let mut block = 0;
-                    while block < len {
-                        let block_end = (block + SCAN_BLOCK).min(len);
-                        let mut any = false;
-                        for i in block..block_end {
-                            let t = target_tile[i];
-                            let low = h_lo[i];
-                            let high = h_hi[i];
-                            any |= (low <= t) & (t <= high) & (high > low);
-                        }
-                        if any {
-                            first_block = block;
-                            break;
-                        }
-                        block = block_end;
-                    }
-                    if first_block == len {
-                        continue;
-                    }
-                    let v_lo = &values[base..base + len];
-                    let v_hi = &values[base + cells..base + cells + len];
-                    for i in first_block..len {
-                        let t = target_tile[i];
-                        let low = h_lo[i];
-                        let high = h_hi[i];
-                        if low <= t && t <= high && high > low {
-                            let weight = f64::from((t - low) / (high - low));
-                            let delta = f64::from(v_hi[i] - v_lo[i]);
-                            let candidate = f64::from(v_lo[i]) + delta * weight;
-                            if candidate.is_finite() {
-                                out_tile[i] = candidate;
-                                resolved[i] = true;
-                                remaining -= 1;
-                            }
-                        }
-                    }
-                } else {
-                    let v_lo = &values[base..base + len];
-                    let v_hi = &values[base + cells..base + cells + len];
-                    for i in 0..len {
-                        if resolved[i] {
-                            continue;
-                        }
-                        let t = target_tile[i];
-                        let low = h_lo[i];
-                        let high = h_hi[i];
-                        if low <= t && t <= high && high > low {
-                            let weight = f64::from((t - low) / (high - low));
-                            let delta = f64::from(v_hi[i] - v_lo[i]);
-                            let candidate = f64::from(v_lo[i]) + delta * weight;
-                            if candidate.is_finite() {
-                                out_tile[i] = candidate;
-                                resolved[i] = true;
-                                remaining -= 1;
-                            }
-                        }
-                    }
-                }
-                if remaining == 0 {
-                    break;
-                }
-            }
-            finalize_missing(out_tile, &resolved, remaining, missing_val);
-        }),
-        TargetSlice::Double(target) => dispatch_tiles(output, |tile_idx, out_tile| {
-            let start = tile_idx * TILE_CELLS;
-            let len = out_tile.len();
-            let target_tile = &target[start..start + len];
-            let mut resolved = [false; TILE_CELLS];
-            let mut remaining = len;
-            for level in 0..levels - 1 {
-                let base = level * cells + start;
-                let h_lo = &heights[base..base + len];
-                let h_hi = &heights[base + cells..base + cells + len];
-                if remaining == len {
-                    let mut first_block = len;
-                    let mut block = 0;
-                    while block < len {
-                        let block_end = (block + SCAN_BLOCK).min(len);
-                        let mut any = false;
-                        for i in block..block_end {
-                            let t = target_tile[i];
-                            let low = f64::from(h_lo[i]);
-                            let high = f64::from(h_hi[i]);
-                            any |= (low <= t) & (t <= high) & (high > low);
-                        }
-                        if any {
-                            first_block = block;
-                            break;
-                        }
-                        block = block_end;
-                    }
-                    if first_block == len {
-                        continue;
-                    }
-                    let v_lo = &values[base..base + len];
-                    let v_hi = &values[base + cells..base + cells + len];
-                    for i in first_block..len {
-                        let t = target_tile[i];
-                        let low = f64::from(h_lo[i]);
-                        let high = f64::from(h_hi[i]);
-                        if low <= t && t <= high && high > low {
-                            let depth = f64::from(h_hi[i] - h_lo[i]);
-                            let weight = (t - low) / depth;
-                            let delta = f64::from(v_hi[i] - v_lo[i]);
-                            let candidate = f64::from(v_lo[i]) + delta * weight;
-                            if candidate.is_finite() {
-                                out_tile[i] = candidate;
-                                resolved[i] = true;
-                                remaining -= 1;
-                            }
-                        }
-                    }
-                } else {
-                    let v_lo = &values[base..base + len];
-                    let v_hi = &values[base + cells..base + cells + len];
-                    for i in 0..len {
-                        if resolved[i] {
-                            continue;
-                        }
-                        let t = target_tile[i];
-                        let low = f64::from(h_lo[i]);
-                        let high = f64::from(h_hi[i]);
-                        if low <= t && t <= high && high > low {
-                            let depth = f64::from(h_hi[i] - h_lo[i]);
-                            let weight = (t - low) / depth;
-                            let delta = f64::from(v_hi[i] - v_lo[i]);
-                            let candidate = f64::from(v_lo[i]) + delta * weight;
-                            if candidate.is_finite() {
-                                out_tile[i] = candidate;
-                                resolved[i] = true;
-                                remaining -= 1;
-                            }
-                        }
-                    }
-                }
-                if remaining == 0 {
-                    break;
-                }
-            }
-            finalize_missing(out_tile, &resolved, remaining, missing_val);
-        }),
+        TargetSlice::Single(target) => interpolate_tiles(
+            heights,
+            values,
+            target,
+            levels,
+            missing,
+            output,
+            |low, high, t| (low <= t) & (t <= high) & (high > low),
+            |low, high, v_lo, v_hi, t| {
+                let weight = f64::from((t - low) / (high - low));
+                let delta = f64::from(v_hi - v_lo);
+                f64::from(v_lo) + delta * weight
+            },
+        ),
+        TargetSlice::Double(target) => interpolate_tiles(
+            heights,
+            values,
+            target,
+            levels,
+            missing,
+            output,
+            |low, high, t| {
+                let low = f64::from(low);
+                let high = f64::from(high);
+                (low <= t) & (t <= high) & (high > low)
+            },
+            |low, high, v_lo, v_hi, t| {
+                let depth = f64::from(high - low);
+                let weight = (t - f64::from(low)) / depth;
+                let delta = f64::from(v_hi - v_lo);
+                f64::from(v_lo) + delta * weight
+            },
+        ),
     }
 }
 

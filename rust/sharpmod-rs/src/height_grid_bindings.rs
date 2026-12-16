@@ -32,10 +32,14 @@ enum Buffer<'a> {
     Double(Cow<'a, [f64]>),
 }
 
-fn logical_values<T: Copy>(array: ArrayViewD<'_, T>) -> Cow<'_, [T]> {
+fn logical_values<T: Copy>(array: ArrayViewD<'_, T>) -> PyResult<Cow<'_, [T]>> {
     match array.to_slice() {
-        Some(values) => Cow::Borrowed(values),
-        None => Cow::Owned(array.iter().copied().collect()),
+        Some(values) => Ok(Cow::Borrowed(values)),
+        None => {
+            let mut values = try_vec_with_capacity::<T>(array.len())?;
+            values.extend(array.iter().copied());
+            Ok(Cow::Owned(values))
+        }
     }
 }
 
@@ -47,10 +51,10 @@ impl<'py> Grid<'py> {
         }
     }
 
-    fn buffer(&self) -> Buffer<'_> {
+    fn buffer(&self) -> PyResult<Buffer<'_>> {
         match self {
-            Self::Single(array) => Buffer::Single(logical_values(array.as_array())),
-            Self::Double(array) => Buffer::Double(logical_values(array.as_array())),
+            Self::Single(array) => Ok(Buffer::Single(logical_values(array.as_array())?)),
+            Self::Double(array) => Ok(Buffer::Double(logical_values(array.as_array())?)),
         }
     }
 }
@@ -107,9 +111,15 @@ fn interpolate_height_grid<'py>(
         return Ok(output.into_pyarray(py));
     }
     output.resize(cells, 0.0_f64);
-    let heights: Vec<_> = heights.iter().map(Grid::buffer).collect();
-    let values: Vec<_> = values.iter().map(Grid::buffer).collect();
-    let target = target.buffer();
+    let heights = heights
+        .iter()
+        .map(Grid::buffer)
+        .collect::<PyResult<Vec<_>>>()?;
+    let values = values
+        .iter()
+        .map(Grid::buffer)
+        .collect::<PyResult<Vec<_>>>()?;
+    let target = target.buffer()?;
     let precision = crate::height_grid::Precision {
         heights_f32: heights.iter().all(|grid| matches!(grid, Buffer::Single(_))),
         values_f32: values.iter().all(|grid| matches!(grid, Buffer::Single(_))),
@@ -211,25 +221,27 @@ mod tests {
     fn c_fortran_transposed_and_strided_grids_keep_logical_cell_order() {
         let c = array![[1_f32, 2., 3.], [4., 5., 6.]];
         assert!(matches!(
-            logical_values(c.view().into_dyn()),
+            logical_values(c.view().into_dyn()).unwrap(),
             Cow::Borrowed(_)
         ));
         let fortran = Array2::from_shape_vec((2, 3).f(), vec![1_f32, 4., 2., 5., 3., 6.]).unwrap();
         assert_eq!(
-            logical_values(fortran.view().into_dyn()).as_ref(),
+            logical_values(fortran.view().into_dyn()).unwrap().as_ref(),
             &[1., 2., 3., 4., 5., 6.]
         );
         assert_eq!(
-            logical_values(c.t().into_dyn()).as_ref(),
+            logical_values(c.t().into_dyn()).unwrap().as_ref(),
             &[1., 4., 2., 5., 3., 6.]
         );
         assert_eq!(
-            logical_values(c.slice(s![.., ..;-1]).into_dyn()).as_ref(),
+            logical_values(c.slice(s![.., ..;-1]).into_dyn())
+                .unwrap()
+                .as_ref(),
             &[3., 2., 1., 6., 5., 4.]
         );
         let double = fortran.mapv(f64::from);
         assert_eq!(
-            logical_values(double.view().into_dyn()).as_ref(),
+            logical_values(double.view().into_dyn()).unwrap().as_ref(),
             &[1., 2., 3., 4., 5., 6.]
         );
     }
@@ -240,12 +252,22 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             let cells = BATCH_CELLS + 7;
-            let h0_f32 = ArrayD::from_elem(IxDyn(&[cells]), 0.0_f32);
-            let h1_f32 = ArrayD::from_elem(IxDyn(&[cells]), 3.0_f32);
-            let v0_f32 = ArrayD::from_elem(IxDyn(&[cells]), 20.0_f32);
-            let v1_f32 = ArrayD::from_elem(IxDyn(&[cells]), 10.0_f32);
-            let t_f32 = ArrayD::from_elem(IxDyn(&[cells]), 1.0_f32);
-            let t_f64 = ArrayD::from_elem(IxDyn(&[cells]), 1.0_f64);
+            let mut h0_f32 = ArrayD::from_elem(IxDyn(&[cells]), 0.0_f32);
+            let mut h1_f32 = ArrayD::from_elem(IxDyn(&[cells]), 3.0_f32);
+            let mut v0_f32 = ArrayD::from_elem(IxDyn(&[cells]), 20.0_f32);
+            let mut v1_f32 = ArrayD::from_elem(IxDyn(&[cells]), 10.0_f32);
+            let mut t_f32 = ArrayD::from_elem(IxDyn(&[cells]), 1.0_f32);
+            let mut t_f64 = ArrayD::from_elem(IxDyn(&[cells]), 1.0_f64);
+
+            for offset in 0..7 {
+                let idx = BATCH_CELLS + offset;
+                h0_f32[idx] = 1.0;
+                h1_f32[idx] = 4.0;
+                v0_f32[idx] = 50.0 + offset as f32;
+                v1_f32[idx] = 13.0;
+                t_f32[idx] = 2.0;
+                t_f64[idx] = 2.0;
+            }
 
             // Native f32 + f32 target across 2 chunks
             let out_f32 = interpolate_height_grid(
@@ -262,11 +284,26 @@ mod tests {
                 -9999.0,
             )
             .unwrap();
-            let want_f32 = 20.0 + f64::from(-10.0_f32) * f64::from(1.0_f32 / 3.0_f32);
+            let want_f32_b1 = 20.0 + f64::from(-10.0_f32) * f64::from(1.0_f32 / 3.0_f32);
+            let want_f32_b2_first =
+                50.0 + f64::from(13.0_f32 - 50.0_f32) * f64::from(1.0_f32 / 3.0_f32);
+            let want_f32_b2_last =
+                56.0 + f64::from(13.0_f32 - 56.0_f32) * f64::from(1.0_f32 / 3.0_f32);
             let out_f32_slice = out_f32.readonly();
             let out_f32_slice = out_f32_slice.as_slice().unwrap();
-            assert_eq!(out_f32_slice[0].to_bits(), want_f32.to_bits());
-            assert_eq!(out_f32_slice[cells - 1].to_bits(), want_f32.to_bits());
+            assert_eq!(out_f32_slice[0].to_bits(), want_f32_b1.to_bits());
+            assert_eq!(
+                out_f32_slice[BATCH_CELLS - 1].to_bits(),
+                want_f32_b1.to_bits()
+            );
+            assert_eq!(
+                out_f32_slice[BATCH_CELLS].to_bits(),
+                want_f32_b2_first.to_bits()
+            );
+            assert_eq!(
+                out_f32_slice[cells - 1].to_bits(),
+                want_f32_b2_last.to_bits()
+            );
 
             // Native f32 + f64 target across 2 chunks
             let out_mixed = interpolate_height_grid(
@@ -283,11 +320,67 @@ mod tests {
                 -9999.0,
             )
             .unwrap();
-            let want_mixed: f64 = 20.0 - 10.0 / 3.0;
+            let want_mixed_b1: f64 = 20.0 + (-10.0) * (1.0_f64 / 3.0_f64);
+            let want_mixed_b2_first: f64 = 50.0 + (-37.0) * (1.0_f64 / 3.0_f64);
+            let want_mixed_b2_last: f64 = 56.0 + (-43.0) * (1.0_f64 / 3.0_f64);
             let out_mixed_slice = out_mixed.readonly();
             let out_mixed_slice = out_mixed_slice.as_slice().unwrap();
-            assert_eq!(out_mixed_slice[0].to_bits(), want_mixed.to_bits());
-            assert_eq!(out_mixed_slice[cells - 1].to_bits(), want_mixed.to_bits());
+            assert_eq!(out_mixed_slice[0].to_bits(), want_mixed_b1.to_bits());
+            assert_eq!(
+                out_mixed_slice[BATCH_CELLS - 1].to_bits(),
+                want_mixed_b1.to_bits()
+            );
+            assert_eq!(
+                out_mixed_slice[BATCH_CELLS].to_bits(),
+                want_mixed_b2_first.to_bits()
+            );
+            assert_eq!(
+                out_mixed_slice[cells - 1].to_bits(),
+                want_mixed_b2_last.to_bits()
+            );
+
+            // Genuine f64 layers across 2 chunks
+            let eps = f64::exp2(-30.0);
+            let h0_f64 = ArrayD::from_elem(IxDyn(&[cells]), 0.0_f64);
+            let h1_f64 = ArrayD::from_elem(IxDyn(&[cells]), 2.0_f64);
+            let v0_f64 = ArrayD::from_elem(IxDyn(&[cells]), 0.0_f64);
+            let mut v1_f64 = ArrayD::from_elem(IxDyn(&[cells]), 1.0_f64 + eps);
+            let t_mid_f64 = ArrayD::from_elem(IxDyn(&[cells]), 1.0_f64);
+            for offset in 0..7 {
+                v1_f64[BATCH_CELLS + offset] = 3.0_f64 + (offset as f64 + 1.0) * eps;
+            }
+            let out_f64 = interpolate_height_grid(
+                py,
+                vec![
+                    Grid::Double(h0_f64.into_pyarray(py).extract().unwrap()),
+                    Grid::Double(h1_f64.into_pyarray(py).extract().unwrap()),
+                ],
+                vec![
+                    Grid::Double(v0_f64.into_pyarray(py).extract().unwrap()),
+                    Grid::Double(v1_f64.into_pyarray(py).extract().unwrap()),
+                ],
+                Grid::Double(t_mid_f64.into_pyarray(py).extract().unwrap()),
+                -9999.0,
+            )
+            .unwrap();
+            let out_f64_slice = out_f64.readonly();
+            let out_f64_slice = out_f64_slice.as_slice().unwrap();
+            let want_f64_b1 = 0.5 + f64::exp2(-31.0);
+            let want_f64_b2_first = 1.5 + f64::exp2(-31.0);
+            let want_f64_b2_last = 1.5 + 7.0 * f64::exp2(-31.0);
+            assert_eq!(out_f64_slice[0].to_bits(), want_f64_b1.to_bits());
+            assert_eq!(
+                out_f64_slice[BATCH_CELLS - 1].to_bits(),
+                want_f64_b1.to_bits()
+            );
+            assert_eq!(
+                out_f64_slice[BATCH_CELLS].to_bits(),
+                want_f64_b2_first.to_bits()
+            );
+            assert_eq!(
+                out_f64_slice[cells - 1].to_bits(),
+                want_f64_b2_last.to_bits()
+            );
 
             // levels < 2 fast path
             let out_short = interpolate_height_grid(

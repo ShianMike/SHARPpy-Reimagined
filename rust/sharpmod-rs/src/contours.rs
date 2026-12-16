@@ -123,6 +123,10 @@ fn extract_band_strict<T: Copy>(
             if first_rank >= last_rank {
                 continue;
             }
+            // Abort peer bands before scanning another cell's candidate levels without polling on empty cells.
+            if exceeded.load(Ordering::Relaxed) {
+                return Err(());
+            }
             let [a, b, c, d] = [upper[col], upper[col + 1], lower[col], lower[col + 1]];
             let x = col as f64;
             for (offset, &level) in levels[first_rank as usize..last_rank as usize]
@@ -148,7 +152,12 @@ fn extract_band_strict<T: Copy>(
                     _ => continue,
                 };
                 unflushed += added;
-                if unflushed >= ATOMIC_FLUSH_STRIDE || unflushed > limit {
+                if unflushed >= ATOMIC_FLUSH_STRIDE
+                    || global_count
+                        .load(Ordering::Relaxed)
+                        .saturating_add(unflushed)
+                        > limit
+                {
                     let prev = global_count.fetch_add(unflushed, Ordering::Relaxed);
                     let total = prev.saturating_add(unflushed);
                     unflushed = 0;
@@ -475,9 +484,6 @@ fn extract_display_at_stride(
         let mut local_segs = 0usize;
         for row_idx in idx_start..idx_end {
             let row = row_idx * stride;
-            if exceeded.load(Ordering::Relaxed) {
-                return Err(());
-            }
             let next_row = row.saturating_add(stride).min(height - 1);
             let y = row as f64;
             let next_y = next_row as f64;
@@ -485,6 +491,9 @@ fn extract_display_at_stride(
             let row_off = row * width;
             let next_row_off = next_row * width;
             for col in (0..width - 1).step_by(stride) {
+                if exceeded.load(Ordering::Relaxed) {
+                    return Err(());
+                }
                 let next_col = col.saturating_add(stride).min(width - 1);
                 if !all_finite
                     && !(row..=next_row).all(|r| {
@@ -521,7 +530,12 @@ fn extract_display_at_stride(
                 }
                 let cell_levels_usize = cell_levels as usize;
                 local_work += cell_levels_usize;
-                if local_work >= ATOMIC_FLUSH_STRIDE || local_work > limit {
+                if local_work >= ATOMIC_FLUSH_STRIDE
+                    || global_work
+                        .load(Ordering::Relaxed)
+                        .saturating_add(local_work)
+                        > limit
+                {
                     let prev = global_work.fetch_add(local_work, Ordering::Relaxed);
                     let total = prev.saturating_add(local_work);
                     local_work = 0;
@@ -553,7 +567,12 @@ fn extract_display_at_stride(
                         }
                     };
                     local_segs += added;
-                    if local_segs >= ATOMIC_FLUSH_STRIDE || local_segs > limit {
+                    if local_segs >= ATOMIC_FLUSH_STRIDE
+                        || global_segs
+                            .load(Ordering::Relaxed)
+                            .saturating_add(local_segs)
+                            > limit
+                    {
                         let prev = global_segs.fetch_add(local_segs, Ordering::Relaxed);
                         let total = prev.saturating_add(local_segs);
                         local_segs = 0;

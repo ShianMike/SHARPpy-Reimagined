@@ -290,6 +290,110 @@ fn synthetic_meteorological_field(height: usize, width: usize, with_nans: bool) 
     values
 }
 
+fn reference_extract_display_at_stride(
+    values: &[f64],
+    height: usize,
+    width: usize,
+    interval: f64,
+    limit: usize,
+    stride: usize,
+    all_finite: bool,
+) -> Result<Vec<(f64, Segment)>, String> {
+    let mut output = Vec::with_capacity(limit);
+    let mut level_work = 0usize;
+    for row in (0..height - 1).step_by(stride) {
+        let next_row = row.saturating_add(stride).min(height - 1);
+        for col in (0..width - 1).step_by(stride) {
+            let next_col = col.saturating_add(stride).min(width - 1);
+            if !all_finite
+                && !(row..=next_row).all(|r| {
+                    values[r * width + col..=r * width + next_col]
+                        .iter()
+                        .all(|value| value.is_finite())
+                })
+            {
+                continue;
+            }
+            let [a, b, c, d] = [
+                values[row * width + col],
+                values[row * width + next_col],
+                values[next_row * width + col],
+                values[next_row * width + next_col],
+            ];
+            let minimum = a.min(b).min(c).min(d);
+            let maximum = a.max(b).max(c).max(d);
+            let first = (minimum / interval).floor() + 1.0;
+            let last = (maximum / interval).floor();
+            if !first.is_finite()
+                || !last.is_finite()
+                || first.abs() >= (1u64 << 53) as f64
+                || last.abs() >= (1u64 << 53) as f64
+                || last - first >= (limit - level_work) as f64
+            {
+                return Err(TOO_DENSE.into());
+            }
+            let mut step = first;
+            while step <= last {
+                let level = step * interval;
+                level_work += 1;
+                let fractions = [
+                    crossing(a, b, level),
+                    crossing(b, d, level),
+                    crossing(c, d, level),
+                    crossing(a, c, level),
+                ];
+                let code = fractions.iter().enumerate().fold(0u8, |code, (i, value)| {
+                    code | (u8::from(value.is_finite()) << i)
+                });
+                let pairs: &[(usize, usize)] = match code {
+                    3 => &[(0, 1)],
+                    5 => &[(0, 2)],
+                    6 => &[(1, 2)],
+                    9 => &[(0, 3)],
+                    10 => &[(1, 3)],
+                    12 => &[(2, 3)],
+                    15 => &[(0, 1), (2, 3)],
+                    _ => &[],
+                };
+                let (x, y) = (col as f64, row as f64);
+                let (dx, dy) = ((next_col - col) as f64, (next_row - row) as f64);
+                let points = [
+                    (x + fractions[0] * dx, y),
+                    (next_col as f64, y + fractions[1] * dy),
+                    (x + fractions[2] * dx, next_row as f64),
+                    (x, y + fractions[3] * dy),
+                ];
+                for &(start, end) in pairs {
+                    if output.len() == limit {
+                        return Err(TOO_DENSE.into());
+                    }
+                    output.push((level, (points[start], points[end])));
+                }
+                step += 1.0;
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn assert_labeled_segments_bit_exact(got: &[(f64, Segment)], want: &[(f64, Segment)]) {
+    assert_eq!(got.len(), want.len());
+    for (idx, (g, w_item)) in got.iter().zip(want).enumerate() {
+        assert_eq!(g.0.to_bits(), w_item.0.to_bits(), "level mismatch at {idx}");
+        assert_eq!(
+            [g.1 .0 .0, g.1 .0 .1, g.1 .1 .0, g.1 .1 .1].map(f64::to_bits),
+            [
+                w_item.1 .0 .0,
+                w_item.1 .0 .1,
+                w_item.1 .1 .0,
+                w_item.1 .1 .1
+            ]
+            .map(f64::to_bits),
+            "segment mismatch at {idx}"
+        );
+    }
+}
+
 #[test]
 fn parallel_strict_extraction_matches_reference_bit_for_bit_including_nans_and_sparse_levels() {
     for with_nans in [false, true] {
@@ -297,21 +401,7 @@ fn parallel_strict_extraction_matches_reference_bit_for_bit_including_nans_and_s
         let field = synthetic_meteorological_field(h, w, with_nans);
         let got = extract_display_levels(&field, h, w, 4.0, 100_000).unwrap();
         let want = reference_extract_strict(&field, h, w, 4.0, 100_000, |l, s| (l, s)).unwrap();
-        assert_eq!(got.len(), want.len());
-        for (idx, (g, w_item)) in got.iter().zip(&want).enumerate() {
-            assert_eq!(g.0.to_bits(), w_item.0.to_bits(), "level mismatch at {idx}");
-            assert_eq!(
-                [g.1 .0 .0, g.1 .0 .1, g.1 .1 .0, g.1 .1 .1].map(f64::to_bits),
-                [
-                    w_item.1 .0 .0,
-                    w_item.1 .0 .1,
-                    w_item.1 .1 .0,
-                    w_item.1 .1 .1
-                ]
-                .map(f64::to_bits),
-                "segment mismatch at {idx}"
-            );
-        }
+        assert_labeled_segments_bit_exact(&got, &want);
     }
 
     // Sparse huge level span (> COUNTING_SCATTER_MAX_SPAN) exercises stable-sort assembly.
@@ -330,13 +420,141 @@ fn parallel_strict_extraction_matches_reference_bit_for_bit_including_nans_and_s
     let want = reference_extract_strict(&sparse, h, w, 1.0, 100_000, |_, s| s).unwrap();
     assert_eq!(got, want);
 
-    // Parallel strided fallback on a dense grid recovers complete segments within limit.
+    // Parallel strided fallback on a dense grid matches the serial stride-two reference
+    // bit-for-bit in exact emission order across single-thread and multi-thread pools.
     let (dh, dw) = (512, 512);
-    let dense_field = synthetic_meteorological_field(dh, dw, false);
+    let single_pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let multi_pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    for with_nans in [false, true] {
+        let dense_field = synthetic_meteorological_field(dh, dw, with_nans);
+        assert_eq!(
+            extract(&dense_field, dh, dw, 0.5, 100_000).unwrap_err(),
+            TOO_DENSE
+        );
+        let want =
+            reference_extract_display_at_stride(&dense_field, dh, dw, 0.5, 100_000, 2, !with_nans)
+                .unwrap();
+        assert!(!want.is_empty() && want.len() <= 100_000);
+        let one_thread = single_pool
+            .install(|| extract_display_levels(&dense_field, dh, dw, 0.5, 100_000))
+            .unwrap();
+        let four_threads = multi_pool
+            .install(|| extract_display_levels(&dense_field, dh, dw, 0.5, 100_000))
+            .unwrap();
+        assert_labeled_segments_bit_exact(&one_thread, &want);
+        assert_labeled_segments_bit_exact(&four_threads, &want);
+    }
+}
+
+#[test]
+fn strict_band_stops_immediately_on_cumulative_cap_and_peer_exceeded() {
+    let limit = ATOMIC_FLUSH_STRIDE + 5;
+    let levels = [1.0];
+
+    // Exceeding `limit` after an earlier flush must abort at segment `limit + 1`
+    // rather than scanning the remaining cells or trailing masked rows.
+    let width = 120;
+    let mut over_grid = vec![0.0; 4 * width];
+    over_grid[width..2 * width].fill(1.5);
+    over_grid[2 * width..3 * width].fill(f64::NAN);
+    over_grid[3 * width..4 * width].fill(1.5);
+
+    let global_count = AtomicUsize::new(0);
+    let exceeded = AtomicBool::new(false);
+    let emitted = AtomicUsize::new(0);
+    let result = extract_band_strict(
+        &over_grid,
+        width,
+        0,
+        3,
+        &levels,
+        1,
+        1.0,
+        limit,
+        &global_count,
+        &exceeded,
+        &|level, seg| {
+            emitted.fetch_add(1, Ordering::Relaxed);
+            (level, seg)
+        },
+    );
+    assert!(result.is_err());
+    assert!(exceeded.load(Ordering::Relaxed));
+    assert_eq!(global_count.load(Ordering::Relaxed), limit + 1);
+    assert_eq!(emitted.load(Ordering::Relaxed), limit);
     assert_eq!(
-        extract(&dense_field, dh, dw, 0.5, 100_000).unwrap_err(),
+        extract(&over_grid, 4, width, 1.0, limit).unwrap_err(),
         TOO_DENSE
     );
-    let display = extract_display_levels(&dense_field, dh, dw, 0.5, 100_000).unwrap();
-    assert!(!display.is_empty() && display.len() <= 100_000);
+
+    // A single-band scan whose cumulative total equals `limit` across multiple flushes
+    // must still succeed and match the serial reference bit-for-bit.
+    let mut exact_grid = vec![0.0; 2 * width];
+    exact_grid[width..width + limit + 1].fill(1.5);
+    exact_grid[width + limit + 1..2 * width].fill(f64::NAN);
+
+    let exact_count = AtomicUsize::new(0);
+    let exact_exceeded = AtomicBool::new(false);
+    let exact_band = extract_band_strict(
+        &exact_grid,
+        width,
+        0,
+        1,
+        &levels,
+        1,
+        1.0,
+        limit,
+        &exact_count,
+        &exact_exceeded,
+        &|level, seg| (level, seg),
+    )
+    .unwrap();
+    assert_eq!(exact_band.len(), limit);
+    assert!(!exact_exceeded.load(Ordering::Relaxed));
+    assert_eq!(exact_count.load(Ordering::Relaxed), limit);
+
+    let got_exact = extract_display_levels(&exact_grid, 2, width, 1.0, limit).unwrap();
+    let want_exact =
+        reference_extract_strict(&exact_grid, 2, width, 1.0, limit, |l, s| (l, s)).unwrap();
+    assert_labeled_segments_bit_exact(&got_exact, &want_exact);
+
+    let mut one_over = exact_grid;
+    one_over[width + limit + 1] = 1.5;
+    assert_eq!(
+        extract(&one_over, 2, width, 1.0, limit).unwrap_err(),
+        TOO_DENSE
+    );
+
+    // Once a peer band sets `exceeded`, another band stops mid-row before the next cell.
+    let peer_width = 40;
+    let mut peer_grid = vec![0.0; 2 * peer_width];
+    peer_grid[peer_width..2 * peer_width].fill(1.5);
+    let peer_count = AtomicUsize::new(0);
+    let peer_exceeded = AtomicBool::new(false);
+    let peer_emitted = AtomicUsize::new(0);
+    let peer_result = extract_band_strict(
+        &peer_grid,
+        peer_width,
+        0,
+        1,
+        &levels,
+        1,
+        1.0,
+        1_000,
+        &peer_count,
+        &peer_exceeded,
+        &|level, seg| {
+            peer_emitted.fetch_add(1, Ordering::Relaxed);
+            peer_exceeded.store(true, Ordering::Relaxed);
+            (level, seg)
+        },
+    );
+    assert!(peer_result.is_err());
+    assert_eq!(peer_emitted.load(Ordering::Relaxed), 1);
 }

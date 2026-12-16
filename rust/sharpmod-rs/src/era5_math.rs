@@ -33,6 +33,7 @@ fn slice_or_vec<'a>(arr: &'a PyReadonlyArray1<'_, f64>) -> Cow<'a, [f64]> {
 
 /// Index of the maximum, matching ``np.argmax`` semantics: the first NaN wins
 /// over any value, and the first occurrence wins on ties.
+#[cfg(test)]
 fn arg_max(values: &[f64]) -> usize {
     let mut best_index = 0;
     let mut best_value = values[0];
@@ -50,6 +51,7 @@ fn arg_max(values: &[f64]) -> usize {
 
 /// Index of the minimum, matching ``np.argmin`` semantics: the first NaN wins
 /// over any value, and the first occurrence wins on ties.
+#[cfg(test)]
 fn arg_min(values: impl IndexedParallelIterator<Item = f64>) -> Option<usize> {
     values
         .enumerate()
@@ -59,6 +61,23 @@ fn arg_min(values: impl IndexedParallelIterator<Item = f64>) -> Option<usize> {
                 .then_with(|| i.cmp(j))
         })
         .map(|(index, _)| index)
+}
+
+#[inline(always)]
+fn haversine_distance_km(lat1: f64, lon1: f64, cos_lat1: f64, la: f64, lo: f64) -> f64 {
+    let lat2r = la.to_radians();
+    let dlat = (la - lat1).to_radians();
+    let dlon = (lo - lon1).to_radians();
+    let s_lat = (dlat / 2.0).sin();
+    let s_lon = (dlon / 2.0).sin();
+    let a = s_lat * s_lat + cos_lat1 * lat2r.cos() * s_lon * s_lon;
+    if a.is_nan() {
+        // ``np.clip`` keeps NaN, and NumPy's downstream reductions
+        // propagate it here in the reference implementation.
+        f64::NAN
+    } else {
+        2.0 * EARTH_RADIUS_KM * a.clamp(0.0, 1.0).sqrt().asin()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -89,21 +108,7 @@ fn distances<'a>(
         .par_iter()
         .zip(lon2_values.par_iter())
         .with_min_len(4096)
-        .map(move |(&la, &lo)| {
-            let lat2r = la.to_radians();
-            let dlat = (la - lat1).to_radians();
-            let dlon = (lo - lon1).to_radians();
-            let s_lat = (dlat / 2.0).sin();
-            let s_lon = (dlon / 2.0).sin();
-            let a = s_lat * s_lat + cos_lat1 * lat2r.cos() * s_lon * s_lon;
-            if a.is_nan() {
-                // ``np.clip`` keeps NaN, and NumPy's downstream reductions
-                // propagate it here in the reference implementation.
-                f64::NAN
-            } else {
-                2.0 * EARTH_RADIUS_KM * a.clamp(0.0, 1.0).sqrt().asin()
-            }
-        })
+        .map(move |(&la, &lo)| haversine_distance_km(lat1, lon1, cos_lat1, la, lo))
 }
 
 #[pyfunction]
@@ -123,10 +128,9 @@ fn era5_great_circle_distance_km<'py>(
             lon2_values.len()
         )));
     }
-    Ok(PyArray1::from_vec(
-        py,
-        great_circle_distance_km_core(lat1, lon1, &lat2_values, &lon2_values),
-    ))
+    let result =
+        py.detach(|| great_circle_distance_km_core(lat1, lon1, &lat2_values, &lon2_values));
+    Ok(PyArray1::from_vec(py, result))
 }
 
 // ---------------------------------------------------------------------------
@@ -151,20 +155,41 @@ pub(crate) fn select_nearest_grid_point_1d_core(
     let lat0r = lat0.to_radians();
     let sin_lat0 = lat0r.sin();
     let cos_lat0 = lat0r.cos();
-    let lon_scores: Vec<f64> = lons
-        .iter()
-        .map(|&lon| (lon - lon0).to_radians().cos())
-        .collect();
-    let ilon = arg_max(&lon_scores);
-    let lon_score = lon_scores[ilon];
-    let lat_scores: Vec<f64> = lats
-        .iter()
-        .map(|&lat| {
+
+    let mut ilon = 0;
+    let mut lon_score = (lons[0] - lon0).to_radians().cos();
+    if !lon_score.is_nan() {
+        for (index, &lon) in lons.iter().enumerate().skip(1) {
+            let score = (lon - lon0).to_radians().cos();
+            if score.is_nan() {
+                ilon = index;
+                lon_score = score;
+                break;
+            }
+            if score > lon_score {
+                ilon = index;
+                lon_score = score;
+            }
+        }
+    }
+
+    let mut ilat = 0;
+    let latr0 = lats[0].to_radians();
+    let mut best_lat_score = sin_lat0 * latr0.sin() + cos_lat0 * latr0.cos() * lon_score;
+    if !best_lat_score.is_nan() {
+        for (index, &lat) in lats.iter().enumerate().skip(1) {
             let latr = lat.to_radians();
-            sin_lat0 * latr.sin() + cos_lat0 * latr.cos() * lon_score
-        })
-        .collect();
-    let ilat = arg_max(&lat_scores);
+            let score = sin_lat0 * latr.sin() + cos_lat0 * latr.cos() * lon_score;
+            if score.is_nan() {
+                ilat = index;
+                break;
+            }
+            if score > best_lat_score {
+                ilat = index;
+                best_lat_score = score;
+            }
+        }
+    }
     Some(((ilat, ilon), lats[ilat], lons[ilon]))
 }
 
@@ -181,6 +206,57 @@ fn era5_select_nearest_grid_point_1d(
         .ok_or_else(|| PyValueError::new_err("lats and lons must be non-empty arrays"))
 }
 
+/// Safe angular pruning bounds `(max_dlat_deg, max_dlon_deg)` for a known
+/// finite upper bound `best_dist` (km) when `|lat0| <= 90` and `cos_lat0 >= 0`.
+/// Any finite cell with `|la| <= 90` outside these bounds has a haversine
+/// distance strictly greater than `best_dist`, even accounting for rounding.
+#[inline]
+fn pruning_bounds_deg(lat0: f64, cos_lat0: f64, best_dist: f64) -> (f64, f64) {
+    if !best_dist.is_finite() || best_dist >= std::f64::consts::PI * EARTH_RADIUS_KM {
+        return (180.0, 180.0);
+    }
+    const SAFETY_DEG: f64 = 1.0e-6;
+    let max_dlat_deg = (best_dist / EARTH_RADIUS_KM).to_degrees() + SAFETY_DEG;
+    if max_dlat_deg >= 180.0 {
+        return (180.0, 180.0);
+    }
+    let max_abs_lat = (lat0.abs() + max_dlat_deg).min(90.0);
+    let cos_prod_min = cos_lat0 * max_abs_lat.to_radians().cos();
+    let max_dlon_deg = if cos_prod_min > 0.0 {
+        let ratio = (max_dlat_deg.to_radians() * 0.5).sin() / cos_prod_min.sqrt();
+        if ratio < 1.0 {
+            (2.0 * ratio.asin().to_degrees() + SAFETY_DEG).min(180.0)
+        } else {
+            180.0
+        }
+    } else {
+        180.0
+    };
+    (max_dlat_deg, max_dlon_deg)
+}
+
+#[inline(always)]
+fn better_candidate(a: (usize, f64), b: (usize, f64)) -> (usize, f64) {
+    match (a.1.is_nan(), b.1.is_nan()) {
+        (true, true) => {
+            if a.0 <= b.0 {
+                a
+            } else {
+                b
+            }
+        }
+        (true, false) => a,
+        (false, true) => b,
+        (false, false) => {
+            if a.1 < b.1 || (a.1 == b.1 && a.0 <= b.0) {
+                a
+            } else {
+                b
+            }
+        }
+    }
+}
+
 /// Port of the 2-D branch of ``era5_extract.select_nearest_grid_point`` for
 /// curvilinear grids: pure haversine distances over a row-major grid with the
 /// first minimum winning, then unravelled into ``(iy, ix)``.
@@ -195,14 +271,117 @@ pub(crate) fn select_nearest_grid_point_2d_core(
     if rows == 0 || cols == 0 {
         return None;
     }
-    debug_assert_eq!(lats.len(), rows * cols);
-    debug_assert_eq!(lons.len(), rows * cols);
-    let flat = arg_min(distances(lat0, lon0, lats, lons))?;
+    let total = rows.checked_mul(cols)?;
+    assert_eq!(lats.len(), total);
+    assert_eq!(lons.len(), total);
+
+    let cos_lat0 = lat0.to_radians().cos();
+    // Exact unpruned fallback for non-geographic query coordinates (NaN, Inf, |lat0| > 90).
+    if !lat0.is_finite() || !lon0.is_finite() || lat0.abs() > 90.0 || cos_lat0 < 0.0 {
+        let (flat, _) = lats
+            .par_iter()
+            .zip(lons.par_iter())
+            .enumerate()
+            .with_min_len(4096)
+            .map(|(i, (&la, &lo))| (i, haversine_distance_km(lat0, lon0, cos_lat0, la, lo)))
+            .reduce_with(better_candidate)?;
+        return Some(((flat / cols, flat % cols), lats[flat], lons[flat]));
+    }
+
+    // Coarse 2D seed sample to tighten the angular bounding box before scanning.
+    let mut seed_dist = f64::INFINITY;
+    let mut seed_pos = (0usize, 0usize);
+    if total >= 1024 {
+        let r_step = (rows / 24).max(1);
+        let c_step = (cols / 24).max(1);
+        for r in (0..rows).step_by(r_step) {
+            let row_off = r * cols;
+            for c in (0..cols).step_by(c_step) {
+                let idx = row_off + c;
+                let d = haversine_distance_km(lat0, lon0, cos_lat0, lats[idx], lons[idx]);
+                if d < seed_dist {
+                    seed_dist = d;
+                    seed_pos = (r, c);
+                }
+            }
+        }
+        // One local refinement pass around the best coarse sample.
+        let r_ref = (r_step / 4).max(1);
+        let c_ref = (c_step / 4).max(1);
+        let r_lo = seed_pos.0.saturating_sub(r_step);
+        let r_hi = (seed_pos.0 + r_step).min(rows - 1);
+        let c_lo = seed_pos.1.saturating_sub(c_step);
+        let c_hi = (seed_pos.1 + c_step).min(cols - 1);
+        for r in (r_lo..=r_hi).step_by(r_ref) {
+            let row_off = r * cols;
+            for c in (c_lo..=c_hi).step_by(c_ref) {
+                let idx = row_off + c;
+                let d = haversine_distance_km(lat0, lon0, cos_lat0, lats[idx], lons[idx]);
+                if d < seed_dist {
+                    seed_dist = d;
+                }
+            }
+        }
+    }
+
+    let (seed_dlat, seed_dlon) = pruning_bounds_deg(lat0, cos_lat0, seed_dist);
+    let scan_chunk = |base: usize, lat_chunk: &[f64], lon_chunk: &[f64]| -> Option<(usize, f64)> {
+        let mut best_idx = usize::MAX;
+        let mut best_dist = f64::INFINITY;
+        let mut bound_dist = seed_dist;
+        let mut max_dlat = seed_dlat;
+        let mut max_dlon = seed_dlon;
+        for (offset, (&la, &lo)) in lat_chunk.iter().zip(lon_chunk.iter()).enumerate() {
+            if (-90.0..=90.0).contains(&la) && lo.is_finite() {
+                if (la - lat0).abs() > max_dlat {
+                    continue;
+                }
+                let mut dlon = (lo - lon0).abs();
+                if dlon > 180.0 {
+                    dlon = (dlon - 360.0).abs();
+                }
+                if dlon > max_dlon && dlon <= 180.0 {
+                    continue;
+                }
+            }
+            let d = haversine_distance_km(lat0, lon0, cos_lat0, la, lo);
+            if d.is_nan() {
+                // First NaN in this chunk beats every later value (finite or NaN).
+                return Some((base + offset, f64::NAN));
+            }
+            if d < best_dist {
+                best_dist = d;
+                best_idx = base + offset;
+                if d < bound_dist {
+                    bound_dist = d;
+                    let (dlat, dlon) = pruning_bounds_deg(lat0, cos_lat0, bound_dist);
+                    max_dlat = dlat;
+                    max_dlon = dlon;
+                }
+            }
+        }
+        (best_idx != usize::MAX).then_some((best_idx, best_dist))
+    };
+
+    const CHUNK_SIZE: usize = 16_384;
+    let best = if total >= CHUNK_SIZE * 2 {
+        lats.par_chunks(CHUNK_SIZE)
+            .zip(lons.par_chunks(CHUNK_SIZE))
+            .enumerate()
+            .filter_map(|(chunk_idx, (lat_chunk, lon_chunk))| {
+                scan_chunk(chunk_idx * CHUNK_SIZE, lat_chunk, lon_chunk)
+            })
+            .reduce_with(better_candidate)
+    } else {
+        scan_chunk(0, lats, lons)
+    };
+    let (flat, _) = best?;
     Some(((flat / cols, flat % cols), lats[flat], lons[flat]))
 }
 
 #[pyfunction]
 fn era5_select_nearest_grid_point_2d(
+    py: Python<'_>,
     lats: PyReadonlyArray2<'_, f64>,
     lons: PyReadonlyArray2<'_, f64>,
     lat0: f64,
@@ -220,14 +399,10 @@ fn era5_select_nearest_grid_point_2d(
     }
     let lats_values = lats_view.as_standard_layout();
     let lons_values = lons_view.as_standard_layout();
-    select_nearest_grid_point_2d_core(
-        lats_values.as_slice().expect("row-major latitudes"),
-        lons_values.as_slice().expect("row-major longitudes"),
-        shape,
-        lat0,
-        lon0,
-    )
-    .ok_or_else(|| PyValueError::new_err("lats and lons must be non-empty arrays"))
+    let lats_slice = lats_values.as_slice().expect("row-major latitudes");
+    let lons_slice = lons_values.as_slice().expect("row-major longitudes");
+    py.detach(|| select_nearest_grid_point_2d_core(lats_slice, lons_slice, shape, lat0, lon0))
+        .ok_or_else(|| PyValueError::new_err("lats and lons must be non-empty arrays"))
 }
 
 // ---------------------------------------------------------------------------
@@ -339,32 +514,33 @@ pub(crate) fn surface_relative_vorticity_core(
     if values.is_empty() || values.len() != levels.len() {
         return None;
     }
-    let column: Vec<f64> = if absolute {
+    let coriolis = if absolute {
         let latitude = latitude?;
-        let coriolis = 2.0 * EARTH_ROTATION_RATE * latitude.to_radians().sin();
-        values.iter().map(|&value| value - coriolis).collect()
+        2.0 * EARTH_ROTATION_RATE * latitude.to_radians().sin()
     } else {
-        values.to_vec()
+        0.0
     };
     // Bottom-up order: descending pressure level, matching np.argsort(-lev).
     // NaN levels sort last and ties keep their original order.
-    let mut order: Vec<usize> = (0..levels.len()).collect();
-    order.sort_by(|&a, &b| f64_cmp_nan_last(-levels[a], -levels[b]));
-    let mut ordered: Vec<f64> = Vec::with_capacity(order.len());
-    for &index in &order {
+    let mut best: Option<(f64, f64)> = None;
+    for (&raw, &level) in values.iter().zip(levels.iter()) {
         if let Some(sp) = surface_pressure {
             // NumPy semantics: a NaN level compares false and is dropped.
-            if levels[index].is_nan() || levels[index] > sp {
+            if level.is_nan() || level > sp {
                 continue;
             }
         }
-        let value = column[index];
-        ordered.push(if value.is_finite() { value } else { missing });
+        let value = if absolute { raw - coriolis } else { raw };
+        if !value.is_finite() || value == missing {
+            continue;
+        }
+        if best.is_none_or(|(best_level, _)| {
+            f64_cmp_nan_last(-level, -best_level) == std::cmp::Ordering::Less
+        }) {
+            best = Some((level, value));
+        }
     }
-    ordered
-        .iter()
-        .copied()
-        .find(|value| value.is_finite() && *value != missing)
+    best.map(|(_, value)| value)
 }
 
 #[pyfunction]
@@ -784,10 +960,90 @@ mod tests {
                 .reversed_axes()
                 .into_pyarray(py);
             let result =
-                era5_select_nearest_grid_point_2d(lat.readonly(), lon.readonly(), 10., 60.)
+                era5_select_nearest_grid_point_2d(py, lat.readonly(), lon.readonly(), 10., 60.)
                     .unwrap();
             assert_eq!(result, ((1, 1), 10., 60.));
         });
+    }
+
+    #[test]
+    fn pruned_2d_search_matches_brute_force_across_edges_wraps_nans_and_out_of_range() {
+        let (rows, cols) = (91, 180);
+        let mut lats = Vec::with_capacity(rows * cols);
+        let mut lons = Vec::with_capacity(rows * cols);
+        for r in 0..rows {
+            let lat = 90.0 - r as f64 * 2.0;
+            for c in 0..cols {
+                lats.push(lat);
+                // Mix 0..360 and -180..180 conventions across hemispheres.
+                let lon = if c % 2 == 0 {
+                    c as f64 * 2.0
+                } else {
+                    c as f64 * 2.0 - 360.0
+                };
+                lons.push(lon);
+            }
+        }
+        let brute_force = |la: &[f64], lo: &[f64], lat0: f64, lon0: f64| {
+            let flat = arg_min(distances(lat0, lon0, la, lo)).unwrap();
+            ((flat / cols, flat % cols), la[flat], lo[flat])
+        };
+
+        for (lat0, lon0) in [
+            (35.22, -97.44),
+            (0.0, 179.9),
+            (0.0, -179.9),
+            (89.9, 123.4),
+            (-89.8, -45.2),
+            (90.0, 0.0),
+            (-90.0, 180.0),
+            (35.0, 360.0 + 97.4),
+            (f64::NAN, 0.0),
+            (35.0, f64::INFINITY),
+            (120.0, 10.0),
+        ] {
+            let want = brute_force(&lats, &lons, lat0, lon0);
+            let got =
+                select_nearest_grid_point_2d_core(&lats, &lons, (rows, cols), lat0, lon0).unwrap();
+            assert_eq!(got.0, want.0, "query ({lat0}, {lon0})");
+            assert_eq!(got.1.to_bits(), want.1.to_bits());
+            assert_eq!(got.2.to_bits(), want.2.to_bits());
+        }
+
+        // Multi-revolution longitude (720 deg) and out-of-range latitude (> 90 deg)
+        let mut tricky_lats = lats.clone();
+        let mut tricky_lons = lons.clone();
+        tricky_lats[rows * cols - 17] = 35.22;
+        tricky_lons[rows * cols - 17] = -97.44 + 720.0;
+        let want = brute_force(&tricky_lats, &tricky_lons, 35.22, -97.44);
+        let got = select_nearest_grid_point_2d_core(
+            &tricky_lats,
+            &tricky_lons,
+            (rows, cols),
+            35.22,
+            -97.44,
+        )
+        .unwrap();
+        assert_eq!(got.0, want.0);
+
+        // Out-of-range latitude where cos(la) < 0 must not be wrongly pruned.
+        tricky_lats[rows * cols - 5] = 180.0;
+        tricky_lons[rows * cols - 5] = 0.0;
+        let want = brute_force(&tricky_lats, &tricky_lons, 0.0, 180.0);
+        let got =
+            select_nearest_grid_point_2d_core(&tricky_lats, &tricky_lons, (rows, cols), 0.0, 180.0)
+                .unwrap();
+        assert_eq!(got.0, want.0);
+
+        // Infinity in longitude produces NaN and must win as earliest NaN.
+        let mut inf_lons = lons.clone();
+        inf_lons[12_345] = f64::INFINITY;
+        inf_lons[500] = f64::NEG_INFINITY;
+        let want = brute_force(&lats, &inf_lons, 35.22, -97.44);
+        let got = select_nearest_grid_point_2d_core(&lats, &inf_lons, (rows, cols), 35.22, -97.44)
+            .unwrap();
+        assert_eq!(got.0, want.0);
+        assert_eq!(got.0, (500 / cols, 500 % cols));
     }
 
     #[test]

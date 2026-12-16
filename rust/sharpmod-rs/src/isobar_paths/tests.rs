@@ -220,3 +220,52 @@ fn full_input_budget_keeps_every_ring_and_caps_the_complete_frame() {
 fn an_empty_contour_set_returns_no_paths() {
     assert!(smooth_paths(&[], &[], 0, 0).is_empty());
 }
+
+#[test]
+fn parallel_rounding_matches_serial_prefix_balance_across_open_and_closed_traces() {
+    // Exceeds PARALLEL_CURVES_MIN_SEGMENTS (2048) with mixed open lines and closed rings
+    // where total requested curve steps exceed the available extra-vertex budget.
+    let width = 300;
+    let height = 240;
+    let mut segments = Vec::new();
+    for ring_idx in 0..400 {
+        let x = f64::from((ring_idx % 40) * 6 + 2);
+        let y = f64::from((ring_idx / 40) * 6 + 2);
+        segments.extend(at_level(
+            1004.,
+            &[[x, y], [x + 2., y], [x + 2., y + 2.], [x, y + 2.], [x, y]],
+        ));
+    }
+    for line_idx in 0..200 {
+        let x = f64::from((line_idx % 20) * 10 + 1);
+        let y = f64::from(70 + (line_idx / 20) * 10);
+        segments.extend(at_level(
+            1008.,
+            &[
+                [x, y],
+                [x + 3., y],
+                [x + 3., y + 3.],
+                [x + 6., y + 3.],
+                [x + 6., y + 6.],
+            ],
+        ));
+    }
+    assert!(segments.len() >= PARALLEL_CURVES_MIN_SEGMENTS);
+    let mut values = vec![1004.; width * height];
+    values[20 * width + 20] = f64::NAN;
+    let paths = smooth_paths(&segments, &values, height, width);
+    assert_eq!(paths.len(), 600);
+    let total_vertices: usize = paths.iter().map(|(_, p)| p.len()).sum();
+    assert!(total_vertices <= 2 * segments.len());
+    // Re-running must be deterministic bit-for-bit despite randomized map seeding and Rayon.
+    let second = smooth_paths(&segments, &values, height, width);
+    assert_eq!(paths.len(), second.len());
+    for ((la, pa), (lb, pb)) in paths.iter().zip(&second) {
+        assert_eq!(la.to_bits(), lb.to_bits());
+        assert_eq!(pa.len(), pb.len());
+        for (a, b) in pa.iter().zip(pb) {
+            assert_eq!(a[0].to_bits(), b[0].to_bits());
+            assert_eq!(a[1].to_bits(), b[1].to_bits());
+        }
+    }
+}

@@ -88,11 +88,17 @@ impl<'a> TemperatureSearch<'a> {
         let (p, t, td) = start;
         let top = *self.pressure.last()?;
         let surface_pressure = self.pressure[self.surface];
-        let mut bottom = surface_pressure.min(p);
-        if [p, t, td, top, bottom].iter().any(|v| !v.is_finite())
-            || is_missing(top, self.missing)
-            || is_missing(surface_pressure, self.missing)
+        let mut bottom = if is_missing(surface_pressure, self.missing) {
+            p
+        } else {
+            surface_pressure.min(p)
+        };
+        if [p, t, td, top, bottom]
+            .iter()
+            .any(|&v| is_missing(v, self.missing))
             || p <= 0.
+            || bottom <= 0.
+            || top <= 0.
             || bottom - top > MAX_PRESSURE_SPAN
         {
             return None;

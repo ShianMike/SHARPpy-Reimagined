@@ -186,3 +186,80 @@ fn masked_interior_pressure_matches_unmasked_profile_and_preserves_nonpositive_p
     .unwrap();
     assert_eq!(unmasked_zero.cape(start), Some((0.0, 0.0)));
 }
+
+#[test]
+fn missing_surface_pressure_allows_usable_elevated_start_and_rejects_surface_start() {
+    let clean_elevated = TemperatureSearch::new(
+        [
+            &[925.0, 850.0, 700.0, 500.0, 200.0],
+            &[750.0, 1450.0, 3000.0, 5600.0, 11800.0],
+            &[24.0, 20.0, 4.0, -14.0, -55.0],
+            &[16.0, 10.0, -6.0, -26.0, -68.0],
+            &[26.2, 21.4, 4.4, -13.9, -55.0],
+        ],
+        0,
+        None,
+    )
+    .unwrap();
+    let elevated_start = (900.0, 21.0, 18.0);
+    let (expected_cape, expected_cin) = clean_elevated.cape(elevated_start).unwrap();
+    assert!(expected_cape.is_finite() && expected_cape > 0.0);
+    assert!(expected_cin.is_finite() && expected_cin < 0.0);
+
+    for (name, surface_pressure, missing) in [
+        ("nan_unconfigured", f64::NAN, None),
+        ("nan_with_sentinel", f64::NAN, Some(-9999.0)),
+        ("negative_sentinel", -9999.0, Some(-9999.0)),
+        ("positive_sentinel_above_start", 1000.0, Some(1000.0)),
+        ("positive_sentinel_below_start", 880.0, Some(880.0)),
+    ] {
+        let pres = [surface_pressure, 925.0, 850.0, 700.0, 500.0, 200.0];
+        let hght = [0.0, 750.0, 1450.0, 3000.0, 5600.0, 11800.0];
+        let tmpc = [30.0, 24.0, 20.0, 4.0, -14.0, -55.0];
+        let dwpc = [22.0, 16.0, 10.0, -6.0, -26.0, -68.0];
+        let vtmp = [33.5, 26.2, 21.4, 4.4, -13.9, -55.0];
+        let profile =
+            TemperatureSearch::new([&pres, &hght, &tmpc, &dwpc, &vtmp], 0, missing).unwrap();
+
+        let (actual_cape, actual_cin) = profile
+            .cape(elevated_start)
+            .unwrap_or_else(|| panic!("{name}: expected elevated CAPE/CIN"));
+        assert_eq!(
+            actual_cape.to_bits(),
+            expected_cape.to_bits(),
+            "{name} cape"
+        );
+        assert_eq!(actual_cin.to_bits(), expected_cin.to_bits(), "{name} cin");
+
+        // Starts relying on the missing surface pressure or lying in the missing gap return None.
+        assert!(
+            profile.cape((surface_pressure, 21.0, 18.0)).is_none(),
+            "{name}: surface start must return None"
+        );
+        assert!(
+            profile.cape((950.0, 21.0, 18.0)).is_none(),
+            "{name}: start below lowest usable level must return None"
+        );
+        let mixr = profile.mean_mixing_ratio();
+        assert!(mixr.is_nan(), "{name}: surface mixing ratio must be NaN");
+        assert!(
+            profile.convective_temperature(14.0).is_none(),
+            "{name}: convective temperature must return None without valid surface pressure"
+        );
+    }
+
+    // Unmasked nonpositive surface pressure still clamps `bottom` to `0.0` and returns `None`.
+    let unmasked_zero_surface = TemperatureSearch::new(
+        [
+            &[0.0, 925.0, 850.0, 700.0, 500.0, 200.0],
+            &[0.0, 750.0, 1450.0, 3000.0, 5600.0, 11800.0],
+            &[30.0, 24.0, 20.0, 4.0, -14.0, -55.0],
+            &[22.0, 16.0, 10.0, -6.0, -26.0, -68.0],
+            &[33.5, 26.2, 21.4, 4.4, -13.9, -55.0],
+        ],
+        0,
+        None,
+    )
+    .unwrap();
+    assert!(unmasked_zero_surface.cape(elevated_start).is_none());
+}

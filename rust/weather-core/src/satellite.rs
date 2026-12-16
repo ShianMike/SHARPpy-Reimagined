@@ -662,6 +662,13 @@ enum DqfCheck<'a> {
     U8(&'a [u8], [bool; 256]),
     I8(&'a [i8], [bool; 256]),
     Slow(&'a GridSamples),
+    FullGrid {
+        inner: Box<DqfCheck<'a>>,
+        y_off: usize,
+        x_off: usize,
+        sub_nx: usize,
+        full_nx: usize,
+    },
 }
 
 impl<'a> DqfCheck<'a> {
@@ -692,6 +699,30 @@ impl<'a> DqfCheck<'a> {
         Self::Slow(dqf)
     }
 
+    fn from_opt_with_stride(
+        dqf: Option<&'a GridSamples>,
+        dqf_full_nx: Option<usize>,
+        grid: &RenderGrid<'_>,
+    ) -> Self {
+        let inner = Self::from_opt(dqf);
+        match (inner, dqf_full_nx) {
+            (Self::None, _) => Self::None,
+            (inner, None) => inner,
+            (inner, Some(full_nx))
+                if grid.y_off == 0 && grid.x_off == 0 && grid.sub_nx == full_nx =>
+            {
+                inner
+            }
+            (inner, Some(full_nx)) => Self::FullGrid {
+                inner: Box::new(inner),
+                y_off: grid.y_off,
+                x_off: grid.x_off,
+                sub_nx: grid.sub_nx,
+                full_nx,
+            },
+        }
+    }
+
     #[inline(always)]
     fn is_ok(&self, cell: usize) -> bool {
         match self {
@@ -702,6 +733,17 @@ impl<'a> DqfCheck<'a> {
             Self::Slow(q) => {
                 let flag = q.value(cell);
                 flag.is_finite() && flag <= 1.0
+            }
+            Self::FullGrid {
+                inner,
+                y_off,
+                x_off,
+                sub_nx,
+                full_nx,
+            } => {
+                let yi = y_off + cell / sub_nx;
+                let xi = x_off + cell % sub_nx;
+                inner.is_ok(yi * full_nx + xi)
             }
         }
     }
@@ -902,11 +944,12 @@ fn render_lut_grid<const BPP: usize>(
 fn render_samples_window(
     data: &GridSamples,
     dqf: Option<&GridSamples>,
+    dqf_full_nx: Option<usize>,
     grid: &RenderGrid<'_>,
     visible: bool,
     total_pixels: usize,
 ) -> Option<(Vec<u8>, png::ColorType, usize)> {
-    let dqf_check = DqfCheck::from_opt(dqf);
+    let dqf_check = DqfCheck::from_opt_with_stride(dqf, dqf_full_nx, grid);
     if visible {
         let mut ga = vec![0_u8; total_pixels * 2];
         let valid = if let Some(lut) = data.build_visible_lut(total_pixels) {
@@ -1108,54 +1151,56 @@ fn render_goes_frame_file(
     let mut x_lookup = AxisLookup::new_without_table(&x_axis, sweep_y);
     let mut y_lookup = AxisLookup::new_without_table(&y_axis, !sweep_y);
 
-    let (mut y0, mut y1, mut x0, mut x1) = needed_source_window(
+    let (crop_y0, crop_y1, crop_x0, crop_x1) = needed_source_window(
         bounds, lon_origin, width, height_px, ny, nx, &longitude, &x_lookup, &y_lookup, &geom,
     );
-    // For contiguous datasets, a full-dataset slice takes hdf5-reader's single-copy
-    // `read_contiguous` path, whereas a partial slice allocates intermediate buffers.
-    // Only crop contiguous datasets when the window covers less than 25% of the grid,
-    // and never expand a fitting crop past the decoded-size limit for either CMI or DQF.
-    if should_expand_contiguous_crop(
-        cmi_ds.chunks().is_none(),
-        cmi_elem_size,
-        dqf_elem_size,
-        ny,
-        nx,
-        y0,
-        y1,
-        x0,
-        x1,
-    ) {
-        y0 = 0;
-        y1 = ny;
-        x0 = 0;
-        x1 = nx;
-    }
-
     let io_workers = std::thread::available_parallelism()
         .map(|n| n.get().clamp(1, 8))
         .unwrap_or(1);
+    let budget = ReadBudget::default_goes();
+    let cmi_chunks = cmi_ds.chunks();
+    let cmi_spec = RegionPlanSpec {
+        chunks: cmi_chunks.as_deref(),
+        full_walk_chunks: dataset_full_walk_chunks(&file, &cmi_ds),
+        chunk_filter_scratch: dataset_chunk_filter_scratch(&file, &cmi_ds, cmi_elem_size),
+        elem_size: cmi_elem_size,
+        is_full_dataset: false,
+    };
+    let dqf_chunks = dqf_ds.as_ref().and_then(|ds| ds.chunks());
+    let dqf_spec = dqf_ds
+        .as_ref()
+        .zip(dqf_elem_size)
+        .map(|(ds, elem_size)| RegionPlanSpec {
+            chunks: dqf_chunks.as_deref(),
+            full_walk_chunks: dataset_full_walk_chunks(&file, ds),
+            chunk_filter_scratch: dataset_chunk_filter_scratch(&file, ds, elem_size),
+            elem_size,
+            is_full_dataset: false,
+        });
 
-    let mut render_window = |y0: usize,
-                             y1: usize,
-                             x0: usize,
-                             x1: usize|
+    // Plan the source window up front: expand large contiguous crops when the full window fits,
+    // fall back to full-grid DQF or full-window `RawFull` when a crop exceeds the decode budget,
+    // and keep crop errors when neither crop nor full window fits.
+    let (window, schedule) = plan_goes_render_window(
+        cmi_spec,
+        dqf_spec,
+        cmi_chunks.is_none(),
+        ny,
+        nx,
+        crop_y0,
+        crop_y1,
+        crop_x0,
+        crop_x1,
+        io_workers,
+        budget,
+    )?;
+
+    let mut render_window = |win: (usize, usize, usize, usize),
+                             sched: &PairReadSchedule|
      -> Result<Option<(Vec<u8>, png::ColorType, usize)>, String> {
-        let (data, dqf) = read_cmi_and_dqf(
-            &file,
-            &cmi_ds,
-            cmi_elem_size,
-            dqf_ds.as_ref(),
-            dqf_elem_size,
-            ny,
-            nx,
-            y0,
-            y1,
-            x0,
-            x1,
-            io_workers,
-            ReadBudget::default_goes(),
-        )?;
+        let (y0, y1, x0, x1) = win;
+        let (data, dqf, dqf_window) =
+            execute_cmi_dqf_reads(&cmi_ds, dqf_ds.as_ref(), ny, nx, y0, y1, x0, x1, sched)?;
         x_lookup.prepare_ratio_table();
         y_lookup.prepare_ratio_table();
         let grid = RenderGrid {
@@ -1172,19 +1217,26 @@ fn render_goes_frame_file(
             geom: &geom,
             workers,
         };
+        let dqf_full_nx = (dqf_window == DqfReadWindow::FullGrid).then_some(nx);
         Ok(render_samples_window(
             &data,
             dqf.as_ref(),
+            dqf_full_nx,
             &grid,
             visible,
             total_pixels,
         ))
     };
 
-    let (pixels, color_type, valid_count) = match render_window(y0, y1, x0, x1)? {
+    let (pixels, color_type, valid_count) = match render_window(window, &schedule)? {
         Some(rendered) => rendered,
-        None if (y0, y1, x0, x1) != (0, ny, 0, nx) => render_window(0, ny, 0, nx)?
-            .ok_or_else(|| "GOES projected cell fell outside coordinate grid".to_owned())?,
+        None if window != (0, ny, 0, nx) => {
+            let (full_window, full_schedule) = plan_cmi_dqf_for_window(
+                cmi_spec, dqf_spec, ny, nx, 0, ny, 0, nx, io_workers, budget,
+            )?;
+            render_window(full_window, &full_schedule)?
+                .ok_or_else(|| "GOES projected cell fell outside coordinate grid".to_owned())?
+        }
         None => return Err("GOES projected cell fell outside coordinate grid".into()),
     };
 

@@ -1,6 +1,10 @@
 //! HDF5 dataset decoding, memory-bounded parallel read planning, and fallible worker spawning
 //! for GOES fixed-grid imagery.
 
+use hdf5_reader::messages::filter_pipeline::{
+    FilterDescription, FILTER_DEFLATE, FILTER_FLETCHER32, FILTER_NBIT, FILTER_SCALEOFFSET,
+    FILTER_SHUFFLE, FILTER_SZIP,
+};
 use hdf5_reader::messages::layout::{ChunkIndexing, DataLayout};
 use hdf5_reader::messages::HdfMessage;
 use hdf5_reader::{ByteOrder, Datatype, H5Type, Hdf5File, SliceInfo, SliceInfoElem};
@@ -540,14 +544,17 @@ pub(super) fn should_expand_contiguous_crop(
     if !cmi_is_contiguous {
         return false;
     }
-    if checked_region_elems(0, ny, 0, nx, cmi_elem_size).is_err() {
+    let Ok((_, _, _, full_cmi_bytes)) = checked_region_elems(0, ny, 0, nx, cmi_elem_size) else {
         return false;
-    }
+    };
     if let Some(dqf_size) = dqf_elem_size {
-        if checked_region_elems(y0, y1, x0, x1, dqf_size).is_ok()
-            && checked_region_elems(0, ny, 0, nx, dqf_size).is_err()
-        {
-            return false;
+        if checked_region_elems(y0, y1, x0, x1, dqf_size).is_ok() {
+            let Ok((_, _, _, full_dqf_bytes)) = checked_region_elems(0, ny, 0, nx, dqf_size) else {
+                return false;
+            };
+            if full_cmi_bytes.saturating_add(full_dqf_bytes) > MAX_SINGLE_READ_PEAK_BYTES {
+                return false;
+            }
         }
     }
     (y1 - y0).saturating_mul(x1 - x0).saturating_mul(4) >= ny.saturating_mul(nx)
@@ -594,6 +601,113 @@ pub(super) fn dataset_full_walk_chunks(
     }
 }
 
+/// Worst-case simultaneously live chunk-decode scratch for a chunked dataset's HDF5 filter
+/// pipeline in `hdf5-reader` 0.13.0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ChunkFilterScratch {
+    /// Unfiltered or single-stage built-in filter guaranteed to hold at most one decoded chunk.
+    SingleBuffer,
+    /// Multi-stage (or interleaved SZIP) filter pipeline with a bounded worst-case peak across
+    /// overlapping stage buffers (`filters/mod.rs`, `filters/shuffle.rs`, `filters/szip.rs`).
+    BoundedBytes(usize),
+    /// Filter pipeline whose intermediate stage output cannot be tightly bounded from chunk
+    /// dimensions (e.g. SZIP before an outer filter, unknown filter, or unreadable header);
+    /// disallows multi-worker and concurrent chunk decoding.
+    Unbounded,
+}
+
+fn filter_encoded_size_bound(id: u16, n: usize) -> Option<usize> {
+    Some(match id {
+        // Mirrors `hdf5-reader` 0.13.0 `filters::encoded_size_bound`.
+        FILTER_DEFLATE => n
+            .saturating_add(n >> 12)
+            .saturating_add(n >> 14)
+            .saturating_add(n >> 25)
+            .saturating_add(13),
+        FILTER_FLETCHER32 => n.saturating_add(4),
+        FILTER_SCALEOFFSET => n.saturating_add(22),
+        FILTER_SHUFFLE | FILTER_NBIT => n,
+        _ => return None,
+    })
+}
+
+fn filter_stage_output_multiplier(filter: &FilterDescription) -> Option<usize> {
+    match filter.id {
+        FILTER_DEFLATE | FILTER_SHUFFLE | FILTER_FLETCHER32 | FILTER_NBIT | FILTER_SCALEOFFSET => {
+            Some(1)
+        }
+        FILTER_SZIP => {
+            // `hdf5-reader` 0.13.0 `filters/szip.rs` allocates a second output buffer while
+            // deinterleaving 32- and 64-bit pixels (`client_data[2]` is `bits_per_pixel`).
+            match filter.client_data.get(2).copied() {
+                Some(32 | 64) => Some(2),
+                Some(1..=31) => Some(1),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Compute the worst-case simultaneously live chunk scratch for `hdf5-reader` 0.13.0
+/// `apply_pipeline_with_limit`, which runs filters in reverse order and drops the previous
+/// stage's output only after the next stage returns its newly allocated buffer.
+pub(super) fn chunk_filter_scratch_from_filters(
+    filters: Option<&[FilterDescription]>,
+    chunk_bytes: usize,
+) -> ChunkFilterScratch {
+    let Some(filters) = filters else {
+        return ChunkFilterScratch::SingleBuffer;
+    };
+    if filters.is_empty() {
+        return ChunkFilterScratch::SingleBuffer;
+    }
+    let mut prev_out = 0_usize;
+    let mut peak = chunk_bytes;
+    for i in (0..filters.len()).rev() {
+        let Some(mult) = filter_stage_output_multiplier(&filters[i]) else {
+            return ChunkFilterScratch::Unbounded;
+        };
+        let Some(stage_out) = filters[..i].iter().try_fold(chunk_bytes, |n, earlier| {
+            filter_encoded_size_bound(earlier.id, n)
+        }) else {
+            return ChunkFilterScratch::Unbounded;
+        };
+        let stage_peak = prev_out.saturating_add(stage_out.saturating_mul(mult));
+        peak = peak.max(stage_peak);
+        prev_out = stage_out;
+    }
+    if peak <= chunk_bytes {
+        ChunkFilterScratch::SingleBuffer
+    } else {
+        ChunkFilterScratch::BoundedBytes(peak)
+    }
+}
+
+pub(super) fn dataset_chunk_filter_scratch(
+    file: &Hdf5File,
+    dataset: &hdf5_reader::Dataset,
+    elem_size: usize,
+) -> ChunkFilterScratch {
+    let Some(chunks) = dataset.chunks() else {
+        return ChunkFilterScratch::SingleBuffer;
+    };
+    if chunks.len() != 2 {
+        return ChunkFilterScratch::SingleBuffer;
+    }
+    let cy = usize::try_from(chunks[0]).unwrap_or(usize::MAX).max(1);
+    let cx = usize::try_from(chunks[1]).unwrap_or(usize::MAX).max(1);
+    let chunk_bytes = cy.saturating_mul(cx).saturating_mul(elem_size);
+    let Ok(header) = file.get_or_parse_header(dataset.address()) else {
+        return ChunkFilterScratch::Unbounded;
+    };
+    let pipeline = header.messages.iter().rev().find_map(|msg| match msg {
+        HdfMessage::FilterPipeline(fp) => Some(fp.filters.as_slice()),
+        _ => None,
+    });
+    chunk_filter_scratch_from_filters(pipeline, chunk_bytes)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReadBudget {
     /// Maximum total live bytes (destinations + active worker buffers) allowed for parallel plans.
@@ -637,6 +751,7 @@ pub(super) enum ReadPlan {
     RawFull {
         total_elems: usize,
         peak_bytes: usize,
+        retained_bytes: usize,
     },
     Bands {
         total_elems: usize,
@@ -670,6 +785,13 @@ impl ReadPlan {
             | Self::RawFull { peak_bytes, .. }
             | Self::Bands { peak_bytes, .. }
             | Self::Tiles { peak_bytes, .. } => peak_bytes,
+        }
+    }
+
+    pub(super) fn retained_bytes(&self, dest_bytes: usize) -> usize {
+        match *self {
+            Self::RawFull { retained_bytes, .. } => retained_bytes,
+            Self::Serial { .. } | Self::Bands { .. } | Self::Tiles { .. } => dest_bytes,
         }
     }
 
@@ -729,6 +851,7 @@ impl ReadPlan {
 pub(super) struct RegionPlanSpec<'a> {
     pub(super) chunks: Option<&'a [u32]>,
     pub(super) full_walk_chunks: Option<usize>,
+    pub(super) chunk_filter_scratch: ChunkFilterScratch,
     pub(super) elem_size: usize,
     pub(super) is_full_dataset: bool,
 }
@@ -750,20 +873,36 @@ pub(super) fn plan_region_read(
         let cy = usize::try_from(chunks[0]).unwrap_or(usize::MAX).max(1);
         let cx = usize::try_from(chunks[1]).unwrap_or(usize::MAX).max(1);
         let chunk_bytes = cy.saturating_mul(cx).saturating_mul(spec.elem_size);
+        let (chunk_scratch, allow_parallel_chunks) = match spec.chunk_filter_scratch {
+            ChunkFilterScratch::SingleBuffer => (chunk_bytes, true),
+            ChunkFilterScratch::BoundedBytes(bytes) => (bytes.max(chunk_bytes), true),
+            ChunkFilterScratch::Unbounded => (chunk_bytes.saturating_mul(3), false),
+        };
         let cr0 = y0 / cy;
         let cr1 = (y1 - 1) / cy;
         let cc0 = x0 / cx;
         let cc1 = (x1 - 1) / cx;
         let num_cr = cr1 - cr0 + 1;
         let num_cc = cc1 - cc0 + 1;
-        (cy, cx, chunk_bytes, cr0, cr1, cc0, cc1, num_cr, num_cc)
+        (
+            cy,
+            cx,
+            chunk_scratch,
+            allow_parallel_chunks,
+            cr0,
+            cr1,
+            cc0,
+            cc1,
+            num_cr,
+            num_cc,
+        )
     });
 
     let row_bytes = sub_nx.saturating_mul(spec.elem_size);
     let serial_peak_bytes = match chunk_geo {
-        Some((_, _, chunk_bytes, ..)) => total_bytes
+        Some((_, _, chunk_scratch, ..)) => total_bytes
             .saturating_mul(SLICE_BUFFER_MULTIPLIER)
-            .saturating_add(chunk_bytes),
+            .saturating_add(chunk_scratch),
         None => total_bytes
             .saturating_mul(SLICE_BUFFER_MULTIPLIER)
             .saturating_add(row_bytes),
@@ -783,8 +922,21 @@ pub(super) fn plan_region_read(
         .min(budget.parallel_scratch_bytes)
         .min(budget.max_peak_bytes.saturating_sub(total_bytes));
 
-    if let Some((cy, cx, chunk_bytes, cr0, cr1, cc0, cc1, num_cr, num_cc)) = chunk_geo {
+    if let Some((
+        cy,
+        cx,
+        chunk_scratch,
+        allow_parallel_chunks,
+        cr0,
+        cr1,
+        cc0,
+        cc1,
+        num_cr,
+        num_cc,
+    )) = chunk_geo
+    {
         if workers > 1
+            && allow_parallel_chunks
             && parallel_scratch_budget > 0
             && !max_calls.is_some_and(|limit| limit <= 1)
             && num_cr.saturating_mul(num_cc) > 1
@@ -799,14 +951,14 @@ pub(super) fn plan_region_read(
                 if worker_cap > 1 {
                     let full_bands_scratch = total_bytes
                         .saturating_mul(SLICE_BUFFER_MULTIPLIER)
-                        .saturating_add(worker_cap.saturating_mul(chunk_bytes));
+                        .saturating_add(worker_cap.saturating_mul(chunk_scratch));
                     if full_bands_scratch <= parallel_scratch_budget {
                         let cr_per_band = num_cr.div_ceil(worker_cap);
                         let actual_bands = num_cr.div_ceil(cr_per_band);
                         if actual_bands > 1 {
                             let worker_scratch = total_bytes
                                 .saturating_mul(SLICE_BUFFER_MULTIPLIER)
-                                .saturating_add(actual_bands.saturating_mul(chunk_bytes));
+                                .saturating_add(actual_bands.saturating_mul(chunk_scratch));
                             return Ok(ReadPlan::Bands {
                                 total_elems,
                                 cy,
@@ -820,12 +972,12 @@ pub(super) fn plan_region_read(
                         }
                     }
 
-                    let worker_min_bytes = strip_call_unit.saturating_add(chunk_bytes);
+                    let worker_min_bytes = strip_call_unit.saturating_add(chunk_scratch);
                     let max_workers = parallel_scratch_budget / worker_min_bytes;
                     let max_bands = worker_cap.min(max_workers);
                     for candidate_bands in (2..=max_bands).rev() {
-                        let worker_slice_budget =
-                            (parallel_scratch_budget / candidate_bands).saturating_sub(chunk_bytes);
+                        let worker_slice_budget = (parallel_scratch_budget / candidate_bands)
+                            .saturating_sub(chunk_scratch);
                         let max_cr_per_call = (worker_slice_budget / strip_call_unit).max(1);
                         let cr_per_band = num_cr.div_ceil(candidate_bands);
                         let mut actual_bands = 0_usize;
@@ -850,11 +1002,11 @@ pub(super) fn plan_region_read(
                         let effective_cr_per_call = max_cr_per_call.min(cr_per_band);
                         let per_worker_peak = effective_cr_per_call
                             .saturating_mul(strip_call_unit)
-                            .saturating_add(chunk_bytes);
+                            .saturating_add(chunk_scratch);
                         let worker_scratch = actual_bands.saturating_mul(per_worker_peak).min(
                             total_bytes
                                 .saturating_mul(SLICE_BUFFER_MULTIPLIER)
-                                .saturating_add(actual_bands.saturating_mul(chunk_bytes)),
+                                .saturating_add(actual_bands.saturating_mul(chunk_scratch)),
                         );
                         return Ok(ReadPlan::Bands {
                             total_elems,
@@ -876,13 +1028,13 @@ pub(super) fn plan_region_read(
                     .saturating_mul(cx.min(sub_nx))
                     .saturating_mul(spec.elem_size);
                 let tile_call_unit = single_tile_bytes.saturating_mul(SLICE_BUFFER_MULTIPLIER);
-                let worker_min_bytes = tile_call_unit.saturating_add(chunk_bytes);
+                let worker_min_bytes = tile_call_unit.saturating_add(chunk_scratch);
                 let max_workers = parallel_scratch_budget / worker_min_bytes;
                 let total_chunks = num_cr.saturating_mul(num_cc);
                 let max_active = workers.min(max_workers).min(total_chunks);
                 for candidate_workers in (2..=max_active).rev() {
                     let worker_slice_budget =
-                        (parallel_scratch_budget / candidate_workers).saturating_sub(chunk_bytes);
+                        (parallel_scratch_budget / candidate_workers).saturating_sub(chunk_scratch);
                     let max_cc_per_group = (worker_slice_budget / tile_call_unit).max(1);
                     let mut target_col_groups =
                         (candidate_workers * 4).div_ceil(num_cr).min(num_cc);
@@ -905,11 +1057,11 @@ pub(super) fn plan_region_read(
                     }
                     let per_worker_peak = cc_per_group
                         .saturating_mul(tile_call_unit)
-                        .saturating_add(chunk_bytes);
+                        .saturating_add(chunk_scratch);
                     let worker_scratch = effective_workers.saturating_mul(per_worker_peak).min(
                         total_bytes
                             .saturating_mul(SLICE_BUFFER_MULTIPLIER)
-                            .saturating_add(effective_workers.saturating_mul(chunk_bytes)),
+                            .saturating_add(effective_workers.saturating_mul(chunk_scratch)),
                     );
                     return Ok(ReadPlan::Tiles {
                         total_elems,
@@ -944,8 +1096,8 @@ pub(super) fn plan_region_read(
     if spec.is_full_dataset {
         let raw_full_peak = match chunk_geo {
             None => Some(total_bytes),
-            Some((_, _, chunk_bytes, ..)) if total_bytes > HDF5_HOT_FULL_CACHE_MAX_BYTES => {
-                Some(total_bytes.saturating_add(chunk_bytes))
+            Some((_, _, chunk_scratch, ..)) if total_bytes > HDF5_HOT_FULL_CACHE_MAX_BYTES => {
+                Some(total_bytes.saturating_add(chunk_scratch))
             }
             Some(_) => None,
         };
@@ -954,6 +1106,7 @@ pub(super) fn plan_region_read(
                 return Ok(ReadPlan::RawFull {
                     total_elems,
                     peak_bytes: raw_peak,
+                    retained_bytes: total_bytes,
                 });
             }
         }
@@ -961,26 +1114,26 @@ pub(super) fn plan_region_read(
 
     // 3. Single-worker streamed bands or tiles into one destination buffer so large partial crops
     //    and constrained serial reads never allocate two full-window buffers simultaneously.
-    let allow_btree_overflow = serial_peak_bytes > MAX_READ_BYTES;
+    let allow_btree_overflow = serial_peak_bytes > budget.max_peak_bytes;
     let try_plan_streamed = |scratch_cap: usize| -> Option<ReadPlan> {
         if scratch_cap == 0 {
             return None;
         }
-        if let Some((cy, cx, chunk_bytes, cr0, cr1, cc0, cc1, num_cr, num_cc)) = chunk_geo {
+        if let Some((cy, cx, chunk_scratch, _, cr0, cr1, cc0, cc1, num_cr, num_cc)) = chunk_geo {
             if num_cr > 1 {
                 let strip_bytes = cy
                     .min(sub_ny)
                     .saturating_mul(sub_nx)
                     .saturating_mul(spec.elem_size);
                 let strip_call_unit = strip_bytes.saturating_mul(SLICE_BUFFER_MULTIPLIER);
-                if strip_call_unit.saturating_add(chunk_bytes) <= scratch_cap {
-                    let max_cr_per_call = (scratch_cap.saturating_sub(chunk_bytes)
+                if strip_call_unit.saturating_add(chunk_scratch) <= scratch_cap {
+                    let max_cr_per_call = (scratch_cap.saturating_sub(chunk_scratch)
                         / strip_call_unit)
                         .clamp(1, num_cr.saturating_sub(1).max(1));
                     let planned_calls = num_cr.div_ceil(max_cr_per_call);
                     let worker_scratch = max_cr_per_call
                         .saturating_mul(strip_call_unit)
-                        .saturating_add(chunk_bytes)
+                        .saturating_add(chunk_scratch)
                         .min(serial_peak_bytes);
                     let peak_bytes = total_bytes.saturating_add(worker_scratch);
                     if (allow_btree_overflow
@@ -1007,19 +1160,19 @@ pub(super) fn plan_region_read(
                     .saturating_mul(cx.min(sub_nx))
                     .saturating_mul(spec.elem_size);
                 let tile_call_unit = single_tile_bytes.saturating_mul(SLICE_BUFFER_MULTIPLIER);
-                if tile_call_unit.saturating_add(chunk_bytes) <= scratch_cap {
+                if tile_call_unit.saturating_add(chunk_scratch) <= scratch_cap {
                     let max_cols = if num_cr == 1 {
                         num_cc.saturating_sub(1).max(1)
                     } else {
                         num_cc
                     };
-                    let cc_per_group = (scratch_cap.saturating_sub(chunk_bytes) / tile_call_unit)
+                    let cc_per_group = (scratch_cap.saturating_sub(chunk_scratch) / tile_call_unit)
                         .clamp(1, max_cols);
                     let num_col_groups = num_cc.div_ceil(cc_per_group);
                     let total_items = num_cr.saturating_mul(num_col_groups);
                     let worker_scratch = cc_per_group
                         .saturating_mul(tile_call_unit)
-                        .saturating_add(chunk_bytes)
+                        .saturating_add(chunk_scratch)
                         .min(serial_peak_bytes);
                     let peak_bytes = total_bytes.saturating_add(worker_scratch);
                     if total_items > 1
@@ -1086,6 +1239,34 @@ pub(super) fn plan_region_read(
             return Ok(plan);
         }
     }
+    let hard_scratch = budget.max_peak_bytes.saturating_sub(total_bytes);
+    if hard_scratch > wide_scratch {
+        if let Some(plan) = try_plan_streamed(hard_scratch) {
+            return Ok(plan);
+        }
+    }
+
+    // 3b. For chunked full datasets <= 32 MiB that could not stream (e.g. a single large chunk),
+    //     `read_raw_bytes()` clones the buffer into `Dataset::full_dataset_bytes` after copying
+    //     chunks, peaking at `max(total_bytes + chunk_scratch, 2 * total_bytes)` — still strictly
+    //     below whole-window `Serial`'s `2 * total_bytes + chunk_scratch`.
+    if spec.is_full_dataset {
+        if let Some((_, _, chunk_scratch, ..)) = chunk_geo {
+            if total_bytes <= HDF5_HOT_FULL_CACHE_MAX_BYTES {
+                let retained_bytes = total_bytes.saturating_mul(2);
+                let raw_peak = total_bytes
+                    .saturating_add(chunk_scratch)
+                    .max(retained_bytes);
+                if raw_peak <= budget.max_peak_bytes {
+                    return Ok(ReadPlan::RawFull {
+                        total_elems,
+                        peak_bytes: raw_peak,
+                        retained_bytes,
+                    });
+                }
+            }
+        }
+    }
 
     // 4. Only fall back to whole-window `Serial` if it still stays within `max_peak_bytes`.
     if serial_peak_bytes <= budget.max_peak_bytes {
@@ -1101,11 +1282,40 @@ pub(super) fn plan_region_read(
     ))
 }
 
+pub(super) type SourceWindow = (usize, usize, usize, usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DqfReadWindow {
+    /// DQF covers the same `(y0, y1, x0, x1)` window as CMI.
+    SameAsCmi,
+    /// CMI covers a partial crop while DQF uses a full-grid `(0, ny, 0, nx)` read.
+    FullGrid,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PairReadSchedule {
     CmiOnly(ReadPlan),
-    Concurrent { cmi: ReadPlan, dqf: ReadPlan },
-    Sequential { cmi: ReadPlan, dqf: ReadPlan },
+    Concurrent {
+        cmi: ReadPlan,
+        dqf: ReadPlan,
+    },
+    Sequential {
+        cmi: ReadPlan,
+        dqf: ReadPlan,
+        dqf_first: bool,
+        dqf_window: DqfReadWindow,
+    },
+}
+
+fn budget_after_retained(budget: ReadBudget, retained_bytes: usize) -> ReadBudget {
+    ReadBudget {
+        parallel_total_bytes: budget.parallel_total_bytes.saturating_sub(retained_bytes),
+        parallel_scratch_bytes: budget.parallel_scratch_bytes,
+        serial_slice_peak_bytes: budget
+            .serial_slice_peak_bytes
+            .saturating_sub(retained_bytes),
+        max_peak_bytes: budget.max_peak_bytes.saturating_sub(retained_bytes),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1130,10 +1340,13 @@ pub(super) fn plan_cmi_dqf_reads(
         return Ok(PairReadSchedule::CmiOnly(cmi_plan));
     };
 
+    let allow_concurrent = io_workers >= 2
+        && cmi.chunk_filter_scratch != ChunkFilterScratch::Unbounded
+        && dqf.chunk_filter_scratch != ChunkFilterScratch::Unbounded;
+    let concurrent_limit = budget.parallel_total_bytes.min(budget.max_peak_bytes);
     let combined_dest = cmi_dest_bytes.saturating_add(dqf_dest_bytes);
-    if io_workers >= 2 && combined_dest < budget.parallel_total_bytes {
-        let combined_scratch = budget
-            .parallel_total_bytes
+    if allow_concurrent && combined_dest < concurrent_limit {
+        let combined_scratch = concurrent_limit
             .saturating_sub(combined_dest)
             .min(budget.parallel_scratch_bytes);
         let cmi_chunked = cmi.chunks.is_some_and(|c| c.len() == 2);
@@ -1262,9 +1475,7 @@ pub(super) fn plan_cmi_dqf_reads(
                 .peak_bytes()
                 .saturating_sub(cmi_dest_bytes)
                 .saturating_add(dqf_plan.peak_bytes().saturating_sub(dqf_dest_bytes));
-            if total_peak <= budget.parallel_total_bytes
-                && total_scratch <= budget.parallel_scratch_bytes
-            {
+            if total_peak <= concurrent_limit && total_scratch <= budget.parallel_scratch_bytes {
                 return Ok(PairReadSchedule::Concurrent {
                     cmi: cmi_plan,
                     dqf: dqf_plan,
@@ -1273,23 +1484,189 @@ pub(super) fn plan_cmi_dqf_reads(
         }
     }
 
+    // Charge retained CMI against every admission ceiling — including `max_peak_bytes` —
+    // when scheduling the sequential second read.
     let cmi_plan = plan_region_read(cmi, y0, y1, x0, x1, io_workers, budget)?;
-    // Reserve the live CMI destination retained in memory while planning sequential DQF.
-    let dqf_budget = ReadBudget {
-        parallel_total_bytes: budget.parallel_total_bytes.saturating_sub(cmi_dest_bytes),
-        parallel_scratch_bytes: budget.parallel_scratch_bytes,
-        serial_slice_peak_bytes: budget
-            .serial_slice_peak_bytes
-            .saturating_sub(cmi_dest_bytes),
-        max_peak_bytes: budget.max_peak_bytes,
+    let cmi_retained = cmi_plan.retained_bytes(cmi_dest_bytes);
+    let dqf_budget = budget_after_retained(budget, cmi_retained);
+    if let Ok(dqf_plan) = plan_region_read(dqf, y0, y1, x0, x1, io_workers, dqf_budget) {
+        return Ok(PairReadSchedule::Sequential {
+            cmi: cmi_plan,
+            dqf: dqf_plan,
+            dqf_first: false,
+            dqf_window: DqfReadWindow::SameAsCmi,
+        });
+    }
+
+    // If CMI-first left too little headroom for DQF's transient scratch (e.g. large DQF chunks
+    // or byte-order conversion), try reading DQF first and charging retained DQF against CMI.
+    if let Ok(dqf_plan) = plan_region_read(dqf, y0, y1, x0, x1, io_workers, budget) {
+        let dqf_retained = dqf_plan.retained_bytes(dqf_dest_bytes);
+        let cmi_budget = budget_after_retained(budget, dqf_retained);
+        if let Ok(cmi_after_dqf) = plan_region_read(cmi, y0, y1, x0, x1, io_workers, cmi_budget) {
+            return Ok(PairReadSchedule::Sequential {
+                cmi: cmi_after_dqf,
+                dqf: dqf_plan,
+                dqf_first: true,
+                dqf_window: DqfReadWindow::SameAsCmi,
+            });
+        }
+    }
+
+    // Never silently drop a readable in-budget quality mask; refuse the pair plan so callers
+    // can try a bounded full-grid fallback or report the limit error.
+    Err(format!(
+        "GOES CMI + DQF combined peak memory exceeds safety limit ({} bytes)",
+        budget.max_peak_bytes
+    ))
+}
+
+/// Plan a CMI/DQF read for `(y0, y1, x0, x1)` within a `(ny, nx)` grid, falling back on crop
+/// budget refusal to:
+/// 1. Cropped CMI + bounded full-grid DQF (preserving the source quality mask via `RawFull`),
+/// 2. A separately admitted full-window `(0, ny, 0, nx)` schedule when the full grid fits the
+///    decode budget without silently discarding an in-budget DQF mask.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_cmi_dqf_for_window(
+    cmi: RegionPlanSpec<'_>,
+    dqf: Option<RegionPlanSpec<'_>>,
+    ny: usize,
+    nx: usize,
+    y0: usize,
+    y1: usize,
+    x0: usize,
+    x1: usize,
+    io_workers: usize,
+    budget: ReadBudget,
+) -> Result<(SourceWindow, PairReadSchedule), String> {
+    let is_full = (y0, y1, x0, x1) == (0, ny, 0, nx);
+    let cmi_win = RegionPlanSpec {
+        is_full_dataset: is_full,
+        ..cmi
     };
-    let Ok(dqf_plan) = plan_region_read(dqf, y0, y1, x0, x1, io_workers, dqf_budget) else {
-        return Ok(PairReadSchedule::CmiOnly(cmi_plan));
+    let dqf_win = dqf.map(|spec| RegionPlanSpec {
+        is_full_dataset: is_full,
+        ..spec
+    });
+    let crop_err = match plan_cmi_dqf_reads(cmi_win, dqf_win, y0, y1, x0, x1, io_workers, budget) {
+        Ok(schedule) => return Ok(((y0, y1, x0, x1), schedule)),
+        Err(err) if is_full => return Err(err),
+        Err(err) => err,
     };
-    Ok(PairReadSchedule::Sequential {
-        cmi: cmi_plan,
-        dqf: dqf_plan,
-    })
+
+    let crop_has_readable_dqf =
+        dqf.is_some_and(|spec| checked_region_elems(y0, y1, x0, x1, spec.elem_size).is_ok());
+
+    // Fallback 1: cropped CMI paired with a bounded full-grid DQF read (unlocking `RawFull`
+    // when large DQF chunks prevented regional streaming).
+    if crop_has_readable_dqf {
+        let dqf_full = RegionPlanSpec {
+            is_full_dataset: true,
+            ..dqf.expect("dqf present when crop_has_readable_dqf")
+        };
+        if let (Ok((_, _, _, cmi_crop_dest)), Ok((_, _, _, dqf_full_dest))) = (
+            checked_region_elems(y0, y1, x0, x1, cmi_win.elem_size),
+            checked_region_elems(0, ny, 0, nx, dqf_full.elem_size),
+        ) {
+            if let Ok(cmi_plan) = plan_region_read(cmi_win, y0, y1, x0, x1, io_workers, budget) {
+                let dqf_budget =
+                    budget_after_retained(budget, cmi_plan.retained_bytes(cmi_crop_dest));
+                if let Ok(dqf_plan) =
+                    plan_region_read(dqf_full, 0, ny, 0, nx, io_workers, dqf_budget)
+                {
+                    return Ok((
+                        (y0, y1, x0, x1),
+                        PairReadSchedule::Sequential {
+                            cmi: cmi_plan,
+                            dqf: dqf_plan,
+                            dqf_first: false,
+                            dqf_window: DqfReadWindow::FullGrid,
+                        },
+                    ));
+                }
+            }
+            if let Ok(dqf_plan) = plan_region_read(dqf_full, 0, ny, 0, nx, io_workers, budget) {
+                let cmi_budget =
+                    budget_after_retained(budget, dqf_plan.retained_bytes(dqf_full_dest));
+                if let Ok(cmi_plan) =
+                    plan_region_read(cmi_win, y0, y1, x0, x1, io_workers, cmi_budget)
+                {
+                    return Ok((
+                        (y0, y1, x0, x1),
+                        PairReadSchedule::Sequential {
+                            cmi: cmi_plan,
+                            dqf: dqf_plan,
+                            dqf_first: true,
+                            dqf_window: DqfReadWindow::FullGrid,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    // Fallback 2: retry the full window `(0, ny, 0, nx)` when the full grid fits via `RawFull`
+    // (preserving DQF whenever the crop had an in-budget DQF mask).
+    let cmi_full = RegionPlanSpec {
+        is_full_dataset: true,
+        ..cmi
+    };
+    let dqf_full = dqf.map(|spec| RegionPlanSpec {
+        is_full_dataset: true,
+        ..spec
+    });
+    if let Ok(full_schedule) =
+        plan_cmi_dqf_reads(cmi_full, dqf_full, 0, ny, 0, nx, io_workers, budget)
+    {
+        if !crop_has_readable_dqf || !matches!(full_schedule, PairReadSchedule::CmiOnly(_)) {
+            return Ok(((0, ny, 0, nx), full_schedule));
+        }
+    }
+
+    Err(crop_err)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_goes_render_window(
+    cmi: RegionPlanSpec<'_>,
+    dqf: Option<RegionPlanSpec<'_>>,
+    cmi_is_contiguous: bool,
+    ny: usize,
+    nx: usize,
+    crop_y0: usize,
+    crop_y1: usize,
+    crop_x0: usize,
+    crop_x1: usize,
+    io_workers: usize,
+    budget: ReadBudget,
+) -> Result<(SourceWindow, PairReadSchedule), String> {
+    if (crop_y0, crop_y1, crop_x0, crop_x1) != (0, ny, 0, nx)
+        && should_expand_contiguous_crop(
+            cmi_is_contiguous,
+            cmi.elem_size,
+            dqf.map(|spec| spec.elem_size),
+            ny,
+            nx,
+            crop_y0,
+            crop_y1,
+            crop_x0,
+            crop_x1,
+        )
+    {
+        let crop_has_readable_dqf = dqf.is_some_and(|spec| {
+            checked_region_elems(crop_y0, crop_y1, crop_x0, crop_x1, spec.elem_size).is_ok()
+        });
+        if let Ok((full_win, full_sched)) =
+            plan_cmi_dqf_for_window(cmi, dqf, ny, nx, 0, ny, 0, nx, io_workers, budget)
+        {
+            if !crop_has_readable_dqf || !matches!(full_sched, PairReadSchedule::CmiOnly(_)) {
+                return Ok((full_win, full_sched));
+            }
+        }
+    }
+    plan_cmi_dqf_for_window(
+        cmi, dqf, ny, nx, crop_y0, crop_y1, crop_x0, crop_x1, io_workers, budget,
+    )
 }
 
 fn read_slice_2d<T: H5Type>(
@@ -1577,6 +1954,7 @@ where
         RegionPlanSpec {
             chunks,
             full_walk_chunks,
+            chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: std::mem::size_of::<T>(),
             is_full_dataset: false,
         },
@@ -1682,85 +2060,86 @@ where
     C: Send,
     D: Send,
     FC: Fn(&ReadPlan) -> Result<C, String> + Sync,
-    FD: Fn(&ReadPlan) -> Result<D, String> + Sync,
+    FD: Fn(&ReadPlan, DqfReadWindow) -> Result<D, String> + Sync,
 {
     match schedule {
         PairReadSchedule::CmiOnly(cmi_plan) => (read_cmi(cmi_plan), None),
-        PairReadSchedule::Sequential { cmi, dqf } => {
-            let cmi_res = read_cmi(cmi);
-            let dqf_opt = if cmi_res.is_ok() {
-                read_dqf(dqf).ok()
+        PairReadSchedule::Sequential {
+            cmi,
+            dqf,
+            dqf_first,
+            dqf_window,
+        } => {
+            if *dqf_first {
+                let dqf_opt = read_dqf(dqf, *dqf_window).ok();
+                let cmi_res = read_cmi(cmi);
+                if cmi_res.is_ok() {
+                    (cmi_res, dqf_opt)
+                } else {
+                    (cmi_res, None)
+                }
             } else {
-                None
-            };
-            (cmi_res, dqf_opt)
+                let cmi_res = read_cmi(cmi);
+                let dqf_opt = if cmi_res.is_ok() {
+                    read_dqf(dqf, *dqf_window).ok()
+                } else {
+                    None
+                };
+                (cmi_res, dqf_opt)
+            }
         }
-        PairReadSchedule::Concurrent { cmi, dqf } => {
-            std::thread::scope(
-                |scope| match spawn_scoped_worker(scope, || read_dqf(dqf).ok()) {
-                    Ok(dqf_handle) => {
-                        let cmi_res = read_cmi(cmi);
-                        let dqf_opt = dqf_handle.join().ok().flatten();
-                        (cmi_res, dqf_opt)
-                    }
-                    Err(_) => {
-                        let cmi_single = cmi.as_single_worker();
-                        let dqf_single = dqf.as_single_worker();
-                        let cmi_res = read_cmi(&cmi_single);
-                        let dqf_opt = if cmi_res.is_ok() {
-                            read_dqf(&dqf_single).ok()
-                        } else {
-                            None
-                        };
-                        (cmi_res, dqf_opt)
-                    }
-                },
-            )
-        }
+        PairReadSchedule::Concurrent { cmi, dqf } => std::thread::scope(|scope| {
+            match spawn_scoped_worker(scope, || read_dqf(dqf, DqfReadWindow::SameAsCmi).ok()) {
+                Ok(dqf_handle) => {
+                    let cmi_res = read_cmi(cmi);
+                    let dqf_opt = dqf_handle.join().ok().flatten();
+                    (cmi_res, dqf_opt)
+                }
+                Err(_) => {
+                    let cmi_single = cmi.as_single_worker();
+                    let dqf_single = dqf.as_single_worker();
+                    let cmi_res = read_cmi(&cmi_single);
+                    let dqf_opt = if cmi_res.is_ok() {
+                        read_dqf(&dqf_single, DqfReadWindow::SameAsCmi).ok()
+                    } else {
+                        None
+                    };
+                    (cmi_res, dqf_opt)
+                }
+            }
+        }),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn read_cmi_and_dqf(
-    file: &Hdf5File,
+pub(super) fn execute_cmi_dqf_reads(
     cmi_ds: &hdf5_reader::Dataset,
-    cmi_elem_size: usize,
     dqf_ds: Option<&hdf5_reader::Dataset>,
-    dqf_elem_size: Option<usize>,
     ny: usize,
     nx: usize,
     y0: usize,
     y1: usize,
     x0: usize,
     x1: usize,
-    io_workers: usize,
-    budget: ReadBudget,
-) -> Result<(GridSamples, Option<GridSamples>), String> {
-    let is_full_dataset = (y0, y1, x0, x1) == (0, ny, 0, nx);
-    let cmi_chunks = cmi_ds.chunks();
-    let cmi_spec = RegionPlanSpec {
-        chunks: cmi_chunks.as_deref(),
-        full_walk_chunks: dataset_full_walk_chunks(file, cmi_ds),
-        elem_size: cmi_elem_size,
-        is_full_dataset,
+    schedule: &PairReadSchedule,
+) -> Result<(GridSamples, Option<GridSamples>, DqfReadWindow), String> {
+    let dqf_window = match *schedule {
+        PairReadSchedule::Sequential { dqf_window, .. } => dqf_window,
+        PairReadSchedule::CmiOnly(_) | PairReadSchedule::Concurrent { .. } => {
+            DqfReadWindow::SameAsCmi
+        }
     };
-    let dqf_chunks = dqf_ds.and_then(|ds| ds.chunks());
-    let dqf_spec = dqf_ds
-        .zip(dqf_elem_size)
-        .map(|(ds, elem_size)| RegionPlanSpec {
-            chunks: dqf_chunks.as_deref(),
-            full_walk_chunks: dataset_full_walk_chunks(file, ds),
-            elem_size,
-            is_full_dataset,
-        });
-    let schedule = plan_cmi_dqf_reads(cmi_spec, dqf_spec, y0, y1, x0, x1, io_workers, budget)?;
     let (cmi_res, dqf_opt) = execute_cmi_dqf_schedule(
-        &schedule,
+        schedule,
         |plan| read_grid_samples_with_plan(cmi_ds, plan, y0, y1, x0, x1, None),
-        |plan| {
+        |plan, window| {
             let ds = dqf_ds.expect("dqf dataset present for scheduled dqf read");
-            read_grid_samples_with_plan(ds, plan, y0, y1, x0, x1, Some(255.0))
+            let (dy0, dy1, dx0, dx1) = match window {
+                DqfReadWindow::SameAsCmi => (y0, y1, x0, x1),
+                DqfReadWindow::FullGrid => (0, ny, 0, nx),
+            };
+            read_grid_samples_with_plan(ds, plan, dy0, dy1, dx0, dx1, Some(255.0))
         },
     );
-    Ok((cmi_res?, dqf_opt))
+    Ok((cmi_res?, dqf_opt, dqf_window))
 }

@@ -148,8 +148,32 @@ pub(crate) fn deserialize_literal_json_str(text: &str) -> Result<Value, serde_js
     serde_json::from_str::<LiteralValue>(text).map(|v| v.0)
 }
 
+pub(crate) fn deserialize_literal_json_slice(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+    serde_json::from_slice::<LiteralValue>(bytes).map(|v| v.0)
+}
+
+pub(crate) fn deserialize_literal_value<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Value, D::Error> {
+    LiteralValue::deserialize(deserializer).map(|v| v.0)
+}
+
+pub(crate) fn deserialize_literal_value_vec<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Value>, D::Error> {
+    Vec::<LiteralValue>::deserialize(deserializer)
+        .map(|items| items.into_iter().map(|v| v.0).collect())
+}
+
+pub(crate) fn deserialize_literal_value_map<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::HashMap<String, Value>, D::Error> {
+    std::collections::HashMap::<String, LiteralValue>::deserialize(deserializer)
+        .map(|items| items.into_iter().map(|(k, v)| (k, v.0)).collect())
+}
+
 fn parse_literal_json_object(decoded: &[u8]) -> Option<serde_json::Map<String, Value>> {
-    match serde_json::from_slice::<LiteralValue>(decoded).ok()?.0 {
+    match deserialize_literal_json_slice(decoded).ok()? {
         Value::Object(map) => Some(map),
         _ => None,
     }

@@ -139,6 +139,83 @@ pub(crate) fn drain_map<'de, A: MapAccess<'de>>(
     Ok(())
 }
 
+/// Validates and drains any JSON value without retaining it, returning `true` iff it was a JSON
+/// object (`{ ... }`). Used for skipped `"geometry"` members past the shape or point budget.
+#[derive(Clone, Copy)]
+pub(crate) struct IsObjectSkipSeed(pub u8);
+
+impl<'de> DeserializeSeed<'de> for IsObjectSkipSeed {
+    type Value = bool;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for IsObjectSkipSeed {
+    type Value = bool;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any valid JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<bool, E> {
+        Ok(false)
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<bool, E> {
+        Ok(false)
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<bool, E> {
+        Ok(false)
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<bool, E> {
+        if v.is_finite() {
+            Ok(false)
+        } else {
+            Err(E::custom("number out of range"))
+        }
+    }
+
+    fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<bool, E> {
+        Ok(false)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<bool, E> {
+        Ok(false)
+    }
+
+    fn visit_string<E: de::Error>(self, _: String) -> Result<bool, E> {
+        Ok(false)
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<bool, E> {
+        Ok(false)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<bool, E> {
+        Ok(false)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<bool, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+        let child = enter_depth(self.0)?;
+        drain_seq(&mut seq, child)?;
+        Ok(false)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+        let child = enter_depth(self.0)?;
+        drain_map(&mut map, child)?;
+        Ok(true)
+    }
+}
+
 #[inline]
 pub(crate) fn validate_document_str(text: &str) -> Result<(), serde_json::Error> {
     let mut de = serde_json::Deserializer::from_str(text);

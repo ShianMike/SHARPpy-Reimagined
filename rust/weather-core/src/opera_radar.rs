@@ -53,6 +53,7 @@ struct CoverageCollection {
 }
 #[derive(Deserialize)]
 struct Coverage {
+    #[serde(deserialize_with = "crate::bridge_cache::deserialize_literal_value_map")]
     parameters: HashMap<String, serde_json::Value>,
     links: Vec<Link>,
     domain: Domain,

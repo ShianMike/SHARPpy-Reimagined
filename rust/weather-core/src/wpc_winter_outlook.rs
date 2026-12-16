@@ -259,7 +259,7 @@ pub fn parse_wssi_geojson(
     let mut by_tier: BTreeMap<i64, TierCandidates> = BTreeMap::new();
     let mut next_seq = 0usize;
 
-    let feature_count = stream_feature_collection::<WssiProps, _>(
+    let outcome = stream_feature_collection::<WssiProps, _>(
         payload,
         "WPC WSSI payload",
         None,
@@ -321,7 +321,7 @@ pub fn parse_wssi_geojson(
             })
         },
     )?;
-    if feature_count == 0 {
+    if outcome.total_count == 0 {
         return Ok(None);
     }
 

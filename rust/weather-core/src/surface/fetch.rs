@@ -75,7 +75,7 @@ impl JsonSource for SurfaceClient {
             .error_for_status()
             .map_err(|error| error.to_string())?;
         let raw = crate::http::body(response, MAX_BYTES).await?;
-        let value: Value = serde_json::from_slice(&raw)
+        let value: Value = crate::bridge_cache::deserialize_literal_json_slice(&raw)
             .map_err(|error| format!("NWS API returned invalid JSON: {error}"))?;
         if !value.is_object() {
             return Err("NWS API response root is not an object".into());

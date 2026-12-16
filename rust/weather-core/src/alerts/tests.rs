@@ -582,6 +582,91 @@ async fn uncached_history_is_rejected_before_the_network() {
 }
 
 #[tokio::test]
+async fn colour_lookup_and_snapshot_fetch_ignore_raw_value_sentinel_keys() {
+    let storm_colours_raw = br#"{
+        "$serde_json::private::RawValue": "not-json",
+        "extra": { "$serde_json::private::RawValue": "not-json" },
+        "drawingInfo": {
+            "$serde_json::private::RawValue": "not-json",
+            "renderer": {
+                "uniqueValueGroups": [{
+                    "classes": [{
+                        "$serde_json::private::RawValue": "not-json",
+                        "symbol": {
+                            "$serde_json::private::RawValue": "not-json",
+                            "outline": { "color": [255, 0, 0, 255] }
+                        },
+                        "values": [["TO", "W"]]
+                    }]
+                }]
+            }
+        }
+    }"#;
+    let zone_colours_raw = br#"{
+        "$serde_json::private::RawValue": "not-json",
+        "drawingInfo": {
+            "renderer": {
+                "uniqueValueGroups": [{
+                    "classes": [{
+                        "$serde_json::private::RawValue": "not-json",
+                        "symbol": { "color": [255, 255, 0, 255] },
+                        "values": [["Tornado Watch"]]
+                    }]
+                }]
+            }
+        }
+    }"#;
+
+    // Sanity check: ordinary `serde_json::Value` deserialization under `features = ["raw_value"]`
+    // rejects this payload, whereas literal deserialization treats the reserved key as data.
+    assert!(serde_json::from_slice::<Value>(storm_colours_raw).is_err());
+
+    let mut responses = std::collections::HashMap::new();
+    for (layer, body) in [
+        (0usize, storm_colours_raw.as_slice()),
+        (1, zone_colours_raw.as_slice()),
+    ] {
+        let mut colour_url = Url::parse(&format!("{BASE}/{layer}")).unwrap();
+        colour_url.query_pairs_mut().append_pair("f", "json");
+        responses.insert(colour_url.into(), body.to_vec());
+
+        let mut query_url = Url::parse(&format!("{BASE}/{layer}/query")).unwrap();
+        query_url.query_pairs_mut().extend_pairs([
+            ("f", "geojson"),
+            ("where", "sig IN ('W','A')"),
+            ("outFields", "*"),
+            ("outSR", "4326"),
+            ("geometryPrecision", "6"),
+            ("resultRecordCount", "4000"),
+        ]);
+        if layer == 1 {
+            query_url
+                .query_pairs_mut()
+                .append_pair("maxAllowableOffset", "0.001");
+        }
+        let features = if layer == 0 {
+            vec![feature("warning", "W")]
+        } else {
+            vec![feature("watch", "A")]
+        };
+        responses.insert(
+            query_url.into(),
+            serde_json::to_vec(&json!({ "features": features })).unwrap(),
+        );
+    }
+
+    let client = AlertsClient {
+        client: Err("mocked".into()),
+        colours: std::array::from_fn(|_| Mutex::new(None)),
+        responses: Some(responses),
+    };
+    let result = client.fetch(now(), now()).await.unwrap();
+    assert_eq!(result.alerts.len(), 2);
+    assert_eq!(result.alerts[0].colour, "#ff0000");
+    assert_eq!(result.alerts[1].colour, "#ffff00");
+}
+
+#[tokio::test]
 #[ignore = "live NWS warning/watch schemas; run explicitly"]
 async fn live_nws_snapshot_has_consistent_geometry_and_times() {
     let now = OffsetDateTime::now_utc();

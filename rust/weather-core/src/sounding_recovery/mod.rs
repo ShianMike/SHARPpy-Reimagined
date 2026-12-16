@@ -15,6 +15,7 @@ struct Payload {
     suffix: String,
     source: String,
     sidecar: Option<String>,
+    #[serde(deserialize_with = "crate::bridge_cache::deserialize_literal_value")]
     summary: Value,
 }
 

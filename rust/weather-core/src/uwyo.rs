@@ -63,6 +63,7 @@ fn bundled_catalog() -> &'static BundledCatalog {
     CATALOG.get_or_init(|| {
         #[derive(Deserialize)]
         struct RawCatalog {
+            #[serde(deserialize_with = "crate::bridge_cache::deserialize_literal_value_vec")]
             stations: Vec<Value>,
         }
         let parsed: RawCatalog =
@@ -136,7 +137,7 @@ fn json_float(value: Option<&Value>) -> f64 {
 
 pub fn parse_station_list(raw: &[u8]) -> Result<Vec<StationRecord>, String> {
     let text = String::from_utf8_lossy(raw);
-    let payload: Value = serde_json::from_str(&text)
+    let payload: Value = crate::bridge_cache::deserialize_literal_json_str(&text)
         .map_err(|e| format!("UWyo station list was not valid JSON: {e}"))?;
     let rows = payload
         .as_object()

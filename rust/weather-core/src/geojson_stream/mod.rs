@@ -16,11 +16,18 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 use serde_json::value::RawValue;
 use skip::{
     deserialize_raw_seed, drain_map, drain_seq, enter_depth, validate_document_str,
-    validate_raw_str, validate_raw_value, ValidatedSkipSeed, ROOT_DEPTH,
+    validate_raw_str, validate_raw_value, IsObjectSkipSeed, ValidatedSkipSeed, ROOT_DEPTH,
 };
 use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
+
+/// Summary of a streamed GeoJSON `FeatureCollection`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CollectionOutcome {
+    pub total_count: usize,
+    pub geometry_truncated: bool,
+}
 
 /// Per-product lightweight property extractor using a custom `MapAccess` loop so repeated
 /// keys obey `serde_json::Value` last-member-wins semantics and unknown fields are validated
@@ -39,10 +46,18 @@ pub(crate) trait FeatureProperties<'de>: Sized {
 pub(crate) struct FeatureGeometry<'a, 'de> {
     raw: Option<&'de RawValue>,
     remaining_depth: u8,
+    within_prefix: bool,
     truncated: &'a mut bool,
 }
 
 impl<'de> FeatureGeometry<'_, 'de> {
+    /// True when this feature was reached before hitting the shape cap or a prior feature's
+    /// point-budget truncation (matching the prefix scanned by the non-streaming decoder).
+    #[inline]
+    pub(crate) fn is_within_prefix(&self) -> bool {
+        self.within_prefix
+    }
+
     #[inline]
     pub(crate) fn is_admitted(&self) -> bool {
         !*self.truncated
@@ -133,6 +148,7 @@ struct FeatureSeed<'a, P, F> {
     remaining_depth: u8,
     admit_geometry: bool,
     geometry_truncated: &'a mut bool,
+    geometry_excluded: &'a mut bool,
     on_feature: &'a mut F,
     _marker: PhantomData<P>,
 }
@@ -149,6 +165,7 @@ where
             remaining_depth: u8,
             admit_geometry: bool,
             geometry_truncated: &'a mut bool,
+            geometry_excluded: &'a mut bool,
             on_feature: &'a mut F,
             _marker: PhantomData<P>,
         }
@@ -168,6 +185,7 @@ where
                 let field_depth = enter_depth(self.remaining_depth)?;
                 let mut properties: Option<P> = None;
                 let mut geometry_raw: Option<&'de RawValue> = None;
+                let mut geometry_is_object = false;
 
                 while let Some(key) = map.next_key::<Cow<'de, str>>()? {
                     match key.as_ref() {
@@ -181,14 +199,21 @@ where
                                 validate_raw_value(prev, field_depth)?;
                             }
                         }
+                        "geometry" => {
+                            geometry_is_object =
+                                map.next_value_seed(IsObjectSkipSeed(field_depth))?;
+                        }
                         _ => {
                             map.next_value_seed(ValidatedSkipSeed::new(field_depth))?;
                         }
                     }
                 }
 
-                let wants_geom =
-                    self.admit_geometry && properties.as_ref().is_some_and(P::wants_geometry);
+                let prop_wants_geom = properties.as_ref().is_some_and(P::wants_geometry);
+                if !self.admit_geometry && prop_wants_geom && geometry_is_object {
+                    *self.geometry_excluded = true;
+                }
+                let wants_geom = self.admit_geometry && prop_wants_geom;
                 let active_raw = if wants_geom {
                     geometry_raw
                 } else {
@@ -201,6 +226,7 @@ where
                 let mut geom = FeatureGeometry {
                     raw: active_raw,
                     remaining_depth: field_depth,
+                    within_prefix: self.admit_geometry,
                     truncated: self.geometry_truncated,
                 };
                 (self.on_feature)(properties, &mut geom).map_err(de::Error::custom)?;
@@ -243,6 +269,7 @@ where
             remaining_depth: self.remaining_depth,
             admit_geometry: self.admit_geometry,
             geometry_truncated: self.geometry_truncated,
+            geometry_excluded: self.geometry_excluded,
             on_feature: self.on_feature,
             _marker: PhantomData,
         })
@@ -252,7 +279,7 @@ where
 enum CollectionStatus {
     NotObject,
     MissingFeatures,
-    Features { total_count: usize },
+    Features(CollectionOutcome),
 }
 
 struct FeaturesSeqSeed<'a, P, F> {
@@ -267,7 +294,7 @@ where
     P: FeatureProperties<'de>,
     F: for<'g> FnMut(Option<P>, &mut FeatureGeometry<'g, 'de>) -> Result<(), serde_json::Error>,
 {
-    type Value = Option<usize>;
+    type Value = Option<CollectionOutcome>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         struct V<'a, P, F> {
@@ -284,7 +311,7 @@ where
                 &mut FeatureGeometry<'g, 'de>,
             ) -> Result<(), serde_json::Error>,
         {
-            type Value = Option<usize>;
+            type Value = Option<CollectionOutcome>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("features array")
             }
@@ -292,6 +319,7 @@ where
                 let elem_depth = enter_depth(self.remaining_depth)?;
                 let mut raw_index = 0usize;
                 let mut geometry_truncated = false;
+                let mut geometry_excluded = false;
                 loop {
                     let within_cap = self.max_shapes.is_none_or(|cap| raw_index < cap);
                     let admit_geometry = within_cap && !geometry_truncated;
@@ -299,6 +327,7 @@ where
                         remaining_depth: elem_depth,
                         admit_geometry,
                         geometry_truncated: &mut geometry_truncated,
+                        geometry_excluded: &mut geometry_excluded,
                         on_feature: self.on_feature,
                         _marker: PhantomData,
                     })?
@@ -307,7 +336,10 @@ where
                     };
                     raw_index += 1;
                 }
-                Ok(Some(raw_index))
+                Ok(Some(CollectionOutcome {
+                    total_count: raw_index,
+                    geometry_truncated: geometry_truncated || geometry_excluded,
+                }))
             }
             fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
                 Ok(None)
@@ -396,7 +428,7 @@ where
                 let Some(raw) = features_raw else {
                     return Ok(CollectionStatus::MissingFeatures);
                 };
-                let count_opt = deserialize_raw_seed(
+                let outcome_opt = deserialize_raw_seed(
                     raw,
                     FeaturesSeqSeed::<P, F> {
                         remaining_depth: val_depth,
@@ -405,8 +437,8 @@ where
                         _marker: PhantomData,
                     },
                 )?;
-                Ok(match count_opt {
-                    Some(total_count) => CollectionStatus::Features { total_count },
+                Ok(match outcome_opt {
+                    Some(outcome) => CollectionStatus::Features(outcome),
                     None => CollectionStatus::MissingFeatures,
                 })
             }
@@ -452,13 +484,13 @@ where
 /// Stream a GeoJSON `FeatureCollection` from `payload`, preserving exact error messages
 /// (`"{prefix} is not UTF-8: ..."`, `"{prefix} is not valid JSON: ..."`,
 /// `"{prefix} is not a GeoJSON object"`, `"{prefix} has no feature list"`) and returning
-/// the raw length of the final `"features"` array.
+/// the raw feature count and geometry budget truncation status of the final `"features"` array.
 pub(crate) fn stream_feature_collection<P, F>(
     payload: &[u8],
     prefix: &str,
     max_shapes: Option<usize>,
     mut on_feature: F,
-) -> Result<usize, String>
+) -> Result<CollectionOutcome, String>
 where
     P: for<'de> FeatureProperties<'de>,
     F: for<'g, 'de> FnMut(
@@ -487,6 +519,6 @@ where
     match status {
         CollectionStatus::NotObject => Err(format!("{prefix} is not a GeoJSON object")),
         CollectionStatus::MissingFeatures => Err(format!("{prefix} has no feature list")),
-        CollectionStatus::Features { total_count } => Ok(total_count),
+        CollectionStatus::Features(outcome) => Ok(outcome),
     }
 }

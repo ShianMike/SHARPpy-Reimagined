@@ -73,6 +73,10 @@ pub struct OutlookLayer {
     pub(crate) valid_from_dt: Option<OffsetDateTime>,
     #[serde(skip)]
     pub(crate) valid_to_dt: Option<OffsetDateTime>,
+    #[serde(skip)]
+    pub(crate) prefix_window_valid: bool,
+    #[serde(skip)]
+    pub(crate) geometry_truncated: bool,
 }
 
 impl OutlookLayer {
@@ -92,6 +96,8 @@ impl OutlookLayer {
         valid_from_dt: Option<OffsetDateTime>,
         valid_to_dt: Option<OffsetDateTime>,
     ) -> Self {
+        let prefix_window_valid =
+            matches!((valid_from_dt, valid_to_dt), (Some(from), Some(to)) if from < to);
         Self {
             key,
             title,
@@ -106,7 +112,17 @@ impl OutlookLayer {
             areas,
             valid_from_dt,
             valid_to_dt,
+            prefix_window_valid,
+            geometry_truncated: false,
         }
+    }
+
+    /// Whether this layer can be cached and selected by an outlook client without silently
+    /// promoting geometry-truncated or empty-polygon layers whose valid window came only from
+    /// features excluded by the shape or point budget.
+    pub(crate) fn qualifies_for_client(&self) -> bool {
+        matches!((self.valid_from_dt, self.valid_to_dt), (Some(from), Some(to)) if from < to)
+            && (self.prefix_window_valid || (!self.geometry_truncated && !self.areas.is_empty()))
     }
     /// State names for the highest non-hatched risk shown in the briefing.
     pub fn affected_states(&self) -> Vec<&'static str> {
@@ -586,17 +602,25 @@ pub fn parse_outlook(
     let mut valid_from: Option<OffsetDateTime> = None;
     let mut valid_to: Option<OffsetDateTime> = None;
     let mut issued: Option<OffsetDateTime> = None;
+    let mut prefix_valid_from: Option<OffsetDateTime> = None;
+    let mut prefix_valid_to: Option<OffsetDateTime> = None;
 
-    stream_feature_collection::<SpcProps, _>(
+    let outcome = stream_feature_collection::<SpcProps, _>(
         payload,
         "outlook payload",
         Some(MAX_SHAPES_PER_LAYER),
         |properties, geom| {
             let props = properties.as_ref();
             if let Some(props) = props {
-                valid_from = valid_from.or_else(|| parse_stamp(props.valid.as_deref()));
-                valid_to = valid_to.or_else(|| parse_stamp(props.expire.as_deref()));
+                let vf = parse_stamp(props.valid.as_deref());
+                let vt = parse_stamp(props.expire.as_deref());
+                valid_from = valid_from.or(vf);
+                valid_to = valid_to.or(vt);
                 issued = issued.or_else(|| parse_stamp(props.issue.as_deref()));
+                if geom.is_within_prefix() {
+                    prefix_valid_from = prefix_valid_from.or(vf);
+                    prefix_valid_to = prefix_valid_to.or(vt);
+                }
             }
             if !geom.is_admitted() {
                 return Ok(());
@@ -663,6 +687,8 @@ pub fn parse_outlook(
 
     let subtitle = format_window_subtitle(label, valid_from, valid_to);
     let spec = product_spec(product);
+    let prefix_window_valid =
+        matches!((prefix_valid_from, prefix_valid_to), (Some(from), Some(to)) if from < to);
     Ok(OutlookLayer {
         key: "spc_outlook".into(),
         title: format!(
@@ -680,6 +706,8 @@ pub fn parse_outlook(
         areas,
         valid_from_dt: valid_from,
         valid_to_dt: valid_to,
+        prefix_window_valid,
+        geometry_truncated: outcome.geometry_truncated,
     })
 }
 
@@ -698,6 +726,8 @@ pub struct OutlookClient {
     layers: Mutex<HashMap<String, CacheEntry>>,
     day_misses: Mutex<HashMap<String, Instant>>,
     discussions: Mutex<HashMap<u8, DiscussionCacheEntry>>,
+    #[cfg(test)]
+    responses: Option<HashMap<String, Option<Vec<u8>>>>,
 }
 
 pub fn client() -> &'static OutlookClient {
@@ -723,6 +753,8 @@ impl Default for OutlookClient {
             layers: Mutex::new(HashMap::new()),
             day_misses: Mutex::new(HashMap::new()),
             discussions: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            responses: None,
         }
     }
 }
@@ -884,8 +916,7 @@ impl OutlookClient {
             return Ok(None);
         };
         let parsed = parse_outlook(&bytes, &request.url, request.day, &request.label, product)?;
-        if !matches!((parsed.valid_from_dt, parsed.valid_to_dt), (Some(from), Some(to)) if from < to)
-        {
+        if !parsed.qualifies_for_client() {
             return Err("the outlook has no valid issuance window".into());
         }
         let layer = Arc::new(parsed);
@@ -973,6 +1004,10 @@ impl OutlookClient {
     }
 
     async fn download(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
+        #[cfg(test)]
+        if let Some(ref map) = self.responses {
+            return Ok(map.get(url).cloned().flatten());
+        }
         let response = self
             .client
             .as_ref()
@@ -1063,6 +1098,7 @@ mod tests {
             layers: Mutex::default(),
             day_misses: Mutex::default(),
             discussions: Mutex::default(),
+            responses: None,
         };
         let now = instant("2025-05-14T09:00:00Z");
         for (day, product, valid, expires) in [
@@ -1157,5 +1193,159 @@ mod tests {
             parse_outlook(admitted_payload.as_bytes(), "u", 1, "Day 1", "cat").unwrap();
         assert_eq!(admitted_layer.areas.len(), 1);
         assert_eq!(admitted_layer.areas[0].rank, i64::MAX);
+    }
+
+    #[tokio::test]
+    async fn post_cutoff_timestamps_do_not_preempt_covering_spc_fallback_or_promote_empty_layer() {
+        let now = instant("2025-05-14T15:00:00Z");
+        let valid_time = instant("2023-03-31T18:00:00Z");
+        let cands = candidates_for(valid_time, now, "cat");
+        assert!(cands.len() >= 2);
+
+        let poly = serde_json::json!({
+            "type": "Polygon",
+            "coordinates": [[[-98.0, 35.0], [-95.0, 35.0], [-95.0, 37.0], [-98.0, 37.0], [-98.0, 35.0]]]
+        });
+        let intact_second = sample_payload("202303311300", "202304011200", "202303311245");
+
+        // 1) 256-feature shape cap: first candidate lacks timestamps in the 256-feature prefix
+        // and drops feature #257's HIGH polygon; client must fall through to second candidate.
+        let mut shape_capped_features: Vec<serde_json::Value> = (0..MAX_SHAPES_PER_LAYER)
+            .map(|_| {
+                serde_json::json!({
+                    "type": "Feature",
+                    "properties": { "DN": 3, "LABEL": "MRGL" },
+                    "geometry": poly
+                })
+            })
+            .collect();
+        shape_capped_features.push(serde_json::json!({
+            "type": "Feature",
+            "properties": {
+                "DN": 8,
+                "LABEL": "HIGH",
+                "VALID": "202303311630",
+                "EXPIRE": "202304011200",
+                "ISSUE": "202303311619"
+            },
+            "geometry": poly
+        }));
+        let shape_capped_bytes = serde_json::json!({
+            "type": "FeatureCollection",
+            "features": shape_capped_features
+        })
+        .to_string()
+        .into_bytes();
+
+        let mut map = HashMap::new();
+        map.insert(cands[0].url.clone(), Some(shape_capped_bytes));
+        map.insert(cands[1].url.clone(), Some(intact_second.clone()));
+        let client = OutlookClient {
+            client: Err("mocked".into()),
+            layers: Mutex::default(),
+            day_misses: Mutex::default(),
+            discussions: Mutex::default(),
+            responses: Some(map),
+        };
+        let resolved = client
+            .fetch(valid_time, now, "cat")
+            .await
+            .unwrap()
+            .expect("must fall back to second covering candidate");
+        assert_eq!(resolved.source_url, cands[1].url);
+        assert!(resolved.areas.iter().any(|a| a.label == "HIGH"));
+        assert!(client.cache_get(&cands[0].url).is_none());
+
+        // 2) Point-budget truncation on feature #0 followed by feature #1 supplying timestamps.
+        let dense_ring: Vec<[f64; 2]> = (0..90_000)
+            .map(|i| {
+                let angle = (i as f64) * 0.00005;
+                [-95.0 + angle.cos(), 36.0 + angle.sin()]
+            })
+            .collect();
+        let point_capped_bytes = serde_json::json!({
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": { "DN": 3, "LABEL": "MRGL" },
+                    "geometry": {
+                        "type": "MultiPolygon",
+                        "coordinates": [
+                            [&dense_ring], [&dense_ring], [&dense_ring],
+                            [&dense_ring], [&dense_ring], [&dense_ring]
+                        ]
+                    }
+                },
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "DN": 8,
+                        "LABEL": "HIGH",
+                        "VALID": "202303311630",
+                        "EXPIRE": "202304011200",
+                        "ISSUE": "202303311619"
+                    },
+                    "geometry": poly
+                }
+            ]
+        })
+        .to_string()
+        .into_bytes();
+
+        let mut point_map = HashMap::new();
+        point_map.insert(cands[0].url.clone(), Some(point_capped_bytes));
+        point_map.insert(cands[1].url.clone(), Some(intact_second));
+        let point_client = OutlookClient {
+            client: Err("mocked".into()),
+            layers: Mutex::default(),
+            day_misses: Mutex::default(),
+            discussions: Mutex::default(),
+            responses: Some(point_map),
+        };
+        let point_resolved = point_client
+            .fetch(valid_time, now, "cat")
+            .await
+            .unwrap()
+            .expect("point-truncated candidate must yield to intact covering candidate");
+        assert_eq!(point_resolved.source_url, cands[1].url);
+        assert!(point_client.cache_get(&cands[0].url).is_none());
+
+        // 3) Zero-polygon truncated candidate alone is not promoted or cached as a quiet outlook.
+        let mut empty_prefix = vec![serde_json::Value::Null; MAX_SHAPES_PER_LAYER];
+        empty_prefix.push(serde_json::json!({
+            "type": "Feature",
+            "properties": {
+                "DN": 8,
+                "LABEL": "HIGH",
+                "VALID": "202303311630",
+                "EXPIRE": "202304011200"
+            },
+            "geometry": poly
+        }));
+        let empty_trunc_bytes = serde_json::json!({
+            "type": "FeatureCollection",
+            "features": empty_prefix
+        })
+        .to_string()
+        .into_bytes();
+
+        let mut only_empty_map = HashMap::new();
+        only_empty_map.insert(cands[0].url.clone(), Some(empty_trunc_bytes.clone()));
+        only_empty_map.insert(live_request(1, "cat").url, Some(empty_trunc_bytes));
+        let empty_client = OutlookClient {
+            client: Err("mocked".into()),
+            layers: Mutex::default(),
+            day_misses: Mutex::default(),
+            discussions: Mutex::default(),
+            responses: Some(only_empty_map),
+        };
+        assert!(empty_client
+            .fetch(valid_time, now, "cat")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(empty_client.fetch_latest(1, "cat").await.is_err());
+        assert!(empty_client.day_misses.lock().unwrap().is_empty());
     }
 }

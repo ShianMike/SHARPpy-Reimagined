@@ -19,6 +19,8 @@ pub const HISTORY_UNAVAILABLE: &str =
 pub struct AlertsClient {
     client: Result<Client, String>,
     colours: [Mutex<Option<Arc<parse::Colours>>>; 2],
+    #[cfg(test)]
+    responses: Option<std::collections::HashMap<String, Vec<u8>>>,
 }
 
 impl Default for AlertsClient {
@@ -31,6 +33,8 @@ impl Default for AlertsClient {
                 .build()
                 .map_err(|error| error.to_string()),
             colours: std::array::from_fn(|_| Mutex::new(None)),
+            #[cfg(test)]
+            responses: None,
         }
     }
 }
@@ -102,6 +106,13 @@ impl AlertsClient {
     }
 
     async fn bytes(&self, url: Url) -> Result<Vec<u8>, String> {
+        #[cfg(test)]
+        if let Some(ref map) = self.responses {
+            return map
+                .get(url.as_str())
+                .cloned()
+                .ok_or_else(|| format!("NWS alerts could not be read: unmocked URL {url}"));
+        }
         let response = self
             .client
             .as_ref()
@@ -118,7 +129,7 @@ impl AlertsClient {
 
     async fn json(&self, url: Url) -> Result<Value, String> {
         let body = self.bytes(url).await?;
-        let payload: Value = serde_json::from_slice(&body)
+        let payload: Value = crate::bridge_cache::deserialize_literal_json_slice(&body)
             .map_err(|error| format!("NWS alerts could not be read: {error}"))?;
         if !payload.is_object() || payload.get("error").is_some() {
             return Err("NWS did not return a usable alert collection".into());

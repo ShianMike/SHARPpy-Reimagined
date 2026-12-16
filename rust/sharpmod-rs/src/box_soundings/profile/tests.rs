@@ -238,3 +238,52 @@ fn cancellation_and_workload_limits_are_enforced_before_returning_a_result() {
         Err(Error::Invalid(_))
     ));
 }
+
+#[test]
+fn hybrid_terrain_columns_with_deep_valleys_and_multi_level_vorticity_match_log_p_mean() {
+    // Exercise `base_offset > 0` (multiple below-mountain valley levels skipped),
+    // monotonic descending cursor progression across interleaved hybrid pressures,
+    // and vorticity retention on the first adequate common level.
+    let valley = point(
+        &[1010.0, 980.0, 950.0, 880.0, 750.0, 500.0],
+        &[50.0, 310.0, 580.0, 1220.0, 2550.0, 5600.0],
+        &[32.0, 29.5, 27.0, 21.0, 10.0, -12.0],
+        0.002,
+        8.0,
+    );
+    let plateau = point(
+        &[890.0, 820.0, 700.0, 500.0],
+        &[1150.0, 1820.0, 3100.0, 5640.0],
+        &[22.0, 16.0, 6.0, -11.0],
+        0.002,
+        14.0,
+    );
+    let vort_v = [(950.0, 3.0e-4), (890.0, 2.0e-4), (750.0, 1.0e-4)];
+    let vort_p = [(890.0, 4.0e-4), (700.0, 2.0e-4)];
+    let cols = [
+        Column {
+            profile: &valley,
+            overlap_area: 1.0,
+            vorticity: &vort_v,
+        },
+        Column {
+            profile: &plateau,
+            overlap_area: 3.0,
+            vorticity: &vort_p,
+        },
+    ];
+    let result = run(&cols, 4.0).unwrap();
+    assert_eq!(result.surface_pressure_hpa, 890.0);
+    // Common levels <= 890: [890, 880, 820, 750, 700, 500]
+    assert_eq!(result.profile.level_count, 6);
+    assert_eq!(
+        &result.profile.matrix[..6],
+        &[890.0, 880.0, 820.0, 750.0, 700.0, 500.0]
+    );
+    // Surface vorticity at 890 hPa: (1 * 2e-4 + 3 * 4e-4) / 4 = 3.5e-4
+    assert!((result.profile.surface_relative_vorticity.unwrap() - 3.5e-4).abs() < 1.0e-15);
+    // At 890 hPa, valley interpolates between 950 hPa (580 m) and 880 hPa (1220 m).
+    let frac_890 = (890.0_f64 / 950.0).ln() / (880.0_f64 / 950.0).ln();
+    let expected_z_890 = ((580.0 + frac_890 * (1220.0 - 580.0)) + 3.0 * 1150.0) / 4.0;
+    assert!((result.profile.matrix[6] - expected_z_890).abs() < 1.0e-11);
+}

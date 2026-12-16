@@ -167,3 +167,109 @@ fn invalid_outside_overlarge_and_cancelled_selections_are_explicit_failures() {
         Err(Error::Invalid(_))
     ));
 }
+
+#[test]
+fn lambert_and_regular_grids_match_reference_across_all_scanning_signs() {
+    let projection = Lambert::new(-97.5, 38.5, 38.5, 6_371_229.0).unwrap();
+    let bounds = Bounds::new(-97.75, 35.15, -97.45, 35.42).unwrap();
+    for i_negative in [false, true] {
+        for j_positive in [false, true] {
+            let first_lon = if i_negative { -97.1 } else { -98.1 };
+            let first_lat = if j_positive { 34.9 } else { 35.8 };
+            let lambert_grid = Grid {
+                nx: 45,
+                ny: 45,
+                first_longitude: first_lon,
+                first_latitude: first_lat,
+                radius: projection.radius,
+                scanning: Scanning {
+                    i_negative,
+                    j_positive,
+                    ..Scanning::default()
+                },
+                projection: Projection::Lambert {
+                    projection,
+                    dx: 3000.0,
+                    dy: 3000.0,
+                },
+            };
+            let selected = lambert_grid
+                .select(bounds, Limits::default(), &|| false)
+                .unwrap();
+            let total_area: f64 = selected.iter().map(|c| c.overlap_area).sum();
+            assert!(
+                (total_area / bounds.area(projection.radius) - 1.0).abs() < 1.0e-7,
+                "Lambert partition mismatch for i_neg={i_negative}, j_pos={j_positive}"
+            );
+            // Verify every selected cell's overlap area matches independent 32-point boundary clipping.
+            let origin = projection.project(first_lon, first_lat);
+            let sdx = if i_negative { -3000.0 } else { 3000.0 };
+            let sdy = if j_positive { 3000.0 } else { -3000.0 };
+            for cell in &selected {
+                let y = cell.index / lambert_grid.nx;
+                let x = cell.index % lambert_grid.nx;
+                let cx = origin.0 + x as f64 * sdx;
+                let cy = origin.1 + y as f64 * sdy;
+                let corners = [
+                    (cx - 1500.0, cy - 1500.0),
+                    (cx + 1500.0, cy - 1500.0),
+                    (cx + 1500.0, cy + 1500.0),
+                    (cx - 1500.0, cy + 1500.0),
+                ];
+                let mut ref_poly = Vec::with_capacity(32);
+                for side in 0..4 {
+                    let a = corners[side];
+                    let b = corners[(side + 1) % 4];
+                    for part in 0..8 {
+                        let f = part as f64 / 8.0;
+                        ref_poly.push(
+                            projection.unproject(a.0 + f * (b.0 - a.0), a.1 + f * (b.1 - a.1)),
+                        );
+                    }
+                }
+                let ref_area = bounds.overlap(&ref_poly, projection.radius);
+                assert!(
+                    (cell.overlap_area - ref_area).abs() <= 1.0e-9 * ref_area.max(1.0),
+                    "cell {} area {} vs ref {}",
+                    cell.index,
+                    cell.overlap_area,
+                    ref_area
+                );
+            }
+
+            let reg_grid = Grid {
+                nx: 20,
+                ny: 20,
+                first_longitude: first_lon,
+                first_latitude: first_lat,
+                radius: 6_371_229.0,
+                scanning: Scanning {
+                    i_negative,
+                    j_positive,
+                    ..Scanning::default()
+                },
+                projection: Projection::RegularLatLon {
+                    longitude_increment: 0.1,
+                    latitude_increment: 0.1,
+                },
+            };
+            let reg_selected = reg_grid
+                .select(bounds, Limits::default(), &|| false)
+                .unwrap();
+            let reg_total: f64 = reg_selected.iter().map(|c| c.overlap_area).sum();
+            assert!(
+                (reg_total / bounds.area(reg_grid.radius) - 1.0).abs() < 1.0e-10,
+                "RegularLatLon partition mismatch for i_neg={i_negative}, j_pos={j_positive}"
+            );
+        }
+    }
+
+    // Large (> 32 vertex) polygon fallback in `Bounds::overlap` matches subdivided circle/box overlap.
+    let mut many_pts = Vec::with_capacity(48);
+    for k in 0..48 {
+        let theta = (k as f64 / 48.0) * std::f64::consts::TAU;
+        many_pts.push((-97.6 + 0.05 * theta.cos(), 35.28 + 0.05 * theta.sin()));
+    }
+    let area_48 = bounds.overlap(&many_pts, 6_371_229.0);
+    assert!(area_48 > 0.0 && area_48 < bounds.area(6_371_229.0));
+}

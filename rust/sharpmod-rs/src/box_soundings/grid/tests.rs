@@ -273,3 +273,53 @@ fn lambert_and_regular_grids_match_reference_across_all_scanning_signs() {
     let area_48 = bounds.overlap(&many_pts, 6_371_229.0);
     assert!(area_48 > 0.0 && area_48 < bounds.area(6_371_229.0));
 }
+
+#[test]
+fn lambert_selection_unwinds_immediately_when_cancelled_before_or_during_edge_building() {
+    let projection = Lambert::new(-97.5, 38.5, 38.5, 6_371_229.0).unwrap();
+    let grid = Grid {
+        nx: 120,
+        ny: 40,
+        first_longitude: -99.0,
+        first_latitude: 34.8,
+        radius: projection.radius,
+        scanning: Scanning {
+            j_positive: true,
+            ..Scanning::default()
+        },
+        projection: Projection::Lambert {
+            projection,
+            dx: 3000.0,
+            dy: 3000.0,
+        },
+    };
+    let bounds = Bounds::new(-98.8, 35.1, -96.4, 35.2).unwrap();
+    assert!(
+        grid.select(bounds, Limits::default(), &|| false)
+            .unwrap()
+            .len()
+            > 64
+    );
+
+    let immediate_calls = std::cell::Cell::new(0);
+    assert_eq!(
+        grid.select(bounds, Limits::default(), &|| {
+            immediate_calls.set(immediate_calls.get() + 1);
+            true
+        })
+        .unwrap_err(),
+        Error::Cancelled
+    );
+    assert_eq!(immediate_calls.get(), 1);
+
+    let mid_row_calls = std::cell::Cell::new(0);
+    assert_eq!(
+        grid.select(bounds, Limits::default(), &|| {
+            mid_row_calls.set(mid_row_calls.get() + 1);
+            mid_row_calls.get() == 2
+        })
+        .unwrap_err(),
+        Error::Cancelled
+    );
+    assert_eq!(mid_row_calls.get(), 2);
+}

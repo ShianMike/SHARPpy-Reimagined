@@ -352,53 +352,61 @@ impl Grid {
                 // Share unprojected 9-point horizontal and vertical cell edges across
                 // neighboring cells in the window, cutting boundary `unproject` calls
                 // from 32 per cell to ~15 while deferring center `unproject` to hits.
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
                 let cols = nx_win as usize;
-                let build_horiz_row = |y_edge: f64, dst: &mut Vec<[Coordinate; 9]>| {
-                    dst.clear();
-                    if cols == 0 {
-                        return;
-                    }
-                    let mut prev_corner = if dx >= 0.0 {
-                        projection.unproject(origin.0 + x_start as f64 * dx - half_dx, y_edge)
-                    } else {
-                        projection.unproject(origin.0 + x_start as f64 * dx + half_dx, y_edge)
-                    };
-                    for col in 0..cols {
-                        let x = x_start + col as i64;
-                        let cx = origin.0 + x as f64 * dx;
-                        let x0 = cx - half_dx;
-                        let x1 = cx + half_dx;
-                        let mut seg = [(0.0_f64, 0.0_f64); 9];
-                        if dx >= 0.0 {
-                            seg[0] = prev_corner;
-                            for (part, slot) in seg.iter_mut().enumerate().take(8).skip(1) {
-                                *slot =
-                                    projection.unproject(x0 + (part as f64 * 0.125) * adx, y_edge);
-                            }
-                            let end_corner = projection.unproject(x1, y_edge);
-                            seg[8] = end_corner;
-                            prev_corner = end_corner;
-                        } else {
-                            let start_corner = projection.unproject(x0, y_edge);
-                            seg[0] = start_corner;
-                            for (part, slot) in seg.iter_mut().enumerate().take(8).skip(1) {
-                                *slot =
-                                    projection.unproject(x0 + (part as f64 * 0.125) * adx, y_edge);
-                            }
-                            seg[8] = prev_corner;
-                            prev_corner = start_corner;
+                let build_horiz_row =
+                    |y_edge: f64, dst: &mut Vec<[Coordinate; 9]>| -> Result<(), Error> {
+                        dst.clear();
+                        if cols == 0 {
+                            return Ok(());
                         }
-                        dst.push(seg);
-                    }
-                };
+                        let mut prev_corner = if dx >= 0.0 {
+                            projection.unproject(origin.0 + x_start as f64 * dx - half_dx, y_edge)
+                        } else {
+                            projection.unproject(origin.0 + x_start as f64 * dx + half_dx, y_edge)
+                        };
+                        for col in 0..cols {
+                            if col > 0 && col % 64 == 0 && cancelled() {
+                                return Err(Error::Cancelled);
+                            }
+                            let x = x_start + col as i64;
+                            let cx = origin.0 + x as f64 * dx;
+                            let x0 = cx - half_dx;
+                            let x1 = cx + half_dx;
+                            let mut seg = [(0.0_f64, 0.0_f64); 9];
+                            if dx >= 0.0 {
+                                seg[0] = prev_corner;
+                                for (part, slot) in seg.iter_mut().enumerate().take(8).skip(1) {
+                                    *slot = projection
+                                        .unproject(x0 + (part as f64 * 0.125) * adx, y_edge);
+                                }
+                                let end_corner = projection.unproject(x1, y_edge);
+                                seg[8] = end_corner;
+                                prev_corner = end_corner;
+                            } else {
+                                let start_corner = projection.unproject(x0, y_edge);
+                                seg[0] = start_corner;
+                                for (part, slot) in seg.iter_mut().enumerate().take(8).skip(1) {
+                                    *slot = projection
+                                        .unproject(x0 + (part as f64 * 0.125) * adx, y_edge);
+                                }
+                                seg[8] = prev_corner;
+                                prev_corner = start_corner;
+                            }
+                            dst.push(seg);
+                        }
+                        Ok(())
+                    };
 
                 let mut shared_horiz = Vec::with_capacity(cols);
                 let mut next_horiz = Vec::with_capacity(cols);
                 let first_cy = origin.1 + y_start as f64 * dy;
                 if dy >= 0.0 {
-                    build_horiz_row(first_cy - half_dy, &mut shared_horiz);
+                    build_horiz_row(first_cy - half_dy, &mut shared_horiz)?;
                 } else {
-                    build_horiz_row(first_cy + half_dy, &mut shared_horiz);
+                    build_horiz_row(first_cy + half_dy, &mut shared_horiz)?;
                 }
 
                 let build_vert_edge =
@@ -421,9 +429,9 @@ impl Grid {
                     let y0 = cy - half_dy;
                     let y1 = cy + half_dy;
                     if dy >= 0.0 {
-                        build_horiz_row(y1, &mut next_horiz);
+                        build_horiz_row(y1, &mut next_horiz)?;
                     } else {
-                        build_horiz_row(y0, &mut next_horiz);
+                        build_horiz_row(y0, &mut next_horiz)?;
                     }
                     let (bot_row, top_row) = if dy >= 0.0 {
                         (&shared_horiz, &next_horiz)
@@ -433,6 +441,9 @@ impl Grid {
 
                     let mut saved_vert = [(0.0_f64, 0.0_f64); 9];
                     for (col, x) in (x_start..=x_end).enumerate() {
+                        if col > 0 && col % 64 == 0 && cancelled() {
+                            return Err(Error::Cancelled);
+                        }
                         let cx = origin.0 + x as f64 * dx;
                         let bot = &bot_row[col];
                         let top = &top_row[col];

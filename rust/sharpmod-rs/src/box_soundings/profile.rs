@@ -245,11 +245,17 @@ pub fn aggregate(
     pressures.sort_by(|a, b| b.total_cmp(a));
     pressures.dedup_by(|a, b| (*a - *b).abs() < 1.0e-8);
 
+    if cancelled() {
+        return Err(Error::Cancelled);
+    }
     let prep_started = Instant::now();
-    let mut prepared: Vec<PreparedColumn<'_>> = valid_with_l0
-        .iter()
-        .map(|&(column, level0)| PreparedColumn::new(column, level0, surface))
-        .collect();
+    let mut prepared = Vec::with_capacity(valid_with_l0.len());
+    for (idx, &(column, level0)) in valid_with_l0.iter().enumerate() {
+        if idx > 0 && idx % 16 == 0 && cancelled() {
+            return Err(Error::Cancelled);
+        }
+        prepared.push(PreparedColumn::new(column, level0, surface));
+    }
     interpolation += prep_started.elapsed();
 
     let mut rows = Vec::<[f64; 9]>::with_capacity(pressures.len());

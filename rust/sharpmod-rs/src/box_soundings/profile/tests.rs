@@ -240,6 +240,44 @@ fn cancellation_and_workload_limits_are_enforced_before_returning_a_result() {
 }
 
 #[test]
+fn immediate_and_preparation_cancellation_unwind_without_preparing_all_columns() {
+    let valid = point(&[1000.0, 900.0], &[0.0, 1000.0], &[30.0, 20.0], 0.001, 5.0);
+    let bounds = Bounds::new(-98.0, 35.0, -97.0, 36.0).unwrap();
+    let immediate_calls = Cell::new(0);
+    assert_eq!(
+        aggregate(
+            &[column(&valid, 1.0)],
+            bounds,
+            1.0,
+            Limits::default(),
+            &|| {
+                immediate_calls.set(immediate_calls.get() + 1);
+                true
+            }
+        )
+        .unwrap_err(),
+        Error::Cancelled
+    );
+    assert_eq!(immediate_calls.get(), 1);
+
+    let mut single_level = valid;
+    single_level.matrix[1] = MISSING;
+    let columns: Vec<_> = (0..20).map(|_| column(&single_level, 1.0)).collect();
+    for cancel_on_call in [2, 3] {
+        let calls = Cell::new(0);
+        assert_eq!(
+            aggregate(&columns, bounds, 20.0, Limits::default(), &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == cancel_on_call
+            })
+            .unwrap_err(),
+            Error::Cancelled
+        );
+        assert_eq!(calls.get(), cancel_on_call);
+    }
+}
+
+#[test]
 fn hybrid_terrain_columns_with_deep_valleys_and_multi_level_vorticity_match_log_p_mean() {
     // Exercise `base_offset > 0` (multiple below-mountain valley levels skipped),
     // monotonic descending cursor progression across interleaved hybrid pressures,

@@ -30,6 +30,9 @@
 use pyo3::prelude::*;
 use ring::digest::{digest, SHA256};
 use std::f64::consts::PI;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::sync::LazyLock;
 use time::OffsetDateTime;
 
 // ---------------------------------------------------------------------------
@@ -148,6 +151,36 @@ struct UtcParts {
     minute: u8,
 }
 
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+static MARKER_UNIT_CIRCLE: LazyLock<[(f64, f64); MARKER_VERTICES as usize]> = LazyLock::new(|| {
+    std::array::from_fn(|index| {
+        let angle = 2.0 * PI * index as f64 / f64::from(MARKER_VERTICES);
+        (angle.cos(), angle.sin())
+    })
+});
+
+#[inline]
+fn eq_ignore_ascii_dash(bytes: &[u8], expected_lower_dash: &[u8]) -> bool {
+    bytes.len() == expected_lower_dash.len()
+        && bytes
+            .iter()
+            .zip(expected_lower_dash)
+            .all(|(&actual, &expected)| {
+                actual.to_ascii_lowercase() == expected || (expected == b'-' && actual == b'_')
+            })
+}
+
+#[inline]
+fn contains_ascii_lower_4(haystack: &str, needle_lower: [u8; 4]) -> bool {
+    haystack.as_bytes().windows(4).any(|w| {
+        w[0].to_ascii_lowercase() == needle_lower[0]
+            && w[1].to_ascii_lowercase() == needle_lower[1]
+            && w[2].to_ascii_lowercase() == needle_lower[2]
+            && w[3].to_ascii_lowercase() == needle_lower[3]
+    })
+}
+
 /// Decompose one epoch into UTC calendar parts, or ``None`` when the
 /// instant is non-finite or lies outside the representable range.
 fn utc_parts(epoch: f64) -> Option<UtcParts> {
@@ -162,24 +195,6 @@ fn utc_parts(epoch: f64) -> Option<UtcParts> {
         hour: moment.hour(),
         minute: moment.minute(),
     })
-}
-
-/// Percent-encode one value the way ``urllib.parse.urlencode`` does:
-/// alphanumerics and ``_.-~`` pass, spaces become ``+``, and anything else
-/// becomes ``%XX`` with uppercase hex.  The values built here are numeric
-/// and bounding-box strings, so in practice nothing needs escaping.
-fn quote_plus(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for &byte in value.as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => {
-                encoded.push(byte as char);
-            }
-            b' ' => encoded.push('+'),
-            other => encoded.push_str(&format!("%{other:02X}")),
-        }
-    }
-    encoded
 }
 
 // ---------------------------------------------------------------------------
@@ -221,23 +236,29 @@ pub(crate) fn normalise_filter_core(value: Option<&str>) -> String {
     // Python: str(value or "all")
     let raw = match value {
         Some(text) if !text.is_empty() => text,
-        _ => "all",
+        _ => return "all".to_string(),
     };
-    // Python: .strip().lower().replace("_", "-")
-    let cleaned = raw.trim().to_lowercase().replace('_', "-");
-    // Python: aliases.get(key, key)
-    let aliased = match cleaned.as_str() {
-        "t" => "tornado",
-        "h" => "hail",
-        "g" | "d" => "wind",
-        "sig" | "significant-severe" => "significant",
-        other => other,
-    };
-    if report_filter_label(aliased).is_some() {
-        aliased.to_string()
+    let bytes = raw.trim().as_bytes();
+    let canonical = if eq_ignore_ascii_dash(bytes, b"all") {
+        "all"
+    } else if eq_ignore_ascii_dash(bytes, b"t") || eq_ignore_ascii_dash(bytes, b"tornado") {
+        "tornado"
+    } else if eq_ignore_ascii_dash(bytes, b"h") || eq_ignore_ascii_dash(bytes, b"hail") {
+        "hail"
+    } else if eq_ignore_ascii_dash(bytes, b"g")
+        || eq_ignore_ascii_dash(bytes, b"d")
+        || eq_ignore_ascii_dash(bytes, b"wind")
+    {
+        "wind"
+    } else if eq_ignore_ascii_dash(bytes, b"sig")
+        || eq_ignore_ascii_dash(bytes, b"significant")
+        || eq_ignore_ascii_dash(bytes, b"significant-severe")
+    {
+        "significant"
     } else {
-        "all".to_string()
-    }
+        "all"
+    };
+    canonical.to_string()
 }
 
 /// The pure half of ``report_window_label``: a symmetric total query span
@@ -311,12 +332,8 @@ pub(crate) fn marker_radius_core(span_deg: Option<f64>) -> f64 {
 pub(crate) fn marker_ring_core(lat: f64, lon: f64, radius: f64) -> Vec<(f64, f64)> {
     let stretch = 1.0 / lat.to_radians().cos().max(0.2);
     let mut ring = Vec::with_capacity(MARKER_VERTICES as usize + 1);
-    for index in 0..MARKER_VERTICES {
-        let angle = 2.0 * PI * f64::from(index) / f64::from(MARKER_VERTICES);
-        ring.push((
-            lon + radius * stretch * angle.cos(),
-            lat + radius * angle.sin(),
-        ));
+    for &(cos_a, sin_a) in MARKER_UNIT_CIRCLE.iter() {
+        ring.push((lon + radius * stretch * cos_a, lat + radius * sin_a));
     }
     let first = ring[0];
     ring.push(first);
@@ -327,17 +344,26 @@ pub(crate) fn marker_ring_core(lat: f64, lon: f64, radius: f64) -> Vec<(f64, f64
 // query construction (_normalise_view, build_url, _cache_key)
 // ---------------------------------------------------------------------------
 
-/// The pure half of ``_normalise_view``: a service-safe bounding box, or
-/// ``None`` for an unusable view.
-///
-/// Exactly four finite coordinates are required; the pairs are sorted, the
-/// range checks are strict (``west < east``, ``south < north``), and the
-/// four-decimal formatting must not collapse the box afterwards -- a
-/// highly zoomed extent can still shrink onto one rounded edge, which the
-/// service would reject with HTTP 422.
-pub(crate) fn normalise_view_core(
-    view: Option<&[f64]>,
-) -> Option<(String, String, String, String)> {
+struct StackCoord {
+    buf: [u8; 16],
+    len: usize,
+}
+
+impl StackCoord {
+    fn from_fixed4(value: f64) -> Option<Self> {
+        let mut buf = [0u8; 16];
+        let mut cursor = std::io::Cursor::new(&mut buf[..]);
+        write!(cursor, "{value:.4}").ok()?;
+        let len = cursor.position() as usize;
+        Some(Self { buf, len })
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).expect("formatted coord is ASCII")
+    }
+}
+
+fn normalise_view_stack(view: Option<&[f64]>) -> Option<[StackCoord; 4]> {
     let view = view?;
     if view.len() != 4 {
         return None;
@@ -365,20 +391,38 @@ pub(crate) fn normalise_view_core(
     {
         return None;
     }
-    let formatted = (
-        format!("{west:.4}"),
-        format!("{east:.4}"),
-        format!("{south:.4}"),
-        format!("{north:.4}"),
-    );
-    let west_back: f64 = formatted.0.parse().ok()?;
-    let east_back: f64 = formatted.1.parse().ok()?;
-    let south_back: f64 = formatted.2.parse().ok()?;
-    let north_back: f64 = formatted.3.parse().ok()?;
+    let w_coord = StackCoord::from_fixed4(west)?;
+    let e_coord = StackCoord::from_fixed4(east)?;
+    let s_coord = StackCoord::from_fixed4(south)?;
+    let n_coord = StackCoord::from_fixed4(north)?;
+    let west_back: f64 = w_coord.as_str().parse().ok()?;
+    let east_back: f64 = e_coord.as_str().parse().ok()?;
+    let south_back: f64 = s_coord.as_str().parse().ok()?;
+    let north_back: f64 = n_coord.as_str().parse().ok()?;
     if !(west_back < east_back && south_back < north_back) {
         return None;
     }
-    Some(formatted)
+    Some([w_coord, e_coord, s_coord, n_coord])
+}
+
+/// The pure half of ``_normalise_view``: a service-safe bounding box, or
+/// ``None`` for an unusable view.
+///
+/// Exactly four finite coordinates are required; the pairs are sorted, the
+/// range checks are strict (``west < east``, ``south < north``), and the
+/// four-decimal formatting must not collapse the box afterwards -- a
+/// highly zoomed extent can still shrink onto one rounded edge, which the
+/// service would reject with HTTP 422.
+pub(crate) fn normalise_view_core(
+    view: Option<&[f64]>,
+) -> Option<(String, String, String, String)> {
+    let [west, east, south, north] = normalise_view_stack(view)?;
+    Some((
+        west.as_str().to_owned(),
+        east.as_str().to_owned(),
+        south.as_str().to_owned(),
+        north.as_str().to_owned(),
+    ))
 }
 
 /// The window edges of a dated (deep-archive) query, or ``None`` when the
@@ -408,43 +452,48 @@ pub(crate) fn build_url_core(
     around_epoch: Option<f64>,
 ) -> String {
     let span = bounded_span(window_seconds);
-    let mut params: Vec<(String, String)> = vec![("justcsv".to_string(), "1".to_string())];
     let dated = around_epoch
         .filter(|around| around.is_finite())
         .and_then(|around| dated_edges(span, around));
+    let mut url = String::with_capacity(LSR_BASE.len() + 176);
+    url.push_str(LSR_BASE);
+    url.push_str("?justcsv=1");
     match dated {
         None => {
             // The recency form: whole seconds back, floored and capped as
             // the service requires.
-            let seconds = span as i64;
-            params.push(("recent".to_string(), seconds.min(RECENT_CAP_S).to_string()));
+            let seconds = (span as i64).min(RECENT_CAP_S);
+            let _ = write!(url, "&recent={seconds}");
         }
         Some((start, end)) => {
-            for (index, edge) in [(1usize, start), (2usize, end)] {
-                params.extend([
-                    (format!("year{index}"), edge.year.to_string()),
-                    (format!("month{index}"), edge.month.to_string()),
-                    (format!("day{index}"), edge.day.to_string()),
-                    (format!("hour{index}"), edge.hour.to_string()),
-                    (format!("minute{index}"), edge.minute.to_string()),
-                ]);
-            }
+            let _ = write!(
+                url,
+                "&year1={}&month1={}&day1={}&hour1={}&minute1={}\
+                 &year2={}&month2={}&day2={}&hour2={}&minute2={}",
+                start.year,
+                start.month,
+                start.day,
+                start.hour,
+                start.minute,
+                end.year,
+                end.month,
+                end.day,
+                end.hour,
+                end.minute
+            );
         }
     }
-    if let Some((west, east, south, north)) = normalise_view_core(view) {
-        params.extend([
-            ("west".to_string(), west),
-            ("east".to_string(), east),
-            ("south".to_string(), south),
-            ("north".to_string(), north),
-        ]);
+    if let Some([west, east, south, north]) = normalise_view_stack(view) {
+        let _ = write!(
+            url,
+            "&west={}&east={}&south={}&north={}",
+            west.as_str(),
+            east.as_str(),
+            south.as_str(),
+            north.as_str()
+        );
     }
-    let query = params
-        .iter()
-        .map(|(key, value)| format!("{}={}", quote_plus(key), quote_plus(value)))
-        .collect::<Vec<_>>()
-        .join("&");
-    format!("{LSR_BASE}?{query}")
+    url
 }
 
 /// The pure half of ``_cache_key``: a filesystem-safe identity for a
@@ -453,11 +502,12 @@ pub(crate) fn build_url_core(
 /// hex characters of the URL's SHA-256, exactly as ``hashlib`` produced.
 pub(crate) fn cache_key_core(url: &str) -> String {
     let digest = digest(&SHA256, url.as_bytes());
-    let mut hex = String::with_capacity(32);
-    for byte in &digest.as_ref()[..16] {
-        hex.push_str(&format!("{byte:02x}"));
+    let mut hex = [0u8; 32];
+    for (i, &byte) in digest.as_ref()[..16].iter().enumerate() {
+        hex[i * 2] = HEX_LOWER[(byte >> 4) as usize];
+        hex[i * 2 + 1] = HEX_LOWER[(byte & 0x0f) as usize];
     }
-    hex
+    String::from_utf8(hex.to_vec()).expect("hex digits are ASCII")
 }
 
 // ---------------------------------------------------------------------------
@@ -502,16 +552,20 @@ pub(crate) fn layer_shape_matches_core(
     label: &str,
     significant: bool,
 ) -> bool {
-    let category = category.to_lowercase();
-    let label = label.to_lowercase();
     match filter_key {
         "all" => true,
         "significant" => significant,
-        "tornado" => category == "t",
-        "hail" => (category == "h" || category == "significant") && label.contains("hail"),
+        "tornado" => category.eq_ignore_ascii_case("t"),
+        "hail" => {
+            (category.eq_ignore_ascii_case("h") || category.eq_ignore_ascii_case("significant"))
+                && contains_ascii_lower_4(label, *b"hail")
+        }
         _ => {
-            (category == "g" || category == "d" || category == "significant")
-                && (label.contains("wind") || label.contains("gust"))
+            (category.eq_ignore_ascii_case("g")
+                || category.eq_ignore_ascii_case("d")
+                || category.eq_ignore_ascii_case("significant"))
+                && (contains_ascii_lower_4(label, *b"wind")
+                    || contains_ascii_lower_4(label, *b"gust"))
         }
     }
 }
@@ -1135,5 +1189,43 @@ mod tests {
         assert_eq!(format_g(0.25), "0.25");
         assert_eq!(format_g(4.0), "4");
         assert_eq!(format_g(0.0), "0");
+    }
+
+    #[test]
+    fn unicode_edge_cases_match_lowercase_rules_in_filters_and_shapes() {
+        assert_eq!(
+            normalise_filter_core(Some("\u{00a0}SIG\u{00a0}")),
+            "significant"
+        );
+        assert_eq!(
+            normalise_filter_core(Some("SIGNIFICANT_SEVERE")),
+            "significant"
+        );
+        assert_eq!(normalise_filter_core(Some("S\u{0130}G")), "all");
+        assert_eq!(normalise_filter_core(Some("\u{212a}")), "all");
+        assert!(layer_shape_matches_core(
+            "hail",
+            "H",
+            "M\u{00e1}laga Hail \u{2014} 1.50 in",
+            false
+        ));
+        assert!(!layer_shape_matches_core(
+            "hail",
+            "H",
+            "HA\u{0130}L 1.50 in",
+            false
+        ));
+        assert!(!layer_shape_matches_core(
+            "wind",
+            "G",
+            "Gu\u{017f}t 60 mph",
+            false
+        ));
+        assert!(layer_shape_matches_core(
+            "wind",
+            "D",
+            "W\u{00ef}nd and GUST",
+            false
+        ));
     }
 }

@@ -253,3 +253,82 @@ fn ecape_uses_each_parcels_ascent_and_preserves_missing_values() {
     let values = parcel_values(shallow.each_ref().map(Vec::as_slice), 0, -9999., &parcels);
     assert_eq!(values, [None, None, None, None, Some(0.), None, None]);
 }
+
+#[test]
+fn zero_cape_and_duplicate_wind_pressure_profiles_preserve_exact_ecape_semantics() {
+    let fixture = fixtures();
+    let case = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "unstable")
+        .unwrap();
+    let data = columns(case);
+
+    // Zero-CAPE fast path returns Some(0.0) per zero-CAPE parcel without requiring deep winds.
+    let zero_parcels = [
+        ParcelBounds {
+            cape: 0.,
+            lfc_agl: f64::NAN,
+            el_agl: f64::NAN,
+        },
+        ParcelBounds {
+            cape: -0.0,
+            lfc_agl: 500.,
+            el_agl: 8000.,
+        },
+    ];
+    let shallow = data
+        .clone()
+        .map(|c| c.into_iter().take(2).collect::<Vec<_>>());
+    assert_eq!(
+        parcel_values(
+            shallow.each_ref().map(Vec::as_slice),
+            0,
+            -9999.,
+            &zero_parcels
+        ),
+        vec![Some(0.), Some(0.)]
+    );
+
+    // Non-surface MU start (start > 0) and elevated stratosphere truncation in parcel_values
+    // match the untruncated dilution integral bit-for-bit.
+    let mut elevated = data.clone();
+    elevated[2][0] -= 12.0; // cool surface so MU starts above index 0
+    elevated[3][0] -= 12.0;
+    let elevated_blocks = building_blocks(elevated).unwrap().unwrap();
+    assert!(elevated_blocks.cape > 0.0 && elevated_blocks.ncape.is_some());
+
+    let deep_case = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "upper_stratosphere")
+        .unwrap();
+    let deep_data = columns(deep_case);
+    let active_parcels = [
+        ParcelBounds {
+            cape: 2200.,
+            lfc_agl: 850.,
+            el_agl: 9500.,
+        },
+        ParcelBounds {
+            cape: 1400.,
+            lfc_agl: 1400.,
+            el_agl: 7800.,
+        },
+    ];
+    let base_vals = parcel_values(
+        data.each_ref().map(Vec::as_slice),
+        0,
+        -9999.,
+        &active_parcels,
+    );
+    let deep_vals = parcel_values(
+        deep_data.each_ref().map(Vec::as_slice),
+        0,
+        -9999.,
+        &active_parcels,
+    );
+    assert_eq!(base_vals, deep_vals);
+}

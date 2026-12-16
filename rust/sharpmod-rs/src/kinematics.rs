@@ -18,6 +18,8 @@ const NAN4: [f64; 4] = [f64::NAN; 4];
 struct BasicLayer {
     top_agl: f64,
     top_pressure: f64,
+    top_u_pressure: f64,
+    top_v_pressure: f64,
     pressure_shear_u: f64,
     pressure_shear_v: f64,
     height_shear_u: f64,
@@ -33,6 +35,7 @@ pub struct ProfileKinematics {
     pub layers: Vec<[f64; LAYER_WIDTH]>,
 }
 
+#[inline]
 fn is_missing(value: f64, missing: Option<f64>) -> bool {
     !value.is_finite() || missing.is_some_and(|sentinel| value == sentinel)
 }
@@ -48,10 +51,15 @@ struct PreparedKinematics {
     surface_v_pressure: f64,
     surface_u_height: f64,
     surface_v_height: f64,
+    helicity_lower_u: f64,
+    helicity_lower_v: f64,
+    helicity_ind1: Option<usize>,
+    clean_descending_pres: bool,
 }
 
 impl PreparedKinematics {
     fn new(
+        pres: &[f64],
         hght: &[f64],
         logp: &[f64],
         u: &[f64],
@@ -66,12 +74,32 @@ impl PreparedKinematics {
         let height_to_v = PreparedInterpolation::new(hght, v, missing)?;
         let surface_height = hght[sfc];
         let surface_logp = logp[sfc];
+        let surface_pressure_from_height = height_to_logp.scalar(surface_height, true);
+        let (helicity_lower_u, helicity_lower_v, helicity_ind1) =
+            if surface_pressure_from_height.is_finite() {
+                let lower_logp = surface_pressure_from_height.log10();
+                (
+                    logp_to_u.scalar(lower_logp, false),
+                    logp_to_v.scalar(lower_logp, false),
+                    pres.iter().position(|&value| {
+                        !is_missing(value, missing) && surface_pressure_from_height >= value
+                    }),
+                )
+            } else {
+                (f64::NAN, f64::NAN, None)
+            };
+        let clean_descending_pres = pres.iter().all(|&value| !is_missing(value, missing))
+            && pres.windows(2).all(|pair| pair[0] >= pair[1]);
         Ok(Self {
-            surface_pressure_from_height: height_to_logp.scalar(surface_height, true),
+            surface_pressure_from_height,
             surface_u_pressure: logp_to_u.scalar(surface_logp, false),
             surface_v_pressure: logp_to_v.scalar(surface_logp, false),
             surface_u_height: height_to_u.scalar(surface_height, false),
             surface_v_height: height_to_v.scalar(surface_height, false),
+            helicity_lower_u,
+            helicity_lower_v,
+            helicity_ind1,
+            clean_descending_pres,
             height_to_logp,
             logp_to_u,
             logp_to_v,
@@ -109,63 +137,94 @@ fn pressure_samples(pbot: f64, ptop: f64) -> Result<Vec<f64>, String> {
     Ok(samples)
 }
 
+#[derive(Clone, Copy, Default)]
+struct SamplePrefix {
+    weighted: f64,
+    weight: f64,
+    sum: f64,
+    count: u32,
+}
+
 struct LayerSamples {
     surface: f64,
     pressure: Vec<f64>,
-    u: Vec<f64>,
-    v: Vec<f64>,
+    u_prefix: Vec<SamplePrefix>,
+    v_prefix: Vec<SamplePrefix>,
 }
 
 impl LayerSamples {
-    fn new(surface: f64, top: f64, prepared: &PreparedKinematics) -> Result<Self, String> {
+    fn build_prefix(pressure: &[f64], values: &[f64], missing: Option<f64>) -> Vec<SamplePrefix> {
+        let mut prefix = Vec::with_capacity(pressure.len() + 1);
+        let mut acc = SamplePrefix::default();
+        prefix.push(acc);
+        for (&p, &value) in pressure.iter().zip(values) {
+            if !is_missing(value, missing) {
+                acc.weighted += value * p;
+                acc.weight += p;
+                acc.sum += value;
+                acc.count += 1;
+            }
+            prefix.push(acc);
+        }
+        prefix
+    }
+
+    fn new(
+        surface: f64,
+        top: f64,
+        prepared: &PreparedKinematics,
+        missing: Option<f64>,
+    ) -> Result<Self, String> {
         let mut pressure = pressure_samples(surface, top)?;
         // Only the 1 hPa steps are shared. Each layer supplies its exact endpoint.
         pressure.pop();
         let logp: Vec<_> = pressure.iter().map(|p| p.log10()).collect();
+        let u = prepared.logp_to_u.interpolate(&logp, false);
+        let v = prepared.logp_to_v.interpolate(&logp, false);
+        let u_prefix = Self::build_prefix(&pressure, &u, missing);
+        let v_prefix = Self::build_prefix(&pressure, &v, missing);
         Ok(Self {
             surface,
             pressure,
-            u: prepared.logp_to_u.interpolate(&logp, false),
-            v: prepared.logp_to_v.interpolate(&logp, false),
+            u_prefix,
+            v_prefix,
         })
     }
 
-    fn means(&self, values: &[f64], top: f64, endpoint: f64, missing: Option<f64>) -> (f64, f64) {
+    #[inline]
+    fn means(
+        &self,
+        prefix: &[SamplePrefix],
+        top: f64,
+        endpoint: f64,
+        missing: Option<f64>,
+    ) -> (f64, f64) {
         if !self.surface.is_finite() || !top.is_finite() || self.surface < top {
             return (f64::NAN, f64::NAN);
         }
         let end = self
             .pressure
             .partition_point(|p| *p > top + SAMPLE_SNAP_HPA);
-        let mut weighted = 0.0;
-        let mut weight = 0.0;
-        let mut sum = 0.0;
-        let mut count = 0;
-        for (p, value) in self.pressure[..end]
-            .iter()
-            .copied()
-            .zip(values.iter().copied())
-            .chain([(top, endpoint)])
-        {
-            if !is_missing(value, missing) {
-                weighted += value * p;
-                weight += p;
-                sum += value;
-                count += 1;
-            }
+        let mut acc = prefix[end];
+        if !is_missing(endpoint, missing) {
+            acc.weighted += endpoint * top;
+            acc.weight += top;
+            acc.sum += endpoint;
+            acc.count += 1;
         }
-        if count == 0 {
+        if acc.count == 0 {
             return (f64::NAN, f64::NAN);
         }
-        let mean = if weight == 0.0 || !weight.is_finite() {
+        let mean = if acc.weight == 0.0 || !acc.weight.is_finite() {
             f64::NAN
         } else {
-            weighted / weight
+            acc.weighted / acc.weight
         };
-        (mean, sum / f64::from(count))
+        (mean, acc.sum / f64::from(acc.count))
     }
 }
 
+#[inline]
 fn difference(top: f64, bottom: f64) -> f64 {
     if top.is_finite() && bottom.is_finite() {
         top - bottom
@@ -194,12 +253,16 @@ fn layer_basics(
     let top_u_height = prepared.height_to_u.scalar(target_hght, false);
     let top_v_height = prepared.height_to_v.scalar(target_hght, false);
 
-    let (mean_u, mean_npw_u) = samples.means(&samples.u, top_pressure, top_u_pressure, missing);
-    let (mean_v, mean_npw_v) = samples.means(&samples.v, top_pressure, top_v_pressure, missing);
+    let (mean_u, mean_npw_u) =
+        samples.means(&samples.u_prefix, top_pressure, top_u_pressure, missing);
+    let (mean_v, mean_npw_v) =
+        samples.means(&samples.v_prefix, top_pressure, top_v_pressure, missing);
 
     BasicLayer {
         top_agl,
         top_pressure,
+        top_u_pressure,
+        top_v_pressure,
         pressure_shear_u: difference(top_u_pressure, prepared.surface_u_pressure),
         pressure_shear_v: difference(top_v_pressure, prepared.surface_v_pressure),
         height_shear_u: difference(top_u_height, prepared.surface_u_height),
@@ -238,87 +301,78 @@ fn bunkers_motion(layer: BasicLayer) -> [f64; 4] {
 #[allow(clippy::too_many_arguments)]
 fn helicity(
     pres: &[f64],
-    hght: &[f64],
     u: &[f64],
     v: &[f64],
     prepared: &PreparedKinematics,
-    sfc: usize,
-    top_agl: f64,
+    basics: &BasicLayer,
     stu: f64,
     stv: f64,
     missing: Option<f64>,
-) -> Result<[f64; 3], String> {
-    if !top_agl.is_finite() || !stu.is_finite() || !stv.is_finite() {
-        return Ok([f64::NAN; 3]);
+) -> [f64; 3] {
+    if !basics.top_agl.is_finite() || !stu.is_finite() || !stv.is_finite() {
+        return [f64::NAN; 3];
     }
-    if top_agl == 0.0 {
-        return Ok([0.0; 3]);
+    if basics.top_agl == 0.0 {
+        return [0.0; 3];
     }
 
-    let upper_msl = hght[sfc] + top_agl;
     let plower = prepared.surface_pressure_from_height;
-    let pupper = prepared.height_to_logp.scalar(upper_msl, true);
+    let pupper = basics.top_pressure;
     if !plower.is_finite() || !pupper.is_finite() {
-        return Ok([f64::NAN; 3]);
+        return [f64::NAN; 3];
     }
 
-    let ind1 = pres
-        .iter()
-        .enumerate()
-        .filter(|(_, value)| !is_missing(**value, missing) && plower >= **value)
-        .map(|(index, _)| index)
-        .min();
-    let ind2 = pres
-        .iter()
-        .enumerate()
-        .filter(|(_, value)| !is_missing(**value, missing) && pupper <= **value)
-        .map(|(index, _)| index)
-        .max();
-    let (Some(ind1), Some(ind2)) = (ind1, ind2) else {
-        return Ok([f64::NAN; 3]);
+    let Some(ind1) = prepared.helicity_ind1 else {
+        return [f64::NAN; 3];
+    };
+    let ind2 = if prepared.clean_descending_pres {
+        let past = pres.partition_point(|&value| value >= pupper);
+        (past > 0).then(|| past - 1)
+    } else {
+        pres.iter()
+            .rposition(|&value| !is_missing(value, missing) && pupper <= value)
+    };
+    let Some(ind2) = ind2 else {
+        return [f64::NAN; 3];
     };
     if ind2 < ind1 {
-        return Ok([f64::NAN; 3]);
+        return [f64::NAN; 3];
     }
 
-    let lower_logp = plower.log10();
-    let upper_logp = pupper.log10();
-    let u1 = prepared.logp_to_u.scalar(lower_logp, false);
-    let v1 = prepared.logp_to_v.scalar(lower_logp, false);
-    let u2 = prepared.logp_to_u.scalar(upper_logp, false);
-    let v2 = prepared.logp_to_v.scalar(upper_logp, false);
+    let u1 = prepared.helicity_lower_u;
+    let v1 = prepared.helicity_lower_v;
+    let u2 = basics.top_u_pressure;
+    let v2 = basics.top_v_pressure;
     if [u1, v1, u2, v2].iter().any(|value| !value.is_finite()) {
-        return Ok([f64::NAN; 3]);
+        return [f64::NAN; 3];
     }
-
-    let mut layer_u = Vec::with_capacity(ind2 - ind1 + 3);
-    let mut layer_v = Vec::with_capacity(ind2 - ind1 + 3);
-    layer_u.push(u1);
-    layer_v.push(v1);
-    for index in ind1..=ind2 {
-        if !is_missing(u[index], missing) && !is_missing(v[index], missing) {
-            layer_u.push(u[index]);
-            layer_v.push(v[index]);
-        }
-    }
-    layer_u.push(u2);
-    layer_v.push(v2);
 
     let mut positive = 0.0;
     let mut negative = 0.0;
-    for index in 0..layer_u.len() - 1 {
-        let first_u = (layer_u[index] - stu) / KTS_PER_MS;
-        let first_v = (layer_v[index] - stv) / KTS_PER_MS;
-        let second_u = (layer_u[index + 1] - stu) / KTS_PER_MS;
-        let second_v = (layer_v[index + 1] - stv) / KTS_PER_MS;
+    let mut first_u = (u1 - stu) / KTS_PER_MS;
+    let mut first_v = (v1 - stv) / KTS_PER_MS;
+    let mut step = |next_u: f64, next_v: f64| {
+        let second_u = (next_u - stu) / KTS_PER_MS;
+        let second_v = (next_v - stv) / KTS_PER_MS;
         let contribution = second_u * first_v - first_u * second_v;
         if contribution > 0.0 {
             positive += contribution;
         } else if contribution < 0.0 {
             negative += contribution;
         }
+        first_u = second_u;
+        first_v = second_v;
+    };
+
+    for index in ind1..=ind2 {
+        let ui = u[index];
+        let vi = v[index];
+        if !is_missing(ui, missing) && !is_missing(vi, missing) {
+            step(ui, vi);
+        }
     }
-    Ok([positive + negative, positive, negative])
+    step(u2, v2);
+    [positive + negative, positive, negative]
 }
 
 /// Compute all requested surface layers and one shared Bunkers motion vector.
@@ -376,12 +430,12 @@ pub fn profile_kinematics(
             }
         })
         .collect();
-    let prepared = PreparedKinematics::new(hght, &logp, u, v, sfc, missing)?;
+    let prepared = PreparedKinematics::new(pres, hght, &logp, u, v, sfc, missing)?;
     let pressure_at = |top| prepared.height_to_logp.scalar(hght[sfc] + top, true);
     let six_km_pressure = pressure_at(6_000.0);
     let tops: Vec<_> = layer_tops_agl.iter().map(|&top| pressure_at(top)).collect();
     let deepest = tops.iter().copied().fold(six_km_pressure, f64::min);
-    let samples = LayerSamples::new(pres[sfc], deepest, &prepared)?;
+    let samples = LayerSamples::new(pres[sfc], deepest, &prepared, missing)?;
     let six_km = layer_basics(
         &samples,
         &prepared,
@@ -394,14 +448,14 @@ pub fn profile_kinematics(
     let [rstu, rstv, _, _] = storm_motion;
 
     let mut layers = Vec::with_capacity(layer_tops_agl.len());
-    for (top, pressure) in layer_tops_agl.iter().zip(tops) {
-        let basics = if *top == 6_000.0 {
+    for (&top, pressure) in layer_tops_agl.iter().zip(tops) {
+        let basics = if top == 6_000.0 {
             six_km
         } else {
-            layer_basics(&samples, &prepared, hght[sfc], *top, pressure, missing)
+            layer_basics(&samples, &prepared, hght[sfc], top, pressure, missing)
         };
         let [srh_total, srh_positive, srh_negative] =
-            helicity(pres, hght, u, v, &prepared, sfc, *top, rstu, rstv, missing)?;
+            helicity(pres, u, v, &prepared, &basics, rstu, rstv, missing);
         let storm_relative_mean_u = if basics.mean_u.is_finite() && rstu.is_finite() {
             basics.mean_u - rstu
         } else {
@@ -492,6 +546,54 @@ mod tests {
                 assert_eq!(
                     layer[8 + i],
                     values.iter().sum::<f64>() / samples.len() as f64
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn helicity_streaming_matches_reference_on_clean_and_masked_profiles() {
+        // Exercise both `clean_descending_pres == true` (partition_point path)
+        // and `clean_descending_pres == false` (rposition fallback with sentinel pressures and winds).
+        let hght: [f64; 7] = [150.0, 400.0, 850.0, 1_400.0, 2_500.0, 4_200.0, 6_500.0];
+        let pres: Vec<f64> = hght
+            .iter()
+            .map(|&z| 1_010.0 * (-(z - 150.0) / 8_000.0).exp())
+            .collect();
+        let u = [-2.0, 4.0, 10.0, 15.0, 22.0, 31.0, 42.0];
+        let v = [8.0, 14.0, 19.0, 16.0, 20.0, 26.0, 30.0];
+        let tops = [500.0, 1_000.0, 3_000.0, 6_000.0];
+
+        let clean = profile_kinematics(&pres, &hght, &u, &v, &tops, 0, Some(-9999.0)).unwrap();
+
+        // Insert a masked level above 3 km so `clean_descending_pres` becomes false while
+        // the 0-500 m and 0-1 km SRH layers remain unchanged.
+        let mut masked_p = pres.clone();
+        let mut masked_h = hght.to_vec();
+        let mut masked_u = u.to_vec();
+        let mut masked_v = v.to_vec();
+        masked_p.insert(5, -9999.0);
+        masked_h.insert(5, 3_500.0);
+        masked_u.insert(5, -9999.0);
+        masked_v.insert(5, -9999.0);
+        let masked = profile_kinematics(
+            &masked_p,
+            &masked_h,
+            &masked_u,
+            &masked_v,
+            &tops,
+            0,
+            Some(-9999.0),
+        )
+        .unwrap();
+
+        assert_eq!(clean.storm_motion, masked.storm_motion);
+        for layer_idx in 0..tops.len() {
+            for col in 0..super::LAYER_WIDTH {
+                assert_eq!(
+                    clean.layers[layer_idx][col].to_bits(),
+                    masked.layers[layer_idx][col].to_bits(),
+                    "layer {layer_idx} col {col}"
                 );
             }
         }

@@ -488,3 +488,284 @@ fn prepared_pressure_factors_preserve_each_wet_lift() {
         }
     }
 }
+
+fn reference_ungated_effective_layer(
+    profile: &ParcelProfile<'_>,
+    sfc: usize,
+    most_unstable: &super::ParcelAscent,
+) -> (f64, f64) {
+    let cape = most_unstable.diagnostics[10];
+    let cin = most_unstable.diagnostics[11];
+    if !cape.is_finite() || !cin.is_finite() || cape < 100.0 || cin <= -250.0 {
+        return (f64::NAN, f64::NAN);
+    }
+    let mut bottom_index = None;
+    for index in sfc..profile.pressure.len().saturating_sub(1) {
+        let start = super::ParcelStart {
+            pressure: profile.pressure[index],
+            temperature: profile.temperature[index],
+            dewpoint: profile.dewpoint[index],
+        };
+        if [start.pressure, start.temperature, start.dewpoint]
+            .iter()
+            .any(|value| super::is_missing(*value, profile.missing))
+        {
+            continue;
+        }
+        let parcel = super::lift_parcel::<false, false, false>(profile, start);
+        if parcel.diagnostics[10] >= 100.0 && parcel.diagnostics[11] > -250.0 {
+            bottom_index = Some(index);
+            break;
+        }
+    }
+    let Some(bottom_index) = bottom_index else {
+        return (f64::NAN, f64::NAN);
+    };
+    let bottom = profile.pressure[bottom_index];
+    let mut previous_valid_pressure = bottom;
+    for index in (bottom_index + 1)..profile.pressure.len().saturating_sub(1) {
+        let start = super::ParcelStart {
+            pressure: profile.pressure[index],
+            temperature: profile.temperature[index],
+            dewpoint: profile.dewpoint[index],
+        };
+        if [start.pressure, start.temperature, start.dewpoint]
+            .iter()
+            .any(|value| super::is_missing(*value, profile.missing))
+        {
+            continue;
+        }
+        let parcel = super::lift_parcel::<false, false, false>(profile, start);
+        if parcel.diagnostics[10] < 100.0 || parcel.diagnostics[11] <= -250.0 {
+            return (bottom, previous_valid_pressure.min(bottom));
+        }
+        previous_valid_pressure = start.pressure;
+    }
+    (f64::NAN, f64::NAN)
+}
+
+#[test]
+fn effective_layer_gating_matches_ungated_reference_across_regimes() {
+    let same = |a: f64, b: f64| (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits();
+
+    // 1. Strongly capped surface (CIN <= -250 early-abort) with elevated unstable inflow layer,
+    //    followed by a dry stable cap above 750 hPa.
+    let (p_cap, h_cap, mut t_cap, mut td_cap) = unstable_profile();
+    t_cap[0] = 10.0;
+    td_cap[0] = 5.0;
+    t_cap[1] = 28.0; // strong inversion at 1 km creating elevated inflow above surface cap
+    td_cap[1] = 23.0;
+
+    // 2. Shallow profile terminating above 500 hPa (`can_gate_effective == false`).
+    let p_shallow = p_cap[..6].to_vec();
+    let h_shallow = h_cap[..6].to_vec();
+    let t_shallow = vec![31.0, 24.0, 17.0, 10.0, 2.0, -5.0];
+    let td_shallow = vec![26.0, 19.0, 11.0, -15.0, -25.0, -30.0];
+
+    // 3. Duplicate surface pressures where row 0 is cold/stable and row 1 is warm/unstable
+    //    (verifies surface reuse checks exact start temperature & dewpoint bits, not just pressure).
+    let (mut p_dup, mut h_dup, mut t_dup, mut td_dup) = unstable_profile();
+    p_dup.insert(0, p_dup[0]);
+    h_dup.insert(0, h_dup[0]);
+    t_dup.insert(0, 6.0);
+    td_dup.insert(0, 1.0);
+
+    for (name, (pres, hght, tmpc, dwpc)) in [
+        ("elevated_capped", (p_cap, h_cap.clone(), t_cap, td_cap)),
+        (
+            "shallow_above_500",
+            (p_shallow, h_shallow, t_shallow, td_shallow),
+        ),
+        ("duplicate_surface", (p_dup, h_dup, t_dup, td_dup)),
+    ] {
+        let profile = ParcelProfile::new(&pres, &hght, &tmpc, &dwpc, 0, Some(-9999.0))
+            .unwrap()
+            .unwrap();
+        let workspace =
+            profile_convective_parcels(&pres, &hght, &tmpc, &dwpc, 0, Some(-9999.0)).unwrap();
+        let (expected_bot, expected_top) =
+            reference_ungated_effective_layer(&profile, 0, &workspace.parcels[2]);
+        assert!(
+            same(workspace.effective_bottom_pressure, expected_bot)
+                && same(workspace.effective_top_pressure, expected_top),
+            "{name}: got ({}, {}), expected ({expected_bot}, {expected_top})",
+            workspace.effective_bottom_pressure,
+            workspace.effective_top_pressure
+        );
+    }
+}
+
+fn reference_full_theta_e_dcape(
+    pres: &[f64],
+    hght: &[f64],
+    tmpc: &[f64],
+    dwpc: &[f64],
+    sfc: usize,
+    missing: Option<f64>,
+) -> super::DowndraftDiagnostics {
+    let profile = ParcelProfile::new(pres, hght, tmpc, dwpc, sfc, missing)
+        .unwrap()
+        .unwrap();
+    let theta_e_values: Vec<f64> = pres
+        .iter()
+        .enumerate()
+        .map(|(index, &pressure)| {
+            if super::is_missing(pressure, missing)
+                || super::is_missing(tmpc[index], missing)
+                || super::is_missing(dwpc[index], missing)
+            {
+                f64::NAN
+            } else {
+                super::theta_e(pressure, tmpc[index], dwpc[index])
+            }
+        })
+        .collect();
+    let theta_e_series = PressureSeries::new(pres, &theta_e_values, missing);
+    let lower_bound = profile.surface_pressure - 400.0;
+    let mut minimum = 1_000.0;
+    let mut source_pressure = f64::NAN;
+    for index in sfc..pres.len() {
+        let pressure = pres[index];
+        if pressure < lower_bound
+            || super::is_missing(pressure, missing)
+            || !theta_e_values[index].is_finite()
+        {
+            continue;
+        }
+        let mean = super::mean_theta_e(&theta_e_series, pressure, pressure - 100.0);
+        if mean.is_finite() && mean < minimum {
+            minimum = mean;
+            source_pressure = pressure - 50.0;
+        }
+    }
+    let mut valid_levels: Vec<super::Level> = profile
+        .levels
+        .iter()
+        .copied()
+        .filter(|level| {
+            level.pressure <= profile.surface_pressure
+                && level.pressure >= source_pressure
+                && profile.temp_series.at(level.pressure).is_finite()
+        })
+        .collect();
+    valid_levels.sort_by(|left, right| {
+        left.pressure
+            .partial_cmp(&right.pressure)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let source_temperature = super::wet_bulb(
+        source_pressure,
+        profile.temp_series.at(source_pressure),
+        profile.dewpoint_series.at(source_pressure),
+    );
+    let mut pressure_trace = vec![source_pressure];
+    let mut temperature_trace = vec![source_temperature];
+    let mut previous_pressure = source_pressure;
+    let mut previous_temperature = source_temperature;
+    let mut previous_environment = profile.temp_series.at(source_pressure);
+    let mut previous_height = profile.height_series.at(source_pressure);
+    let mut cape = 0.0;
+    for level in valid_levels {
+        let parcel_temperature =
+            super::wet_lift(previous_pressure, previous_temperature, level.pressure);
+        let environment_temperature = profile.temp_series.at(level.pressure);
+        let def1 = (previous_temperature - previous_environment)
+            / (previous_environment + super::ZERO_C_K);
+        let def2 = (parcel_temperature - environment_temperature)
+            / (environment_temperature + super::ZERO_C_K);
+        let energy = 9.8 * (def1 + def2) / 2.0 * (level.height - previous_height);
+        if energy.is_finite() {
+            cape += energy;
+        }
+        pressure_trace.push(level.pressure);
+        temperature_trace.push(parcel_temperature);
+        previous_pressure = level.pressure;
+        previous_temperature = parcel_temperature;
+        previous_environment = environment_temperature;
+        previous_height = level.height;
+    }
+    super::DowndraftDiagnostics {
+        cape,
+        source_pressure,
+        downrush_temperature: previous_temperature,
+        pressure_trace,
+        temperature_trace,
+    }
+}
+
+#[test]
+fn dcape_theta_e_pruning_matches_full_profile_reference_bit_for_bit() {
+    // 1. Level immediately below `lower_bound - 100.0` (`499.999 hPa` when `surface = 1000.0`),
+    //    exercising `PressureSeries::at_log` endpoint tolerance so pruning cannot snap `500.0`.
+    let p_near_boundary = vec![
+        1000.0, 925.0, 850.0, 700.0, 600.0, 501.0, 499.999, 450.0, 300.0, 200.0, 100.0,
+    ];
+    let h_near_boundary = vec![
+        100.0, 750.0, 1450.0, 3000.0, 4200.0, 5580.0, 5600.0, 6300.0, 9100.0, 11800.0, 16100.0,
+    ];
+    let t_near_boundary = vec![
+        31.0, 24.0, 18.0, 6.0, -3.0, -11.0, -14.5, -19.0, -38.0, -54.0, -64.0,
+    ];
+    let td_near_boundary = vec![
+        21.0, 16.0, 9.0, -8.0, -19.0, -25.0, -39.0, -42.0, -52.0, -65.0, -78.0,
+    ];
+
+    // 2. Non-monotonic / shuffled upper levels with masked entries and duplicate bracket pressures.
+    let p_unsorted = vec![
+        1000.0, 850.0, 300.0, 700.0, -9999.0, 420.0, 420.0, 600.0, 150.0, 520.0,
+    ];
+    let h_unsorted = vec![
+        100.0, 1450.0, 9100.0, 3000.0, 5000.0, 6800.0, 6810.0, 4200.0, 13600.0, 5300.0,
+    ];
+    let t_unsorted = vec![
+        30.0, 18.0, -38.0, 5.0, -9999.0, -21.0, -22.5, -3.0, -58.0, -10.0,
+    ];
+    let td_unsorted = vec![
+        20.0, 10.0, -50.0, -10.0, -9999.0, -34.0, -38.0, -18.0, -70.0, -24.0,
+    ];
+
+    for (name, (pres, hght, tmpc, dwpc)) in [
+        (
+            "near_500_boundary",
+            (
+                p_near_boundary,
+                h_near_boundary,
+                t_near_boundary,
+                td_near_boundary,
+            ),
+        ),
+        (
+            "unsorted_with_duplicates",
+            (p_unsorted, h_unsorted, t_unsorted, td_unsorted),
+        ),
+    ] {
+        let actual = profile_dcape(&pres, &hght, &tmpc, &dwpc, 0, Some(-9999.0)).unwrap();
+        let expected = reference_full_theta_e_dcape(&pres, &hght, &tmpc, &dwpc, 0, Some(-9999.0));
+        assert_eq!(
+            actual.cape.to_bits(),
+            expected.cape.to_bits(),
+            "{name} cape"
+        );
+        assert_eq!(
+            actual.source_pressure.to_bits(),
+            expected.source_pressure.to_bits(),
+            "{name} source_pressure"
+        );
+        assert_eq!(
+            actual.downrush_temperature.to_bits(),
+            expected.downrush_temperature.to_bits(),
+            "{name} downrush_temperature"
+        );
+        assert_eq!(
+            actual.pressure_trace, expected.pressure_trace,
+            "{name} p trace"
+        );
+        for (a, b) in actual
+            .temperature_trace
+            .iter()
+            .zip(&expected.temperature_trace)
+        {
+            assert_eq!(a.to_bits(), b.to_bits(), "{name} t trace");
+        }
+    }
+}

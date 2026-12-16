@@ -7,6 +7,7 @@
 //! ascents with plotting traces plus DCAPE.
 
 use std::cmp::Ordering;
+use std::sync::OnceLock;
 
 mod maximum;
 mod start;
@@ -84,17 +85,27 @@ struct Level {
 }
 
 impl Level {
+    #[inline]
     fn new(pressure: f64, height: f64, env_virtual_temperature: f64) -> Self {
+        let (theta_factor, pressure_power) = if pressure.is_finite() && pressure > 0.0 {
+            // Preserve both rounded powers. Taking the reciprocal changes low bits.
+            (
+                (1_000.0 / pressure).powf(ROCP),
+                (pressure / 1_000.0).powf(ROCP),
+            )
+        } else {
+            (f64::NAN, f64::NAN)
+        };
         Self {
             pressure,
             height,
             env_virtual_temperature,
-            // Preserve both rounded powers. Taking the reciprocal changes low bits.
-            theta_factor: (1_000.0 / pressure).powf(ROCP),
-            pressure_power: (pressure / 1_000.0).powf(ROCP),
+            theta_factor,
+            pressure_power,
         }
     }
 
+    #[inline]
     fn lift_to(self, temperature: f64, target: Level) -> f64 {
         let potential_temperature = (temperature + ZERO_C_K) * self.theta_factor - ZERO_C_K;
         lift_from_theta(potential_temperature, temperature, target.pressure, || {
@@ -109,17 +120,33 @@ struct PressureSeries {
 }
 
 impl PressureSeries {
+    #[cfg(test)]
     fn new(pressure: &[f64], values: &[f64], missing: Option<f64>) -> Self {
-        let mut pairs: Vec<(f64, f64)> = pressure
+        let log10_pressure: Vec<f64> = pressure
             .iter()
-            .copied()
-            .zip(values.iter().copied())
-            .filter(|(p, value)| {
-                !is_missing(*p, missing) && *p > 0.0 && !is_missing(*value, missing)
+            .map(|&p| {
+                if !is_missing(p, missing) && p > 0.0 {
+                    p.log10()
+                } else {
+                    f64::NAN
+                }
             })
-            .map(|(p, value)| (p.log10(), value))
             .collect();
-        pairs.sort_by(|left, right| left.0.partial_cmp(&right.0).unwrap_or(Ordering::Equal));
+        Self::from_log_pressure(&log10_pressure, values, missing)
+    }
+
+    fn from_log_pressure(log10_pressure: &[f64], values: &[f64], missing: Option<f64>) -> Self {
+        let mut pairs = Vec::with_capacity(log10_pressure.len());
+        for (&log_p, &value) in log10_pressure.iter().zip(values) {
+            if log_p.is_finite() && !is_missing(value, missing) {
+                pairs.push((log_p, value));
+            }
+        }
+        if pairs.windows(2).all(|w| w[0].0 > w[1].0) {
+            pairs.reverse();
+        } else if !pairs.windows(2).all(|w| w[0].0 <= w[1].0) {
+            pairs.sort_by(|left, right| left.0.partial_cmp(&right.0).unwrap_or(Ordering::Equal));
+        }
         Self { pairs }
     }
 
@@ -133,12 +160,30 @@ impl PressureSeries {
     /// Reuse a bracket across nearby log-pressure samples. Each field
     /// has its own bracket because missing levels can differ.
     fn log_sampler(&self) -> impl FnMut(f64) -> f64 + '_ {
+        let len = self.pairs.len();
         let mut upper = 0_usize;
         move |target| {
             self.at_log(target, || {
-                if upper == 0 || self.pairs[upper - 1].0 > target || self.pairs[upper].0 <= target {
-                    upper = self.pairs.partition_point(|pair| pair.0 <= target);
+                if upper > 0 && upper < len {
+                    if self.pairs[upper - 1].0 <= target && target < self.pairs[upper].0 {
+                        return upper;
+                    }
+                    if upper >= 2
+                        && self.pairs[upper - 2].0 <= target
+                        && target < self.pairs[upper - 1].0
+                    {
+                        upper -= 1;
+                        return upper;
+                    }
+                    if upper + 1 < len
+                        && self.pairs[upper].0 <= target
+                        && target < self.pairs[upper + 1].0
+                    {
+                        upper += 1;
+                        return upper;
+                    }
                 }
+                upper = self.pairs.partition_point(|pair| pair.0 <= target);
                 upper
             })
         }
@@ -181,10 +226,12 @@ struct ParcelProfile<'a> {
     surface_pressure: f64,
     surface_height: f64,
     top_pressure: f64,
+    can_gate_effective: bool,
     pressure: &'a [f64],
     temperature: &'a [f64],
     dewpoint: &'a [f64],
     missing: Option<f64>,
+    log10_pressure: Vec<f64>,
     temp_series: PressureSeries,
     dewpoint_series: PressureSeries,
     height_series: PressureSeries,
@@ -192,10 +239,12 @@ struct ParcelProfile<'a> {
     levels: Vec<Level>,
 }
 
+#[inline]
 fn is_missing(value: f64, missing: Option<f64>) -> bool {
     !value.is_finite() || missing.is_some_and(|sentinel| value == sentinel)
 }
 
+#[inline]
 fn theta(pressure: f64, temperature: f64, reference_pressure: f64) -> f64 {
     if !pressure.is_finite()
         || pressure <= 0.0
@@ -208,6 +257,7 @@ fn theta(pressure: f64, temperature: f64, reference_pressure: f64) -> f64 {
     (temperature + ZERO_C_K) * (reference_pressure / pressure).powf(ROCP) - ZERO_C_K
 }
 
+#[inline]
 fn lcl_temperature(temperature: f64, dewpoint: f64) -> f64 {
     let spread = temperature - dewpoint;
     let delta = spread
@@ -217,6 +267,7 @@ fn lcl_temperature(temperature: f64, dewpoint: f64) -> f64 {
     temperature - delta
 }
 
+#[inline]
 fn dry_lift(pressure: f64, temperature: f64, dewpoint: f64) -> (f64, f64) {
     if [pressure, temperature, dewpoint]
         .iter()
@@ -232,6 +283,7 @@ fn dry_lift(pressure: f64, temperature: f64, dewpoint: f64) -> (f64, f64) {
     (pressure_lcl, lifted_temperature)
 }
 
+#[inline]
 fn vapor_pressure(temperature: f64) -> f64 {
     let mut polynomial = temperature * (1.111_201_8e-17 + temperature * -3.099_457_1e-20);
     polynomial = temperature * (2.187_442_5e-13 + temperature * (-1.789_232e-15 + polynomial));
@@ -241,6 +293,7 @@ fn vapor_pressure(temperature: f64) -> f64 {
     6.107_8 / polynomial.powi(8)
 }
 
+#[inline]
 pub(crate) fn mix_ratio(pressure: f64, temperature: f64) -> f64 {
     if !pressure.is_finite() || pressure <= 0.0 || !temperature.is_finite() {
         return f64::NAN;
@@ -251,6 +304,7 @@ pub(crate) fn mix_ratio(pressure: f64, temperature: f64) -> f64 {
     621.97 * vapor / (pressure - vapor)
 }
 
+#[inline]
 fn temperature_at_mix_ratio(ratio: f64, pressure: f64) -> f64 {
     if !ratio.is_finite() || ratio <= 0.0 || !pressure.is_finite() || pressure <= 0.0 {
         return f64::NAN;
@@ -261,6 +315,7 @@ fn temperature_at_mix_ratio(ratio: f64, pressure: f64) -> f64 {
         - ZERO_C_K
 }
 
+#[inline]
 fn virtual_temperature(pressure: f64, temperature: f64, dewpoint: f64) -> f64 {
     if !temperature.is_finite() {
         return f64::NAN;
@@ -273,6 +328,7 @@ fn virtual_temperature(pressure: f64, temperature: f64, dewpoint: f64) -> f64 {
     kelvin * (1.0 + ratio / EPS) / (1.0 + ratio) - ZERO_C_K
 }
 
+#[inline]
 fn wobus(temperature: f64) -> f64 {
     if !temperature.is_finite() {
         return f64::NAN;
@@ -301,6 +357,7 @@ fn wobus(temperature: f64) -> f64 {
     }
 }
 
+#[inline]
 fn lift_from_theta(
     potential_temperature: f64,
     temperature: f64,
@@ -343,6 +400,7 @@ fn lift_from_theta(
     f64::NAN
 }
 
+#[inline]
 fn wet_lift(pressure: f64, temperature: f64, target_pressure: f64) -> f64 {
     let potential_temperature = theta(pressure, temperature, 1_000.0);
     lift_from_theta(potential_temperature, temperature, target_pressure, || {
@@ -356,12 +414,20 @@ fn wet_bulb(pressure: f64, temperature: f64, dewpoint: f64) -> f64 {
 }
 
 pub(crate) fn theta_e(pressure: f64, temperature: f64, dewpoint: f64) -> f64 {
+    static THETA_E_FACTORS: OnceLock<(f64, f64)> = OnceLock::new();
+    let &(p100_power, theta100_factor) = THETA_E_FACTORS.get_or_init(|| {
+        (
+            (100.0_f64 / 1_000.0).powf(ROCP),
+            (1_000.0_f64 / 100.0).powf(ROCP),
+        )
+    });
     let (lcl_pressure, lcl_temperature) = dry_lift(pressure, temperature, dewpoint);
-    theta(
-        100.0,
-        wet_lift(lcl_pressure, lcl_temperature, 100.0),
-        1_000.0,
-    )
+    let potential_temperature = theta(lcl_pressure, lcl_temperature, 1_000.0);
+    let t_100 = lift_from_theta(potential_temperature, lcl_temperature, 100.0, || p100_power);
+    if !t_100.is_finite() {
+        return f64::NAN;
+    }
+    (t_100 + ZERO_C_K) * theta100_factor - ZERO_C_K
 }
 
 impl<'a> ParcelProfile<'a> {
@@ -401,21 +467,20 @@ impl<'a> ParcelProfile<'a> {
             return Ok(None);
         }
 
-        let env_virtual: Vec<f64> = pres
-            .iter()
-            .enumerate()
-            .map(|(index, pressure)| {
-                if is_missing(*pressure, missing) || is_missing(tmpc[index], missing) {
-                    f64::NAN
-                } else {
-                    virtual_temperature(*pressure, tmpc[index], dwpc[index])
-                }
-            })
-            .collect();
-        let mut levels = Vec::new();
+        let mut log10_pressure = Vec::with_capacity(pres.len());
+        let mut env_virtual = Vec::with_capacity(pres.len());
+        for (index, &pressure) in pres.iter().enumerate() {
+            let valid_p = !is_missing(pressure, missing) && pressure > 0.0;
+            log10_pressure.push(if valid_p { pressure.log10() } else { f64::NAN });
+            env_virtual.push(if !valid_p || is_missing(tmpc[index], missing) {
+                f64::NAN
+            } else {
+                virtual_temperature(pressure, tmpc[index], dwpc[index])
+            });
+        }
+        let mut levels = Vec::with_capacity(pres.len() - sfc);
         for index in sfc..pres.len() {
-            if is_missing(pres[index], missing)
-                || pres[index] <= 0.0
+            if !log10_pressure[index].is_finite()
                 || is_missing(hght[index], missing)
                 || !env_virtual[index].is_finite()
             {
@@ -426,25 +491,41 @@ impl<'a> ParcelProfile<'a> {
         if levels.len() < 2 {
             return Ok(None);
         }
-        levels.sort_by(|left, right| {
-            right
-                .pressure
-                .partial_cmp(&left.pressure)
-                .unwrap_or(Ordering::Equal)
-        });
+        if !levels.windows(2).all(|w| w[0].pressure >= w[1].pressure) {
+            levels.sort_by(|left, right| {
+                right
+                    .pressure
+                    .partial_cmp(&left.pressure)
+                    .unwrap_or(Ordering::Equal)
+            });
+        }
         let top_pressure = levels[levels.len() - 1].pressure;
+        let can_gate_effective = top_pressure <= 500.0
+            && levels.iter().all(|lvl| {
+                lvl.height.is_finite()
+                    && lvl.height.abs() < 1.0e7
+                    && lvl.env_virtual_temperature.is_finite()
+                    && lvl.env_virtual_temperature > -270.0
+            });
+        let temp_series = PressureSeries::from_log_pressure(&log10_pressure, tmpc, missing);
+        let dewpoint_series = PressureSeries::from_log_pressure(&log10_pressure, dwpc, missing);
+        let height_series = PressureSeries::from_log_pressure(&log10_pressure, hght, missing);
+        let env_virtual_series =
+            PressureSeries::from_log_pressure(&log10_pressure, &env_virtual, missing);
         Ok(Some(Self {
             surface_pressure,
             surface_height,
             top_pressure,
+            can_gate_effective,
             pressure: pres,
             temperature: tmpc,
             dewpoint: dwpc,
             missing,
-            temp_series: PressureSeries::new(pres, tmpc, missing),
-            dewpoint_series: PressureSeries::new(pres, dwpc, missing),
-            height_series: PressureSeries::new(pres, hght, missing),
-            env_virtual_series: PressureSeries::new(pres, &env_virtual, missing),
+            log10_pressure,
+            temp_series,
+            dewpoint_series,
+            height_series,
+            env_virtual_series,
             levels,
         }))
     }
@@ -454,6 +535,7 @@ impl<'a> ParcelProfile<'a> {
     }
 }
 
+#[inline]
 fn buoyancy_fraction(parcel_virtual: f64, environment_virtual: f64) -> f64 {
     if !parcel_virtual.is_finite() || !environment_virtual.is_finite() {
         return f64::NAN;
@@ -563,10 +645,11 @@ fn partial_positive_energy(
     energy.max(0.0)
 }
 
-fn lift_parcel<const DIAGNOSTICS: bool, const TRACED: bool>(
+fn lift_parcel<const DIAGNOSTICS: bool, const TRACED: bool, const EFFECTIVE_GATE: bool>(
     profile: &ParcelProfile<'_>,
     start: ParcelStart,
 ) -> ParcelAscent {
+    let gate = EFFECTIVE_GATE && profile.can_gate_effective;
     let mut output = [f64::NAN; PARCEL_WIDTH];
     let mut pressure_trace = if TRACED {
         Vec::with_capacity(profile.levels.len() + 2)
@@ -658,6 +741,15 @@ fn lift_parcel<const DIAGNOSTICS: bool, const TRACED: bool>(
             let energy = GRAVITY * (def1 + def2) / 2.0 * (h2 - h1);
             if energy.is_finite() && energy < 0.0 {
                 negative_energy += energy;
+                if gate && negative_energy <= -250.0 {
+                    output[10] = 0.0;
+                    output[11] = negative_energy;
+                    return ParcelAscent {
+                        diagnostics: output,
+                        pressure_trace,
+                        temperature_trace,
+                    };
+                }
             }
             // The upper endpoint is the next 1-hPa step's lower endpoint.
             // Retain its exact values without changing integration order.
@@ -692,12 +784,10 @@ fn lift_parcel<const DIAGNOSTICS: bool, const TRACED: bool>(
         f64::NAN
     };
 
-    let moist_levels = profile
-        .levels
-        .iter()
-        .copied()
-        .filter(|level| level.pressure <= lcl_pressure);
-    for current in moist_levels {
+    for (idx, &current) in profile.levels.iter().enumerate() {
+        if current.pressure > lcl_pressure {
+            continue;
+        }
         let parcel_temperature = previous.lift_to(previous_parcel_temperature, current);
         let parcel_virtual =
             virtual_temperature(current.pressure, parcel_temperature, parcel_temperature);
@@ -716,6 +806,33 @@ fn lift_parcel<const DIAGNOSTICS: bool, const TRACED: bool>(
                 positive_energy += energy;
             } else if current.pressure > 500.0 {
                 negative_energy += energy;
+            }
+        }
+        if gate {
+            if negative_energy <= -250.0 {
+                output[10] = 0.0;
+                output[11] = negative_energy;
+                return ParcelAscent {
+                    diagnostics: output,
+                    pressure_trace,
+                    temperature_trace,
+                };
+            }
+            if idx + 1 < profile.levels.len()
+                && current.pressure <= 500.0
+                && current.pressure < previous.pressure
+                && parcel_temperature.is_finite()
+                && parcel_temperature.abs() < 1_000.0
+                && (101.0..1.0e12).contains(&positive_energy)
+                && negative_energy > -250.0
+            {
+                output[10] = positive_energy;
+                output[11] = negative_energy;
+                return ParcelAscent {
+                    diagnostics: output,
+                    pressure_trace,
+                    temperature_trace,
+                };
             }
         }
 
@@ -811,9 +928,9 @@ fn profile_parcels_prepared(
     sfc: usize,
 ) -> [[f64; PARCEL_WIDTH]; PARCEL_COUNT] {
     [
-        lift_parcel::<true, false>(profile, profile.surface_start(sfc)).diagnostics,
-        lift_parcel::<true, false>(profile, profile.most_unstable_start()).diagnostics,
-        lift_parcel::<true, false>(profile, profile.mixed_layer_start()).diagnostics,
+        lift_parcel::<true, false, false>(profile, profile.surface_start(sfc)).diagnostics,
+        lift_parcel::<true, false, false>(profile, profile.most_unstable_start()).diagnostics,
+        lift_parcel::<true, false, false>(profile, profile.mixed_layer_start()).diagnostics,
     ]
 }
 
@@ -832,10 +949,32 @@ pub fn profile_parcels(
     Ok(profile_parcels_prepared(&profile, sfc))
 }
 
+#[inline]
+fn is_effective_parcel(
+    profile: &ParcelProfile<'_>,
+    sfc: usize,
+    index: usize,
+    start: ParcelStart,
+    surface: &ParcelAscent,
+) -> bool {
+    let (cape, cin) = if index == sfc
+        && surface.diagnostics[0].to_bits() == start.pressure.to_bits()
+        && surface.diagnostics[2].to_bits() == start.temperature.to_bits()
+        && surface.diagnostics[3].to_bits() == start.dewpoint.to_bits()
+    {
+        (surface.diagnostics[10], surface.diagnostics[11])
+    } else {
+        let parcel = lift_parcel::<false, false, true>(profile, start);
+        (parcel.diagnostics[10], parcel.diagnostics[11])
+    };
+    cape >= 100.0 && cin > -250.0
+}
+
 fn effective_layer(
     profile: &ParcelProfile<'_>,
     sfc: usize,
     most_unstable: &ParcelAscent,
+    surface: &ParcelAscent,
 ) -> (f64, f64) {
     let cape = most_unstable.diagnostics[10];
     let cin = most_unstable.diagnostics[11];
@@ -856,8 +995,7 @@ fn effective_layer(
         {
             continue;
         }
-        let parcel = lift_parcel::<false, false>(profile, start);
-        if parcel.diagnostics[10] >= 100.0 && parcel.diagnostics[11] > -250.0 {
+        if is_effective_parcel(profile, sfc, index, start, surface) {
             bottom_index = Some(index);
             break;
         }
@@ -880,8 +1018,7 @@ fn effective_layer(
         {
             continue;
         }
-        let parcel = lift_parcel::<false, false>(profile, start);
-        if parcel.diagnostics[10] < 100.0 || parcel.diagnostics[11] <= -250.0 {
+        if !is_effective_parcel(profile, sfc, index, start, surface) {
             return (bottom, previous_valid_pressure.min(bottom));
         }
         previous_valid_pressure = start.pressure;
@@ -894,18 +1031,19 @@ fn profile_convective_parcels_prepared<const TRACED: bool>(
     sfc: usize,
 ) -> ConvectiveParcelWorkspace {
     let most_unstable_start = profile.most_unstable_start();
-    let most_unstable = lift_parcel::<true, TRACED>(profile, most_unstable_start);
+    let most_unstable = lift_parcel::<true, TRACED, false>(profile, most_unstable_start);
     let surface = if most_unstable_start.pressure == profile.surface_pressure {
         most_unstable.clone()
     } else {
-        lift_parcel::<true, TRACED>(profile, profile.surface_start(sfc))
+        lift_parcel::<true, TRACED, false>(profile, profile.surface_start(sfc))
     };
-    let forecast = lift_parcel::<true, TRACED>(profile, profile.forecast_start());
-    let mixed_layer = lift_parcel::<true, TRACED>(profile, profile.mixed_layer_start());
+    let (forecast_start, mixed_layer_start) = profile.forecast_and_mixed_layer_starts();
+    let forecast = lift_parcel::<true, TRACED, false>(profile, forecast_start);
+    let mixed_layer = lift_parcel::<true, TRACED, false>(profile, mixed_layer_start);
     let (effective_bottom_pressure, effective_top_pressure) =
-        effective_layer(profile, sfc, &most_unstable);
+        effective_layer(profile, sfc, &most_unstable, &surface);
     let effective = if effective_bottom_pressure.is_finite() && effective_top_pressure.is_finite() {
-        lift_parcel::<true, TRACED>(
+        lift_parcel::<true, TRACED, false>(
             profile,
             profile.effective_start(effective_bottom_pressure, effective_top_pressure),
         )
@@ -955,7 +1093,7 @@ pub fn explicit_parcel(
             temperature_trace: Vec::new(),
         });
     };
-    Ok(lift_parcel::<true, true>(
+    Ok(lift_parcel::<true, true, false>(
         &profile,
         ParcelStart {
             pressure: parcel_pressure,
@@ -992,30 +1130,86 @@ fn profile_dcape_prepared<const TRACED: bool>(
     let pres = profile.pressure;
     let tmpc = profile.temperature;
     let dwpc = profile.dewpoint;
-    let theta_e_values: Vec<f64> = pres
-        .iter()
-        .enumerate()
-        .map(|(index, pressure)| {
-            if is_missing(*pressure, missing)
-                || is_missing(tmpc[index], missing)
-                || is_missing(dwpc[index], missing)
-            {
-                f64::NAN
-            } else {
-                theta_e(*pressure, tmpc[index], dwpc[index])
-            }
-        })
-        .collect();
-    let theta_e_series = PressureSeries::new(pres, &theta_e_values, missing);
+    let log10_pres = &profile.log10_pressure;
     let lower_bound = profile.surface_pressure - 400.0;
+    let has_candidate = (sfc..pres.len()).any(|index| {
+        log10_pres[index].is_finite()
+            && pres[index] >= lower_bound
+            && !is_missing(tmpc[index], missing)
+            && !is_missing(dwpc[index], missing)
+    });
+    if !has_candidate {
+        return missing_downdraft();
+    }
+
+    let min_query_p = lower_bound - 100.0;
+    let cutoff_p = if min_query_p > 5.0 {
+        min_query_p * 0.99
+    } else {
+        0.0
+    };
+    let mut theta_e_values = vec![f64::NAN; pres.len()];
+    for (index, &pressure) in pres.iter().enumerate() {
+        if pressure >= cutoff_p
+            && log10_pres[index].is_finite()
+            && !is_missing(tmpc[index], missing)
+            && !is_missing(dwpc[index], missing)
+        {
+            theta_e_values[index] = theta_e(pressure, tmpc[index], dwpc[index]);
+        }
+    }
+    if cutoff_p > 0.0 {
+        if pres.windows(2).all(|w| w[0] >= w[1]) {
+            let mut bracket_p = f64::NAN;
+            for (index, &pressure) in pres.iter().enumerate() {
+                if pressure >= cutoff_p {
+                    continue;
+                }
+                if bracket_p.is_finite() && pressure < bracket_p {
+                    break;
+                }
+                if !log10_pres[index].is_finite()
+                    || is_missing(tmpc[index], missing)
+                    || is_missing(dwpc[index], missing)
+                {
+                    continue;
+                }
+                let val = theta_e(pressure, tmpc[index], dwpc[index]);
+                if val.is_finite() {
+                    bracket_p = pressure;
+                    theta_e_values[index] = val;
+                }
+            }
+        } else {
+            let mut below_indices: Vec<usize> = (0..pres.len())
+                .filter(|&index| {
+                    log10_pres[index].is_finite()
+                        && pres[index] < cutoff_p
+                        && !is_missing(tmpc[index], missing)
+                        && !is_missing(dwpc[index], missing)
+                })
+                .collect();
+            below_indices.sort_by(|&a, &b| pres[b].total_cmp(&pres[a]));
+            let mut bracket_p = f64::NAN;
+            for index in below_indices {
+                let pressure = pres[index];
+                if bracket_p.is_finite() && pressure < bracket_p {
+                    break;
+                }
+                let val = theta_e(pressure, tmpc[index], dwpc[index]);
+                if val.is_finite() {
+                    bracket_p = pressure;
+                    theta_e_values[index] = val;
+                }
+            }
+        }
+    }
+    let theta_e_series = PressureSeries::from_log_pressure(log10_pres, &theta_e_values, missing);
     let mut minimum = 1_000.0;
     let mut source_pressure = f64::NAN;
     for index in sfc..pres.len() {
         let pressure = pres[index];
-        if pressure < lower_bound
-            || is_missing(pressure, missing)
-            || !theta_e_values[index].is_finite()
-        {
+        if pressure < lower_bound || !theta_e_values[index].is_finite() {
             continue;
         }
         let mean = mean_theta_e(&theta_e_series, pressure, pressure - 100.0);
@@ -1034,46 +1228,63 @@ fn profile_dcape_prepared<const TRACED: bool>(
         };
     }
 
-    let mut valid_levels: Vec<Level> = profile
+    let mut valid_levels: Vec<(Level, f64)> = profile
         .levels
         .iter()
         .copied()
         .filter(|level| {
-            level.pressure <= profile.surface_pressure
-                && level.pressure >= source_pressure
-                && profile.temp_series.at(level.pressure).is_finite()
+            level.pressure <= profile.surface_pressure && level.pressure >= source_pressure
+        })
+        .filter_map(|level| {
+            let env_temp = profile.temp_series.at(level.pressure);
+            env_temp.is_finite().then_some((level, env_temp))
         })
         .collect();
-    valid_levels.sort_by(|left, right| {
-        left.pressure
-            .partial_cmp(&right.pressure)
-            .unwrap_or(Ordering::Equal)
-    });
+    if valid_levels
+        .windows(2)
+        .all(|w| w[0].0.pressure > w[1].0.pressure)
+    {
+        valid_levels.reverse();
+    } else if !valid_levels
+        .windows(2)
+        .all(|w| w[0].0.pressure <= w[1].0.pressure)
+    {
+        valid_levels.sort_by(|left, right| {
+            left.0
+                .pressure
+                .partial_cmp(&right.0.pressure)
+                .unwrap_or(Ordering::Equal)
+        });
+    }
 
+    let source_environment = profile.temp_series.at(source_pressure);
     let source_temperature = wet_bulb(
         source_pressure,
-        profile.temp_series.at(source_pressure),
+        source_environment,
         profile.dewpoint_series.at(source_pressure),
     );
     let mut pressure_trace = if TRACED {
-        vec![source_pressure]
+        Vec::with_capacity(valid_levels.len() + 1)
     } else {
         Vec::new()
     };
     let mut temperature_trace = if TRACED {
-        vec![source_temperature]
+        Vec::with_capacity(valid_levels.len() + 1)
     } else {
         Vec::new()
     };
-    let mut previous_pressure = source_pressure;
-    let mut previous_temperature = source_temperature;
-    let mut previous_environment = profile.temp_series.at(source_pressure);
+    if TRACED {
+        pressure_trace.push(source_pressure);
+        temperature_trace.push(source_temperature);
+    }
     let mut previous_height = profile.height_series.at(source_pressure);
+    let mut previous_level = Level::new(source_pressure, previous_height, 0.0);
+    let mut previous_temperature = source_temperature;
+    let mut previous_environment = source_environment;
     let mut cape = 0.0;
 
-    for level in valid_levels {
-        let parcel_temperature = wet_lift(previous_pressure, previous_temperature, level.pressure);
-        let environment_temperature = profile.temp_series.at(level.pressure);
+    for (level, environment_temperature) in valid_levels {
+        let parcel_temperature = previous_level.lift_to(previous_temperature, level);
         let def1 =
             (previous_temperature - previous_environment) / (previous_environment + ZERO_C_K);
         let def2 =
@@ -1086,7 +1297,7 @@ fn profile_dcape_prepared<const TRACED: bool>(
             pressure_trace.push(level.pressure);
             temperature_trace.push(parcel_temperature);
         }
-        previous_pressure = level.pressure;
+        previous_level = level;
         previous_temperature = parcel_temperature;
         previous_environment = environment_temperature;
         previous_height = level.height;

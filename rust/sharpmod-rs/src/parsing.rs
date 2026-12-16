@@ -51,6 +51,11 @@ fn python_decimal_value(character: char) -> Option<u32> {
     None
 }
 
+#[inline]
+fn is_ascii_python_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | 0x09..=0x0d | 0x1c..=0x1f)
+}
+
 fn is_python_whitespace(character: char) -> bool {
     // Python's str.isspace()/strip()/split() retain four legacy ASCII
     // information separators in addition to Unicode White_Space. Rust follows
@@ -58,90 +63,186 @@ fn is_python_whitespace(character: char) -> bool {
     character.is_whitespace() || matches!(character, '\u{001c}'..='\u{001f}')
 }
 
+#[inline]
 fn python_trim(value: &str) -> &str {
-    value.trim_matches(is_python_whitespace)
-}
-
-fn split_columns(line: &str) -> Vec<&str> {
-    if line.contains(',') {
-        line.split(',').map(python_trim).collect()
+    let bytes = value.as_bytes();
+    let mut start = 0usize;
+    let mut end = bytes.len();
+    while start < end && is_ascii_python_whitespace(bytes[start]) {
+        start += 1;
+    }
+    while end > start && is_ascii_python_whitespace(bytes[end - 1]) {
+        end -= 1;
+    }
+    let sub = &value[start..end];
+    let sub_bytes = sub.as_bytes();
+    if sub_bytes.first().is_some_and(|&b| b >= 0x80) || sub_bytes.last().is_some_and(|&b| b >= 0x80)
+    {
+        sub.trim_matches(is_python_whitespace)
     } else {
-        line.split(is_python_whitespace)
-            .filter(|value| !value.is_empty())
-            .collect()
+        sub
     }
 }
 
-fn is_python_line_boundary(character: char) -> bool {
-    matches!(
-        character,
-        '\n' | '\r'
-            | '\u{000b}'
-            | '\u{000c}'
-            | '\u{001c}'
-            | '\u{001d}'
-            | '\u{001e}'
-            | '\u{0085}'
-            | '\u{2028}'
-            | '\u{2029}'
-    )
+/// Split a trimmed sounding line into six columns on the stack, or return the
+/// actual column count on mismatch without allocating a `Vec<&str>`.
+#[inline]
+fn split_six_columns(line: &str) -> Result<[&str; COLUMN_COUNT], usize> {
+    let mut out = [""; COLUMN_COUNT];
+    let mut count = 0usize;
+    let bytes = line.as_bytes();
+    if bytes.contains(&b',') {
+        for part in line.split(',') {
+            if count < COLUMN_COUNT {
+                out[count] = python_trim(part);
+            }
+            count += 1;
+        }
+    } else if line.is_ascii() {
+        let mut i = 0usize;
+        while i < bytes.len() {
+            while i < bytes.len() && is_ascii_python_whitespace(bytes[i]) {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let start = i;
+            while i < bytes.len() && !is_ascii_python_whitespace(bytes[i]) {
+                i += 1;
+            }
+            if count < COLUMN_COUNT {
+                out[count] = &line[start..i];
+            }
+            count += 1;
+        }
+    } else {
+        for part in line.split(is_python_whitespace).filter(|v| !v.is_empty()) {
+            if count < COLUMN_COUNT {
+                out[count] = part;
+            }
+            count += 1;
+        }
+    }
+    if count == COLUMN_COUNT {
+        Ok(out)
+    } else {
+        Err(count)
+    }
+}
+
+struct PythonLines<'a> {
+    remaining: &'a str,
+}
+
+impl<'a> PythonLines<'a> {
+    #[inline]
+    fn new(text: &'a str) -> Self {
+        Self { remaining: text }
+    }
+}
+
+impl<'a> Iterator for PythonLines<'a> {
+    type Item = &'a str;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let text = self.remaining;
+        if text.is_empty() {
+            return None;
+        }
+        let bytes = text.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b < 0x80 {
+                if matches!(b, b'\n' | b'\r' | 0x0b | 0x0c | 0x1c | 0x1d | 0x1e) {
+                    let line = &text[..i];
+                    let step = if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                        2
+                    } else {
+                        1
+                    };
+                    self.remaining = &text[i + step..];
+                    return Some(line);
+                }
+                i += 1;
+            } else {
+                let ch = text[i..].chars().next().expect("non-empty UTF-8 slice");
+                let len = ch.len_utf8();
+                if matches!(ch, '\u{0085}' | '\u{2028}' | '\u{2029}') {
+                    let line = &text[..i];
+                    self.remaining = &text[i + len..];
+                    return Some(line);
+                }
+                i += len;
+            }
+        }
+        self.remaining = "";
+        Some(text)
+    }
 }
 
 /// Split text like Python's `str.splitlines()`, including its Unicode line
 /// boundaries and its treatment of CRLF as one separator.
 pub(crate) fn python_splitlines(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut characters = text.char_indices().peekable();
-
-    while let Some((index, character)) = characters.next() {
-        if !is_python_line_boundary(character) {
-            continue;
-        }
-
-        lines.push(&text[start..index]);
-        let mut next_start = index + character.len_utf8();
-        if character == '\r' {
-            if let Some(&(next_index, '\n')) = characters.peek() {
-                characters.next();
-                next_start = next_index + '\n'.len_utf8();
-            }
-        }
-        start = next_start;
-    }
-
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
-    lines
+    PythonLines::new(text).collect()
 }
 
-fn is_canonical_header(columns: &[&str]) -> bool {
-    if columns.len() != COLUMN_COUNT {
+fn is_canonical_header(columns: &[&str; COLUMN_COUNT]) -> bool {
+    const EXPECTED: [&str; COLUMN_COUNT] = ["pres", "hght", "tmpc", "dwpc", "wdir", "wspd"];
+    columns
+        .iter()
+        .zip(EXPECTED)
+        .all(|(value, expected)| value.eq_ignore_ascii_case(expected))
+}
+
+#[inline]
+fn explicit_nonfinite(trimmed_token: &str) -> bool {
+    let bare = trimmed_token
+        .strip_prefix(['+', '-'])
+        .unwrap_or(trimmed_token);
+    let Some(&first) = bare.as_bytes().first() else {
+        return false;
+    };
+    if !matches!(first, b'n' | b'N' | b'i' | b'I') {
         return false;
     }
-
-    let normalized: Vec<String> = columns
-        .iter()
-        .map(|value| python_trim(value).to_ascii_lowercase())
-        .collect();
-
-    normalized == ["pres", "hght", "tmpc", "dwpc", "wdir", "wspd"]
-}
-
-fn explicit_nonfinite(token: &str) -> bool {
-    matches!(
-        python_trim(token).to_ascii_lowercase().as_str(),
-        "nan" | "+nan" | "-nan" | "inf" | "+inf" | "-inf" | "infinity" | "+infinity" | "-infinity"
-    )
+    bare.eq_ignore_ascii_case("nan")
+        || bare.eq_ignore_ascii_case("inf")
+        || bare.eq_ignore_ascii_case("infinity")
 }
 
 pub(crate) fn python_float_literal(token: &str) -> Result<Cow<'_, str>, ()> {
+    let bytes = token.as_bytes();
+    if token.is_ascii() {
+        if !bytes.contains(&b'_') {
+            return Ok(Cow::Borrowed(token));
+        }
+        for (index, &byte) in bytes.iter().enumerate() {
+            if byte == b'_'
+                && (index == 0
+                    || index + 1 >= bytes.len()
+                    || !bytes[index - 1].is_ascii_digit()
+                    || !bytes[index + 1].is_ascii_digit())
+            {
+                return Err(());
+            }
+        }
+        let mut normalized = String::with_capacity(bytes.len() - 1);
+        for &byte in bytes {
+            if byte != b'_' {
+                normalized.push(byte as char);
+            }
+        }
+        return Ok(Cow::Owned(normalized));
+    }
+
     let characters: Vec<char> = token.chars().collect();
     let has_non_ascii_decimal = characters
         .iter()
         .any(|character| !character.is_ascii() && python_decimal_value(*character).is_some());
-    if !token.contains('_') && !has_non_ascii_decimal {
+    if !bytes.contains(&b'_') && !has_non_ascii_decimal {
         return Ok(Cow::Borrowed(token));
     }
 
@@ -172,8 +273,8 @@ pub(crate) fn python_float_literal(token: &str) -> Result<Cow<'_, str>, ()> {
     Ok(Cow::Owned(normalized))
 }
 
-fn parse_value(token: &str, missing: f64, line: usize) -> Result<f64, String> {
-    let token = python_trim(token);
+#[inline]
+fn parse_trimmed_value(token: &str, missing: f64, line: usize) -> Result<f64, String> {
     if token.is_empty() || explicit_nonfinite(token) {
         return Ok(missing);
     }
@@ -198,10 +299,10 @@ fn parse_value(token: &str, missing: f64, line: usize) -> Result<f64, String> {
 /// values exactly equal to `missing` are normalized to `missing`.  Input order
 /// and duplicate pressures are preserved.
 pub fn parse_sounding_rows(text: &str, missing: f64) -> Result<Vec<[f64; COLUMN_COUNT]>, String> {
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity((text.len() / 40).min(4096));
     let mut header_seen = false;
 
-    for (zero_based_line, raw_line) in python_splitlines(text).into_iter().enumerate() {
+    for (zero_based_line, raw_line) in PythonLines::new(text).enumerate() {
         let line_number = zero_based_line + 1;
         let line = python_trim(raw_line);
         if line.is_empty()
@@ -212,21 +313,22 @@ pub fn parse_sounding_rows(text: &str, missing: f64) -> Result<Vec<[f64; COLUMN_
             continue;
         }
 
-        let columns = split_columns(line);
+        let columns = match split_six_columns(line) {
+            Ok(columns) => columns,
+            Err(actual) => {
+                return Err(format!(
+                    "line {line_number}: expected {COLUMN_COUNT} columns, got {actual}"
+                ));
+            }
+        };
         if rows.is_empty() && !header_seen && is_canonical_header(&columns) {
             header_seen = true;
             continue;
         }
-        if columns.len() != COLUMN_COUNT {
-            return Err(format!(
-                "line {line_number}: expected {COLUMN_COUNT} columns, got {}",
-                columns.len()
-            ));
-        }
 
         let mut row = [missing; COLUMN_COUNT];
         for (index, token) in columns.iter().enumerate() {
-            row[index] = parse_value(token, missing, line_number)?;
+            row[index] = parse_trimmed_value(token, missing, line_number)?;
         }
         rows.push(row);
     }
@@ -243,6 +345,24 @@ mod tests {
     use super::*;
 
     const MISSING: f64 = -9999.0;
+
+    #[test]
+    fn ascii_whitespace_table_matches_python_whitespace_for_all_ascii_bytes() {
+        for byte in 0u8..128 {
+            assert_eq!(
+                is_ascii_python_whitespace(byte),
+                is_python_whitespace(byte as char),
+                "ASCII byte 0x{byte:02X}"
+            );
+        }
+        assert!(python_splitlines("").is_empty());
+        assert_eq!(python_splitlines("a\n"), vec!["a"]);
+        assert_eq!(python_splitlines("a\n\n"), vec!["a", ""]);
+        assert_eq!(
+            python_splitlines("a\r\nb\rc\n\rd"),
+            vec!["a", "b", "c", "", "d"]
+        );
+    }
 
     #[test]
     fn parses_comma_rows_and_preserves_order_and_duplicates() {
@@ -344,8 +464,10 @@ mod tests {
     #[test]
     fn reports_wrong_column_count_with_line_number() {
         let error = parse_sounding_rows("# comment\n1000,100,20,15,180", MISSING).unwrap_err();
-
         assert_eq!(error, "line 2: expected 6 columns, got 5");
+
+        let too_many = parse_sounding_rows("1000 100 20 15 180 10 99 88", MISSING).unwrap_err();
+        assert_eq!(too_many, "line 1: expected 6 columns, got 8");
     }
 
     #[test]

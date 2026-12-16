@@ -36,25 +36,18 @@ fn interpolate_uv_descending(logp: &[f64], u: &[f64], v: &[f64], target_logp: f6
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn mean_prepared(
-    p: &[f64],
-    z: &[f64],
+    sample_p: &[f64],
     logp: &[f64],
     u: &[f64],
     v: &[f64],
-    bottom: f64,
-    top: f64,
+    pb: f64,
+    pt: f64,
     pressures: &mut Vec<f64>,
-) -> Option<[f64; 2]> {
-    if bottom < z[0] || top > z[z.len() - 1] && !close(top, z[z.len() - 1]) {
-        return None;
-    }
-    let pb = interpolate(z, p, bottom);
-    let pt = interpolate(z, p, top);
+) -> [f64; 2] {
     pressures.clear();
     pressures.extend(
-        p[..logp.len()]
+        sample_p
             .iter()
             .copied()
             .filter(|&pres| (pres < pb || close(pres, pb)) && (pres > pt || close(pres, pt))),
@@ -79,7 +72,7 @@ fn mean_prepared(
         prev_u = cur_u;
         prev_v = cur_v;
     }
-    Some([sum_u / span, sum_v / span])
+    [sum_u / span, sum_v / span]
 }
 
 pub(super) fn storm_relative(p: &[f64], z: &[f64], u: &[f64], v: &[f64]) -> Option<f64> {
@@ -88,31 +81,64 @@ pub(super) fn storm_relative(p: &[f64], z: &[f64], u: &[f64], v: &[f64]) -> Opti
     if top_6km > z[z.len() - 1] && !close(top_6km, z[z.len() - 1]) {
         return None;
     }
-    // Only levels down to the 6 km pressure bound (plus one bracketing level)
-    // can ever be referenced by the 0-6 km, 0-500 m, and 5.5-6 km means.
+    let pb_base = interpolate(z, p, base);
+    let pt_500m = interpolate(z, p, base + 500.);
+    let pb_5500m = interpolate(z, p, base + 5500.);
     let pt_6km = interpolate(z, p, top_6km);
-    let active_len = p
-        .partition_point(|&pres| pres > pt_6km || close(pres, pt_6km))
-        .saturating_add(1)
-        .min(p.len())
-        .max(1);
-    let logp: Vec<f64> = p[..active_len].iter().map(|&pres| pres.ln()).collect();
-    let u_sub = &u[..active_len];
-    let v_sub = &v[..active_len];
-    let mut pressures = Vec::with_capacity(active_len + 2);
+    let min_bound_p = pt_6km.min(pb_5500m).min(pt_500m).min(pb_base);
 
-    let motion = mean_prepared(p, z, &logp, u_sub, v_sub, base, top_6km, &mut pressures)?;
-    let lower = mean_prepared(p, z, &logp, u_sub, v_sub, base, base + 500., &mut pressures)?;
-    let upper = mean_prepared(
-        p,
-        z,
+    // Only integration samples down to `min_bound_p` (within `close`) can enter
+    // `pressures`. For wind lookup in `ln(p)` space, extend past `sample_len`
+    // through any levels tied at `min_logp` plus one strictly lower `ln(p)` bracket.
+    let sample_len = p.partition_point(|&pres| pres > min_bound_p || close(pres, min_bound_p));
+    let min_pres = sample_len
+        .checked_sub(1)
+        .map_or(min_bound_p, |last| p[last].min(min_bound_p));
+    let min_logp = min_pres.ln();
+    let mut logp = Vec::with_capacity(sample_len.saturating_add(1).min(p.len()).max(1));
+    for &pres in &p[..sample_len] {
+        logp.push(pres.ln());
+    }
+    for &pres in &p[sample_len..] {
+        let lp = pres.ln();
+        logp.push(lp);
+        if lp < min_logp {
+            break;
+        }
+    }
+    let wind_len = logp.len();
+    let sample_p = &p[..sample_len];
+    let u_sub = &u[..wind_len];
+    let v_sub = &v[..wind_len];
+    let mut pressures = Vec::with_capacity(sample_len + 2);
+
+    let motion = mean_prepared(
+        sample_p,
         &logp,
         u_sub,
         v_sub,
-        base + 5500.,
-        top_6km,
+        pb_base,
+        pt_6km,
         &mut pressures,
-    )?;
+    );
+    let lower = mean_prepared(
+        sample_p,
+        &logp,
+        u_sub,
+        v_sub,
+        pb_base,
+        pt_500m,
+        &mut pressures,
+    );
+    let upper = mean_prepared(
+        sample_p,
+        &logp,
+        u_sub,
+        v_sub,
+        pb_5500m,
+        pt_6km,
+        &mut pressures,
+    );
     let shear = [upper[0] - lower[0], upper[1] - lower[1]];
     let magnitude = shear[0].hypot(shear[1]);
     let storm = [

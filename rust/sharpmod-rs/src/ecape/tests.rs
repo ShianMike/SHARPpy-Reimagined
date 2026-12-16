@@ -493,4 +493,110 @@ fn nonmonotonic_heights_preserve_scalar_inflow_membership_and_table_rejection() 
     let (expected_edge, _) = reference_storm_relative(&p_edge, &z_edge, &u_edge, &v_edge).unwrap();
     let actual_edge = inflow::storm_relative(&p_edge, &z_edge, &u_edge, &v_edge).unwrap();
     assert_eq!(actual_edge.to_bits(), expected_edge.to_bits());
+
+    // Re-enter the 0-1 km layer at index 4 (850.0 m), beyond the prepared wind
+    // prefix ending at index 3, and verify full-column 0-1 km inflow membership.
+    let mut z_reentry = z_edge;
+    z_reentry[4] = 850.0;
+    let (expected_reentry, reentry_storm) =
+        reference_storm_relative(&p_edge, &z_reentry, &u_edge, &v_edge).unwrap();
+    let prefix_only_reentry = [0_usize, 2]
+        .into_iter()
+        .map(|i| (u_edge[i] - reentry_storm[0]).hypot(v_edge[i] - reentry_storm[1]))
+        .sum::<f64>()
+        / 2.0;
+    assert_ne!(
+        expected_reentry.to_bits(),
+        prefix_only_reentry.to_bits(),
+        "index 4 beyond the wind prefix must alter the 0-1 km inflow mean"
+    );
+    let actual_reentry = inflow::storm_relative(&p_edge, &z_reentry, &u_edge, &v_edge).unwrap();
+    assert_eq!(actual_reentry.to_bits(), expected_reentry.to_bits());
+
+    let mut deep_reentry = columns(case);
+    let reentry_idx = deep_reentry[1].len() - 2;
+    assert!(deep_reentry[1][reentry_idx] - deep_reentry[1][0] > 7000.0);
+    deep_reentry[1][reentry_idx] = deep_reentry[1][0] + 850.0;
+    deep_reentry[4][reentry_idx] = -40.0;
+    deep_reentry[5][reentry_idx] = 45.0;
+    let deep_u_mps: Vec<f64> = deep_reentry[4]
+        .iter()
+        .map(|&val| val / KNOTS_PER_MPS)
+        .collect();
+    let deep_v_mps: Vec<f64> = deep_reentry[5]
+        .iter()
+        .map(|&val| val / KNOTS_PER_MPS)
+        .collect();
+    let (expected_deep_sr, _) =
+        reference_storm_relative(&deep_reentry[0], &deep_reentry[1], &deep_u_mps, &deep_v_mps)
+            .unwrap();
+    let deep_blocks = building_blocks(deep_reentry).unwrap().unwrap();
+    assert_eq!(
+        deep_blocks.sr_wind.unwrap().to_bits(),
+        expected_deep_sr.to_bits()
+    );
+
+    // Tied ln(p) across the 6 km pressure-filter boundary: 499.99499999000005 is
+    // `close` to 500 hPa (an integration sample), while two repeated copies of
+    // 499.99499999 are outside `close` (excluded from integration samples) yet
+    // share the exact same `ln(p)`. The prepared wind lookup must retain all tied
+    // boundary wind levels (and any deeper bracket) without admitting them as
+    // integration samples.
+    assert!(thermodynamics::close(499.99499999000005, 500.0));
+    assert!(!thermodynamics::close(499.99499999, 500.0));
+    assert_eq!(
+        499.99499999000005_f64.ln().to_bits(),
+        499.99499999_f64.ln().to_bits()
+    );
+
+    let p_tied = [
+        1000.0,
+        850.0,
+        700.0,
+        500.0,
+        499.99499999000005,
+        499.99499999,
+        499.99499999,
+    ];
+    let z_tied = [0.0, 1500.0, 3000.0, 6000.0, 6050.0, 6100.0, 6150.0];
+    let u_tied = [2.0, 6.0, 12.0, 18.0, 20.0, -25.0, 35.0];
+    let v_tied = [4.0, 8.0, 10.0, 14.0, 15.0, 30.0, -20.0];
+    let (expected_tied, _) = reference_storm_relative(&p_tied, &z_tied, &u_tied, &v_tied).unwrap();
+    let mut u_first_copy_only = u_tied;
+    let mut v_first_copy_only = v_tied;
+    u_first_copy_only[6] = u_tied[5];
+    v_first_copy_only[6] = v_tied[5];
+    let (first_copy_sr, _) =
+        reference_storm_relative(&p_tied, &z_tied, &u_first_copy_only, &v_first_copy_only).unwrap();
+    assert_ne!(
+        expected_tied.to_bits(),
+        first_copy_sr.to_bits(),
+        "second tied 499.99499999 level must change the full-column storm-relative inflow"
+    );
+    let actual_tied = inflow::storm_relative(&p_tied, &z_tied, &u_tied, &v_tied).unwrap();
+    assert_eq!(actual_tied.to_bits(), expected_tied.to_bits());
+
+    // Also verify bit-exact parity when deeper upper-air levels follow the tied
+    // boundary copies.
+    let p_tied_deep = [
+        1000.0,
+        850.0,
+        700.0,
+        500.0,
+        499.99499999000005,
+        499.99499999,
+        499.99499999,
+        400.0,
+        300.0,
+    ];
+    let z_tied_deep = [
+        0.0, 1500.0, 3000.0, 6000.0, 6050.0, 6100.0, 6150.0, 7200.0, 9100.0,
+    ];
+    let u_tied_deep = [2.0, 6.0, 12.0, 18.0, 20.0, -25.0, 0.1, 100.0, 200.0];
+    let v_tied_deep = [4.0, 8.0, 10.0, 14.0, 15.0, 30.0, -0.1, -100.0, -200.0];
+    let (expected_tied_deep, _) =
+        reference_storm_relative(&p_tied_deep, &z_tied_deep, &u_tied_deep, &v_tied_deep).unwrap();
+    let actual_tied_deep =
+        inflow::storm_relative(&p_tied_deep, &z_tied_deep, &u_tied_deep, &v_tied_deep).unwrap();
+    assert_eq!(actual_tied_deep.to_bits(), expected_tied_deep.to_bits());
 }

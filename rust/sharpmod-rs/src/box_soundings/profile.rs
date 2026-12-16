@@ -51,7 +51,6 @@ impl Column<'_> {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn contributes(&self) -> bool {
         self.check_level0().is_some()
     }

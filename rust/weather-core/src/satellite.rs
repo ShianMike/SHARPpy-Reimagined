@@ -5,6 +5,7 @@ mod hdf5_inspect;
 
 use crate::format_rfc3339_utc;
 use crate::polar_radar::Bounds;
+pub use decode::DQF_ADMISSION_REFUSED_PREFIX;
 use decode::*;
 use hdf5_reader::{ByteOrder, Hdf5File, OpenOptions};
 use reqwest::Client;
@@ -30,6 +31,7 @@ const MAX_PARALLEL_SCRATCH_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SINGLE_READ_PEAK_BYTES: usize = MAX_READ_BYTES + MAX_CHUNK_BYTES;
 const MAX_LISTING_BYTES: usize = 4 * 1024 * 1024;
 const DEFAULT_TIME_TOLERANCE: time::Duration = time::Duration::minutes(20);
+const MAX_DQF_REFUSAL_CANDIDATE_ATTEMPTS: usize = 3;
 pub const ATTRIBUTION: &str = "NOAA/NESDIS GOES · NOAA Open Data Dissemination";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -156,6 +158,15 @@ pub fn parse_listing(
     channel: &str,
 ) -> Result<Vec<SatelliteCandidate>, String> {
     let base = bucket_url(satellite).ok_or("unknown GOES satellite or channel")?;
+    parse_listing_with_base_url(payload, satellite, base, channel)
+}
+
+fn parse_listing_with_base_url(
+    payload: &[u8],
+    satellite: &str,
+    base: &str,
+    channel: &str,
+) -> Result<Vec<SatelliteCandidate>, String> {
     let (wanted_channel, _, _) =
         channel_spec(channel).ok_or("unknown GOES satellite or channel")?;
     let text = std::str::from_utf8(payload)
@@ -1283,12 +1294,20 @@ fn validate_render_inputs(
 ///   `192 MiB`.
 /// - Stored-chunk filter/size verification limits: up to `1,048,576` chunks on direct-indexed
 ///   layouts (`FixedArray` / `ExtensibleArray`) and up to `16,384` B-tree nodes / `262,144` chunk
-///   records (`<= 4 MiB` per node) on B-tree layouts (`BTreeV1` / `BTreeV2`).
+///   records (`<= 4 MiB` per node) on B-tree layouts (`BTreeV1` / `BTreeV2`). Pipelines whose
+///   safety depends on per-chunk `filter_mask` bits (including declared optional/unsupported filters
+///   skipped on every intersecting chunk) or stored chunk sizes (`Shuffle`, `Fletcher32`,
+///   `[SZIP, DEFLATE]`, `[SZIP, Fletcher32]`) are admitted only when all intersecting chunk
+///   records are verified within these caps; layouts exceeding them are refused as unbounded.
 /// - Quality-mask (`DQF`) fail-closed policy: a present, shape-matched `DQF` dataset is omitted
 ///   only when `hdf5-reader` cannot decode its dtype or active filter (`ReaderUnsupported`). If a
-///   present `DQF` mask cannot be verified or admitted within the bounded decode budget (or its
-///   compact bitmask cannot be constructed), rendering fails closed with a
-///   `GOES DQF quality mask admission refused: ...` error rather than emitting unscreened pixels.
+///   present `DQF` mask cannot be verified or admitted within the bounded decode budget, exceeds
+///   the per-dataset read limit, or fails compact bitmask allocation, rendering fails closed with
+///   a [`DQF_ADMISSION_REFUSED_PREFIX`] (`"GOES DQF quality mask admission refused: ..."`) error
+///   rather than emitting unscreened pixels. Once `DQF` is admitted, read/checksum failures
+///   likewise fail closed across ordinary, compact, and streamed schedules. Fetch callers that rank
+///   eligible scans within their time tolerance can match [`DQF_ADMISSION_REFUSED_PREFIX`] to try
+///   another in-tolerance scan while labeling `valid_time` and `source_url` from the rendered scan.
 pub fn render_goes_frame(
     payload: &[u8],
     bounds: Bounds,
@@ -1311,7 +1330,7 @@ pub fn render_goes_frame(
 /// Owned-buffer counterpart to [`render_goes_frame`] enforcing the same per-dataset (`160 MiB`),
 /// per-chunk (`32 MiB`), `192 MiB` combined peak, stored-chunk verification (`1,048,576`
 /// direct-indexed chunks; `16,384` B-tree nodes / `262,144` records), and fail-closed `DQF`
-/// quality-mask admission limits.
+/// quality-mask admission and post-admission read-error limits.
 pub fn render_goes_frame_owned(
     payload: Vec<u8>,
     bounds: Bounds,
@@ -2021,8 +2040,14 @@ impl Default for SatelliteClient {
 impl SatelliteClient {
     /// Discover and render the GOES ABI-L2-CMIPC sector frame nearest `when`, enforcing
     /// [`render_goes_frame_owned`]'s bounded decode memory and fail-closed `DQF` quality-mask
-    /// admission limits (returning a `GOES DQF quality mask admission refused: ...` error if a
-    /// present quality mask cannot be safely verified or admitted within budget).
+    /// admission limits.
+    ///
+    /// If the nearest candidate fails with [`DQF_ADMISSION_REFUSED_PREFIX`], at most
+    /// [`MAX_DQF_REFUSAL_CANDIDATE_ATTEMPTS`] (`3`) scans strictly within [`DEFAULT_TIME_TOLERANCE`]
+    /// (`20` minutes) are tried in nearest-time order, labeling `valid_time` and `source_url` from
+    /// the scan actually rendered (or returning the first [`DQF_ADMISSION_REFUSED_PREFIX`] error if
+    /// no eligible scan succeeds). Custom fetch callers using [`parse_listing`] +
+    /// [`render_goes_frame`] should apply the same in-tolerance replacement rule.
     pub async fn fetch(
         &self,
         when: OffsetDateTime,
@@ -2030,10 +2055,23 @@ impl SatelliteClient {
         channel: &str,
         now: OffsetDateTime,
     ) -> Result<SatelliteFrame, String> {
-        let (_, channel_title, _) = channel_spec(channel)
-            .ok_or_else(|| format!("unsupported imagery choice {channel:?}"))?;
         let satellite = choose_satellite(bounds);
         let base_url = bucket_url(satellite).expect("known satellite");
+        self.fetch_with_base_url(when, bounds, satellite, base_url, channel, now)
+            .await
+    }
+
+    async fn fetch_with_base_url(
+        &self,
+        when: OffsetDateTime,
+        bounds: Bounds,
+        satellite: &str,
+        base_url: &str,
+        channel: &str,
+        now: OffsetDateTime,
+    ) -> Result<SatelliteFrame, String> {
+        let (_, channel_title, _) = channel_spec(channel)
+            .ok_or_else(|| format!("unsupported imagery choice {channel:?}"))?;
         let requested = when.to_offset(UtcOffset::UTC);
         let base_hour = requested
             .replace_minute(0)
@@ -2049,7 +2087,8 @@ impl SatelliteClient {
                 hour.ordinal(),
                 hour.hour()
             );
-            let mut url = reqwest::Url::parse(&format!("{base_url}/")).expect("static GOES URL");
+            let mut url = reqwest::Url::parse(&format!("{base_url}/"))
+                .map_err(|e| format!("GOES request failed: {e}"))?;
             url.query_pairs_mut()
                 .extend_pairs([("list-type", "2"), ("prefix", &prefix)]);
             let resp = client
@@ -2061,62 +2100,95 @@ impl SatelliteClient {
                 .error_for_status()
                 .map_err(|e| format!("GOES request failed: {e}"))?;
             let bytes = crate::http::body(resp, MAX_LISTING_BYTES).await?;
-            parse_listing(&bytes, satellite, channel)
+            parse_listing_with_base_url(&bytes, satellite, base_url, channel)
         };
         let (prev, curr, next) = tokio::try_join!(fetch_hour(-1), fetch_hour(0), fetch_hour(1))?;
         let mut found: HashMap<String, SatelliteCandidate> = HashMap::new();
         for candidate in prev.into_iter().chain(curr).chain(next) {
             found.insert(candidate.key.clone(), candidate);
         }
-        let winner = found
-            .into_values()
-            .min_by_key(|item| {
-                let dt = item.scan_dt.expect("parsed scan_dt");
-                ((dt - requested).abs(), dt)
-            })
-            .ok_or_else(|| "no GOES frame was published near this time".to_owned())?;
-        let selected = winner.scan_dt.expect("parsed scan_dt");
-        let delta = (selected - requested).abs();
-        if delta > DEFAULT_TIME_TOLERANCE {
+        let mut candidates: Vec<SatelliteCandidate> = found.into_values().collect();
+        if candidates.is_empty() {
+            return Err("no GOES frame was published near this time".to_owned());
+        }
+        candidates.sort_by_key(|item| {
+            let dt = item.scan_dt.expect("parsed scan_dt");
+            ((dt - requested).abs(), dt)
+        });
+        let nearest_delta = (candidates[0].scan_dt.expect("parsed scan_dt") - requested).abs();
+        if nearest_delta > DEFAULT_TIME_TOLERANCE {
             return Err(format!(
                 "nearest GOES frame is {:.0} minutes away; the allowed mismatch is {:.0} minutes",
-                delta.as_seconds_f64() / 60.0,
+                nearest_delta.as_seconds_f64() / 60.0,
                 DEFAULT_TIME_TOLERANCE.as_seconds_f64() / 60.0
             ));
         }
-        if winner.size_bytes.is_some_and(|s| s > MAX_SOURCE_BYTES) {
-            return Err("GOES source object exceeds the safety limit".into());
-        }
-        let resp = client
-            .get(&winner.url)
-            .send()
+
+        let mut first_dqf_refusal: Option<String> = None;
+        let mut attempts = 0_usize;
+        for candidate in candidates {
+            let selected = candidate.scan_dt.expect("parsed scan_dt");
+            if (selected - requested).abs() > DEFAULT_TIME_TOLERANCE {
+                break;
+            }
+            if candidate.size_bytes.is_some_and(|s| s > MAX_SOURCE_BYTES) {
+                if first_dqf_refusal.is_some() {
+                    continue;
+                }
+                return Err("GOES source object exceeds the safety limit".into());
+            }
+            attempts += 1;
+            let payload = match async {
+                let resp = client
+                    .get(&candidate.url)
+                    .send()
+                    .await
+                    .map_err(|e| format!("GOES request failed: {e}"))?
+                    .error_for_status()
+                    .map_err(|e| format!("GOES request failed: {e}"))?;
+                crate::http::body(resp, MAX_SOURCE_BYTES).await
+            }
             .await
-            .map_err(|e| format!("GOES request failed: {e}"))?
-            .error_for_status()
-            .map_err(|e| format!("GOES request failed: {e}"))?;
-        let payload = crate::http::body(resp, MAX_SOURCE_BYTES).await?;
-        let channel_owned = channel.to_owned();
-        let (png_bytes, coverage_fraction, native_resolution_km) =
-            tokio::task::spawn_blocking(move || {
+            {
+                Ok(bytes) => bytes,
+                Err(http_err) => return Err(first_dqf_refusal.unwrap_or(http_err)),
+            };
+            let channel_owned = channel.to_owned();
+            let render_result = tokio::task::spawn_blocking(move || {
                 render_goes_frame_owned(payload, bounds, &channel_owned, MAX_OUTPUT_PIXELS)
             })
             .await
-            .map_err(|e| e.to_string())??;
-        Ok(SatelliteFrame {
-            product: channel.to_owned(),
-            satellite: winner.satellite,
-            label: format!("{satellite} {channel_title}"),
-            bounds,
-            requested_time: format_rfc3339_utc(requested),
-            retrieved_at: format_rfc3339_utc(now),
-            valid_time: format_rfc3339_utc(selected),
-            update_interval_s: 300.0,
-            coverage_fraction,
-            native_resolution_km,
-            attribution: ATTRIBUTION.to_owned(),
-            source_url: winner.url,
-            png_bytes,
-        })
+            .map_err(|e| e.to_string())?;
+            match render_result {
+                Ok((png_bytes, coverage_fraction, native_resolution_km)) => {
+                    return Ok(SatelliteFrame {
+                        product: channel.to_owned(),
+                        satellite: candidate.satellite,
+                        label: format!("{satellite} {channel_title}"),
+                        bounds,
+                        requested_time: format_rfc3339_utc(requested),
+                        retrieved_at: format_rfc3339_utc(now),
+                        valid_time: format_rfc3339_utc(selected),
+                        update_interval_s: 300.0,
+                        coverage_fraction,
+                        native_resolution_km,
+                        attribution: ATTRIBUTION.to_owned(),
+                        source_url: candidate.url,
+                        png_bytes,
+                    });
+                }
+                Err(err)
+                    if err.starts_with(DQF_ADMISSION_REFUSED_PREFIX)
+                        && attempts < MAX_DQF_REFUSAL_CANDIDATE_ATTEMPTS =>
+                {
+                    if first_dqf_refusal.is_none() {
+                        first_dqf_refusal = Some(err);
+                    }
+                }
+                Err(err) => return Err(first_dqf_refusal.unwrap_or(err)),
+            }
+        }
+        Err(first_dqf_refusal.expect("at least one in-tolerance GOES candidate attempted"))
     }
 }
 

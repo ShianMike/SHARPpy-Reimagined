@@ -1098,9 +1098,10 @@ fn contiguous_crop_expansion_preserves_fitting_dqf_mask() {
         3000,
     ));
 
-    // When even the cropped DQF exceeds 160 MiB (5000 x 5000 f64 = 200 MiB), expanding
-    // cannot discard a usable DQF mask.
-    assert!(should_expand_contiguous_crop(
+    // Under fail-closed DQF admission, an oversized present DQF (8192 x 8192 f64 = 512 MiB > 160 MiB)
+    // is refused rather than discarded, so contiguous crop expansion skips full-grid expansion when
+    // full DQF exceeds 160 MiB, while absent/unsupported DQF (`None`) still expands cleanly.
+    assert!(!should_expand_contiguous_crop(
         true,
         1,
         Some(8),
@@ -1110,6 +1111,9 @@ fn contiguous_crop_expansion_preserves_fitting_dqf_mask() {
         6000,
         1000,
         6000,
+    ));
+    assert!(should_expand_contiguous_crop(
+        true, 1, None, 8192, 8192, 1000, 6000, 1000, 6000,
     ));
 
     // Chunked CMI or crops under 25% never expand.
@@ -1304,7 +1308,8 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
         other => panic!("expected concurrent mixed GOES schedule, got {other:?}"),
     }
 
-    // Oversized DQF (> 160 MiB) is skipped cleanly without starving CMI.
+    // Oversized DQF (> 160 MiB) must fail closed with DQF_ADMISSION_REFUSED_PREFIX instead of
+    // silently returning CmiOnly, while genuinely absent/unsupported DQF still returns CmiOnly.
     let cmi_u8_8k = RegionPlanSpec {
         chunks: Some(&[256, 256]),
         chunk_index: ChunkIndexProfile::direct(),
@@ -1319,7 +1324,7 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
         elem_size: 4,
         is_full_dataset: true,
     };
-    let sched_cmi_only = plan_cmi_dqf_reads(
+    let oversized_err = plan_cmi_dqf_reads(
         cmi_u8_8k,
         Some(dqf_f32_8k),
         0,
@@ -1329,8 +1334,130 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
         4,
         ReadBudget::default_goes(),
     )
+    .unwrap_err();
+    assert!(
+        oversized_err.starts_with(DQF_ADMISSION_REFUSED_PREFIX),
+        "expected DQF admission refusal prefix, got {oversized_err:?}"
+    );
+    assert!(
+        oversized_err.starts_with("GOES DQF quality mask admission refused: "),
+        "expected documented DQF admission refusal prefix, got {oversized_err:?}"
+    );
+    assert!(
+        oversized_err.contains("exceeds safety limit"),
+        "expected size-limit detail in DQF refusal, got {oversized_err:?}"
+    );
+
+    let sched_cmi_only = plan_cmi_dqf_reads(
+        cmi_u8_8k,
+        None,
+        0,
+        8192,
+        0,
+        8192,
+        4,
+        ReadBudget::default_goes(),
+    )
     .unwrap();
     assert!(matches!(sched_cmi_only, PairReadSchedule::CmiOnly(_)));
+
+    // 4096 x 6144 U8 CMI (24 MiB) + F64 DQF (192 MiB > 160 MiB): must refuse across direct,
+    // window, and streamed planners instead of treating oversized DQF as absent.
+    let cmi_u8_4k6k = RegionPlanSpec {
+        chunks: Some(&[512, 512]),
+        chunk_index: ChunkIndexProfile::direct(),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 1,
+        is_full_dataset: true,
+    };
+    let dqf_f64_4k6k = RegionPlanSpec {
+        chunks: Some(&[512, 512]),
+        chunk_index: ChunkIndexProfile::direct(),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 8,
+        is_full_dataset: true,
+    };
+    let err_4k6k = plan_cmi_dqf_reads(
+        cmi_u8_4k6k,
+        Some(dqf_f64_4k6k),
+        0,
+        4096,
+        0,
+        6144,
+        4,
+        ReadBudget::default_goes(),
+    )
+    .unwrap_err();
+    assert!(err_4k6k.starts_with(DQF_ADMISSION_REFUSED_PREFIX));
+    let err_win_4k6k = plan_goes_render_window_with_full_specs(
+        cmi_u8_4k6k,
+        cmi_u8_4k6k,
+        Some(dqf_f64_4k6k),
+        Some(dqf_f64_4k6k),
+        false,
+        4096,
+        6144,
+        0,
+        4096,
+        0,
+        6144,
+        4,
+        ReadBudget::default_goes(),
+    )
+    .unwrap_err();
+    assert!(err_win_4k6k.starts_with(DQF_ADMISSION_REFUSED_PREFIX));
+    let err_stream_4k6k = plan_streamed_cmi_render_with_full_specs(
+        cmi_u8_4k6k,
+        cmi_u8_4k6k,
+        Some(dqf_f64_4k6k),
+        Some(dqf_f64_4k6k),
+        4096,
+        6144,
+        0,
+        4096,
+        0,
+        6144,
+        256 * 256 * 2,
+        4,
+        ReadBudget::default_goes(),
+    )
+    .unwrap_err();
+    assert!(err_stream_4k6k.starts_with(DQF_ADMISSION_REFUSED_PREFIX));
+
+    // Large contiguous crop where crop DQF exceeds 160 MiB (5000 x 5000, crop [0..4200, 0..5000]
+    // = 168,000,000 B > 160 MiB) and full DQF is omitted: must NOT bypass crop DQF via contiguous
+    // full expansion!
+    let cmi_contig_crop = RegionPlanSpec {
+        chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 1,
+        is_full_dataset: false,
+    };
+    let dqf_contig_crop = RegionPlanSpec {
+        chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 8,
+        is_full_dataset: false,
+    };
+    let err_crop_expand = plan_goes_render_window_with_full_specs(
+        cmi_contig_crop,
+        cmi_u8_4k6k,
+        Some(dqf_contig_crop),
+        None,
+        true,
+        5000,
+        5000,
+        0,
+        4200,
+        0,
+        5000,
+        4,
+        ReadBudget::default_goes(),
+    )
+    .unwrap_err();
+    assert!(err_crop_expand.starts_with(DQF_ADMISSION_REFUSED_PREFIX));
 }
 
 #[test]
@@ -6913,9 +7040,13 @@ fn compact_and_streamed_dqf_bitmask_allocation_failure_propagates_error() {
         render_goes_frame_with_budget(&h5, bounds, "visible", 256, compact_budget)
     })
     .unwrap_err();
+    assert!(
+        compact_alloc_err.starts_with(DQF_ADMISSION_REFUSED_PREFIX),
+        "expected DQF admission refusal prefix, got {compact_alloc_err:?}"
+    );
     assert_eq!(
         compact_alloc_err,
-        "GOES decoded grid exceeded available memory"
+        "GOES DQF quality mask admission refused: GOES decoded grid exceeded available memory"
     );
 
     // 2. `StreamedCmiRenderPlan` (`11 KiB` ceiling < `16,448` B `CompactDqf` minimum, so BOTH
@@ -6951,9 +7082,13 @@ fn compact_and_streamed_dqf_bitmask_allocation_failure_propagates_error() {
         render_goes_frame_with_budget(&h5, bounds, "visible", 256, stream_budget)
     })
     .unwrap_err();
+    assert!(
+        stream_alloc_err.starts_with(DQF_ADMISSION_REFUSED_PREFIX),
+        "expected DQF admission refusal prefix, got {stream_alloc_err:?}"
+    );
     assert_eq!(
         stream_alloc_err,
-        "GOES decoded grid exceeded available memory"
+        "GOES DQF quality mask admission refused: GOES decoded grid exceeded available memory"
     );
 
     // 3. Depth-1 `BTreeV2` (`BTIN` root + `BTLF` leaves, type-11 filtered chunks) with `[SZIP,
@@ -7010,4 +7145,581 @@ fn compact_and_streamed_dqf_bitmask_allocation_failure_propagates_error() {
     let (v2_png, v2_cov, _) = render_goes_frame(&h5_v2, bounds, "visible", 256).unwrap();
     assert_eq!(v2_cov, ref_cov);
     assert_eq!(decode_test_png(&v2_png), decode_test_png(&ref_png));
+}
+
+#[test]
+fn ordinary_schedule_admitted_dqf_read_errors_fail_closed() {
+    use hdf5_reader::checksum::fletcher32;
+    use hdf5_reader::messages::filter_pipeline::FILTER_FLETCHER32;
+
+    let dummy_plan = ReadPlan::Serial {
+        total_elems: 4,
+        peak_bytes: 32,
+        retained_index_bytes: 0,
+    };
+
+    // 1. Sequential (dqf_first = true): admitted DQF read error propagates immediately without
+    //    reading CMI.
+    let seq_dqf_first = PairReadSchedule::Sequential {
+        cmi: dummy_plan.clone(),
+        dqf: dummy_plan.clone(),
+        dqf_first: true,
+        dqf_window: DqfReadWindow::SameAsCmi,
+    };
+    let cmi_called = AtomicBool::new(false);
+    let (res, mask) = execute_cmi_dqf_schedule(
+        &seq_dqf_first,
+        |_| {
+            cmi_called.store(true, Ordering::SeqCst);
+            Ok(vec![1_u16; 4])
+        },
+        |_, _| Err::<Vec<u8>, _>("fletcher32 checksum mismatch".into()),
+    );
+    assert!(!cmi_called.load(Ordering::SeqCst));
+    assert_eq!(res.unwrap_err(), "fletcher32 checksum mismatch");
+    assert!(mask.is_none());
+
+    // 2. Sequential (dqf_first = false): CMI succeeds, then DQF read error propagates fail-closed.
+    let seq_cmi_first = PairReadSchedule::Sequential {
+        cmi: dummy_plan.clone(),
+        dqf: dummy_plan.clone(),
+        dqf_first: false,
+        dqf_window: DqfReadWindow::FullGrid,
+    };
+    let (res, mask) = execute_cmi_dqf_schedule(
+        &seq_cmi_first,
+        |_| Ok(vec![1_u16; 4]),
+        |_, _| Err::<Vec<u8>, _>("fletcher32 checksum mismatch".into()),
+    );
+    assert_eq!(res.unwrap_err(), "fletcher32 checksum mismatch");
+    assert!(mask.is_none());
+
+    // 3. Concurrent (worker spawned): CMI succeeds, worker DQF read error propagates fail-closed.
+    let concurrent = PairReadSchedule::Concurrent {
+        cmi: dummy_plan.clone(),
+        dqf: dummy_plan.clone(),
+    };
+    let (res, mask) = execute_cmi_dqf_schedule(
+        &concurrent,
+        |_| Ok(vec![1_u16; 4]),
+        |_, _| Err::<Vec<u8>, _>("fletcher32 checksum mismatch".into()),
+    );
+    assert_eq!(res.unwrap_err(), "fletcher32 checksum mismatch");
+    assert!(mask.is_none());
+
+    // 4. Concurrent (spawn limit exhausted -> single-worker serial fallback): DQF error propagates.
+    let (res, mask) = with_test_spawn_limit(0, || {
+        execute_cmi_dqf_schedule(
+            &concurrent,
+            |_| Ok(vec![1_u16; 4]),
+            |_, _| Err::<Vec<u8>, _>("fletcher32 checksum mismatch".into()),
+        )
+    });
+    assert_eq!(res.unwrap_err(), "fletcher32 checksum mismatch");
+    assert!(mask.is_none());
+
+    // 5. CmiOnly keeps rendering without DQF when inspection omitted unsupported/absent DQF.
+    let cmi_only = PairReadSchedule::CmiOnly(dummy_plan);
+    let (res, mask): (_, Option<Vec<u8>>) = execute_cmi_dqf_schedule(
+        &cmi_only,
+        |_| Ok(vec![7_u16; 4]),
+        |_, _| unreachable!("CmiOnly must not invoke read_dqf"),
+    );
+    assert_eq!(res.unwrap(), vec![7_u16; 4]);
+    assert!(mask.is_none());
+
+    // 6. End-to-end HDF5 fixture: admitted Fletcher32 DQF with a corrupted chunk checksum must fail
+    //    closed across ordinary schedules instead of emitting an unscreened frame.
+    let ny = 64;
+    let nx = 64;
+    let x_axis: Vec<f64> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let y_axis: Vec<f64> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .collect();
+    let cmi_vals: Vec<i16> = (0..(ny * nx))
+        .map(|i| 400 + ((i * 19 + 3) % 500) as i16)
+        .collect();
+    let dqf_rejected = vec![2_u8; ny * nx];
+    let fletcher_pipeline: &[(u16, &[u32])] = &[(FILTER_FLETCHER32, &[])];
+    let h5_bad_fletcher_dqf = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Implicit {
+            values: &cmi_vals,
+            chunk_dims: (16, 16),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: fletcher_pipeline,
+            chunks: pack_u8_btree_chunks(&dqf_rejected, ny, nx, 16, 16, 255, |cr, cc, raw| {
+                let mut csum = fletcher32(&raw);
+                if cr == 0 && cc == 0 {
+                    csum ^= 0xffff_ffff;
+                }
+                let mut out = raw;
+                out.extend_from_slice(&csum.to_be_bytes());
+                (0, out)
+            }),
+            use_single_chunk_layout: false,
+            index_layout: None,
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+    let parsed =
+        Hdf5File::from_bytes_with_options(&h5_bad_fletcher_dqf, hdf5_open_options()).unwrap();
+    let cmi_ds = parsed.dataset("CMI").unwrap();
+    let dqf_ds = parsed.dataset("DQF").unwrap();
+    assert_eq!(
+        inspect_dataset_region_with_tile_fallback(&parsed, &dqf_ds, 1, 0, ny, 0, nx),
+        RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer)
+    );
+    let cmi_chunks = cmi_ds.chunks();
+    let dqf_chunks = dqf_ds.chunks();
+    let cmi_spec = RegionPlanSpec {
+        chunks: cmi_chunks.as_deref(),
+        chunk_index: dataset_chunk_index_profile(&parsed, &cmi_ds),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 2,
+        is_full_dataset: true,
+    };
+    let dqf_spec = RegionPlanSpec {
+        chunks: dqf_chunks.as_deref(),
+        chunk_index: dataset_chunk_index_profile(&parsed, &dqf_ds),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 1,
+        is_full_dataset: true,
+    };
+    let (_, sched) = plan_goes_render_window_with_full_specs(
+        cmi_spec,
+        cmi_spec,
+        Some(dqf_spec),
+        Some(dqf_spec),
+        false,
+        ny,
+        nx,
+        0,
+        ny,
+        0,
+        nx,
+        4,
+        ReadBudget::default_goes(),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            sched,
+            PairReadSchedule::Concurrent { .. } | PairReadSchedule::Sequential { .. }
+        ),
+        "expected ordinary Concurrent or Sequential schedule, got {sched:?}"
+    );
+    let bounds = Bounds {
+        west: -78.0,
+        east: -72.0,
+        south: 30.0,
+        north: 40.0,
+    };
+    assert!(render_goes_frame(&h5_bad_fletcher_dqf, bounds, "visible", 4096).is_err());
+    assert!(render_goes_frame_owned(h5_bad_fletcher_dqf, bounds, "visible", 4096).is_err());
+}
+
+#[test]
+fn fetch_selects_in_tolerance_runner_up_on_dqf_admission_refusal_without_mislabeling() {
+    use hdf5_reader::messages::filter_pipeline::FILTER_SZIP;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::thread::{self, JoinHandle};
+
+    struct TestHttpServer {
+        base: String,
+        requests: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl TestHttpServer {
+        fn start<F>(handler: F) -> Self
+        where
+            F: Fn(&str) -> (u16, Vec<u8>) + Send + Sync + 'static,
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (req_log, stop_flag, handler) = (requests.clone(), stop.clone(), Arc::new(handler));
+            let thread = thread::spawn(move || {
+                let mut workers = Vec::new();
+                for conn in listener.incoming() {
+                    let mut stream = conn.unwrap();
+                    if stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let (req_log, handler) = (req_log.clone(), handler.clone());
+                    workers.push(thread::spawn(move || {
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut reader = BufReader::new(&stream);
+                        let mut first_line = String::new();
+                        reader.read_line(&mut first_line).unwrap();
+                        let path = first_line.split_whitespace().nth(1).unwrap().to_owned();
+                        loop {
+                            let mut hdr = String::new();
+                            if reader.read_line(&mut hdr).unwrap() == 0 || hdr == "\r\n" {
+                                break;
+                            }
+                        }
+                        req_log.lock().unwrap().push(path.clone());
+                        let (status, body) = handler(&path);
+                        let headers = format!(
+                            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(headers.as_bytes());
+                        let _ = stream.write_all(&body);
+                    }));
+                }
+                for worker in workers {
+                    worker.join().unwrap();
+                }
+            });
+            Self {
+                base,
+                requests,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        fn recorded_paths(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for TestHttpServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = TcpStream::connect(self.base.trim_start_matches("http://"));
+            if let Some(handle) = self.thread.take() {
+                handle.join().unwrap();
+            }
+        }
+    }
+
+    let ny = 64_usize;
+    let nx = 64_usize;
+    let x_axis: Vec<f64> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let y_axis: Vec<f64> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .collect();
+    let cmi_vals: Vec<i16> = (0..(ny * nx))
+        .map(|i| 300 + ((i * 23 + 9) % 700) as i16)
+        .collect();
+    let dqf_alt: Vec<u8> = (0..(ny * nx))
+        .map(|i| if (i % nx).is_multiple_of(2) { 0 } else { 2 })
+        .collect();
+    let bounds = Bounds {
+        west: -78.0,
+        east: -72.0,
+        south: 30.0,
+        north: 40.0,
+    };
+
+    // Payload A: [SZIP, SZIP] DQF -> rejected with DQF_ADMISSION_REFUSED_PREFIX.
+    let szip_twice: &[(u16, &[u32])] = &[
+        (FILTER_SZIP, &[128 | 8, 16, 8, 16]),
+        (FILTER_SZIP, &[128 | 8, 2, 8, 2]),
+    ];
+    let h5_dqf_refused = Arc::new(build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Implicit {
+            values: &cmi_vals,
+            chunk_dims: (16, 16),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: szip_twice,
+            chunks: pack_u8_btree_chunks(&dqf_alt, ny, nx, 16, 16, 255, |_, _, raw| {
+                let inner = encode_szip_8bit_raw_blocks(&raw, 16, 16);
+                let outer = encode_szip_8bit_raw_blocks(&inner, 2, 2);
+                (0, outer)
+            }),
+            use_single_chunk_layout: false,
+            index_layout: None,
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    ));
+
+    // Payload B: valid bounded DQF frame with alternating 0/2 columns.
+    let h5_dqf_valid = Arc::new(build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Implicit {
+            values: &cmi_vals,
+            chunk_dims: (16, 16),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: &[],
+            chunks: pack_u8_btree_chunks(&dqf_alt, ny, nx, 16, 16, 255, |_, _, raw| (0, raw)),
+            use_single_chunk_layout: false,
+            index_layout: None,
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    ));
+    let (expected_png, expected_cov, expected_res) =
+        render_goes_frame(&h5_dqf_valid, bounds, "visible", MAX_OUTPUT_PIXELS).unwrap();
+
+    // Payload C: non-DQF error (active unknown CMI filter 32000).
+    let unknown_filter: &[(u16, &[u32])] = &[(32_000, &[])];
+    let h5_cmi_bad_filter = Arc::new(build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: unknown_filter,
+            chunks: pack_u8_btree_chunks(&dqf_alt, ny, nx, 16, 16, 255, |_, _, raw| (0, raw)),
+            use_single_chunk_layout: false,
+            index_layout: None,
+            fill: 255,
+            scale: 0.005,
+            offset: 0.0,
+        }),
+        None,
+        -75.0,
+    ));
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let test_client = SatelliteClient {
+        client: Ok(Client::builder()
+            .no_proxy()
+            .user_agent("SHARPpy-Reimagined")
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()),
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let requested = OffsetDateTime::parse(
+        "2026-05-01T12:00:00Z",
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    let now = requested + time::Duration::seconds(30);
+
+    let key_for = |hhmm: &str| {
+        format!(
+            "ABI-L2-CMIPC/2026/121/{}/OR_ABI-L2-CMIPC-M6C02_G19_s2026121{hhmm}000_e2026121{hhmm}370_c2026121{hhmm}480.nc",
+            &hhmm[..2]
+        )
+    };
+    let xml_listing = |keys: &[(&str, usize)]| -> Vec<u8> {
+        let mut body = String::from("<ListBucketResult>");
+        for (key, size) in keys {
+            body.push_str(&format!(
+                "<Contents><Key>{key}</Key><Size>{size}</Size></Contents>"
+            ));
+        }
+        body.push_str("</ListBucketResult>");
+        body.into_bytes()
+    };
+
+    // 1. Nearest (12:00) refused on DQF -> selects in-tolerance runner-up (11:55, 5 min away) and
+    //    labels valid_time & source_url from 11:55.
+    let key_1200 = key_for("1200");
+    let key_1155 = key_for("1155");
+    let (k_1200, k_1155) = (key_1200.clone(), key_1155.clone());
+    let (p_bad, p_good) = (h5_dqf_refused.clone(), h5_dqf_valid.clone());
+    let server1 = TestHttpServer::start(move |path| {
+        if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F11%2F") {
+            (200, xml_listing(&[(&k_1155, p_good.len())]))
+        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F12%2F") {
+            (200, xml_listing(&[(&k_1200, p_bad.len())]))
+        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F13%2F") {
+            (200, xml_listing(&[]))
+        } else if path == format!("/{k_1200}") {
+            (200, (*p_bad).clone())
+        } else if path == format!("/{k_1155}") {
+            (200, (*p_good).clone())
+        } else {
+            (404, Vec::new())
+        }
+    });
+    let frame = rt
+        .block_on(test_client.fetch_with_base_url(
+            requested,
+            bounds,
+            "G19",
+            &server1.base,
+            "visible",
+            now,
+        ))
+        .unwrap();
+    assert_eq!(frame.valid_time, "2026-05-01T11:55:00Z");
+    assert_eq!(frame.source_url, format!("{}/{}", server1.base, key_1155));
+    assert_eq!(frame.coverage_fraction, expected_cov);
+    assert_eq!(frame.native_resolution_km, expected_res);
+    assert_eq!(
+        decode_test_png(&frame.png_bytes),
+        decode_test_png(&expected_png)
+    );
+
+    // 2. Nearest (12:00) refused on DQF while only alternate (11:35, 25 min away) exceeds
+    //    DEFAULT_TIME_TOLERANCE -> must fail with DQF_ADMISSION_REFUSED_PREFIX without fetching 11:35.
+    let key_1135 = key_for("1135");
+    let (k_1200, k_1135) = (key_1200.clone(), key_1135.clone());
+    let (p_bad, p_good) = (h5_dqf_refused.clone(), h5_dqf_valid.clone());
+    let server2 = TestHttpServer::start(move |path| {
+        if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F11%2F") {
+            (200, xml_listing(&[(&k_1135, p_good.len())]))
+        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F12%2F") {
+            (200, xml_listing(&[(&k_1200, p_bad.len())]))
+        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F13%2F") {
+            (200, xml_listing(&[]))
+        } else if path == format!("/{k_1200}") {
+            (200, (*p_bad).clone())
+        } else if path == format!("/{k_1135}") {
+            (200, (*p_good).clone())
+        } else {
+            (404, Vec::new())
+        }
+    });
+    let err_tol = match rt.block_on(test_client.fetch_with_base_url(
+        requested,
+        bounds,
+        "G19",
+        &server2.base,
+        "visible",
+        now,
+    )) {
+        Ok(_) => panic!("expected out-of-tolerance fallback refusal"),
+        Err(err) => err,
+    };
+    assert!(
+        err_tol.starts_with(DQF_ADMISSION_REFUSED_PREFIX),
+        "expected DQF admission refusal prefix, got {err_tol:?}"
+    );
+    assert!(
+        !server2
+            .recorded_paths()
+            .iter()
+            .any(|p| p == &format!("/{key_1135}")),
+        "out-of-tolerance candidate {key_1135} must not be downloaded"
+    );
+
+    // 3. Nearest (12:00) fails with non-DQF error -> must NOT fall back to 11:55 runner-up.
+    let (k_1200, k_1155) = (key_1200.clone(), key_1155.clone());
+    let (p_cmi_bad, p_good) = (h5_cmi_bad_filter.clone(), h5_dqf_valid.clone());
+    let server3 = TestHttpServer::start(move |path| {
+        if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F11%2F") {
+            (200, xml_listing(&[(&k_1155, p_good.len())]))
+        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F12%2F") {
+            (200, xml_listing(&[(&k_1200, p_cmi_bad.len())]))
+        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F13%2F") {
+            (200, xml_listing(&[]))
+        } else if path == format!("/{k_1200}") {
+            (200, (*p_cmi_bad).clone())
+        } else if path == format!("/{k_1155}") {
+            (200, (*p_good).clone())
+        } else {
+            (404, Vec::new())
+        }
+    });
+    let err_non_dqf = match rt.block_on(test_client.fetch_with_base_url(
+        requested,
+        bounds,
+        "G19",
+        &server3.base,
+        "visible",
+        now,
+    )) {
+        Ok(_) => panic!("expected non-DQF error without runner-up substitution"),
+        Err(err) => err,
+    };
+    assert!(!err_non_dqf.starts_with(DQF_ADMISSION_REFUSED_PREFIX));
+    assert!(
+        !server3
+            .recorded_paths()
+            .iter()
+            .any(|p| p == &format!("/{key_1155}")),
+        "non-DQF failure must not download runner-up {key_1155}"
+    );
+
+    // 4. Replacement fallback is bounded to MAX_DQF_REFUSAL_CANDIDATE_ATTEMPTS (3): when
+    //    12:00, 11:55, and 11:50 all refuse DQF, a 4th in-tolerance scan (11:45) is not fetched.
+    let key_1150 = key_for("1150");
+    let key_1145 = key_for("1145");
+    let (k_1200, k_1155, k_1150, k_1145) = (key_1200, key_1155, key_1150, key_1145.clone());
+    let (p_bad, p_good) = (h5_dqf_refused, h5_dqf_valid);
+    let server4 = TestHttpServer::start(move |path| {
+        if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F11%2F") {
+            (
+                200,
+                xml_listing(&[
+                    (&k_1145, p_good.len()),
+                    (&k_1150, p_bad.len()),
+                    (&k_1155, p_bad.len()),
+                ]),
+            )
+        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F12%2F") {
+            (200, xml_listing(&[(&k_1200, p_bad.len())]))
+        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F13%2F") {
+            (200, xml_listing(&[]))
+        } else if path == format!("/{k_1200}")
+            || path == format!("/{k_1155}")
+            || path == format!("/{k_1150}")
+        {
+            (200, (*p_bad).clone())
+        } else if path == format!("/{k_1145}") {
+            (200, (*p_good).clone())
+        } else {
+            (404, Vec::new())
+        }
+    });
+    let err_cap = match rt.block_on(test_client.fetch_with_base_url(
+        requested,
+        bounds,
+        "G19",
+        &server4.base,
+        "visible",
+        now,
+    )) {
+        Ok(_) => panic!("expected attempt-cap refusal"),
+        Err(err) => err,
+    };
+    assert!(
+        err_cap.starts_with(DQF_ADMISSION_REFUSED_PREFIX),
+        "expected DQF admission refusal prefix, got {err_cap:?}"
+    );
+    assert!(
+        !server4
+            .recorded_paths()
+            .iter()
+            .any(|p| p == &format!("/{key_1145}")),
+        "4th scan {key_1145} beyond attempt cap must not be downloaded"
+    );
 }

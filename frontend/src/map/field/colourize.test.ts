@@ -76,8 +76,8 @@ describe("field colouring", () => {
     const copies = vi.spyOn(Uint8Array.prototype, "set");
     const views = vi.spyOn(Uint8Array.prototype, "subarray");
     const colours = cellColours({ scale: 1, offset: 0, nodata: 65535 }, ramp);
-    // Only palette preparation may copy bytes; none of the 65535 visible cells may do so.
-    expect(copies).toHaveBeenCalledTimes(stepped ? 0 : LUT_SIZE);
+    // Neither palette preparation nor cell mapping may perform byte-array copies or views.
+    expect(copies).toHaveBeenCalledTimes(0);
     expect(views).not.toHaveBeenCalled();
     const bytes = new Uint8ClampedArray(colours.buffer);
     expect(rgba(bytes, 0)).toEqual([18, 52, 86, 255]);
@@ -217,5 +217,26 @@ describe("field colouring", () => {
     const ticks = [0, 1, 2, 3, 4].map((i) => 1e9 + i * 0.0000025);
     expect(ticks.map((value) => Number(formatScaleTick(value, 0.00001)))).toEqual(ticks);
     expect(formatScaleTick(Number.NaN, 1)).toBe("—");
+  });
+
+  it("handles tight floor/ceiling bounds and in-range nodata identically for continuous and stepped palettes", () => {
+    for (const stepped of [false, true]) {
+      const ramp: Palette = {
+        display: "auto",
+        stops: [[0, "#102030"], [10, "#4080c0"], [20, "#f0e0d0"]],
+        units: "",
+        stepped,
+        floor: 5,
+        ceiling: 15,
+        ticks: [],
+      };
+      // nodata = 100 lies right in the middle of the visible cell range [50, 150].
+      const colours = cellColours({ scale: 0.1, offset: 0, nodata: 100 }, ramp);
+      expect(colours[49]).toBe(0);
+      expect(colours[50]).not.toBe(0);
+      expect(colours[100]).toBe(0);
+      expect(colours[150]).not.toBe(0);
+      expect(colours[151]).toBe(0);
+    }
   });
 });

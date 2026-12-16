@@ -160,14 +160,22 @@ export function expectLonLatRing(
   value: unknown, path: string, diagnose: (point: unknown, path: string) => readonly [number, number],
 ): (readonly [number, number])[] {
   if (!Array.isArray(value)) fail(path, "an array", value);
-  return value.map((point: unknown, index): readonly [number, number] => {
+  const len = value.length;
+  const out = new Array<readonly [number, number]>(len);
+  for (let i = 0; i < len; i += 1) {
+    const point: unknown = value[i];
     if (Array.isArray(point) && point.length === 2) {
-      const lon: unknown = point[0], lat: unknown = point[1];
+      const lon: unknown = point[0];
+      const lat: unknown = point[1];
       if (typeof lon === "number" && lon >= -180 && lon <= 180 &&
-          typeof lat === "number" && lat >= -90 && lat <= 90) return [lon, lat];
+          typeof lat === "number" && lat >= -90 && lat <= 90) {
+        out[i] = [lon, lat];
+        continue;
+      }
     }
-    return diagnose(point, at(path, index));
-  });
+    out[i] = diagnose(point, at(path, i));
+  }
+  return out;
 }
 
 export function expectNullable<T>(value: unknown, path: string, parse: (value: unknown, path: string) => T): T | null {

@@ -4,12 +4,16 @@ pub(crate) mod affected_areas;
 pub mod forecast;
 
 use crate::format_rfc3339_utc;
-use crate::geojson_stream::{
-    stream_feature_collection, FeatureProperties, MaybeI64NoBool, MaybeString, SpcLabelValue,
+use crate::geojson_stream::skip::{
+    parse_spc_label_raw, MaybeI64NoBoolSeed, MaybeStringSeed, ValidatedSkipSeed,
 };
+use crate::geojson_stream::{stream_feature_collection, FeatureProperties};
 use crate::outlook_discussion::{parse_spc_discussion, OutlookDiscussion};
 use reqwest::{Client, StatusCode};
+use serde::de::MapAccess;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -449,35 +453,48 @@ fn parse_stamp(value: Option<&str>) -> Option<OffsetDateTime> {
     Some(PrimitiveDateTime::new(date, time).assume_utc())
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default)]
 struct SpcProps {
-    #[serde(default, rename = "VALID")]
-    valid: Option<MaybeString>,
-    #[serde(default, rename = "EXPIRE")]
-    expire: Option<MaybeString>,
-    #[serde(default, rename = "ISSUE")]
-    issue: Option<MaybeString>,
-    #[serde(default, rename = "DN")]
-    dn: Option<MaybeI64NoBool>,
-    #[serde(default, rename = "LABEL")]
-    label: Option<SpcLabelValue>,
-    #[serde(default, rename = "LABEL2")]
-    label2: Option<MaybeString>,
-    #[serde(default)]
-    stroke: Option<MaybeString>,
-    #[serde(default)]
-    fill: Option<MaybeString>,
+    valid: Option<String>,
+    expire: Option<String>,
+    issue: Option<String>,
+    dn: Option<i64>,
+    label: Option<String>,
+    label2: Option<String>,
+    stroke: Option<String>,
+    fill: Option<String>,
 }
 
 impl<'de> FeatureProperties<'de> for SpcProps {
+    fn deserialize_from_map<A: MapAccess<'de>>(
+        mut map: A,
+        field_depth: u8,
+    ) -> Result<Self, A::Error> {
+        let mut out = Self::default();
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            match key.as_ref() {
+                "VALID" => out.valid = map.next_value_seed(MaybeStringSeed(field_depth))?,
+                "EXPIRE" => out.expire = map.next_value_seed(MaybeStringSeed(field_depth))?,
+                "ISSUE" => out.issue = map.next_value_seed(MaybeStringSeed(field_depth))?,
+                "DN" => out.dn = map.next_value_seed(MaybeI64NoBoolSeed(field_depth))?,
+                "LABEL" => {
+                    let raw = map.next_value::<&'de RawValue>()?;
+                    out.label = parse_spc_label_raw(raw, field_depth)?;
+                }
+                "LABEL2" => out.label2 = map.next_value_seed(MaybeStringSeed(field_depth))?,
+                "stroke" => out.stroke = map.next_value_seed(MaybeStringSeed(field_depth))?,
+                "fill" => out.fill = map.next_value_seed(MaybeStringSeed(field_depth))?,
+                _ => {
+                    map.next_value_seed(ValidatedSkipSeed::new(field_depth))?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn wants_geometry(&self) -> bool {
-        let dn = self.dn.as_ref().and_then(|v| v.0);
-        let code = self
-            .label
-            .as_ref()
-            .and_then(|v| v.0.as_deref())
-            .unwrap_or("");
-        !(dn == Some(0) || (code.is_empty() && dn.is_none()))
+        let code = self.label.as_deref().unwrap_or("");
+        !(self.dn == Some(0) || (code.is_empty() && self.dn.is_none()))
     }
 }
 
@@ -566,7 +583,6 @@ pub fn parse_outlook(
 ) -> Result<OutlookLayer, String> {
     let mut areas: Vec<OutlookArea> = Vec::new();
     let mut total_points = 0;
-    let mut truncated = false;
     let mut valid_from: Option<OffsetDateTime> = None;
     let mut valid_to: Option<OffsetDateTime> = None;
     let mut issued: Option<OffsetDateTime> = None;
@@ -575,55 +591,38 @@ pub fn parse_outlook(
         payload,
         "outlook payload",
         Some(MAX_SHAPES_PER_LAYER),
-        |feature| {
-            let props = feature.properties.as_ref();
+        |properties, geom| {
+            let props = properties.as_ref();
             if let Some(props) = props {
-                valid_from = valid_from
-                    .or_else(|| parse_stamp(props.valid.as_ref().and_then(|v| v.0.as_deref())));
-                valid_to = valid_to
-                    .or_else(|| parse_stamp(props.expire.as_ref().and_then(|v| v.0.as_deref())));
-                issued = issued
-                    .or_else(|| parse_stamp(props.issue.as_ref().and_then(|v| v.0.as_deref())));
+                valid_from = valid_from.or_else(|| parse_stamp(props.valid.as_deref()));
+                valid_to = valid_to.or_else(|| parse_stamp(props.expire.as_deref()));
+                issued = issued.or_else(|| parse_stamp(props.issue.as_deref()));
             }
-            let dn = props.and_then(|p| p.dn.as_ref()).and_then(|v| v.0);
-            let code = props
-                .and_then(|p| p.label.as_ref())
-                .and_then(|v| v.0.as_deref())
-                .unwrap_or("");
+            let dn = props.and_then(|p| p.dn);
+            let code = props.and_then(|p| p.label.as_deref()).unwrap_or("");
             if dn == Some(0) || (code.is_empty() && dn.is_none()) {
-                return true;
+                return Ok(());
             }
             let (default_name, rank, default_stroke, default_fill, hatch, hatch_level) =
                 feature_style(product, dn, code);
             let description = props
-                .and_then(|p| p.label2.as_ref())
-                .and_then(|v| v.0.as_deref())
+                .and_then(|p| p.label2.as_deref())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&default_name)
                 .to_owned();
-            let stroke = colour_or_fallback(
-                props
-                    .and_then(|p| p.stroke.as_ref())
-                    .and_then(|v| v.0.as_deref()),
-                default_stroke,
-            );
-            let fill = colour_or_fallback(
-                props
-                    .and_then(|p| p.fill.as_ref())
-                    .and_then(|v| v.0.as_deref()),
-                default_fill,
-            );
+            let stroke =
+                colour_or_fallback(props.and_then(|p| p.stroke.as_deref()), default_stroke);
+            let fill = colour_or_fallback(props.and_then(|p| p.fill.as_deref()), default_fill);
             let display = display_label(product, code);
 
-            for rings in feature.geometry {
+            geom.for_each_polygon(|rings| {
                 let Some(bounds) = bounds_of(&rings) else {
-                    continue;
+                    return true;
                 };
                 let points: usize = rings.iter().map(Vec::len).sum();
                 if total_points + points > MAX_POINTS_PER_LAYER {
-                    truncated = true;
-                    break;
+                    return false;
                 }
                 total_points += points;
                 areas.push(OutlookArea {
@@ -637,8 +636,8 @@ pub fn parse_outlook(
                     hatch,
                     hatch_level,
                 });
-            }
-            !truncated
+                true
+            })
         },
     )?;
 

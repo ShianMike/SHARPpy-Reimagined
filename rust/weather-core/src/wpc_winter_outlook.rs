@@ -1,14 +1,16 @@
 //! WPC Winter Weather Outlook (WSSI Day 1-3) GeoJSON & QPFHSD discussion client.
 
 use crate::format_rfc3339_utc;
-use crate::geojson_stream::{stream_feature_collection, FeatureProperties, MaybeString};
+use crate::geojson_stream::skip::{MaybeStringSeed, ValidatedSkipSeed};
+use crate::geojson_stream::{stream_feature_collection, FeatureProperties};
 use crate::outlook_discussion::{parse_wpc_qpfhsd, OutlookDiscussion};
 use crate::spc_outlook::{
     bounds_of, format_window_subtitle, OutlookArea, OutlookLayer, MAX_POINTS_PER_LAYER,
 };
 use reqwest::{Client, StatusCode};
-use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
+use serde::de::MapAccess;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
@@ -136,28 +138,113 @@ fn outer_ring_area(rings: &[Vec<[f64; 2]>]) -> f64 {
     (sum * 0.5).abs()
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default)]
 struct WssiProps {
-    #[serde(default)]
-    start_time: Option<MaybeString>,
-    #[serde(default)]
-    end_time: Option<MaybeString>,
-    #[serde(default)]
-    valid_time: Option<MaybeString>,
-    #[serde(default)]
-    issue_time: Option<MaybeString>,
-    #[serde(default)]
-    impact: Option<MaybeString>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+    valid_time: Option<String>,
+    issue_time: Option<String>,
+    impact: Option<String>,
 }
 
 impl<'de> FeatureProperties<'de> for WssiProps {
+    fn deserialize_from_map<A: MapAccess<'de>>(
+        mut map: A,
+        field_depth: u8,
+    ) -> Result<Self, A::Error> {
+        let mut out = Self::default();
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            match key.as_ref() {
+                "start_time" => {
+                    out.start_time = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                "end_time" => {
+                    out.end_time = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                "valid_time" => {
+                    out.valid_time = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                "issue_time" => {
+                    out.issue_time = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                "impact" => {
+                    out.impact = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                _ => {
+                    map.next_value_seed(ValidatedSkipSeed::new(field_depth))?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn wants_geometry(&self) -> bool {
-        let impact_raw = self
-            .impact
-            .as_ref()
-            .and_then(|v| v.0.as_deref())
-            .unwrap_or("");
+        let impact_raw = self.impact.as_deref().unwrap_or("");
         wssi_category(impact_raw).is_some()
+    }
+}
+
+struct TierCandidate {
+    area_deg2: f64,
+    seq: usize,
+    pts: usize,
+    area: OutlookArea,
+}
+
+#[derive(Default)]
+struct TierCandidates {
+    items: Vec<TierCandidate>,
+    fast_floor: Option<(f64, usize)>,
+}
+
+impl TierCandidates {
+    fn push(&mut self, cand: TierCandidate) {
+        if cand.pts > MAX_POINTS_PER_LAYER {
+            return;
+        }
+        if let Some((floor_area, pts_threshold)) = self.fast_floor {
+            if cand.area_deg2.total_cmp(&floor_area).is_le() && cand.pts >= pts_threshold {
+                return;
+            }
+        }
+        let pos = self.items.partition_point(|existing| {
+            existing.area_deg2.total_cmp(&cand.area_deg2).is_gt()
+                || (existing.area_deg2.total_cmp(&cand.area_deg2).is_eq()
+                    && existing.seq < cand.seq)
+        });
+        self.items.insert(pos, cand);
+        if self.items.len() >= MAX_WSSI_SHAPES {
+            self.prune();
+        }
+    }
+
+    fn prune(&mut self) {
+        let mut smallest_pts = BinaryHeap::with_capacity(MAX_WSSI_SHAPES);
+        let mut floor_pair = None;
+        let mut kept = 0usize;
+        self.items.retain(|item| {
+            let keep = if smallest_pts.len() < MAX_WSSI_SHAPES {
+                smallest_pts.push(item.pts);
+                true
+            } else {
+                let threshold = *smallest_pts.peek().expect("non-empty heap");
+                if item.pts < threshold {
+                    smallest_pts.pop();
+                    smallest_pts.push(item.pts);
+                    true
+                } else {
+                    false
+                }
+            };
+            if keep {
+                kept += 1;
+                if kept == MAX_WSSI_SHAPES {
+                    floor_pair = Some((item.area_deg2, *smallest_pts.peek().expect("full heap")));
+                }
+            }
+            keep
+        });
+        self.fast_floor = floor_pair;
     }
 }
 
@@ -169,31 +256,26 @@ pub fn parse_wssi_geojson(
     let mut valid_from: Option<OffsetDateTime> = None;
     let mut valid_to: Option<OffsetDateTime> = None;
     let mut issued: Option<OffsetDateTime> = None;
-    let mut by_tier: BTreeMap<i64, Vec<(f64, OutlookArea)>> = BTreeMap::new();
+    let mut by_tier: BTreeMap<i64, TierCandidates> = BTreeMap::new();
+    let mut next_seq = 0usize;
 
-    let feature_count =
-        stream_feature_collection::<WssiProps, _>(payload, "WPC WSSI payload", None, |feature| {
-            let props = feature.properties.as_ref();
+    let feature_count = stream_feature_collection::<WssiProps, _>(
+        payload,
+        "WPC WSSI payload",
+        None,
+        |properties, geom| {
+            let props = properties.as_ref();
             if let Some(props) = props {
                 if valid_from.is_none() {
-                    valid_from = props
-                        .start_time
-                        .as_ref()
-                        .and_then(|v| v.0.as_deref())
-                        .and_then(parse_wssi_endpoint);
+                    valid_from = props.start_time.as_deref().and_then(parse_wssi_endpoint);
                 }
                 if valid_to.is_none() {
-                    valid_to = props
-                        .end_time
-                        .as_ref()
-                        .and_then(|v| v.0.as_deref())
-                        .and_then(parse_wssi_endpoint);
+                    valid_to = props.end_time.as_deref().and_then(parse_wssi_endpoint);
                 }
                 if valid_from.is_none() || valid_to.is_none() {
                     if let Some((left, right)) = props
                         .valid_time
-                        .as_ref()
-                        .and_then(|v| v.0.as_deref())
+                        .as_deref()
                         .and_then(|s| s.split_once(" - "))
                     {
                         valid_from = valid_from.or_else(|| parse_wssi_endpoint(left));
@@ -201,28 +283,26 @@ pub fn parse_wssi_geojson(
                     }
                 }
                 if issued.is_none() {
-                    issued = props
-                        .issue_time
-                        .as_ref()
-                        .and_then(|v| v.0.as_deref())
-                        .and_then(parse_wssi_issue_time);
+                    issued = props.issue_time.as_deref().and_then(parse_wssi_issue_time);
                 }
             }
-            let impact_raw = props
-                .and_then(|p| p.impact.as_ref())
-                .and_then(|v| v.0.as_deref())
-                .unwrap_or("");
+            let impact_raw = props.and_then(|p| p.impact.as_deref()).unwrap_or("");
             let Some((code, desc, rank, fill, stroke)) = wssi_category(impact_raw) else {
-                return true;
+                return Ok(());
             };
-            for rings in feature.geometry {
+            geom.for_each_polygon(|rings| {
                 let Some(bounds) = bounds_of(&rings) else {
-                    continue;
+                    return true;
                 };
+                let pts: usize = rings.iter().map(Vec::len).sum();
                 let area_deg2 = outer_ring_area(&rings);
-                by_tier.entry(rank).or_default().push((
+                let seq = next_seq;
+                next_seq += 1;
+                by_tier.entry(rank).or_default().push(TierCandidate {
                     area_deg2,
-                    OutlookArea {
+                    seq,
+                    pts,
+                    area: OutlookArea {
                         rings,
                         bounds,
                         stroke: stroke.to_owned(),
@@ -233,10 +313,11 @@ pub fn parse_wssi_geojson(
                         hatch: false,
                         hatch_level: 0,
                     },
-                ));
-            }
-            true
-        })?;
+                });
+                true
+            })
+        },
+    )?;
     if feature_count == 0 {
         return Ok(None);
     }
@@ -249,13 +330,12 @@ pub fn parse_wssi_geojson(
     // then fill remaining polygon budget highest-severity first.
     let mut prioritized: Vec<(i64, f64, OutlookArea)> = Vec::new();
     let mut overflow: Vec<(i64, f64, OutlookArea)> = Vec::new();
-    for (rank, mut items) in by_tier {
-        items.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (idx, (score, area)) in items.into_iter().enumerate() {
+    for (rank, tier) in by_tier {
+        for (idx, cand) in tier.items.into_iter().enumerate() {
             if idx < RESERVE_PER_TIER {
-                prioritized.push((rank, score, area));
+                prioritized.push((rank, cand.area_deg2, cand.area));
             } else {
-                overflow.push((rank, score, area));
+                overflow.push((rank, cand.area_deg2, cand.area));
             }
         }
     }

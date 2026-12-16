@@ -1,7 +1,8 @@
 //! WPC Excessive Rainfall Outlook (ERO) Day 1-3 GeoJSON & discussion client.
 
 use crate::format_rfc3339_utc;
-use crate::geojson_stream::{stream_feature_collection, FeatureProperties, IntOrText, MaybeString};
+use crate::geojson_stream::skip::{IntOrText, IntOrTextSeed, MaybeStringSeed, ValidatedSkipSeed};
+use crate::geojson_stream::{stream_feature_collection, FeatureProperties};
 use crate::outlook_discussion::{
     parse_wpc_ero_page, parse_wpc_qpferd, OutlookDiscussion, ParsedWpcDayDiscussion,
 };
@@ -10,7 +11,8 @@ use crate::spc_outlook::{
     MAX_SHAPES_PER_LAYER,
 };
 use reqwest::{Client, StatusCode};
-use serde::Deserialize;
+use serde::de::MapAccess;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -69,8 +71,8 @@ fn ero_category(
     }
 }
 
-fn parse_sql_or_epoch_time(value: Option<&IntOrText>) -> Option<OffsetDateTime> {
-    let text = match value? {
+fn parse_sql_or_epoch_time(value: &IntOrText) -> Option<OffsetDateTime> {
+    let text = match value {
         IntOrText::Int(ms) => {
             let secs = ms.div_euclid(1000);
             return OffsetDateTime::from_unix_timestamp(secs).ok();
@@ -99,37 +101,57 @@ fn parse_sql_or_epoch_time(value: Option<&IntOrText>) -> Option<OffsetDateTime> 
     Some(PrimitiveDateTime::new(date, time).assume_utc())
 }
 
-fn parse_ero_dn(value: Option<&IntOrText>) -> Option<i64> {
-    match value? {
+fn parse_ero_dn(value: &IntOrText) -> Option<i64> {
+    match value {
         IntOrText::Int(v) => Some(*v),
         IntOrText::Text(s) => s.trim().parse::<i64>().ok(),
         IntOrText::Other => None,
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default)]
 struct WpcEroProps {
-    #[serde(default)]
-    start_time: Option<IntOrText>,
-    #[serde(default)]
-    end_time: Option<IntOrText>,
-    #[serde(default)]
-    issue_time: Option<IntOrText>,
-    #[serde(default)]
-    dn: Option<IntOrText>,
-    #[serde(default)]
-    outlook: Option<MaybeString>,
+    start_time: IntOrText,
+    end_time: IntOrText,
+    issue_time: IntOrText,
+    dn: IntOrText,
+    outlook: Option<String>,
 }
 
 impl<'de> FeatureProperties<'de> for WpcEroProps {
+    fn deserialize_from_map<A: MapAccess<'de>>(
+        mut map: A,
+        field_depth: u8,
+    ) -> Result<Self, A::Error> {
+        let mut out = Self::default();
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            match key.as_ref() {
+                "start_time" => {
+                    out.start_time = map.next_value_seed(IntOrTextSeed(field_depth))?;
+                }
+                "end_time" => {
+                    out.end_time = map.next_value_seed(IntOrTextSeed(field_depth))?;
+                }
+                "issue_time" => {
+                    out.issue_time = map.next_value_seed(IntOrTextSeed(field_depth))?;
+                }
+                "dn" => {
+                    out.dn = map.next_value_seed(IntOrTextSeed(field_depth))?;
+                }
+                "outlook" => {
+                    out.outlook = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                _ => {
+                    map.next_value_seed(ValidatedSkipSeed::new(field_depth))?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn wants_geometry(&self) -> bool {
-        let dn = parse_ero_dn(self.dn.as_ref());
-        let outlook_text = self
-            .outlook
-            .as_ref()
-            .and_then(|v| v.0.as_deref())
-            .map(str::trim)
-            .unwrap_or("");
+        let dn = parse_ero_dn(&self.dn);
+        let outlook_text = self.outlook.as_deref().map(str::trim).unwrap_or("");
         ero_category(dn, outlook_text).is_some()
     }
 }
@@ -141,7 +163,6 @@ pub fn parse_wpc_geojson(
 ) -> Result<Option<OutlookLayer>, String> {
     let mut areas: Vec<OutlookArea> = Vec::new();
     let mut total_points = 0usize;
-    let mut truncated = false;
     let mut valid_from: Option<OffsetDateTime> = None;
     let mut valid_to: Option<OffsetDateTime> = None;
     let mut issued: Option<OffsetDateTime> = None;
@@ -150,23 +171,21 @@ pub fn parse_wpc_geojson(
         payload,
         "WPC outlook payload",
         Some(MAX_SHAPES_PER_LAYER),
-        |feature| {
-            let props = feature.properties.as_ref();
+        |properties, geom| {
+            let props = properties.as_ref();
             if let Some(props) = props {
-                valid_from =
-                    valid_from.or_else(|| parse_sql_or_epoch_time(props.start_time.as_ref()));
-                valid_to = valid_to.or_else(|| parse_sql_or_epoch_time(props.end_time.as_ref()));
-                issued = issued.or_else(|| parse_sql_or_epoch_time(props.issue_time.as_ref()));
+                valid_from = valid_from.or_else(|| parse_sql_or_epoch_time(&props.start_time));
+                valid_to = valid_to.or_else(|| parse_sql_or_epoch_time(&props.end_time));
+                issued = issued.or_else(|| parse_sql_or_epoch_time(&props.issue_time));
             }
-            let dn = parse_ero_dn(props.and_then(|p| p.dn.as_ref()));
+            let dn = props.and_then(|p| parse_ero_dn(&p.dn));
             let outlook_text = props
-                .and_then(|p| p.outlook.as_ref())
-                .and_then(|v| v.0.as_deref())
+                .and_then(|p| p.outlook.as_deref())
                 .map(str::trim)
                 .unwrap_or("");
             let Some((code, default_desc, rank, fill, stroke)) = ero_category(dn, outlook_text)
             else {
-                return true;
+                return Ok(());
             };
             let description = if outlook_text.is_empty() {
                 default_desc.to_owned()
@@ -174,14 +193,13 @@ pub fn parse_wpc_geojson(
                 outlook_text.to_owned()
             };
 
-            for rings in feature.geometry {
+            geom.for_each_polygon(|rings| {
                 let Some(bounds) = bounds_of(&rings) else {
-                    continue;
+                    return true;
                 };
                 let points: usize = rings.iter().map(Vec::len).sum();
                 if total_points + points > MAX_POINTS_PER_LAYER {
-                    truncated = true;
-                    break;
+                    return false;
                 }
                 total_points += points;
                 areas.push(OutlookArea {
@@ -195,8 +213,8 @@ pub fn parse_wpc_geojson(
                     hatch: false,
                     hatch_level: 0,
                 });
-            }
-            !truncated
+                true
+            })
         },
     )?;
     if feature_count == 0 {

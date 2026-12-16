@@ -23,7 +23,11 @@ fn feature(id: &str, sig: &str) -> Value {
         "issuance":"2026-10-04T15:45:00-05:00", "expiration":"2026-10-04T22:00:00Z",
         "ends":" ", "onset":"2026-10-05T00:00:00Z", "wfo":"KOUN",
         "url":"https://api.weather.gov/alerts/example"
-    }, "geometry":{"type":"Polygon", "coordinates":[ring()]}})
+    }, "geometry":{
+        "type":"Polygon",
+        "bbox":[-98.0, 34.0, -96.0, 36.0],
+        "coordinates":[ring()]
+    }})
 }
 
 fn colours(layer: usize) -> parse::Colours {
@@ -262,6 +266,186 @@ fn streaming_alert_bytes_handles_inverted_keys_error_envelopes_and_ring_error_pr
     assert!(snapshot(vec![item], vec![])
         .unwrap_err()
         .contains("unclosed alert boundary"));
+}
+
+#[test]
+fn alert_decoders_accept_rfc7946_bbox_in_both_orders_and_enforce_validated_skip_and_duplicate_keys()
+{
+    let sc = colours(0);
+    let zc = colours(1);
+
+    // 1. `bbox` and extra RFC 7946 geometry members succeed in both key orders, while missing
+    //    `type` or `coordinates` still fails.
+    let bbox_before_coords_before_type = br#"{"features":[{
+        "properties":{
+            "cap_id":"bbox-inv","sig":"W","phenom":"TO","prod_type":"Tornado Warning",
+            "issuance":"2026-10-04T20:45:00Z","expiration":"2026-10-04T22:00:00Z",
+            "wfo":"KOUN","url":"https://api.weather.gov/alerts/bbox-inv"
+        },
+        "geometry":{
+            "bbox":[-98.0,34.0,-96.0,36.0],
+            "foreign_member":{"crs":"EPSG:4326"},
+            "coordinates":[[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]],
+            "type":"Polygon"
+        }
+    }]}"#;
+    let (snap, _) = parse::snapshot_bytes(
+        now(),
+        now(),
+        bbox_before_coords_before_type,
+        br#"{"features":[]}"#,
+        &sc,
+        &zc,
+    )
+    .unwrap();
+    assert_eq!(snap.alerts.len(), 1);
+    assert_eq!(snap.alerts[0].id, "bbox-inv");
+
+    let missing_type_with_bbox = br#"{"features":[{
+        "properties":{
+            "cap_id":"no-type","sig":"W","phenom":"TO","prod_type":"Tornado Warning",
+            "issuance":"2026-10-04T20:45:00Z","expiration":"2026-10-04T22:00:00Z",
+            "wfo":"KOUN","url":"https://api.weather.gov/alerts/no-type"
+        },
+        "geometry":{
+            "bbox":[-98.0,34.0,-96.0,36.0],
+            "coordinates":[[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]]
+        }
+    }]}"#;
+    assert_eq!(
+        parse::snapshot_bytes(
+            now(),
+            now(),
+            missing_type_with_bbox,
+            br#"{"features":[]}"#,
+            &sc,
+            &zc
+        )
+        .unwrap_err(),
+        "NWS supplied an invalid alert geometry"
+    );
+
+    // 2. Duplicate keys obey last-member-wins across top-level `features`, feature `properties` &
+    //    `geometry`, geometry `type` & `coordinates`, and CAP `confirm_empty_bytes`.
+    let dup_snapshot = br#"{
+        "exceededTransferLimit": true,
+        "exceededTransferLimit": false,
+        "features": "overwritten",
+        "features": [{
+            "properties": {"sig": "W", "cap_id": ""},
+            "properties": {
+                "cap_id": "", "cap_id": "dup-ok",
+                "sig": "Y", "sig": "W",
+                "phenom": "TO",
+                "prod_type": "Tornado Warning",
+                "issuance": "2026-10-04T20:45:00Z",
+                "expiration": "2026-10-04T22:00:00Z",
+                "wfo": "KOUN",
+                "url": "https://api.weather.gov/alerts/dup-ok"
+            },
+            "geometry": {"type": "Point", "coordinates": [0, 0]},
+            "geometry": {
+                "type": "Point",
+                "coordinates": [],
+                "type": "Polygon",
+                "coordinates": [[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]]
+            }
+        }]
+    }"#;
+    let (dup_res, _) =
+        parse::snapshot_bytes(now(), now(), dup_snapshot, br#"{"features":[]}"#, &sc, &zc).unwrap();
+    assert_eq!(dup_res.alerts.len(), 1);
+    assert_eq!(dup_res.alerts[0].id, "dup-ok");
+
+    assert_eq!(
+        parse::snapshot_bytes(
+            now(),
+            now(),
+            br#"{"features":[],"features":null}"#,
+            br#"{"features":[]}"#,
+            &sc,
+            &zc,
+        )
+        .unwrap_err(),
+        "NWS returned an incomplete alert collection"
+    );
+
+    let dup_cap = br#"{
+        "pagination": {"next": "https://api.weather.gov/next"},
+        "pagination": {"next": "https://api.weather.gov/next", "next": null},
+        "features": [{"properties": {"event": "Tornado Warning", "status": "Actual", "messageType": "Alert", "expires": "2026-10-04T22:00:00Z"}}],
+        "features": [{
+            "properties": {"event": "Tornado Warning", "status": "Actual", "messageType": "Alert", "expires": "2026-10-04T22:00:00Z"},
+            "properties": {"event": "Frost Advisory"}
+        }]
+    }"#;
+    assert!(parse::confirm_empty_bytes(dup_cap, now()).is_ok());
+
+    // 3. Up-front UTF-8, lone surrogates, `1e400`, and >128 nesting depth are rejected everywhere.
+    let mut bad_utf8 = br#"{"extra":""#.to_vec();
+    bad_utf8.push(0xff);
+    bad_utf8.extend_from_slice(br#"","features":[]}"#);
+    assert!(
+        parse::snapshot_bytes(now(), now(), &bad_utf8, br#"{"features":[]}"#, &sc, &zc)
+            .unwrap_err()
+            .starts_with("NWS alerts could not be read:")
+    );
+    assert!(
+        parse::snapshot_bytes(now(), now(), br#"{"features":[]}"#, &bad_utf8, &sc, &zc)
+            .unwrap_err()
+            .starts_with("NWS alerts could not be read:")
+    );
+    assert!(parse::confirm_empty_bytes(&bad_utf8, now())
+        .unwrap_err()
+        .starts_with("NWS alerts could not be read:"));
+
+    let nested = |d: usize| format!("{}{}{}", "[".repeat(d), "0", "]".repeat(d));
+    for bad in [
+        r#"{"extra":"\uD800","features":[]}"#.to_owned(),
+        r#"{"extra":1e400,"features":[]}"#.to_owned(),
+        r#"{"features":["\uD800"],"features":[]}"#.to_owned(),
+        r#"{"features":[{"properties":{"sig":"Y"},"geometry":{"bbox":[1e400]}}]}"#.to_owned(),
+        r#"{"features":[{"properties":{"cap_id":"a","sig":"W","phenom":"TO","prod_type":"Tornado Warning","issuance":"2026-10-04T20:45:00Z","expiration":"2026-10-04T22:00:00Z","wfo":"KOUN","url":"https://api.weather.gov/alerts/a"},"geometry":{"type":"Polygon","bbox":["\uD800"],"coordinates":[[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]]}}]}"#.to_owned(),
+        format!(r#"{{"extra":{},"features":[]}}"#, nested(127)),
+        format!(
+            r#"{{"features":[{{"properties":{{"sig":"Y"}},"geometry":{}}}]}}"#,
+            nested(125)
+        ),
+    ] {
+        assert!(
+            parse::snapshot_bytes(now(), now(), bad.as_bytes(), br#"{"features":[]}"#, &sc, &zc)
+                .unwrap_err()
+                .starts_with("NWS alerts could not be read:"),
+            "snapshot should reject: {bad}"
+        );
+    }
+
+    for bad_cap in [
+        r#"{"extra":"\uD800","features":[]}"#.to_owned(),
+        r#"{"extra":1e400,"features":[]}"#.to_owned(),
+        r#"{"features":[1e400],"features":[]}"#.to_owned(),
+        format!(r#"{{"extra":{},"features":[]}}"#, nested(127)),
+    ] {
+        assert!(
+            parse::confirm_empty_bytes(bad_cap.as_bytes(), now())
+                .unwrap_err()
+                .starts_with("NWS alerts could not be read:"),
+            "CAP confirm_empty should reject: {bad_cap}"
+        );
+    }
+
+    // 127 total containers (root `{` + 126 nested arrays) succeeds.
+    let ok_127 = format!(r#"{{"extra":{},"features":[]}}"#, nested(126));
+    assert!(parse::snapshot_bytes(
+        now(),
+        now(),
+        ok_127.as_bytes(),
+        br#"{"features":[]}"#,
+        &sc,
+        &zc
+    )
+    .is_ok());
+    assert!(parse::confirm_empty_bytes(ok_127.as_bytes(), now()).is_ok());
 }
 
 #[tokio::test]

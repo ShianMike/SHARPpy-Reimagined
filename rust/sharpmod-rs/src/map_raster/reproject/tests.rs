@@ -386,25 +386,38 @@ fn precipitation_floor_decision_matches_row_outer_reference_across_all_paths() {
 
 #[test]
 fn bounded_global_column_stencils_and_scratch_fallbacks_preserve_exact_outputs() {
-    assert!(GlobalColumns::new(64, 4, -180.0, 360.0, 36)
+    let budget = OptionalMemoryBudget::global();
+    assert!(GlobalColumns::new(64, 4, -180.0, 360.0, 36, budget)
         .cached()
         .is_some());
-    assert!(GlobalColumns::new(64, 3, -180.0, 360.0, 36)
+    assert!(GlobalColumns::new(64, 3, -180.0, 360.0, 36, budget)
         .cached()
         .is_none());
-    assert!(
-        GlobalColumns::new(MAX_PRECOMPUTED_GLOBAL_COLUMNS + 1, 8, -180.0, 360.0, 36)
-            .cached()
-            .is_none()
-    );
+    assert!(GlobalColumns::new(
+        MAX_PRECOMPUTED_GLOBAL_COLUMNS + 1,
+        8,
+        -180.0,
+        360.0,
+        36,
+        budget,
+    )
+    .cached()
+    .is_none());
 
-    let on_the_fly = GlobalColumns::new(64, 2, -180.0, 360.0, 36);
-    assert!(try_separable_runs(&on_the_fly, 64, 128, 36).is_none());
-    let cached = GlobalColumns::new(8, 4, -180.0, 360.0, 72);
+    let on_the_fly = GlobalColumns::new(64, 2, -180.0, 360.0, 36, budget);
+    assert!(try_separable_runs(&on_the_fly, 64, 128, 36, budget).is_none());
+    let cached = GlobalColumns::new(8, 4, -180.0, 360.0, 72, budget);
     // `columns (72) > cells (32)` skips per-worker separable scratch for tiny frames.
-    assert!(try_separable_runs(&cached, 8, 32, 72).is_none());
-    let too_many_cols = GlobalColumns::new(64, 512, -10.0, 20.0, MAX_SEPARABLE_COLUMNS + 1);
-    assert!(try_separable_runs(&too_many_cols, 64, 64 * 512, MAX_SEPARABLE_COLUMNS + 1).is_none());
+    assert!(try_separable_runs(&cached, 8, 32, 72, budget).is_none());
+    let too_many_cols = GlobalColumns::new(64, 512, -10.0, 20.0, MAX_SEPARABLE_COLUMNS + 1, budget);
+    assert!(try_separable_runs(
+        &too_many_cols,
+        64,
+        64 * 512,
+        MAX_SEPARABLE_COLUMNS + 1,
+        budget
+    )
+    .is_none());
 
     let field = Array2::from_shape_fn((8, 20), |(r, c)| {
         if r == 2 && c == 5 {
@@ -426,16 +439,53 @@ fn bounded_global_column_stencils_and_scratch_fallbacks_preserve_exact_outputs()
         scalar_wide_f.mapv(f32::to_bits)
     );
 
-    // Verify direct non-separable row evaluation (the OOM fallback when `col_y` is `None`)
-    // matches the separable `regular_global` path bit-for-bit across all rows.
+    // Exercise the actual `regular_global` row callback (`sample_global_scalar_output_row`)
+    // when per-worker scratch allocation fails (`col_y == None`), and compare its full written
+    // output buffer against the `Some(&mut scratch)` separable path.
     let (sep_w, sep_h) = (48usize, 12usize);
     let sep_bounds = (140.0, 230.0, -90.0, 90.0);
-    let sep_cols = GlobalColumns::new(sep_w, sep_h, 140.0, 90.0, 20);
-    assert!(try_separable_runs(&sep_cols, sep_w, sep_w * sep_h, 20).is_some());
+    let sep_cols = GlobalColumns::new(sep_w, sep_h, 140.0, 90.0, 20, budget);
+    let sep_runs = try_separable_runs(&sep_cols, sep_w, sep_w * sep_h, 20, budget).unwrap();
+    let cached_cols = sep_cols.cached().unwrap();
     let sep_out = regular_global(field.view(), (sep_w, sep_h), sep_bounds).unwrap();
     let flat = field.as_slice().unwrap();
+
+    let mut callback_none_out = Array2::from_elem((sep_h, sep_w), f32::NEG_INFINITY);
+    let mut callback_some_out = Array2::from_elem((sep_h, sep_w), f32::NEG_INFINITY);
+    let mut scratch = vec![0.0_f64; 20];
     for y in 0..sep_h {
-        let mut direct_row = vec![0.0_f32; sep_w];
+        let row_pos = global_row(y, sep_h, -90.0, 90.0, 8);
+        sample_global_scalar_output_row(
+            flat,
+            (8, 20),
+            row_pos,
+            cached_cols,
+            &sep_runs.runs,
+            None,
+            callback_none_out.row_mut(y).as_slice_mut().unwrap(),
+        );
+        sample_global_scalar_output_row(
+            flat,
+            (8, 20),
+            row_pos,
+            cached_cols,
+            &sep_runs.runs,
+            Some(scratch.as_mut_slice()),
+            callback_some_out.row_mut(y).as_slice_mut().unwrap(),
+        );
+    }
+    assert_eq!(
+        sep_out.mapv(f32::to_bits),
+        callback_some_out.mapv(f32::to_bits)
+    );
+    assert_eq!(
+        sep_out.mapv(f32::to_bits),
+        callback_none_out.mapv(f32::to_bits)
+    );
+
+    // Separate algorithm check: direct `sample_global_scalar_row_direct` vs separable `sep_out`.
+    for y in 0..sep_h {
+        let mut direct_row = vec![f32::NEG_INFINITY; sep_w];
         sample_global_scalar_row_direct(
             flat,
             8,
@@ -616,4 +666,205 @@ fn contiguous_and_strided_fast_paths_match_bit_for_bit_across_all_modes() {
             }
         }
     }
+}
+
+#[test]
+fn scalar_cancellation_stencil_matches_row_outer_reference_across_modes_and_layouts() {
+    let field = array![
+        [0.0_f32, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [0.0, 0.0, -1.0, -1.0],
+        [0.0, 0.0, 0.0, 0.0],
+    ];
+    let mut field_f = Array2::<f32>::zeros((4, 4).f());
+    field_f.assign(&field);
+    assert!(field.as_slice().is_some());
+    assert!(field_f.as_slice().is_none());
+
+    let tx = 1.2_f64 - 1.0;
+    let ty = 0.5_f64;
+    let wx = catmull_rom_weights(tx);
+    let wy = catmull_rom_weights(ty);
+    let mut cubic_ref = 0.0_f64;
+    for (uy, &wy_val) in wy.iter().enumerate() {
+        for (ux, &wx_val) in wx.iter().enumerate() {
+            cubic_ref += f64::from(field[[uy, ux]]) * wx_val * wy_val;
+        }
+    }
+    let expected = finish_bicubic_scalar(
+        [field[[1, 1]], field[[1, 2]], field[[2, 1]], field[[2, 2]]],
+        tx,
+        ty,
+        cubic_ref,
+    );
+    assert_ne!(expected, 0.0_f32);
+    assert_eq!(expected.to_bits(), (1.7347235e-18_f32).to_bits());
+
+    // 1. Regional scalar `(1.2, 1.5)` across contiguous and strided layouts.
+    let x = array![1.2];
+    let y = array![1.5];
+    let reg_contig = regional(field.view(), x.view(), y.view(), (1, 1)).unwrap();
+    let reg_strided = regional(field_f.view(), x.view(), y.view(), (1, 1)).unwrap();
+    assert_eq!(reg_contig[[0, 0]].to_bits(), expected.to_bits());
+    assert_eq!(reg_strided[[0, 0]].to_bits(), expected.to_bits());
+
+    // 2. Global scalar 1x1 `(-73, -71, -1, 1)` (`OnTheFly` direct) across contiguous and strided.
+    let glob_1x1 = regular_global(field.view(), (1, 1), (-73.0, -71.0, -1.0, 1.0)).unwrap();
+    let glob_1x1_f = regular_global(field_f.view(), (1, 1), (-73.0, -71.0, -1.0, 1.0)).unwrap();
+    assert_eq!(glob_1x1[[0, 0]].to_bits(), expected.to_bits());
+    assert_eq!(glob_1x1_f[[0, 0]].to_bits(), expected.to_bits());
+
+    // 3. Global scalar 4x4 `(-75, -67, -3, 5)` (`Cached` separable path at pixel `[2, 1]`).
+    let budget = OptionalMemoryBudget::global();
+    let cols_4x4 = GlobalColumns::new(4, 4, -75.0, 8.0, 4, budget);
+    assert!(try_separable_runs(&cols_4x4, 4, 16, 4, budget).is_some());
+    let glob_4x4 = regular_global(field.view(), (4, 4), (-75.0, -67.0, -3.0, 5.0)).unwrap();
+    let glob_4x4_f = regular_global(field_f.view(), (4, 4), (-75.0, -67.0, -3.0, 5.0)).unwrap();
+    assert_eq!(glob_4x4[[2, 1]].to_bits(), expected.to_bits());
+    assert_eq!(glob_4x4_f[[2, 1]].to_bits(), expected.to_bits());
+
+    // 4. Boundary-extrapolated 3x4 cancellation grid (`top = 1`, `top + 2 == rows == 3`)
+    // where vertical-first cancels `3*(-0.0625) + 1*0.5625 + (-1)*0.5625 + (-3)*(-0.0625) == 0.0`.
+    let edge = array![
+        [0.0_f32, 0.0, 3.0, 3.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [0.0, 0.0, -1.0, -1.0],
+    ];
+    let mut edge_f = Array2::<f32>::zeros((3, 4).f());
+    edge_f.assign(&edge);
+    let mut edge_cubic_ref = 0.0_f64;
+    for (uy, &wy_val) in wy.iter().enumerate() {
+        let oy = uy as isize - 1;
+        for (ux, &wx_val) in wx.iter().enumerate() {
+            let val = extrap_axis(1 + oy, 3, |ry| f64::from(edge[[ry, ux]]));
+            edge_cubic_ref += val * wx_val * wy_val;
+        }
+    }
+    let expected_edge = finish_bicubic_scalar(
+        [edge[[1, 1]], edge[[1, 2]], edge[[2, 1]], edge[[2, 2]]],
+        tx,
+        ty,
+        edge_cubic_ref,
+    );
+    assert_ne!(expected_edge, 0.0_f32);
+    let edge_reg = regional(edge.view(), x.view(), y.view(), (1, 1)).unwrap();
+    let edge_reg_f = regional(edge_f.view(), x.view(), y.view(), (1, 1)).unwrap();
+    let edge_glob_1x1 = regular_global(edge.view(), (1, 1), (-73.0, -71.0, -46.0, -44.0)).unwrap();
+    let edge_glob_4x4 = regular_global(edge.view(), (4, 4), (-75.0, -67.0, -48.0, -40.0)).unwrap();
+    let edge_glob_4x4_f =
+        regular_global(edge_f.view(), (4, 4), (-75.0, -67.0, -48.0, -40.0)).unwrap();
+    assert_eq!(edge_reg[[0, 0]].to_bits(), expected_edge.to_bits());
+    assert_eq!(edge_reg_f[[0, 0]].to_bits(), expected_edge.to_bits());
+    assert_eq!(edge_glob_1x1[[0, 0]].to_bits(), expected_edge.to_bits());
+    assert_eq!(edge_glob_4x4[[2, 1]].to_bits(), expected_edge.to_bits());
+    assert_eq!(edge_glob_4x4_f[[2, 1]].to_bits(), expected_edge.to_bits());
+}
+
+#[test]
+fn optional_memory_budget_exhaustion_falls_back_cleanly_with_identical_outputs() {
+    // Verify the process-wide static budget enforces `MAX_GLOBAL_OPTIONAL_BYTES` and releases on drop.
+    let global_budget = OptionalMemoryBudget::global();
+    assert!(global_budget
+        .try_acquire(MAX_GLOBAL_OPTIONAL_BYTES + 1)
+        .is_none());
+    {
+        let small_permit = global_budget.try_acquire(1024).unwrap();
+        assert!(GLOBAL_OPTIONAL_BYTES_IN_USE.load(Ordering::Acquire) >= 1024);
+        drop(small_permit);
+    }
+
+    let field = Array2::from_shape_fn((10, 24), |(r, c)| {
+        if r == 3 && c == 6 {
+            f32::NAN
+        } else {
+            275.0 + (r as f32 * 0.29).sin() * 12.0 + (c as f32 * 0.19).cos() * 7.0
+        }
+    });
+    let mut field_f = Array2::<f32>::zeros((10, 24).f());
+    field_f.assign(&field);
+
+    let scale = PtypeScale {
+        stride: 10.0,
+        floor: 0.01,
+        clamp: 9.9,
+    };
+    let ptype = Array2::from_shape_fn((10, 24), |(r, c)| match (r % 5, c % 6) {
+        (0, 0..=1) => f32::NAN,
+        (2..=3, 2..=3) => 11.25,
+        _ => ((r + c) % 4) as f32 * 10.0 + ((r * 2 + c) % 8) as f32 * 0.2,
+    });
+    let mut ptype_f = Array2::<f32>::zeros((10, 24).f());
+    ptype_f.assign(&ptype);
+
+    let size = (48usize, 16usize);
+    let bounds = (120.0, 240.0, -90.0, 90.0);
+    let baseline_scalar = regular_global(field.view(), size, bounds).unwrap();
+    let baseline_ptype = regular_global_ptype(ptype.view(), size, bounds, scale).unwrap();
+
+    // Exhaust an isolated `OptionalMemoryBudget` via an RAII `OptionalMemoryPermit` so
+    // concurrent unit tests sharing `GLOBAL_OPTIONAL_BYTES_IN_USE` never race.
+    let counter = AtomicUsize::new(0);
+    let budget = OptionalMemoryBudget {
+        in_use: &counter,
+        limit: MAX_GLOBAL_OPTIONAL_BYTES,
+    };
+    let held_full_permit = budget.try_acquire(MAX_GLOBAL_OPTIONAL_BYTES).unwrap();
+    assert_eq!(counter.load(Ordering::Acquire), MAX_GLOBAL_OPTIONAL_BYTES);
+    assert!(budget.try_acquire(1).is_none());
+    assert!(GlobalColumns::new(size.0, size.1, 120.0, 120.0, 24, budget)
+        .cached()
+        .is_none());
+
+    let exhausted_scalar = regular_global_with_budget(field.view(), size, bounds, budget).unwrap();
+    let exhausted_scalar_f =
+        regular_global_with_budget(field_f.view(), size, bounds, budget).unwrap();
+    let exhausted_ptype =
+        regular_global_ptype_with_budget(ptype.view(), size, bounds, scale, budget).unwrap();
+    let exhausted_ptype_f =
+        regular_global_ptype_with_budget(ptype_f.view(), size, bounds, scale, budget).unwrap();
+    assert_eq!(counter.load(Ordering::Acquire), MAX_GLOBAL_OPTIONAL_BYTES);
+    assert_eq!(
+        baseline_scalar.mapv(f32::to_bits),
+        exhausted_scalar.mapv(f32::to_bits)
+    );
+    assert_eq!(
+        baseline_scalar.mapv(f32::to_bits),
+        exhausted_scalar_f.mapv(f32::to_bits)
+    );
+    assert_eq!(
+        baseline_ptype.mapv(f32::to_bits),
+        exhausted_ptype.mapv(f32::to_bits)
+    );
+    assert_eq!(
+        baseline_ptype.mapv(f32::to_bits),
+        exhausted_ptype_f.mapv(f32::to_bits)
+    );
+
+    drop(held_full_permit);
+    assert_eq!(counter.load(Ordering::Acquire), 0);
+
+    // Partial budget: enough room for `GlobalColumns::Cached` and `try_separable_runs`,
+    // but too small for any per-worker `col_y` scratch (`24 * 8 = 192` B > `24` B freed from `used`),
+    // exercising the Rayon `for_each_init` -> `None` fallback end-to-end.
+    let col_bytes = size.0 * size_of::<GlobalColumn>();
+    let used_and_runs_bytes = 24 * size_of::<bool>() + 2 * size_of::<(usize, usize)>();
+    let partial_budget = OptionalMemoryBudget {
+        in_use: &counter,
+        limit: col_bytes + used_and_runs_bytes,
+    };
+    {
+        let probe_cols = GlobalColumns::new(size.0, size.1, 120.0, 120.0, 24, partial_budget);
+        assert!(probe_cols.cached().is_some());
+        assert!(
+            try_separable_runs(&probe_cols, size.0, size.0 * size.1, 24, partial_budget).is_some()
+        );
+    }
+    assert_eq!(counter.load(Ordering::Acquire), 0);
+    let partial_scalar =
+        regular_global_with_budget(field.view(), size, bounds, partial_budget).unwrap();
+    assert_eq!(counter.load(Ordering::Acquire), 0);
+    assert_eq!(
+        baseline_scalar.mapv(f32::to_bits),
+        partial_scalar.mapv(f32::to_bits)
+    );
 }

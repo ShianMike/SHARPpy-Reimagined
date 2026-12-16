@@ -1,5 +1,7 @@
 //! Resample native model grids to map pixel centres.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use numpy::ndarray::{Array2, ArrayView1, ArrayView2};
 use rayon::prelude::*;
 
@@ -35,6 +37,61 @@ const MAX_PRECOMPUTED_GLOBAL_COLUMNS: usize = 4_096;
 /// Cap per-worker vertical collapse scratch (`col_y`) to 128 KiB (`16_384 * 8 B`).
 const MAX_SEPARABLE_COLUMNS: usize = 16_384;
 
+/// Process-wide cap (`8 MiB`) across optional reprojection column-stencil
+/// caches, separable column-run lists, and per-worker row scratch buffers.
+const MAX_GLOBAL_OPTIONAL_BYTES: usize = 8 * 1024 * 1024;
+
+static GLOBAL_OPTIONAL_BYTES_IN_USE: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy)]
+struct OptionalMemoryBudget<'a> {
+    in_use: &'a AtomicUsize,
+    limit: usize,
+}
+
+impl<'a> OptionalMemoryBudget<'a> {
+    fn global() -> Self {
+        Self {
+            in_use: &GLOBAL_OPTIONAL_BYTES_IN_USE,
+            limit: MAX_GLOBAL_OPTIONAL_BYTES,
+        }
+    }
+
+    fn try_acquire(self, bytes: usize) -> Option<OptionalMemoryPermit<'a>> {
+        let mut current = self.in_use.load(Ordering::Acquire);
+        loop {
+            let next = current
+                .checked_add(bytes)
+                .filter(|&next| next <= self.limit)?;
+            match self.in_use.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(OptionalMemoryPermit {
+                        in_use: self.in_use,
+                        bytes,
+                    });
+                }
+                Err(actual) => current = actual,
+            }
+        }
+    }
+}
+
+struct OptionalMemoryPermit<'a> {
+    in_use: &'a AtomicUsize,
+    bytes: usize,
+}
+
+impl Drop for OptionalMemoryPermit<'_> {
+    fn drop(&mut self) {
+        self.in_use.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct GlobalColumn {
     xs: [usize; 4],
@@ -43,8 +100,11 @@ struct GlobalColumn {
     near_x: usize,
 }
 
-enum GlobalColumns {
-    Cached(Vec<GlobalColumn>),
+enum GlobalColumns<'a> {
+    Cached {
+        cols: Vec<GlobalColumn>,
+        _permit: OptionalMemoryPermit<'a>,
+    },
     OnTheFly {
         width: usize,
         west: f64,
@@ -53,15 +113,29 @@ enum GlobalColumns {
     },
 }
 
-impl GlobalColumns {
-    fn new(width: usize, height: usize, west: f64, span: f64, columns: usize) -> Self {
+impl<'a> GlobalColumns<'a> {
+    fn new(
+        width: usize,
+        height: usize,
+        west: f64,
+        span: f64,
+        columns: usize,
+        budget: OptionalMemoryBudget<'a>,
+    ) -> Self {
         if height >= 4 && width <= MAX_PRECOMPUTED_GLOBAL_COLUMNS {
-            let mut cached = Vec::new();
-            if cached.try_reserve_exact(width).is_ok() {
-                for x in 0..width {
-                    cached.push(global_column(x, width, west, span, columns));
+            if let Some(bytes) = width.checked_mul(size_of::<GlobalColumn>()) {
+                if let Some(permit) = budget.try_acquire(bytes) {
+                    let mut cols = Vec::new();
+                    if cols.try_reserve_exact(width).is_ok() {
+                        for x in 0..width {
+                            cols.push(global_column(x, width, west, span, columns));
+                        }
+                        return Self::Cached {
+                            cols,
+                            _permit: permit,
+                        };
+                    }
                 }
-                return Self::Cached(cached);
             }
         }
         Self::OnTheFly {
@@ -74,22 +148,34 @@ impl GlobalColumns {
 
     fn cached(&self) -> Option<&[GlobalColumn]> {
         match self {
-            Self::Cached(cols) => Some(cols),
+            Self::Cached { cols, .. } => Some(cols),
             Self::OnTheFly { .. } => None,
         }
     }
 }
 
-fn try_separable_runs(
-    columns_map: &GlobalColumns,
+struct SeparableRuns<'a> {
+    runs: Vec<(usize, usize)>,
+    _permit: OptionalMemoryPermit<'a>,
+}
+
+struct SeparableScratch<'a> {
+    buf: Vec<f64>,
+    _permit: OptionalMemoryPermit<'a>,
+}
+
+fn try_separable_runs<'a>(
+    columns_map: &GlobalColumns<'_>,
     width: usize,
     cells: usize,
     columns: usize,
-) -> Option<Vec<(usize, usize)>> {
+    budget: OptionalMemoryBudget<'a>,
+) -> Option<SeparableRuns<'a>> {
     let cols = columns_map.cached()?;
     if columns > MAX_SEPARABLE_COLUMNS || columns > cells {
         return None;
     }
+    let _used_permit = budget.try_acquire(columns.checked_mul(size_of::<bool>())?)?;
     let mut used = Vec::new();
     used.try_reserve_exact(columns).ok()?;
     used.resize(columns, false);
@@ -117,6 +203,7 @@ fn try_separable_runs(
         }
         run_count += 1;
     }
+    let runs_permit = budget.try_acquire(run_count.checked_mul(size_of::<(usize, usize)>())?)?;
     let mut runs = Vec::new();
     runs.try_reserve_exact(run_count).ok()?;
     let mut i = 0usize;
@@ -131,7 +218,10 @@ fn try_separable_runs(
         }
         runs.push((start, i));
     }
-    Some(runs)
+    Some(SeparableRuns {
+        runs,
+        _permit: runs_permit,
+    })
 }
 
 #[inline]
@@ -232,32 +322,20 @@ fn sample_global_scalar_row_direct(
     if top > 0 && top + 2 < rows {
         let r0 = &flat[(top - 1) * columns..top * columns];
         let r3 = &flat[(top + 2) * columns..(top + 3) * columns];
-        let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
+        let src_rows = [r0, r1, r2, r3];
         for (cell, col) in row.iter_mut().zip(cols) {
-            let [x0, left, right, x3] = col.xs;
+            let [_, left, right, _] = col.xs;
             let inner = [r1[left], r1[right], r2[left], r2[right]];
             if !inner[2 * near_y + col.near_x].is_finite() {
                 *cell = f32::NAN;
                 continue;
             }
-            let c0 = f64::from(r0[x0]) * wy0
-                + f64::from(r1[x0]) * wy1
-                + f64::from(r2[x0]) * wy2
-                + f64::from(r3[x0]) * wy3;
-            let c1 = f64::from(r0[left]) * wy0
-                + f64::from(inner[0]) * wy1
-                + f64::from(inner[2]) * wy2
-                + f64::from(r3[left]) * wy3;
-            let c2 = f64::from(r0[right]) * wy0
-                + f64::from(inner[1]) * wy1
-                + f64::from(inner[3]) * wy2
-                + f64::from(r3[right]) * wy3;
-            let c3 = f64::from(r0[x3]) * wy0
-                + f64::from(r1[x3]) * wy1
-                + f64::from(r2[x3]) * wy2
-                + f64::from(r3[x3]) * wy3;
-            let [wx0, wx1, wx2, wx3] = col.wx;
-            let cubic = c0 * wx0 + c1 * wx1 + c2 * wx2 + c3 * wx3;
+            let mut cubic = 0.0;
+            for (&src_row, &wy_val) in src_rows.iter().zip(&wy) {
+                for (&x, &wx_val) in col.xs.iter().zip(&col.wx) {
+                    cubic += f64::from(src_row[x]) * wx_val * wy_val;
+                }
+            }
             *cell = finish_bicubic_scalar(inner, col.tx, ty, cubic);
         }
     } else {
@@ -324,10 +402,138 @@ fn sample_global_scalar_row_strided(
     }
 }
 
+fn sample_global_scalar_output_row(
+    flat: &[f32],
+    (rows, columns): (usize, usize),
+    (top, ty): (usize, f64),
+    cols: &[GlobalColumn],
+    runs: &[(usize, usize)],
+    col_y: Option<&mut [f64]>,
+    row: &mut [f32],
+) {
+    let Some(col_y) = col_y else {
+        sample_global_scalar_row_direct(flat, rows, columns, (top, ty), cols.iter().copied(), row);
+        return;
+    };
+    let bottom = (top + 1).min(rows - 1);
+    let near_y = usize::from(ty >= 0.5);
+    let wy = catmull_rom_weights(ty);
+    let r1 = &flat[top * columns..(top + 1) * columns];
+    let r2 = &flat[bottom * columns..(bottom + 1) * columns];
+    let interior = top > 0 && top + 2 < rows;
+    let (r0, r3) = if interior {
+        (
+            &flat[(top - 1) * columns..top * columns],
+            &flat[(top + 2) * columns..(top + 3) * columns],
+        )
+    } else {
+        (r1, r2)
+    };
+    let mut row_max_abs = 0.0_f64;
+    if interior {
+        let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
+        let mut max_abs_f32 = 0.0_f32;
+        for &(lo, hi) in runs {
+            let dst = &mut col_y[lo..hi];
+            let (s0, s1, s2, s3) = (&r0[lo..hi], &r1[lo..hi], &r2[lo..hi], &r3[lo..hi]);
+            for i in 0..dst.len() {
+                for s in [s0[i], s1[i], s2[i], s3[i]] {
+                    if s.is_finite() {
+                        max_abs_f32 = max_abs_f32.max(s.abs());
+                    }
+                }
+                dst[i] = f64::from(s0[i]) * wy0
+                    + f64::from(s1[i]) * wy1
+                    + f64::from(s2[i]) * wy2
+                    + f64::from(s3[i]) * wy3;
+            }
+        }
+        row_max_abs = f64::from(max_abs_f32);
+    } else {
+        let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
+        let row_slice = |ry: usize| &flat[ry * columns..(ry + 1) * columns];
+        let r_first = row_slice(0);
+        let r_second = row_slice(1);
+        let r_prev = row_slice(rows - 2);
+        let r_last = row_slice(rows - 1);
+        let iys = [
+            top as isize - 1,
+            top as isize,
+            top as isize + 1,
+            top as isize + 2,
+        ];
+        let sample_row = |iy: isize, c: usize| -> f64 {
+            if iy < 0 {
+                2.0 * f64::from(r_first[c]) - f64::from(r_second[c])
+            } else if iy >= rows as isize {
+                2.0 * f64::from(r_last[c]) - f64::from(r_prev[c])
+            } else {
+                f64::from(flat[iy as usize * columns + c])
+            }
+        };
+        for &(lo, hi) in runs {
+            for (offset, dst) in col_y[lo..hi].iter_mut().enumerate() {
+                let c = lo + offset;
+                let samples = [
+                    sample_row(iys[0], c),
+                    sample_row(iys[1], c),
+                    sample_row(iys[2], c),
+                    sample_row(iys[3], c),
+                ];
+                for v in samples {
+                    if v.is_finite() {
+                        row_max_abs = row_max_abs.max(v.abs());
+                    }
+                }
+                *dst = samples[0] * wy0 + samples[1] * wy1 + samples[2] * wy2 + samples[3] * wy3;
+            }
+        }
+    }
+    let src_rows = [r0, r1, r2, r3];
+    for (cell, col) in row.iter_mut().zip(cols) {
+        let [x0, left, right, x3] = col.xs;
+        let inner = [r1[left], r1[right], r2[left], r2[right]];
+        if !inner[2 * near_y + col.near_x].is_finite() {
+            *cell = f32::NAN;
+            continue;
+        }
+        let [wx0, wx1, wx2, wx3] = col.wx;
+        let mut cubic = col_y[x0] * wx0 + col_y[left] * wx1 + col_y[right] * wx2 + col_y[x3] * wx3;
+        if cubic.is_finite() && !(cubic.abs() >= 1.0e-5 * row_max_abs && cubic != 0.0) {
+            cubic = 0.0;
+            if interior {
+                for (&src_row, &wy_val) in src_rows.iter().zip(&wy) {
+                    for (&x, &wx_val) in col.xs.iter().zip(&col.wx) {
+                        cubic += f64::from(src_row[x]) * wx_val * wy_val;
+                    }
+                }
+            } else {
+                for (uy, &wy_val) in wy.iter().enumerate() {
+                    let iy = top as isize + uy as isize - 1;
+                    for (&x, &wx_val) in col.xs.iter().zip(&col.wx) {
+                        let val = extrap_axis(iy, rows, |ry| f64::from(flat[ry * columns + x]));
+                        cubic += val * wx_val * wy_val;
+                    }
+                }
+            }
+        }
+        *cell = finish_bicubic_scalar(inner, col.tx, ty, cubic);
+    }
+}
+
 pub(crate) fn regular_global(
+    field: ArrayView2<'_, f32>,
+    size: (usize, usize),
+    bounds: (f64, f64, f64, f64),
+) -> Result<Array2<f32>, &'static str> {
+    regular_global_with_budget(field, size, bounds, OptionalMemoryBudget::global())
+}
+
+fn regular_global_with_budget(
     field: ArrayView2<'_, f32>,
     (width, height): (usize, usize),
     (west, east, south, north): (f64, f64, f64, f64),
+    budget: OptionalMemoryBudget<'_>,
 ) -> Result<Array2<f32>, &'static str> {
     let (rows, columns) = field.dim();
     let cells = frame_cells(width, height)?;
@@ -340,99 +546,35 @@ pub(crate) fn regular_global(
     }
 
     let mut values = vec![0.0_f32; cells];
-    let columns_map = GlobalColumns::new(width, height, west, span, columns);
+    let columns_map = GlobalColumns::new(width, height, west, span, columns, budget);
     if let Some(flat) = field.as_slice() {
-        if let (Some(runs), Some(cols)) = (
-            try_separable_runs(&columns_map, width, cells, columns),
+        if let (Some(sep_runs), Some(cols)) = (
+            try_separable_runs(&columns_map, width, cells, columns, budget),
             columns_map.cached(),
         ) {
+            let runs = sep_runs.runs.as_slice();
             values.par_chunks_mut(width).enumerate().for_each_init(
                 || {
+                    let bytes = columns.checked_mul(size_of::<f64>())?;
+                    let permit = budget.try_acquire(bytes)?;
                     let mut buf = Vec::new();
-                    buf.try_reserve_exact(columns).ok().map(|()| {
-                        buf.resize(columns, 0.0_f64);
-                        buf
+                    buf.try_reserve_exact(columns).ok()?;
+                    buf.resize(columns, 0.0_f64);
+                    Some(SeparableScratch {
+                        buf,
+                        _permit: permit,
                     })
                 },
-                |col_y, (y, row)| {
-                    let (top, ty) = global_row(y, height, south, north, rows);
-                    let Some(col_y) = col_y.as_mut() else {
-                        sample_global_scalar_row_direct(
-                            flat,
-                            rows,
-                            columns,
-                            (top, ty),
-                            cols.iter().copied(),
-                            row,
-                        );
-                        return;
-                    };
-                    let bottom = (top + 1).min(rows - 1);
-                    let near_y = usize::from(ty >= 0.5);
-                    let wy = catmull_rom_weights(ty);
-                    let r1 = &flat[top * columns..(top + 1) * columns];
-                    let r2 = &flat[bottom * columns..(bottom + 1) * columns];
-                    if top > 0 && top + 2 < rows {
-                        let r0 = &flat[(top - 1) * columns..top * columns];
-                        let r3 = &flat[(top + 2) * columns..(top + 3) * columns];
-                        let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
-                        for &(lo, hi) in &runs {
-                            let dst = &mut col_y[lo..hi];
-                            let (s0, s1, s2, s3) =
-                                (&r0[lo..hi], &r1[lo..hi], &r2[lo..hi], &r3[lo..hi]);
-                            for i in 0..dst.len() {
-                                dst[i] = f64::from(s0[i]) * wy0
-                                    + f64::from(s1[i]) * wy1
-                                    + f64::from(s2[i]) * wy2
-                                    + f64::from(s3[i]) * wy3;
-                            }
-                        }
-                    } else {
-                        let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
-                        let row_slice = |ry: usize| &flat[ry * columns..(ry + 1) * columns];
-                        let r_first = row_slice(0);
-                        let r_second = row_slice(1);
-                        let r_prev = row_slice(rows - 2);
-                        let r_last = row_slice(rows - 1);
-                        let iys = [
-                            top as isize - 1,
-                            top as isize,
-                            top as isize + 1,
-                            top as isize + 2,
-                        ];
-                        let sample_row = |iy: isize, c: usize| -> f64 {
-                            if iy < 0 {
-                                2.0 * f64::from(r_first[c]) - f64::from(r_second[c])
-                            } else if iy >= rows as isize {
-                                2.0 * f64::from(r_last[c]) - f64::from(r_prev[c])
-                            } else {
-                                f64::from(flat[iy as usize * columns + c])
-                            }
-                        };
-                        for &(lo, hi) in &runs {
-                            for (offset, dst) in col_y[lo..hi].iter_mut().enumerate() {
-                                let c = lo + offset;
-                                *dst = sample_row(iys[0], c) * wy0
-                                    + sample_row(iys[1], c) * wy1
-                                    + sample_row(iys[2], c) * wy2
-                                    + sample_row(iys[3], c) * wy3;
-                            }
-                        }
-                    }
-                    for (cell, col) in row.iter_mut().zip(cols) {
-                        let [x0, left, right, x3] = col.xs;
-                        let inner = [r1[left], r1[right], r2[left], r2[right]];
-                        if !inner[2 * near_y + col.near_x].is_finite() {
-                            *cell = f32::NAN;
-                            continue;
-                        }
-                        let [wx0, wx1, wx2, wx3] = col.wx;
-                        let cubic = col_y[x0] * wx0
-                            + col_y[left] * wx1
-                            + col_y[right] * wx2
-                            + col_y[x3] * wx3;
-                        *cell = finish_bicubic_scalar(inner, col.tx, ty, cubic);
-                    }
+                |scratch, (y, row)| {
+                    sample_global_scalar_output_row(
+                        flat,
+                        (rows, columns),
+                        global_row(y, height, south, north, rows),
+                        cols,
+                        runs,
+                        scratch.as_mut().map(|s| s.buf.as_mut_slice()),
+                        row,
+                    );
                 },
             );
         } else {
@@ -442,7 +584,7 @@ pub(crate) fn regular_global(
                 .for_each(|(y, row)| {
                     let row_pos = global_row(y, height, south, north, rows);
                     match &columns_map {
-                        GlobalColumns::Cached(cols) => sample_global_scalar_row_direct(
+                        GlobalColumns::Cached { cols, .. } => sample_global_scalar_row_direct(
                             flat,
                             rows,
                             columns,
@@ -473,7 +615,7 @@ pub(crate) fn regular_global(
             .for_each(|(y, row)| {
                 let row_pos = global_row(y, height, south, north, rows);
                 match &columns_map {
-                    GlobalColumns::Cached(cols) => sample_global_scalar_row_strided(
+                    GlobalColumns::Cached { cols, .. } => sample_global_scalar_row_strided(
                         field,
                         rows,
                         row_pos,
@@ -549,19 +691,14 @@ pub(crate) fn regional(
                         }
                         let s0 = &flat[base1 - columns..base1 - columns + 4];
                         let s3 = &flat[base2 + columns..base2 + columns + 4];
-                        let [wx0, wx1, wx2, wx3] = catmull_rom_weights(tx);
-                        let [wy0, wy1, wy2, wy3] = catmull_rom_weights(ty);
-                        let mut col_sums = [0.0_f64; 4];
-                        for ux in 0..4 {
-                            col_sums[ux] = f64::from(s0[ux]) * wy0
-                                + f64::from(s1[ux]) * wy1
-                                + f64::from(s2[ux]) * wy2
-                                + f64::from(s3[ux]) * wy3;
+                        let wx = catmull_rom_weights(tx);
+                        let wy = catmull_rom_weights(ty);
+                        let mut cubic = 0.0;
+                        for (src_row, &wy_val) in [s0, s1, s2, s3].into_iter().zip(&wy) {
+                            for (&sample_v, &wx_val) in src_row.iter().zip(&wx) {
+                                cubic += f64::from(sample_v) * wx_val * wy_val;
+                            }
                         }
-                        let cubic = col_sums[0] * wx0
-                            + col_sums[1] * wx1
-                            + col_sums[2] * wx2
-                            + col_sums[3] * wx3;
                         *cell = finish_bicubic_scalar(inner, tx, ty, cubic);
                         continue;
                     }
@@ -779,9 +916,19 @@ fn sample_global_ptype_row_strided(
 
 pub(crate) fn regular_global_ptype(
     field: ArrayView2<'_, f32>,
+    size: (usize, usize),
+    bounds: (f64, f64, f64, f64),
+    scale: PtypeScale,
+) -> Result<Array2<f32>, &'static str> {
+    regular_global_ptype_with_budget(field, size, bounds, scale, OptionalMemoryBudget::global())
+}
+
+fn regular_global_ptype_with_budget(
+    field: ArrayView2<'_, f32>,
     (width, height): (usize, usize),
     (west, east, south, north): (f64, f64, f64, f64),
     scale: PtypeScale,
+    budget: OptionalMemoryBudget<'_>,
 ) -> Result<Array2<f32>, &'static str> {
     scale.validate()?;
     let (rows, columns) = field.dim();
@@ -795,7 +942,7 @@ pub(crate) fn regular_global_ptype(
     }
 
     let mut values = vec![0.0_f32; cells];
-    let columns_map = GlobalColumns::new(width, height, west, span, columns);
+    let columns_map = GlobalColumns::new(width, height, west, span, columns, budget);
     if let Some(flat) = field.as_slice() {
         values
             .par_chunks_mut(width)
@@ -803,7 +950,7 @@ pub(crate) fn regular_global_ptype(
             .for_each(|(y, row)| {
                 let row_pos = global_row(y, height, south, north, rows);
                 match &columns_map {
-                    GlobalColumns::Cached(cols) => sample_global_ptype_row_contiguous(
+                    GlobalColumns::Cached { cols, .. } => sample_global_ptype_row_contiguous(
                         flat,
                         rows,
                         columns,
@@ -835,7 +982,7 @@ pub(crate) fn regular_global_ptype(
             .for_each(|(y, row)| {
                 let row_pos = global_row(y, height, south, north, rows);
                 match &columns_map {
-                    GlobalColumns::Cached(cols) => sample_global_ptype_row_strided(
+                    GlobalColumns::Cached { cols, .. } => sample_global_ptype_row_strided(
                         field,
                         rows,
                         row_pos,
@@ -1117,12 +1264,13 @@ fn bicubic_scalar_weights(
         // Keep the missing footprint of the source cell.
         return f32::NAN;
     }
-    let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
-    let [wx0, wx1, wx2, wx3] = wx;
-    let col = |ux: usize| {
-        sample(ux, -1) * wy0 + sample(ux, 0) * wy1 + sample(ux, 1) * wy2 + sample(ux, 2) * wy3
-    };
-    let cubic = col(0) * wx0 + col(1) * wx1 + col(2) * wx2 + col(3) * wx3;
+    let mut cubic = 0.0;
+    for (uy, &wy_val) in wy.iter().enumerate() {
+        let oy = uy as isize - 1;
+        for (ux, &wx_val) in wx.iter().enumerate() {
+            cubic += sample(ux, oy) * wx_val * wy_val;
+        }
+    }
     finish_bicubic_scalar(inner, tx, ty, cubic)
 }
 

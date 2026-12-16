@@ -498,9 +498,10 @@ fn real_abrd_archive_ii_sample() {
             let body = &raw[frame_offset + 28..frame_offset + length];
             let ray = read_ray(body, b"ABRD", b"REF").unwrap();
             angles.insert((ray.angle * 10.0).round() as i32);
-            acquisitions.push(ray.time);
+            let ray_time = scan_time(u32::from(ray.time_key.0), ray.time_key.1).unwrap();
+            acquisitions.push(ray_time);
             if ray.elevation == 1 {
-                low_acquisitions.push(ray.time);
+                low_acquisitions.push(ray_time);
             }
             for index in 0..usize::from(u16_at(body, 30).unwrap()) {
                 let pointer = u32_at(body, 32 + index * 4).unwrap() as usize;
@@ -565,4 +566,23 @@ fn real_abrd_archive_ii_sample() {
     println!("ABRD velocity native decode: time={} elevation={} radials={} finite_values={} minimum_mps={} maximum_mps={} missing={} folded={} elapsed={:?}",
         velocity.valid_time, velocity.elevation_angle, velocity.radials.len(), velocity_values.len(), minimum, maximum,
         values.clone().filter(|value| value.is_nan()).count(), values.filter(|value| **value == f32::INFINITY).count(), velocity_elapsed);
+}
+
+#[test]
+fn byte_calibration_cache_matches_scalar_across_scale_offset_changes() {
+    let mut cache = ByteCalibrationCache::new();
+    for &(scale, offset, folded) in &[
+        (2.0_f32, 66.0_f32, f32::NAN),
+        (2.0, 129.0, f32::INFINITY),
+        (1.0, 129.0, f32::INFINITY),
+        (2.0, 66.0, f32::NAN),
+    ] {
+        let lut = *cache.lut_for(scale, offset, folded).unwrap();
+        assert!(lut[0].is_nan());
+        assert_eq!(lut[1].to_bits(), folded.to_bits());
+        for raw in 2..=255u8 {
+            let expected = (f32::from(raw) - offset) / scale;
+            assert_eq!(lut[usize::from(raw)].to_bits(), expected.to_bits());
+        }
+    }
 }

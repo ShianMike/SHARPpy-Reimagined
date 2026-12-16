@@ -53,34 +53,35 @@ struct MomentGeometry {
     offset: f32,
 }
 
-struct MomentRay {
+struct MomentRay<'a> {
     azimuth: f64,
     width: f64,
     angle: f64,
-    time: OffsetDateTime,
+    day: u16,
+    millis: u32,
     lat: f64,
     lon: f64,
     geometry: MomentGeometry,
-    values: Vec<f32>,
+    codes: &'a [u8],
 }
 
-struct ParsedRadial {
+struct ParsedRadial<'a> {
     elevation: u8,
     angle: f64,
-    time: OffsetDateTime,
+    day: u16,
+    millis: u32,
     status: u8,
     lat: Option<f64>,
     lon: Option<f64>,
     azimuth: f64,
     width: f64,
-    ref_moment: Option<(MomentGeometry, Vec<f32>)>,
-    rho_moment: Option<(MomentGeometry, Vec<f32>)>,
+    ref_moment: Option<(MomentGeometry, &'a [u8])>,
+    rho_moment: Option<(MomentGeometry, &'a [u8])>,
 }
 
 pub(super) struct DecodedCut {
     pub(super) sweep: Sweep,
     pub(super) when: OffsetDateTime,
-    pub(super) num_gates: usize,
 }
 
 pub(super) struct DecodedVolume {
@@ -107,7 +108,7 @@ pub(super) fn decode_volume(
     let mut offset = 0;
     let mut record_count = 0;
     let mut vcp_angles: Vec<f64> = Vec::new();
-    let mut sweeps: Vec<Vec<ParsedRadial>> = Vec::new();
+    let mut sweeps: Vec<Vec<ParsedRadial<'_>>> = Vec::new();
     let mut current_el: Option<u8> = None;
 
     while offset < records.len() {
@@ -161,16 +162,22 @@ pub(super) fn decode_volume(
         offset += length;
     }
 
-    let mut cuts: HashMap<_, Arc<DecodedCut>> = HashMap::new();
+    struct PendingCut<'a> {
+        angle: f64,
+        when: OffsetDateTime,
+        geometry: MomentGeometry,
+        rays: Vec<MomentRay<'a>>,
+    }
+    let mut selected: HashMap<(MomentKind, &'static str), PendingCut<'_>> = HashMap::new();
     for moment_kind in [MomentKind::Reflectivity, MomentKind::CorrelationCoefficient] {
         for (sweep_index, sweep_rays) in sweeps.iter_mut().enumerate() {
-            let mut rays: Vec<MomentRay> = Vec::new();
+            let mut rays: Vec<MomentRay<'_>> = Vec::new();
             for ray in sweep_rays {
                 let chosen = match moment_kind {
                     MomentKind::Reflectivity => ray.ref_moment.take(),
                     MomentKind::CorrelationCoefficient => ray.rho_moment.take(),
                 };
-                let Some((geometry, values)) = chosen else {
+                let Some((geometry, codes)) = chosen else {
                     continue;
                 };
                 let (Some(lat), Some(lon)) = (ray.lat, ray.lon) else {
@@ -180,11 +187,12 @@ pub(super) fn decode_volume(
                     azimuth: ray.azimuth,
                     width: ray.width,
                     angle: ray.angle,
-                    time: ray.time,
+                    day: ray.day,
+                    millis: ray.millis,
                     lat,
                     lon,
                     geometry,
-                    values,
+                    codes,
                 });
             }
             if rays.is_empty() {
@@ -213,51 +221,133 @@ pub(super) fn decode_volume(
                 return Err("unsupported Level II moment geometry".into());
             }
             for ray in &rays[1..] {
-                if ray.geometry != *geometry || ray.values.len() != geometry.num_gates {
+                if ray.geometry != *geometry || ray.codes.len() != geometry.num_gates {
                     return Err("inconsistent Level II moment gates".into());
                 }
             }
+            let sweep_time = scan_time(u32::from(first.day), first.millis)?;
             if expected
-                .is_some_and(|exp| first.time < exp || first.time > exp + Duration::minutes(15))
+                .is_some_and(|exp| sweep_time < exp || sweep_time > exp + Duration::minutes(15))
             {
                 return Err("invalid Level II sweep time".into());
             }
-            let sweep_time = first.time;
-            let first_gate_m = geometry.first_gate_m;
-            let gate_spacing_m = geometry.gate_spacing_m;
             let num_gates = geometry.num_gates;
-            let radials = rays
-                .into_iter()
-                .map(|ray| Radial {
-                    azimuth: ray.azimuth,
-                    width: ray.width,
-                    elevation_angle: None,
-                    first_gate_m,
-                    gate_spacing_m,
-                    values: ray.values,
-                })
-                .collect::<Vec<_>>();
-            let candidate = DecodedCut {
-                sweep: Sweep {
-                    site_id: site.id.clone(),
-                    valid_time: sweep_time.format(&Rfc3339).map_err(|e| e.to_string())?,
-                    elevation_angle: angle,
-                    radials,
-                },
-                when: sweep_time,
-                num_gates,
-            };
-            let replace = match cuts.get(&(moment_kind, tilt)) {
+            let replace = match selected.get(&(moment_kind, tilt)) {
                 None => true,
-                Some(prev) => (candidate.num_gates, candidate.when) > (prev.num_gates, prev.when),
+                Some(prev) => (num_gates, sweep_time) > (prev.geometry.num_gates, prev.when),
             };
             if replace {
-                cuts.insert((moment_kind, tilt), Arc::new(candidate));
+                let geom = MomentGeometry {
+                    num_gates: geometry.num_gates,
+                    first_gate_m: geometry.first_gate_m,
+                    gate_spacing_m: geometry.gate_spacing_m,
+                    scale: geometry.scale,
+                    offset: geometry.offset,
+                };
+                selected.insert(
+                    (moment_kind, tilt),
+                    PendingCut {
+                        angle,
+                        when: sweep_time,
+                        geometry: geom,
+                        rays,
+                    },
+                );
             }
         }
     }
-    if cuts.is_empty() {
+    if selected.is_empty() {
         return Err("volume contains no usable radar cuts".into());
+    }
+    let build_cut =
+        |moment_kind: MomentKind, pending: PendingCut<'_>| -> Result<Arc<DecodedCut>, String> {
+            let is_ref = moment_kind == MomentKind::Reflectivity;
+            let first_gate_m = pending.geometry.first_gate_m;
+            let gate_spacing_m = pending.geometry.gate_spacing_m;
+            let scale = pending.geometry.scale;
+            let offset = pending.geometry.offset;
+            let lut = calibration_lut(scale, offset, is_ref);
+            let radials = pending
+                .rays
+                .into_iter()
+                .map(|ray| {
+                    let values = match lut {
+                        Some(ref table) => ray
+                            .codes
+                            .iter()
+                            .map(|&raw| table[usize::from(raw)])
+                            .collect(),
+                        None => calibrate_gates_scalar(ray.codes, scale, offset, is_ref),
+                    };
+                    Radial {
+                        azimuth: ray.azimuth,
+                        width: ray.width,
+                        elevation_angle: None,
+                        first_gate_m,
+                        gate_spacing_m,
+                        values,
+                    }
+                })
+                .collect::<Vec<_>>();
+            Ok(Arc::new(DecodedCut {
+                sweep: Sweep {
+                    site_id: site.id.clone(),
+                    valid_time: pending.when.format(&Rfc3339).map_err(|e| e.to_string())?,
+                    elevation_angle: pending.angle,
+                    radials,
+                },
+                when: pending.when,
+            }))
+        };
+    let mut cuts: HashMap<_, Arc<DecodedCut>> = HashMap::with_capacity(selected.len());
+    let total_selected_gates: usize = selected
+        .values()
+        .map(|p| p.rays.len() * p.geometry.num_gates)
+        .sum();
+    let workers = if selected.len() > 1 && total_selected_gates >= 250_000 {
+        std::thread::available_parallelism()
+            .map(|n| n.get().clamp(1, 8).min(selected.len()))
+            .unwrap_or(1)
+    } else {
+        1
+    };
+    if workers <= 1 {
+        for ((moment_kind, tilt), pending) in selected {
+            cuts.insert((moment_kind, tilt), build_cut(moment_kind, pending)?);
+        }
+    } else {
+        let mut items: Vec<_> = selected.into_iter().collect();
+        let per_worker = items.len().div_ceil(workers);
+        let mut batches = Vec::with_capacity(workers);
+        while !items.is_empty() {
+            let split = items.len().saturating_sub(per_worker);
+            batches.push(items.split_off(split));
+        }
+        let built: Vec<Result<Vec<((MomentKind, &'static str), Arc<DecodedCut>)>, String>> =
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = batches
+                    .into_iter()
+                    .map(|batch| {
+                        scope.spawn(move || {
+                            batch
+                                .into_iter()
+                                .map(|((kind, tilt), pending)| {
+                                    Ok(((kind, tilt), build_cut(kind, pending)?))
+                                })
+                                .collect()
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("nexrad cut calibration worker"))
+                    .collect()
+            });
+        for batch in built {
+            for (key, cut) in batch? {
+                cuts.insert(key, cut);
+            }
+        }
     }
     Ok(DecodedVolume { cuts })
 }
@@ -269,7 +359,7 @@ fn tilt_for_angle(angle: f64) -> Option<&'static str> {
         .map(|(tilt, _, _)| *tilt)
 }
 
-fn median_angle(rays: &[MomentRay]) -> f64 {
+fn median_angle(rays: &[MomentRay<'_>]) -> f64 {
     let mut angles = rays.iter().map(|r| r.angle).collect::<Vec<_>>();
     angles.sort_unstable_by(f64::total_cmp);
     let mid = angles.len() / 2;
@@ -322,7 +412,7 @@ fn unpack(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, String> {
         };
     }
     let workers = if bytes.len() >= MIN_BATCH_BYTES {
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
     } else {
         1
     };
@@ -422,11 +512,15 @@ fn expand_batch(
     })
 }
 
-fn read_ray(bytes: &[u8], site: &[u8]) -> Result<ParsedRadial, String> {
+fn read_ray<'a>(bytes: &'a [u8], site: &[u8]) -> Result<ParsedRadial<'a>, String> {
     if bytes.len() < 32 || !bytes[..4].eq_ignore_ascii_case(site) {
         return Err("truncated Archive II radial or mismatched site".into());
     }
-    let time = scan_time(u32::from(u16_at(bytes, 8)?), u32_at(bytes, 4)?)?;
+    let day = u16_at(bytes, 8)?;
+    let millis = u32_at(bytes, 4)?;
+    if day == 0 || millis >= 86_400_000 {
+        return Err("invalid Archive II acquisition time".into());
+    }
     let azimuth = f64::from(f32_at(bytes, 12)?);
     let angle = f64::from(f32_at(bytes, 24)?);
     let elevation = bytes[22];
@@ -453,22 +547,26 @@ fn read_ray(bytes: &[u8], site: &[u8]) -> Result<ParsedRadial, String> {
         return Err("invalid Archive II radial length or block count".into());
     }
     let bytes = &bytes[..radial_length];
-    let mut pointers = Vec::with_capacity(count);
+    let mut pointers = [0_usize; 10];
+    let mut ptr_len = 0_usize;
     for index in 0..count {
         let pointer = u32_at(bytes, 32 + 4 * index)? as usize;
         if pointer != 0 {
             if pointer < table_end || pointer > radial_length.saturating_sub(4) {
                 return Err("Archive II block pointer is outside radial data".into());
             }
-            pointers.push(pointer);
+            pointers[ptr_len] = pointer;
+            ptr_len += 1;
         }
     }
+    let pointers = &mut pointers[..ptr_len];
     pointers.sort_unstable();
     let mut lat = None;
     let mut lon = None;
     let mut ref_moment = None;
     let mut rho_moment = None;
-    for (index, &start) in pointers.iter().enumerate() {
+    for index in 0..pointers.len() {
+        let start = pointers[index];
         let end = pointers.get(index + 1).copied().unwrap_or(radial_length);
         let block = &bytes[start..end];
         if block.len() < 4 {
@@ -514,17 +612,18 @@ fn read_ray(bytes: &[u8], site: &[u8]) -> Result<ParsedRadial, String> {
                 if !valid_geometry(&geometry) {
                     return Err("unsupported Level II moment geometry".into());
                 }
-                let values = calibrate_gates(&block[28..28 + gates], scale, offset, is_ref)?;
+                let codes = &block[28..28 + gates];
+                validate_gate_calibration(codes, scale, offset)?;
                 if is_ref {
                     if ref_moment.is_some() {
                         return Err("duplicate REF moment in radial".into());
                     }
-                    ref_moment = Some((geometry, values));
+                    ref_moment = Some((geometry, codes));
                 } else {
                     if rho_moment.is_some() {
                         return Err("duplicate RHO moment in radial".into());
                     }
-                    rho_moment = Some((geometry, values));
+                    rho_moment = Some((geometry, codes));
                 }
             }
             _ => return Err("unknown Archive II radial data block".into()),
@@ -533,7 +632,8 @@ fn read_ray(bytes: &[u8], site: &[u8]) -> Result<ParsedRadial, String> {
     Ok(ParsedRadial {
         elevation,
         angle,
-        time,
+        day,
+        millis,
         status,
         lat,
         lon,
@@ -544,43 +644,57 @@ fn read_ray(bytes: &[u8], site: &[u8]) -> Result<ParsedRadial, String> {
     })
 }
 
+fn validate_gate_calibration(codes: &[u8], scale: f32, offset: f32) -> Result<(), String> {
+    let calibrate = |raw: u8| (f32::from(raw) - offset) / scale;
+    // Positive scale makes calibration monotone: checking endpoints validates all codes in O(1).
+    if calibrate(2).is_finite() && calibrate(u8::MAX).is_finite() {
+        return Ok(());
+    }
+    for &raw in codes {
+        if raw >= 2 && !calibrate(raw).is_finite() {
+            return Err("non-finite calibrated Archive II moment".into());
+        }
+    }
+    Ok(())
+}
+
+fn calibration_lut(scale: f32, offset: f32, is_ref: bool) -> Option<[f32; 256]> {
+    let calibrate = |raw: u8| (f32::from(raw) - offset) / scale;
+    if !calibrate(2).is_finite() || !calibrate(u8::MAX).is_finite() {
+        return None;
+    }
+    let mut levels = [f32::NAN; 256];
+    levels[1] = if is_ref { f32::INFINITY } else { f32::NAN };
+    for (raw, level) in levels.iter_mut().enumerate().skip(2) {
+        *level = calibrate(raw as u8);
+    }
+    Some(levels)
+}
+
+fn calibrate_gates_scalar(codes: &[u8], scale: f32, offset: f32, is_ref: bool) -> Vec<f32> {
+    let folded = if is_ref { f32::INFINITY } else { f32::NAN };
+    codes
+        .iter()
+        .map(|&raw| match raw {
+            0 => f32::NAN,
+            1 => folded,
+            _ => (f32::from(raw) - offset) / scale,
+        })
+        .collect()
+}
+
+#[cfg(test)]
 fn calibrate_gates(
     codes: &[u8],
     scale: f32,
     offset: f32,
     is_ref: bool,
 ) -> Result<Vec<f32>, String> {
-    let calibrate = |raw: u8| (f32::from(raw) - offset) / scale;
-    let folded = if is_ref { f32::INFINITY } else { f32::NAN };
-
-    // The positive scale makes calibration monotone. When both endpoints are
-    // finite we can tabulate all measurement codes without rejecting an unused
-    // code. Short rays skip the cost of building the table.
-    if codes.len() >= 256 && calibrate(2).is_finite() && calibrate(u8::MAX).is_finite() {
-        let mut levels = [f32::NAN; 256];
-        levels[1] = folded;
-        for (raw, level) in levels.iter_mut().enumerate().skip(2) {
-            *level = calibrate(raw as u8);
-        }
-        return Ok(codes.iter().map(|&raw| levels[usize::from(raw)]).collect());
+    validate_gate_calibration(codes, scale, offset)?;
+    if let Some(table) = calibration_lut(scale, offset, is_ref) {
+        return Ok(codes.iter().map(|&raw| table[usize::from(raw)]).collect());
     }
-
-    let mut values = Vec::with_capacity(codes.len());
-    for &raw in codes {
-        let value = match raw {
-            0 => f32::NAN,
-            1 => folded,
-            _ => {
-                let value = calibrate(raw);
-                if !value.is_finite() {
-                    return Err("non-finite calibrated Archive II moment".into());
-                }
-                value
-            }
-        };
-        values.push(value);
-    }
-    Ok(values)
+    Ok(calibrate_gates_scalar(codes, scale, offset, is_ref))
 }
 
 fn scan_time(day: u32, millis: u32) -> Result<OffsetDateTime, String> {
@@ -769,5 +883,21 @@ mod compression_tests {
             unpack(&input, MAX_DECOMPRESSED_BYTES).unwrap_err(),
             "trailing bytes in Archive II compression block"
         );
+    }
+
+    #[test]
+    fn calibration_lut_and_validation_match_scalar_and_reject_present_overflow() {
+        let codes: Vec<u8> = (0..=255).collect();
+        for is_ref in [true, false] {
+            let lut = calibration_lut(2.0, 66.0, is_ref).unwrap();
+            let scalar = calibrate_gates_scalar(&codes, 2.0, 66.0, is_ref);
+            for (raw, (a, b)) in lut.iter().zip(scalar.iter()).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "raw={raw} is_ref={is_ref}");
+            }
+        }
+        // An overflowing upper endpoint does not reject rays that only use missing/folded/safe codes,
+        // but rejects any ray containing a code that overflows to infinity.
+        assert!(validate_gate_calibration(&[0, 1, 2], f32::MIN_POSITIVE, 2.0).is_ok());
+        assert!(validate_gate_calibration(&[0, 1, 255], f32::MIN_POSITIVE, 2.0).is_err());
     }
 }

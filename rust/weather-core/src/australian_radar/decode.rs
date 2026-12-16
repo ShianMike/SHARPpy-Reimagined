@@ -34,15 +34,53 @@ enum Codes<'a> {
     Words(&'a [[u8; 2]]),
 }
 
+struct ByteCalibrationCache {
+    key: Option<(u32, u32)>,
+    lut: [f32; 256],
+}
+
+impl ByteCalibrationCache {
+    fn new() -> Self {
+        Self {
+            key: None,
+            lut: [f32::NAN; 256],
+        }
+    }
+
+    fn lut_for(&mut self, scale: f32, offset: f32, folded: f32) -> Option<&[f32; 256]> {
+        let key = (scale.to_bits(), offset.to_bits());
+        if self.key == Some(key) {
+            return Some(&self.lut);
+        }
+        let calibrate = |raw: u8| (f32::from(raw) - offset) / scale;
+        if !calibrate(2).is_finite() || !calibrate(u8::MAX).is_finite() {
+            return None;
+        }
+        self.lut[0] = f32::NAN;
+        self.lut[1] = folded;
+        for (raw, slot) in self.lut.iter_mut().enumerate().skip(2) {
+            *slot = calibrate(raw as u8);
+        }
+        self.key = Some(key);
+        Some(&self.lut)
+    }
+}
+
 impl EncodedRadial<'_> {
-    fn decode(self, folded: f32) -> Radial {
+    fn decode(self, folded: f32, cache: &mut ByteCalibrationCache) -> Radial {
         let sample = |code: u16| match code {
             0 => f32::NAN,
             1 => folded,
             _ => (f32::from(code) - self.offset) / self.scale,
         };
         let values = match self.codes {
-            Codes::Bytes(bytes) => bytes.iter().map(|&b| sample(u16::from(b))).collect(),
+            Codes::Bytes(bytes) => {
+                if let Some(lut) = cache.lut_for(self.scale, self.offset, folded) {
+                    bytes.iter().map(|&b| lut[usize::from(b)]).collect()
+                } else {
+                    bytes.iter().map(|&b| sample(u16::from(b))).collect()
+                }
+            }
             Codes::Words(words) => words
                 .iter()
                 .map(|&b| sample(u16::from_be_bytes(b)))
@@ -62,7 +100,7 @@ impl EncodedRadial<'_> {
 struct Cut<'a> {
     number: u8,
     angle: f64,
-    time: OffsetDateTime,
+    time_key: (u16, u32),
     started: bool,
     seen: [bool; MAX_RADIALS],
     radials: Vec<EncodedRadial<'a>>,
@@ -72,7 +110,7 @@ struct Ray<'a> {
     number: usize,
     elevation: u8,
     angle: f64,
-    time: OffsetDateTime,
+    time_key: (u16, u32),
     status: u8,
     data: Option<EncodedRadial<'a>>,
 }
@@ -144,7 +182,7 @@ pub fn decode(bytes: &[u8], product: &str) -> Result<Sweep, String> {
                 current = Some(Cut {
                     number: ray.elevation,
                     angle: ray.angle,
-                    time: ray.time,
+                    time_key: ray.time_key,
                     started,
                     seen: [false; MAX_RADIALS],
                     radials: Vec::new(),
@@ -155,7 +193,7 @@ pub fn decode(bytes: &[u8], product: &str) -> Result<Sweep, String> {
                 return Err("inconsistent elevation or duplicate Archive II radial".into());
             }
             cut.seen[ray.number - 1] = true;
-            cut.time = cut.time.min(ray.time);
+            cut.time_key = cut.time_key.min(ray.time_key);
             if let Some(radial) = ray.data {
                 cut.radials.push(radial);
             }
@@ -182,15 +220,17 @@ pub fn decode(bytes: &[u8], product: &str) -> Result<Sweep, String> {
     } else {
         f32::NAN
     };
+    let mut cache = ByteCalibrationCache::new();
     let mut radials: Vec<_> = cut
         .radials
         .into_iter()
-        .map(|ray| ray.decode(folded))
+        .map(|ray| ray.decode(folded, &mut cache))
         .collect();
     radials.sort_unstable_by(|a, b| a.azimuth.total_cmp(&b.azimuth));
+    let cut_time = scan_time(u32::from(cut.time_key.0), cut.time_key.1)?;
     Ok(Sweep {
         site_id,
-        valid_time: cut.time.format(&Rfc3339).map_err(|e| e.to_string())?,
+        valid_time: cut_time.format(&Rfc3339).map_err(|e| e.to_string())?,
         elevation_angle: cut.angle,
         radials,
     })
@@ -205,7 +245,7 @@ fn unpack(bytes: &[u8], limit: usize) -> Result<Cow<'_, [u8]>, String> {
         };
     }
     if bytes.len() >= 64 * 1024 {
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
         if workers > 1 {
             if let Some(output) = unpack_parallel(bytes, limit, workers) {
                 return Ok(Cow::Owned(output));
@@ -296,7 +336,12 @@ fn read_ray<'a>(bytes: &'a [u8], site: &[u8], moment: &[u8; 3]) -> Result<Ray<'a
     if bytes.len() < 32 || &bytes[..4] != site {
         return Err("truncated Archive II radial or mismatched site".into());
     }
-    let time = scan_time(u32::from(u16_at(bytes, 8)?), u32_at(bytes, 4)?)?;
+    let day = u16_at(bytes, 8)?;
+    let millis = u32_at(bytes, 4)?;
+    if day == 0 || millis >= 86_400_000 {
+        return Err("invalid Archive II acquisition time".into());
+    }
+    let time_key = (day, millis);
     let number = usize::from(u16_at(bytes, 10)?);
     let azimuth = f64::from(f32_at(bytes, 12)?);
     let angle = f64::from(f32_at(bytes, 24)?);
@@ -329,19 +374,23 @@ fn read_ray<'a>(bytes: &'a [u8], site: &[u8], moment: &[u8; 3]) -> Result<Ray<'a
         return Err("invalid Archive II radial length or block count".into());
     }
     let bytes = &bytes[..radial_length];
-    let mut pointers = Vec::with_capacity(count);
+    let mut pointers = [0_usize; 10];
+    let mut ptr_len = 0_usize;
     for index in 0..count {
         let pointer = u32_at(bytes, 32 + 4 * index)? as usize;
         if pointer != 0 {
             if pointer < table_end || pointer > radial_length.saturating_sub(4) {
                 return Err("Archive II block pointer is outside radial data".into());
             }
-            pointers.push(pointer);
+            pointers[ptr_len] = pointer;
+            ptr_len += 1;
         }
     }
+    let pointers = &mut pointers[..ptr_len];
     pointers.sort_unstable();
     let mut data = None;
-    for (index, &start) in pointers.iter().enumerate() {
+    for index in 0..pointers.len() {
+        let start = pointers[index];
         let end = pointers.get(index + 1).copied().unwrap_or(radial_length);
         let block = &bytes[start..end];
         if block.len() < 4 {
@@ -420,7 +469,7 @@ fn read_ray<'a>(bytes: &'a [u8], site: &[u8], moment: &[u8; 3]) -> Result<Ray<'a
         number,
         elevation,
         angle,
-        time,
+        time_key,
         status,
         data,
     })

@@ -1,6 +1,5 @@
 //! Lossless frame encoding shared by native desktop and browser exports.
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::Cursor;
 
 // A single request and its reply must fit the existing eight-MiB bridge.
@@ -19,8 +18,8 @@ pub fn encode_png(encoded: &str) -> Result<WebpFrame, String> {
     if encoded.len() > MAX_FRAME_BYTES * 4 / 3 + 4 {
         return Err("This frame is too large. Choose a smaller export resolution.".into());
     }
-    let png = STANDARD
-        .decode(encoded)
+    let png = base64_simd::STANDARD
+        .decode_to_vec(encoded.as_bytes())
         .map_err(|_| "Expected a base64 PNG frame.")?;
     if png.len() > MAX_FRAME_BYTES {
         return Err("This frame exceeds the export request limit.".into());
@@ -29,7 +28,7 @@ pub fn encode_png(encoded: &str) -> Result<WebpFrame, String> {
     Ok(WebpFrame {
         width,
         height,
-        data_base64: STANDARD.encode(webp),
+        data_base64: base64_simd::STANDARD.encode_to_string(&webp),
     })
 }
 
@@ -63,24 +62,35 @@ fn encode_bytes(png: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         .next_frame(&mut pixels)
         .map_err(|error| error.to_string())?;
     pixels.truncate(frame.buffer_size());
-    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
-    match frame.color_type {
-        png::ColorType::Rgba => rgba = pixels,
-        png::ColorType::Rgb => pixels
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .for_each(|p| rgba.extend_from_slice(&[p[0], p[1], p[2], 255])),
-        png::ColorType::Grayscale => pixels
-            .iter()
-            .for_each(|p| rgba.extend_from_slice(&[*p, *p, *p, 255])),
-        png::ColorType::GrayscaleAlpha => pixels
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .for_each(|p| rgba.extend_from_slice(&[p[0], p[0], p[0], p[1]])),
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => pixels,
+        png::ColorType::Rgb => {
+            let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+            pixels
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .for_each(|p| rgba.extend_from_slice(&[p[0], p[1], p[2], 255]));
+            rgba
+        }
+        png::ColorType::Grayscale => {
+            let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+            pixels
+                .iter()
+                .for_each(|p| rgba.extend_from_slice(&[*p, *p, *p, 255]));
+            rgba
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+            pixels
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .for_each(|p| rgba.extend_from_slice(&[p[0], p[0], p[0], p[1]]));
+            rgba
+        }
         png::ColorType::Indexed => return Err("PNG palette expansion failed.".into()),
-    }
+    };
     let mut output = Vec::new();
     image_webp::WebPEncoder::new(&mut output)
         .encode(&rgba, width, height, image_webp::ColorType::Rgba8)
@@ -101,9 +111,11 @@ mod tests {
             .flat_map(|n| [(n % 256) as u8, (n / 4) as u8, (n / 256 * 60) as u8, 128])
             .collect();
         let png = crate::raster_png::encode(32, 32, &pixels, MAX_FRAME_BYTES).unwrap();
-        let result = encode_png(&STANDARD.encode(png)).unwrap();
+        let result = encode_png(&base64_simd::STANDARD.encode_to_string(&png)).unwrap();
         assert_eq!((result.width, result.height), (32, 32));
-        let webp = STANDARD.decode(result.data_base64).unwrap();
+        let webp = base64_simd::STANDARD
+            .decode_to_vec(result.data_base64.as_bytes())
+            .unwrap();
         assert_eq!(&webp[12..16], b"VP8L");
         let mut decoder = image_webp::WebPDecoder::new(Cursor::new(webp)).unwrap();
         let mut decoded = vec![0; pixels.len()];
@@ -114,7 +126,7 @@ mod tests {
     #[test]
     fn rejects_non_png_oversized_and_invalid_frame_data() {
         assert!(encode_png("not base64").is_err());
-        assert!(encode_png(&STANDARD.encode(b"RIFFWEBP")).is_err());
+        assert!(encode_png(&base64_simd::STANDARD.encode_to_string(b"RIFFWEBP")).is_err());
         assert!(encode_png(&"A".repeat(MAX_FRAME_BYTES * 4 / 3 + 8)).is_err());
     }
 }

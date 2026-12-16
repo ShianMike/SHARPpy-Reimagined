@@ -6,6 +6,7 @@ use pyo3::{
     prelude::*,
     types::{PyBytes, PyDict},
 };
+use rayon::prelude::*;
 use sharpmod_weather::model_http::{Error, ModelClient};
 use time::{OffsetDateTime, UtcOffset};
 
@@ -243,16 +244,31 @@ fn zarr_spec(key: &str) -> Option<ZarrSpec> {
     }
 }
 
+const REFS_PAR_CHUNK: usize = 16_384;
+
 fn encode_qpf_ptype(qpf: &Array2<f32>, ptype: &Array2<f32>) -> Array2<f32> {
-    let mut out = Array2::<f32>::from_elem((NY, NX), f32::NAN);
-    for ((out_cell, &q), &pt) in out.iter_mut().zip(qpf.iter()).zip(ptype.iter()) {
-        let q_in = (q * 1000.0).round() / 1000.0;
-        let code = pt.round() as i32;
-        if q_in.is_finite() && q_in >= 0.01 && (1..=4).contains(&code) {
-            *out_cell = ((code - 1) as f32) * 10.0 + q_in.min(9.99) + 0.0004;
-        }
-    }
-    out
+    let qpf_slice = qpf
+        .as_slice()
+        .expect("decoded REFS QPF chunk is contiguous");
+    let ptype_slice = ptype
+        .as_slice()
+        .expect("decoded REFS ptype chunk is contiguous");
+    let mut out = vec![0.0_f32; NY * NX];
+    out.par_chunks_mut(REFS_PAR_CHUNK)
+        .zip(qpf_slice.par_chunks(REFS_PAR_CHUNK))
+        .zip(ptype_slice.par_chunks(REFS_PAR_CHUNK))
+        .for_each(|((dst_chunk, q_chunk), pt_chunk)| {
+            for ((out_cell, &q), &pt) in dst_chunk.iter_mut().zip(q_chunk).zip(pt_chunk) {
+                let q_in = (q * 1000.0).round() / 1000.0;
+                let code = pt.round() as i32;
+                *out_cell = if q_in.is_finite() && q_in >= 0.01 && (1..=4).contains(&code) {
+                    ((code - 1) as f32) * 10.0 + q_in.min(9.99) + 0.0004
+                } else {
+                    f32::NAN
+                };
+            }
+        });
+    Array2::from_shape_vec((NY, NX), out).expect("encoded QPF ptype keeps the decoded chunk shape")
 }
 
 /// Ensemble-mean sea-level pressure (hPa) and 1000-500 mb thickness (dam).
@@ -265,20 +281,47 @@ fn refs_mean_thickness(
     z500_m: &Array2<f32>,
     t2m_f: &Array2<f32>,
 ) -> (Array2<f32>, Array2<f32>) {
-    let mut mslp = Vec::with_capacity(NY * NX);
-    let mut thickness = Vec::with_capacity(NY * NX);
-    for ((&pressure, &z500), &t2m) in pmsl_pa.iter().zip(z500_m.iter()).zip(t2m_f.iter()) {
-        let pressure_hpa = f64::from(pressure) / 100.0;
-        mslp.push(pressure_hpa as f32);
-        let temperature_k = (f64::from(t2m) - 32.0) * 5.0 / 9.0 + 273.15;
-        if pressure_hpa > 0.0 && temperature_k.is_finite() && z500.is_finite() {
-            let hgt1000_m = (287.05 * temperature_k / 9.80665) * (pressure_hpa / 1000.0).ln();
-            thickness
-                .push(crate::map_products::ptype::thickness_dam(f64::from(z500), hgt1000_m) as f32);
-        } else {
-            thickness.push(f32::NAN);
-        }
-    }
+    let pmsl_slice = pmsl_pa
+        .as_slice()
+        .expect("decoded REFS PMSL chunk is contiguous");
+    let z500_slice = z500_m
+        .as_slice()
+        .expect("decoded REFS z500 chunk is contiguous");
+    let t2m_slice = t2m_f
+        .as_slice()
+        .expect("decoded REFS t2m chunk is contiguous");
+    let mut mslp = vec![0.0_f32; NY * NX];
+    let mut thickness = vec![0.0_f32; NY * NX];
+    mslp.par_chunks_mut(REFS_PAR_CHUNK)
+        .zip(thickness.par_chunks_mut(REFS_PAR_CHUNK))
+        .zip(
+            pmsl_slice
+                .par_chunks(REFS_PAR_CHUNK)
+                .zip(z500_slice.par_chunks(REFS_PAR_CHUNK))
+                .zip(t2m_slice.par_chunks(REFS_PAR_CHUNK)),
+        )
+        .for_each(
+            |((mslp_chunk, thick_chunk), ((p_chunk, z_chunk), t_chunk))| {
+                for (((m_out, th_out), (&pressure, &z500)), &t2m) in mslp_chunk
+                    .iter_mut()
+                    .zip(thick_chunk.iter_mut())
+                    .zip(p_chunk.iter().zip(z_chunk.iter()))
+                    .zip(t_chunk.iter())
+                {
+                    let pressure_hpa = f64::from(pressure) / 100.0;
+                    *m_out = pressure_hpa as f32;
+                    let temperature_k = (f64::from(t2m) - 32.0) * 5.0 / 9.0 + 273.15;
+                    *th_out = if pressure_hpa > 0.0 && temperature_k.is_finite() && z500.is_finite()
+                    {
+                        let hgt1000_m =
+                            (287.05 * temperature_k / 9.80665) * (pressure_hpa / 1000.0).ln();
+                        crate::map_products::ptype::thickness_dam(f64::from(z500), hgt1000_m) as f32
+                    } else {
+                        f32::NAN
+                    };
+                }
+            },
+        );
     (
         Array2::from_shape_vec((NY, NX), mslp).expect("MSLP keeps the decoded chunk shape"),
         Array2::from_shape_vec((NY, NX), thickness)
@@ -289,7 +332,7 @@ fn refs_mean_thickness(
 fn decode_cells<const N: usize>(
     bytes: &[u8],
     scale: f32,
-    read: impl Fn([u8; N]) -> f32,
+    read: impl Fn([u8; N]) -> f32 + Sync,
 ) -> PyResult<Array2<f32>> {
     let (cells, tail) = bytes.as_chunks::<N>();
     if !tail.is_empty() {
@@ -304,7 +347,15 @@ fn decode_cells<const N: usize>(
             NY * NX
         )));
     }
-    let values = cells.iter().map(|&cell| read(cell) * scale).collect();
+    let mut values = vec![0.0_f32; NY * NX];
+    values
+        .par_chunks_mut(REFS_PAR_CHUNK)
+        .zip(cells.par_chunks(REFS_PAR_CHUNK))
+        .for_each(|(dst_chunk, src_chunk)| {
+            for (dst, &cell) in dst_chunk.iter_mut().zip(src_chunk) {
+                *dst = read(cell) * scale;
+            }
+        });
     Array2::from_shape_vec((NY, NX), values)
         .map_err(|error| PyValueError::new_err(error.to_string()))
 }
@@ -483,7 +534,7 @@ fn refs_zarr_map_fields<'py>(
         FetchedAux::Ptype(ptype_bytes, pmsl_bytes, z500_bytes, t2m_bytes) => {
             let ptype = decode_blosc_f32(py, &blosc, &ptype_bytes, "|u1", 1.0)
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
-            let encoded = encode_qpf_ptype(&scalar, &ptype);
+            let encoded = py.detach(|| encode_qpf_ptype(&scalar, &ptype));
             decoded.set_item(spec.field, encoded.into_pyarray(py))?;
             // pmsl_mean publishes pascals; the isobars are drawn in hectopascals.
             let pmsl = decode_blosc_f32(py, &blosc, &pmsl_bytes, "<f4", 1.0)
@@ -997,5 +1048,91 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn parallel_chunks_preserve_exact_cell_order_for_decode_ptype_and_thickness() {
+        // Verify non-uniform values across multiple REFS_PAR_CHUNK (16,384) boundaries and tail chunk.
+        let total = NY * NX;
+        let f32_bytes: Vec<u8> = (0..total)
+            .flat_map(|idx| ((idx as f32) * 0.125 - 50.0).to_le_bytes())
+            .collect();
+        let decoded_f32 = decode_cells(&f32_bytes, KT_TO_MS, f32::from_le_bytes).unwrap();
+        for idx in [
+            0,
+            1,
+            REFS_PAR_CHUNK - 1,
+            REFS_PAR_CHUNK,
+            REFS_PAR_CHUNK * 7 + 13,
+            total - 1,
+        ] {
+            let expected = ((idx as f32) * 0.125 - 50.0) * KT_TO_MS;
+            let actual = decoded_f32.as_slice().unwrap()[idx];
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "mismatch at cell {idx}"
+            );
+        }
+
+        let mut qpf_vec = vec![0.0_f32; total];
+        let mut pt_vec = vec![0.0_f32; total];
+        let mut pmsl_vec = vec![0.0_f32; total];
+        let mut z500_vec = vec![0.0_f32; total];
+        let mut t2m_vec = vec![0.0_f32; total];
+        for i in 0..total {
+            qpf_vec[i] = ((i % 250) as f32) * 0.01;
+            pt_vec[i] = ((i % 5) as f32).max(0.0);
+            pmsl_vec[i] = if i % 97 == 0 {
+                f32::NAN
+            } else {
+                98_000.0 + ((i % 6000) as f32)
+            };
+            z500_vec[i] = 5200.0 + ((i % 700) as f32);
+            t2m_vec[i] = -10.0 + ((i % 105) as f32);
+        }
+        let qpf = Array2::from_shape_vec((NY, NX), qpf_vec.clone()).unwrap();
+        let pt = Array2::from_shape_vec((NY, NX), pt_vec.clone()).unwrap();
+        let encoded = encode_qpf_ptype(&qpf, &pt);
+        let enc_slice = encoded.as_slice().unwrap();
+
+        let pmsl = Array2::from_shape_vec((NY, NX), pmsl_vec.clone()).unwrap();
+        let z500 = Array2::from_shape_vec((NY, NX), z500_vec.clone()).unwrap();
+        let t2m = Array2::from_shape_vec((NY, NX), t2m_vec.clone()).unwrap();
+        let (mslp, thickness) = refs_mean_thickness(&pmsl, &z500, &t2m);
+        let mslp_slice = mslp.as_slice().unwrap();
+        let thick_slice = thickness.as_slice().unwrap();
+
+        for i in [
+            0,
+            97,
+            REFS_PAR_CHUNK - 1,
+            REFS_PAR_CHUNK,
+            REFS_PAR_CHUNK + 1,
+            REFS_PAR_CHUNK * 42 + 99,
+            total - 2,
+            total - 1,
+        ] {
+            let q_in = (qpf_vec[i] * 1000.0).round() / 1000.0;
+            let code = pt_vec[i].round() as i32;
+            let exp_pt = if q_in.is_finite() && q_in >= 0.01 && (1..=4).contains(&code) {
+                ((code - 1) as f32) * 10.0 + q_in.min(9.99) + 0.0004
+            } else {
+                f32::NAN
+            };
+            assert_eq!(enc_slice[i].to_bits(), exp_pt.to_bits());
+
+            let p_hpa = f64::from(pmsl_vec[i]) / 100.0;
+            let exp_m = p_hpa as f32;
+            let temp_k = (f64::from(t2m_vec[i]) - 32.0) * 5.0 / 9.0 + 273.15;
+            let exp_th = if p_hpa > 0.0 && temp_k.is_finite() && z500_vec[i].is_finite() {
+                let h1000 = (287.05 * temp_k / 9.80665) * (p_hpa / 1000.0).ln();
+                crate::map_products::ptype::thickness_dam(f64::from(z500_vec[i]), h1000) as f32
+            } else {
+                f32::NAN
+            };
+            assert_eq!(mslp_slice[i].to_bits(), exp_m.to_bits());
+            assert_eq!(thick_slice[i].to_bits(), exp_th.to_bits());
+        }
     }
 }

@@ -1163,9 +1163,16 @@ pub fn parse_wpc_qpfhsd(
         if sections.len() < MAX_SECTIONS {
             let cap_hint: usize = sec.body_lines.iter().map(|line| line.len() + 1).sum();
             let body = unwrap_paragraph_lines(
-                sec.body_lines
-                    .iter()
-                    .flat_map(|line| NormalizedLines::new(line.as_ref())),
+                sec.body_lines.iter().flat_map(|line| {
+                    if line.is_empty() {
+                        NormalizedLines {
+                            rest: "",
+                            done: false,
+                        }
+                    } else {
+                        NormalizedLines::new(line.as_ref())
+                    }
+                }),
                 cap_hint,
             );
             let capped_heading = cap_text_owned(heading, MAX_SECTION_HEADING_CHARS);
@@ -1457,6 +1464,10 @@ $$
             "Middle Mississippi Valley (Days 1–2)"
         );
         assert!(d1.headline.contains("Significant snowfall likely"));
+        assert_eq!(
+            d1.sections[0].body,
+            "Significant snowfall likely to produce hazardous travel impacts in eastern Missouri and western Illinois tonight and into Thanksgiving Day\n\nOver the last 24 hours, guidance has converged on heavy snow. Rates may reach 1 to 2 inches per hour tonight."
+        );
         assert!(!d1.sections[0].body.contains("Fracasso"));
 
         let (_, _, d3) = parse_wpc_qpfhsd(sample, Some(3), url).unwrap();
@@ -1464,6 +1475,46 @@ $$
         assert_eq!(d3.sections[0].heading, "Central Appalachians (Day 3)");
         assert!(d3.headline.contains("Central Appalachians"));
         assert!(d3.summary.contains("Upslope snow develops"));
+    }
+
+    #[test]
+    fn parses_wpc_qpfhsd_preserving_paragraph_and_callout_separators() {
+        let sample = "\
+Probabilistic Heavy Snow and Icing Discussion
+NWS Weather Prediction Center College Park MD
+334 AM EST Wed Nov 25 2026
+
+Valid 12Z Wed Nov 25 2026 - 12Z Sat Nov 28 2026
+
+...Northern Plains...
+
+First paragraph.
+
+Second paragraph.
+
+...Upper Great Lakes...
+
+Days 1-2...
+
+...Heavy lake-effect snow bands will create hazardous travel...
+First paragraph after callout.
+
+Second paragraph after blank line.
+
+$$";
+        let url = "https://www.wpc.ncep.noaa.gov/wwd/wssi/wssi.php";
+        let (_, _, got) = parse_wpc_qpfhsd(sample, None, url).unwrap();
+        assert_eq!(got.sections.len(), 2);
+        assert_eq!(got.sections[0].heading, "Northern Plains");
+        assert_eq!(
+            got.sections[0].body,
+            "First paragraph.\n\nSecond paragraph."
+        );
+        assert_eq!(got.sections[1].heading, "Upper Great Lakes (Days 1–2)");
+        assert_eq!(
+            got.sections[1].body,
+            "Heavy lake-effect snow bands will create hazardous travel\n\nFirst paragraph after callout.\n\nSecond paragraph after blank line."
+        );
     }
 
     #[test]

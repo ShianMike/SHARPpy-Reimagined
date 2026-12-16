@@ -4,7 +4,7 @@ use crate::format_rfc3339_utc;
 use crate::polar_radar::{Radial, Sweep};
 use crate::radar_sites::RadarSite;
 use hdf5_reader::{group::Group, ByteOrder, Datatype, Hdf5File, OpenOptions};
-use time::{Date, Month, OffsetDateTime, Time};
+use time::{format_description::well_known::Rfc3339, Date, Month, OffsetDateTime, Time};
 
 type AngleBounds = (Vec<f64>, Vec<f64>);
 
@@ -67,6 +67,18 @@ fn parse_odim_datetime(date: &str, clock: &str) -> Result<OffsetDateTime, String
     let hour = parse_2_digits(&cb[0..2]).ok_or_else(|| "Invalid ODIM scan time".to_owned())?;
     let minute = parse_2_digits(&cb[2..4]).ok_or_else(|| "Invalid ODIM scan time".to_owned())?;
     let second = parse_2_digits(&cb[4..6]).ok_or_else(|| "Invalid ODIM scan time".to_owned())?;
+    if second == 60 {
+        let stamp = format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &date[0..4],
+            &date[4..6],
+            &date[6..8],
+            &clock[0..2],
+            &clock[2..4],
+            &clock[4..6]
+        );
+        return OffsetDateTime::parse(&stamp, &Rfc3339).map_err(|e| e.to_string());
+    }
     let month = Month::try_from(month_num).map_err(|e| e.to_string())?;
     let date = Date::from_calendar_date(year, month, day).map_err(|e| e.to_string())?;
     let clock = Time::from_hms(hour, minute, second).map_err(|e| e.to_string())?;
@@ -554,9 +566,14 @@ pub(super) fn decode(
     if !radials.is_sorted_by(|a, b| a.azimuth.total_cmp(&b.azimuth).is_le()) {
         radials.sort_by(|a, b| a.azimuth.total_cmp(&b.azimuth));
     }
+    let valid_time = if end.nanosecond() == 0 {
+        format_rfc3339_utc(end)
+    } else {
+        end.format(&Rfc3339).map_err(|e| e.to_string())?
+    };
     Ok(Sweep {
         site_id: site.id.clone(),
-        valid_time: format_rfc3339_utc(end),
+        valid_time,
         elevation_angle: angle,
         radials,
     })
@@ -723,5 +740,71 @@ mod sample_tests {
         ] {
             assert!(parse_odim_datetime(d, t).is_err(), "{d} {t}");
         }
+    }
+
+    #[test]
+    fn decodes_month_end_leap_second_odim_sweep_with_rfc3339_parity() {
+        let base_start = OffsetDateTime::parse("2016-12-31T23:59:59Z", &Rfc3339).unwrap();
+        let base_end = OffsetDateTime::parse("2016-12-31T23:59:60Z", &Rfc3339).unwrap();
+        assert_eq!(
+            parse_odim_datetime("20161231", "235959").unwrap(),
+            base_start
+        );
+        assert_eq!(parse_odim_datetime("20161231", "235960").unwrap(), base_end);
+        assert!(base_end > base_start);
+        assert!(parse_odim_datetime("20261120", "235960").is_err());
+
+        let mut bytes = include_bytes!("../../resources/opera_fianj_20261109_0345.h5").to_vec();
+        let mut date_hits = 0usize;
+        let mut pos = 0usize;
+        while let Some(rel) = bytes[pos..].windows(8).position(|w| w == b"20261109") {
+            let idx = pos + rel;
+            bytes[idx..idx + 8].copy_from_slice(b"20161231");
+            date_hits += 1;
+            pos = idx + 8;
+        }
+        assert_eq!(date_hits, 3);
+        let start_idx = bytes
+            .windows(6)
+            .position(|w| w == b"034504")
+            .expect("starttime attribute");
+        bytes[start_idx..start_idx + 6].copy_from_slice(b"235959");
+        let end_idx = bytes
+            .windows(6)
+            .position(|w| w == b"034527")
+            .expect("endtime attribute");
+        bytes[end_idx..end_idx + 6].copy_from_slice(b"235960");
+
+        let station = RadarSite {
+            id: "0-246-0-fianj".into(),
+            lat: 60.903870,
+            lon: 27.108060,
+            half_span_deg: 0.0,
+            products: vec!["reflectivity".into()],
+            name: None,
+            country: None,
+            wmo: None,
+            provider: Some("OPERA".into()),
+        };
+        let target = OffsetDateTime::parse("2017-01-01T00:00:30Z", &Rfc3339).unwrap();
+        let sweep = decode(&bytes, &station, target, time::Duration::minutes(10)).unwrap();
+        let expected_valid_time = base_end.format(&Rfc3339).unwrap();
+        assert_eq!(sweep.valid_time, expected_valid_time);
+        assert_eq!(sweep.valid_time, "2016-12-31T23:59:59.999999999Z");
+
+        let mut pos = 0usize;
+        while let Some(rel) = bytes[pos..].windows(8).position(|w| w == b"20161231") {
+            let idx = pos + rel;
+            bytes[idx..idx + 8].copy_from_slice(b"20261120");
+            pos = idx + 8;
+        }
+        let non_month_end_target = OffsetDateTime::parse("2026-11-21T00:00:30Z", &Rfc3339).unwrap();
+        assert!(decode(
+            &bytes,
+            &station,
+            non_month_end_target,
+            time::Duration::minutes(10)
+        )
+        .is_err());
     }
 }

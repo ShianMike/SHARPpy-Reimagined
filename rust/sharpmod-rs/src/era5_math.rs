@@ -128,9 +128,10 @@ fn era5_great_circle_distance_km<'py>(
             lon2_values.len()
         )));
     }
-    let result =
-        py.detach(|| great_circle_distance_km_core(lat1, lon1, &lat2_values, &lon2_values));
-    Ok(PyArray1::from_vec(py, result))
+    Ok(PyArray1::from_vec(
+        py,
+        great_circle_distance_km_core(lat1, lon1, &lat2_values, &lon2_values),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -332,11 +333,11 @@ pub(crate) fn select_nearest_grid_point_2d_core(
         let mut max_dlat = seed_dlat;
         let mut max_dlon = seed_dlon;
         for (offset, (&la, &lo)) in lat_chunk.iter().zip(lon_chunk.iter()).enumerate() {
-            if (-90.0..=90.0).contains(&la) && lo.is_finite() {
+            let mut dlon = (lo - lon0).abs();
+            if (-90.0..=90.0).contains(&la) && dlon.is_finite() {
                 if (la - lat0).abs() > max_dlat {
                     continue;
                 }
-                let mut dlon = (lo - lon0).abs();
                 if dlon > 180.0 {
                     dlon = (dlon - 360.0).abs();
                 }
@@ -381,13 +382,13 @@ pub(crate) fn select_nearest_grid_point_2d_core(
 
 #[pyfunction]
 fn era5_select_nearest_grid_point_2d(
-    py: Python<'_>,
     lats: PyReadonlyArray2<'_, f64>,
     lons: PyReadonlyArray2<'_, f64>,
     lat0: f64,
     lon0: f64,
 ) -> PyResult<((usize, usize), f64, f64)> {
-    // ``as_array`` handles non-contiguous sliced views cleanly.
+    // ``as_array`` handles non-contiguous sliced views cleanly, and keeping the
+    // GIL held lets contiguous row-major buffers stay borrowed without copying.
     let lats_view = lats.as_array();
     let lons_view = lons.as_array();
     let shape = lats_view.dim();
@@ -399,10 +400,14 @@ fn era5_select_nearest_grid_point_2d(
     }
     let lats_values = lats_view.as_standard_layout();
     let lons_values = lons_view.as_standard_layout();
-    let lats_slice = lats_values.as_slice().expect("row-major latitudes");
-    let lons_slice = lons_values.as_slice().expect("row-major longitudes");
-    py.detach(|| select_nearest_grid_point_2d_core(lats_slice, lons_slice, shape, lat0, lon0))
-        .ok_or_else(|| PyValueError::new_err("lats and lons must be non-empty arrays"))
+    select_nearest_grid_point_2d_core(
+        lats_values.as_slice().expect("row-major latitudes"),
+        lons_values.as_slice().expect("row-major longitudes"),
+        shape,
+        lat0,
+        lon0,
+    )
+    .ok_or_else(|| PyValueError::new_err("lats and lons must be non-empty arrays"))
 }
 
 // ---------------------------------------------------------------------------
@@ -960,9 +965,126 @@ mod tests {
                 .reversed_axes()
                 .into_pyarray(py);
             let result =
-                era5_select_nearest_grid_point_2d(py, lat.readonly(), lon.readonly(), 10., 60.)
+                era5_select_nearest_grid_point_2d(lat.readonly(), lon.readonly(), 10., 60.)
                     .unwrap();
             assert_eq!(result, ((1, 1), 10., 60.));
+        });
+    }
+
+    #[test]
+    fn overflowing_longitude_difference_uses_exact_path_and_matches_numpy_reference() {
+        use numpy::{ndarray::array, IntoPyArray, PyArrayMethods};
+
+        // Finite longitudes whose difference overflows to infinity produce NaN
+        // distance and must win as the earliest NaN rather than being pruned by
+        // the latitude check.
+        let lats = [0.0, 60.0];
+        let lons = [-1e308, 1e308];
+        let want_flat = arg_min(distances(0.0, -1e308, &lats, &lons)).unwrap();
+        let got = select_nearest_grid_point_2d_core(&lats, &lons, (1, 2), 0.0, -1e308).unwrap();
+        assert_eq!(want_flat, 1);
+        assert_eq!(got, ((0, 1), 60.0, 1e308));
+
+        // Opposite sign overflow and non-overflowing large finite longitude.
+        let rev_lons = [1e308, -1e308];
+        let got_rev =
+            select_nearest_grid_point_2d_core(&lats, &rev_lons, (1, 2), 0.0, 1e308).unwrap();
+        assert_eq!(got_rev, ((0, 1), 60.0, -1e308));
+        let finite_lons = [0.0, 1e308];
+        let got_finite =
+            select_nearest_grid_point_2d_core(&lats, &finite_lons, (1, 2), 0.0, 0.0).unwrap();
+        assert_eq!(got_finite, ((0, 0), 0.0, 0.0));
+
+        // Multi-chunk parallel path (> 32,768 cells) with coarse seeding must
+        // also keep overflowing longitude differences on the exact path.
+        let (rows, cols) = (256, 160);
+        let mut grid_lats = vec![60.0; rows * cols];
+        let mut grid_lons = vec![-1e308; rows * cols];
+        grid_lats[0] = 0.0;
+        let overflow_later = 33_000;
+        let overflow_first = 18_500;
+        grid_lons[overflow_later] = 1e308;
+        grid_lons[overflow_first] = 1e308;
+        let want_multi = arg_min(distances(0.0, -1e308, &grid_lats, &grid_lons)).unwrap();
+        let got_multi =
+            select_nearest_grid_point_2d_core(&grid_lats, &grid_lons, (rows, cols), 0.0, -1e308)
+                .unwrap();
+        assert_eq!(want_multi, overflow_first);
+        assert_eq!(got_multi.0, (overflow_first / cols, overflow_first % cols));
+
+        // Verify the PyO3 wrappers match the exact Python/NumPy haversine formula.
+        Python::initialize();
+        Python::attach(|py| {
+            let lat_arr = array![[0.0_f64, 60.0]].into_pyarray(py);
+            let lon_arr = array![[-1e308_f64, 1e308]].into_pyarray(py);
+            let py_result = era5_select_nearest_grid_point_2d(
+                lat_arr.readonly(),
+                lon_arr.readonly(),
+                0.0,
+                -1e308,
+            )
+            .unwrap();
+            assert_eq!(py_result, ((0, 1), 60.0, 1e308));
+
+            let lat_1d = array![0.0_f64, 60.0].into_pyarray(py);
+            let lon_1d = array![-1e308_f64, 1e308].into_pyarray(py);
+            let dists = era5_great_circle_distance_km(
+                py,
+                0.0,
+                -1e308,
+                lat_1d.readonly(),
+                lon_1d.readonly(),
+            )
+            .unwrap();
+            let dists_slice = dists.readonly();
+            let dists_vals = dists_slice.as_slice().unwrap();
+            assert_eq!(dists_vals[0], 0.0);
+            assert!(dists_vals[1].is_nan());
+
+            // Cross-check against NumPy's reference haversine + argmin in Python.
+            let globals = pyo3::types::PyDict::new(py);
+            globals.set_item("lats", &lat_arr).unwrap();
+            globals.set_item("lons", &lon_arr).unwrap();
+            py.run(
+                cr#"
+import numpy as np
+lat1, lon1 = 0.0, -1e308
+with np.errstate(over="ignore", invalid="ignore"):
+    lat1r, lat2r = np.radians(lat1), np.radians(lats)
+    dlat = np.radians(lats - lat1)
+    dlon = np.radians(lons - lon1)
+    a = np.sin(dlat / 2.0) ** 2 + np.cos(lat1r) * np.cos(lat2r) * np.sin(dlon / 2.0) ** 2
+    d = 2.0 * 6371.0088 * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
+iy, ix = np.unravel_index(int(np.argmin(d)), d.shape)
+assert (int(iy), int(ix)) == (0, 1), (iy, ix)
+"#,
+                Some(&globals),
+                None,
+            )
+            .unwrap();
+
+            // Strided 1-D inputs through era5_great_circle_distance_km stay accurate.
+            let strided_lat = array![0.0_f64, 99.0, 0.0].into_pyarray(py);
+            let strided_lon = array![0.0_f64, 99.0, 1.0].into_pyarray(py);
+            let sliced_lat: PyReadonlyArray1<'_, f64> = strided_lat
+                .as_any()
+                .call_method1("__getitem__", (pyo3::types::PySlice::new(py, 0, 3, 2),))
+                .unwrap()
+                .extract()
+                .unwrap();
+            let sliced_lon: PyReadonlyArray1<'_, f64> = strided_lon
+                .as_any()
+                .call_method1("__getitem__", (pyo3::types::PySlice::new(py, 0, 3, 2),))
+                .unwrap()
+                .extract()
+                .unwrap();
+            let strided_d =
+                era5_great_circle_distance_km(py, 0.0, 0.0, sliced_lat, sliced_lon).unwrap();
+            let strided_ro = strided_d.readonly();
+            let vals = strided_ro.as_slice().unwrap();
+            assert_eq!(vals.len(), 2);
+            assert_eq!(vals[0], 0.0);
+            assert!((vals[1] - 111.195_08).abs() < 1.0e-3);
         });
     }
 

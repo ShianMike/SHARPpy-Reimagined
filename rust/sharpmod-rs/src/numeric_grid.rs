@@ -38,14 +38,6 @@ impl<'a> BufferView<'a> {
     }
 
     #[inline]
-    pub fn byte_range(self) -> (*const u8, usize) {
-        match self {
-            Self::Single(values) => (values.as_ptr().cast(), std::mem::size_of_val(values)),
-            Self::Double(values) => (values.as_ptr().cast(), std::mem::size_of_val(values)),
-        }
-    }
-
-    #[inline]
     pub fn value(self, index: usize) -> f64 {
         match self {
             Self::Single(values) => f64::from(values[if values.len() == 1 { 0 } else { index }]),
@@ -84,6 +76,7 @@ pub(crate) enum OwnedOrBorrowed<'a> {
 }
 
 impl<'a> OwnedOrBorrowed<'a> {
+    #[cfg(test)]
     #[inline]
     pub fn as_view(&self) -> BufferView<'_> {
         match self {
@@ -109,13 +102,6 @@ pub(crate) struct GridViews<'a> {
 }
 
 impl<'a> GridViews<'a> {
-    #[inline]
-    pub fn all_owned(&self) -> bool {
-        self.buffers
-            .iter()
-            .all(|entry| matches!(entry, OwnedOrBorrowed::Owned(_)))
-    }
-
     /// Move already-materialized buffers without copying, snapshotting only borrowed slices.
     pub fn into_owned(self) -> Grids {
         Grids {

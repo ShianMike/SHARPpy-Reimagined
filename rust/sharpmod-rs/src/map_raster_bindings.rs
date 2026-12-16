@@ -55,31 +55,15 @@ fn colorize_map_field<'py>(
 ) -> PyResult<Bound<'py, PyArrayDyn<u8>>> {
     let palette = palette.palette()?;
     let inputs = [field];
-    let grids = numeric_grid::broadcast_views(&inputs)?;
-    if grids.all_owned() {
-        let mut owned = grids.into_owned();
-        drop(inputs);
-        let pixels = py
-            .detach(|| palette.colorize_view(owned.buffers[0].as_view(), owned.cells, size))
-            .map_err(PyValueError::new_err)?;
-        owned.shape.push(4);
-        return Ok(ArrayD::from_shape_vec(IxDyn(&owned.shape), pixels)
-            .expect("preserved raster dimensions")
-            .into_pyarray(py));
-    }
-    let pixels = palette
-        .colorize_view(grids.buffers[0].as_view(), grids.cells, size)
-        .map_err(PyValueError::new_err)?;
-    let mut shape = grids.shape;
-    drop(grids.buffers);
+    let mut owned = numeric_grid::broadcast_views(&inputs)?.into_owned();
     drop(inputs);
-    // Yield the GIL once borrowed NumPy slices are dropped so pending bridge
-    // control or cancellation requests run before returning to Python.
-    let array = py.detach(|| {
-        shape.push(4);
-        ArrayD::from_shape_vec(IxDyn(&shape), pixels).expect("preserved raster dimensions")
-    });
-    Ok(array.into_pyarray(py))
+    let pixels = py
+        .detach(|| palette.colorize_view(owned.buffers[0].as_view(), owned.cells, size))
+        .map_err(PyValueError::new_err)?;
+    owned.shape.push(4);
+    Ok(ArrayD::from_shape_vec(IxDyn(&owned.shape), pixels)
+        .expect("preserved raster dimensions")
+        .into_pyarray(py))
 }
 
 fn read_rgba(rgba: ArrayViewD<'_, u8>) -> Vec<u8> {
@@ -110,14 +94,6 @@ fn write_rgba(mut rgba: ArrayViewMutD<'_, u8>, pixels: Vec<u8>) {
     }
 }
 
-fn ranges_overlap(a: (*const u8, usize), b: (*const u8, usize)) -> bool {
-    let a_start = a.0 as usize;
-    let a_end = a_start.saturating_add(a.1);
-    let b_start = b.0 as usize;
-    let b_end = b_start.saturating_add(b.1);
-    a_start < b_end && b_start < a_end
-}
-
 #[pyfunction(signature=(rgba,field,interval,colour,width=1.2))]
 fn draw_map_contours(
     py: Python<'_>,
@@ -143,26 +119,6 @@ fn draw_map_contours(
     }
     let color = map_raster::rgb(colour).map_err(PyValueError::new_err)?;
     let (height, grid_width) = (grids.shape[0], grids.shape[1]);
-    let field_view = grids.buffers[0].as_view();
-    let field_range = field_view.byte_range();
-    let mut rgba_view = rgba.as_array_mut();
-    let can_in_place = rgba_view
-        .as_slice()
-        .is_some_and(|slice| !ranges_overlap((slice.as_ptr(), slice.len()), field_range));
-    if can_in_place {
-        if let Some(rgba_slice) = rgba_view.as_slice_mut() {
-            map_raster::draw_contours_view(
-                rgba_slice, field_view, height, grid_width, interval, color, width,
-            );
-            drop(rgba_view);
-            drop(grids);
-            drop(inputs);
-            drop(rgba);
-            py.detach(|| {});
-            return Ok(());
-        }
-    }
-    drop(rgba_view);
     let owned = grids.into_owned();
     drop(inputs);
     let mut pixels = read_rgba(rgba.as_array());
@@ -262,22 +218,10 @@ fn quantize_map_field<'py>(
     values: NumericGrid<'py>,
 ) -> PyResult<(Bound<'py, PyBytes>, f64, f64, f64)> {
     let inputs = [values];
-    let grids = numeric_grid::broadcast_views(&inputs)?;
-    let (bytes, scale, low, high) = if grids.all_owned() {
-        let owned = grids.into_owned();
-        drop(inputs);
-        py.detach(|| {
-            crate::map_quantization::quantize_view(owned.buffers[0].as_view(), owned.cells)
-        })
-    } else {
-        let out = crate::map_quantization::quantize_view(grids.buffers[0].as_view(), grids.cells);
-        drop(grids);
-        drop(inputs);
-        // Yield the GIL before returning so any waiting bridge cancellation or
-        // liveness request runs prior to the caller's post-quantize check.
-        py.detach(|| {});
-        out
-    };
+    let owned = numeric_grid::broadcast_views(&inputs)?.into_owned();
+    drop(inputs);
+    let (bytes, scale, low, high) = py
+        .detach(|| crate::map_quantization::quantize_view(owned.buffers[0].as_view(), owned.cells));
     Ok((PyBytes::new(py, &bytes), scale, low, high))
 }
 
@@ -402,7 +346,7 @@ mod tests {
             assert_eq!(q_c.as_bytes(), q_f.as_bytes());
             assert_eq!((scale_c, low_c, high_c), (scale_f, low_f, high_f));
 
-            // 1. C-contiguous in-place contour path.
+            // 1. C-contiguous RGBA and field (snapshots owned buffers before detaching).
             let canvas_c = Array3::<u8>::from_elem((2, 3, 4), 42)
                 .into_dyn()
                 .into_pyarray(py);
@@ -416,7 +360,7 @@ mod tests {
             )
             .unwrap();
 
-            // 2. Strided RGBA + Fortran field (reuses already-materialized owned field on detached fallback).
+            // 2. Strided RGBA + Fortran field (reuses already-materialized owned field before detaching).
             let mut padded = Array3::<u8>::from_elem((4, 6, 4), 99);
             padded.slice_mut(s![1..3, 1..4, ..]).fill(42);
             let padded_py = padded.into_pyarray(py);
@@ -444,7 +388,7 @@ mod tests {
                 subview.readonly().as_array()
             );
 
-            // 3. Strided RGBA + C-contiguous field (snapshots still-borrowed field on detached fallback).
+            // 3. Strided RGBA + C-contiguous field (snapshots borrowed field before detaching).
             let mut padded2 = Array3::<u8>::from_elem((4, 6, 4), 99);
             padded2.slice_mut(s![1..3, 1..4, ..]).fill(42);
             let padded2_py = padded2.into_pyarray(py);

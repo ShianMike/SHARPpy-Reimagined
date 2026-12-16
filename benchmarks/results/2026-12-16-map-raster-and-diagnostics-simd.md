@@ -4,11 +4,10 @@
 
 Optimized the native map-overlay raster, browser field quantization, and derived map-diagnostic pipelines in `rust/sharpmod-rs`:
 
-1. **Zero-copy C-contiguous NumPy view borrowing (`numeric_grid.rs`, `map_raster_bindings.rs`, `map_diagnostic_bindings.rs`)**:
-   - Added `BufferView<'a>`, `broadcast_views`, and `OutputBuffer` / `output_buffer`.
-   - C-contiguous matching-shape and 1-element scalar NumPy arrays are borrowed directly under the GIL instead of being copied into owned `Vec`s (`~53 MiB` saved on 7-input `stp-surface-lcl`), while Fortran-ordered, strided, and non-scalar broadcast views continue to materialize in logical row-major order.
-   - `draw_map_contours` modifies C-contiguous non-overlapping RGBA buffers in-place instead of round-tripping `read_rgba` + `write_rgba` (`~16 MiB` saved on `1059 × 1799`), and reuses already-materialized `GridViews::into_owned` field buffers on its detached strided/aliased fallback path.
-   - Heavy transcendental `ThetaE` and already-materialized views execute inside `py.detach`, while 1.6–6.7 ms zero-copy kernels keep borrowed NumPy slices sound under the GIL and yield via `py.detach` once borrows are dropped so pending bridge control/cancellation requests run before post-call cancellation checks.
+1. **Typed NumPy view snapshotting and detached kernel execution (`numeric_grid.rs`, `map_raster_bindings.rs`, `map_diagnostic_bindings.rs`)**:
+   - Added `BufferView<'a>`, `broadcast_views`, `GridViews::into_owned`, and `OutputBuffer` / `output_buffer`.
+   - `broadcast_views` borrows C-contiguous matching-shape and 1-element scalar NumPy slices while materializing Fortran-ordered, strided, and non-scalar broadcast views in logical row-major order once; `GridViews::into_owned` then moves already-materialized buffers without double-copying, snapshots contiguous `f32` / `f64` slices via typed `slice.to_vec()` (`f32` stays `Vec<f32>` without `f32 -> f64` upcasting), and preserves 1-element broadcast scalars.
+   - All four Python bindings (`derive_map_diagnostic`, `colorize_map_field`, `draw_map_contours`, and `quantize_map_field`) drop their borrowed NumPy views after snapshotting typed owned `Grids` (plus `read_rgba` staging in `draw_map_contours`) and run the native kernels unconditionally inside `py.detach`, keeping the GIL released throughout computation so independent bridge liveness and cancellation controls are never blocked.
    - Single-precision diagnostics emit `Vec<f32>` directly (`OutputBuffer::Single`) instead of building a `Vec<f64>` and copying/truncating to `Vec<f32>` (`~15 MiB` saved).
 
 2. **Monotonic LUT construction, slice-specialized colorization, and compact contour scanning (`map_raster.rs`)**:
@@ -40,7 +39,7 @@ Measured in paired alternating runs (`9` iterations, median reported, `cargo tes
 ## Correctness & Verification
 
 - Bit-for-bit output equivalence verified across:
-  - `numeric_grid::tests::broadcast_views_borrows_c_contiguous_and_materializes_fortran_or_transposed` (verifying C-contiguous zero-copy borrowing vs Fortran-ordered row-major materialization).
+  - `numeric_grid::tests::broadcast_views_borrows_c_contiguous_and_materializes_fortran_or_transposed` (verifying C-contiguous borrowing and typed `into_owned` snapshotting vs single-copy Fortran-ordered row-major materialization).
   - `map_raster::tests::optimized_lut_colorize_and_contours_match_reference_bit_for_bit` (sizes `2..=65536`, stepped & continuous, thin & thick contours, `f32` & `f64`, NaNs, and subnormal interval fallback).
   - `map_quantization::tests::specialized_quantize_matches_reference_bit_for_bit_across_constant_scalar_and_masked`.
   - `map_diagnostics::tests::specialized_evaluate_views_matches_scalar_reference_bit_for_bit` (all 8 `Diagnostic` variants across full `f32`, scalar-broadcast/mixed, and `f64` inputs).

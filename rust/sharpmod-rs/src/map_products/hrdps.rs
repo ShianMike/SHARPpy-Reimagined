@@ -14,6 +14,7 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyTuple},
 };
+use rayon::prelude::*;
 
 const MS_TO_KT: f32 = 1.943_844_5;
 const SWE_MM_TO_SNOW_10_1_IN: f32 = 10.0 / 25.4;
@@ -23,55 +24,116 @@ fn extract_f32_grid(fields: &Bound<'_, PyDict>, name: &str) -> PyResult<(Vec<usi
         .get_item(name)?
         .ok_or_else(|| PyKeyError::new_err(format!("decoded field {name} is missing")))?;
     let grid = value.extract::<PyReadonlyArrayDyn<'_, f32>>()?;
-    Ok((
-        grid.shape().to_vec(),
-        grid.as_array().iter().copied().collect(),
-    ))
+    let view = grid.as_array();
+    let values = if let Some(slice) = view.as_slice() {
+        slice.to_vec()
+    } else {
+        view.iter().copied().collect()
+    };
+    Ok((grid.shape().to_vec(), values))
+}
+
+#[inline]
+fn encode_hrdps_cell(accum: f32, code: f32) -> f32 {
+    if !accum.is_finite() || !code.is_finite() {
+        return f32::NAN;
+    }
+    let rate_in_h = f64::from(accum.max(0.0)) / (6.0 * 25.4);
+    ptype::encode_ptype_rate(rate_in_h, ptype::eccc_ptype_offset(f64::from(code))) as f32
 }
 
 /// Encode HRDPS's rolling 6-h accumulation as an average liquid-equivalent
 /// rate (in/h) with the ECCC PTYPE_Sfc offsets: Rain (+0), Snow (+10),
 /// Freezing Rain (+20), Sleet (+30).
 fn encode_hrdps_prate_ptype(accum_mm: &[f32], ptype: &[f32]) -> Vec<f32> {
-    accum_mm
-        .iter()
-        .zip(ptype)
-        .map(|(&accum, &code)| {
-            if !accum.is_finite() || !code.is_finite() {
-                return f32::NAN;
+    let n = accum_mm.len().min(ptype.len());
+    if n < 4096 {
+        return accum_mm[..n]
+            .iter()
+            .zip(&ptype[..n])
+            .map(|(&accum, &code)| {
+                // 1.0 mm / (6 * 25.4) = 0.00656 in/h < RATE_FLOOR (0.01 in/h).
+                if !accum.is_finite() || accum <= 1.0 {
+                    return f32::NAN;
+                }
+                encode_hrdps_cell(accum, code)
+            })
+            .collect();
+    }
+    let mut out = vec![0.0_f32; n];
+    out.par_chunks_mut(4096)
+        .enumerate()
+        .for_each(|(chunk_idx, dst)| {
+            let start = chunk_idx * 4096;
+            let end = start + dst.len();
+            let acc_c = &accum_mm[start..end];
+            let pt_c = &ptype[start..end];
+            for ((slot, &accum), &code) in dst.iter_mut().zip(acc_c).zip(pt_c) {
+                *slot = if !accum.is_finite() || accum <= 1.0 {
+                    f32::NAN
+                } else {
+                    encode_hrdps_cell(accum, code)
+                };
             }
-            let rate_in_h = f64::from(accum.max(0.0)) / (6.0 * 25.4);
-            ptype::encode_ptype_rate(rate_in_h, ptype::eccc_ptype_offset(f64::from(code))) as f32
-        })
-        .collect()
+        });
+    out
 }
 
 fn snow_10_1_inches(weasn: &[f32]) -> Vec<f32> {
-    weasn
-        .iter()
-        .map(|&swe_mm| {
-            if swe_mm.is_finite() {
-                swe_mm.max(0.0) * SWE_MM_TO_SNOW_10_1_IN
-            } else {
-                f32::NAN
+    let map_cell = |swe_mm: f32| {
+        if swe_mm.is_finite() {
+            swe_mm.max(0.0) * SWE_MM_TO_SNOW_10_1_IN
+        } else {
+            f32::NAN
+        }
+    };
+    if weasn.len() < 4096 {
+        return weasn.iter().copied().map(map_cell).collect();
+    }
+    let mut out = vec![0.0_f32; weasn.len()];
+    out.par_chunks_mut(4096)
+        .zip(weasn.par_chunks(4096))
+        .for_each(|(dst, src)| {
+            for (slot, &swe_mm) in dst.iter_mut().zip(src) {
+                *slot = map_cell(swe_mm);
             }
-        })
-        .collect()
+        });
+    out
 }
 
 fn bulk_shear_kt(u_low: &[f32], v_low: &[f32], u_high: &[f32], v_high: &[f32]) -> Vec<f32> {
-    u_low
-        .iter()
-        .zip(v_low)
-        .zip(u_high.iter().zip(v_high))
-        .map(|((&u0, &v0), (&u1, &v1))| {
-            if u0.is_finite() && v0.is_finite() && u1.is_finite() && v1.is_finite() {
-                (u1 - u0).hypot(v1 - v0) * MS_TO_KT
-            } else {
-                f32::NAN
+    let n = u_low
+        .len()
+        .min(v_low.len())
+        .min(u_high.len())
+        .min(v_high.len());
+    let map_cell = |u0: f32, v0: f32, u1: f32, v1: f32| {
+        if u0.is_finite() && v0.is_finite() && u1.is_finite() && v1.is_finite() {
+            (u1 - u0).hypot(v1 - v0) * MS_TO_KT
+        } else {
+            f32::NAN
+        }
+    };
+    if n < 4096 {
+        return (0..n)
+            .map(|i| map_cell(u_low[i], v_low[i], u_high[i], v_high[i]))
+            .collect();
+    }
+    let mut out = vec![0.0_f32; n];
+    out.par_chunks_mut(4096)
+        .enumerate()
+        .for_each(|(chunk_idx, dst)| {
+            let start = chunk_idx * 4096;
+            let end = start + dst.len();
+            let u0_c = &u_low[start..end];
+            let v0_c = &v_low[start..end];
+            let u1_c = &u_high[start..end];
+            let v1_c = &v_high[start..end];
+            for i in 0..dst.len() {
+                dst[i] = map_cell(u0_c[i], v0_c[i], u1_c[i], v1_c[i]);
             }
-        })
-        .collect()
+        });
+    out
 }
 
 #[pyfunction]
@@ -432,5 +494,81 @@ mod tests {
         assert!((out[0] - 5.0 * MS_TO_KT).abs() < 1e-5);
         assert_eq!(out[1], 0.0);
         assert!(out[2].is_nan());
+    }
+
+    #[test]
+    fn multi_chunk_hrdps_kernels_and_strided_extraction_match_reference() {
+        use numpy::{ndarray::Array2, PyArrayMethods};
+
+        let cells = 9_991; // > 2 x 4,096 chunks
+        let accum: Vec<f32> = (0..cells)
+            .map(|i| match i % 10 {
+                0..=5 => 0.0,
+                6 => 1.0,
+                7 => f32::NAN,
+                8 => f32::INFINITY,
+                _ => 1.53 + (i % 25) as f32 * 0.8,
+            })
+            .collect();
+        let codes: Vec<f32> = (0..cells)
+            .map(|i| [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, f32::NAN][i % 10])
+            .collect();
+        let got_ptype = encode_hrdps_prate_ptype(&accum, &codes);
+        for i in 0..cells {
+            let exp = encode_hrdps_cell(accum[i], codes[i]);
+            assert_eq!(got_ptype[i].to_bits(), exp.to_bits(), "ptype cell {i}");
+        }
+
+        let got_snow = snow_10_1_inches(&accum);
+        for i in 0..cells {
+            let exp = if accum[i].is_finite() {
+                accum[i].max(0.0) * SWE_MM_TO_SNOW_10_1_IN
+            } else {
+                f32::NAN
+            };
+            assert_eq!(got_snow[i].to_bits(), exp.to_bits(), "snow cell {i}");
+        }
+
+        let u0: Vec<f32> = (0..cells).map(|i| (i % 19) as f32 - 9.0).collect();
+        let v0: Vec<f32> = (0..cells)
+            .map(|i| {
+                if i % 37 == 0 {
+                    f32::NAN
+                } else {
+                    (i % 13) as f32
+                }
+            })
+            .collect();
+        let u1: Vec<f32> = (0..cells).map(|i| (i % 29) as f32).collect();
+        let v1: Vec<f32> = (0..cells).map(|i| (i % 23) as f32 - 5.0).collect();
+        let got_shear = bulk_shear_kt(&u0, &v0, &u1, &v1);
+        for i in 0..cells {
+            let exp =
+                if u0[i].is_finite() && v0[i].is_finite() && u1[i].is_finite() && v1[i].is_finite()
+                {
+                    (u1[i] - u0[i]).hypot(v1[i] - v0[i]) * MS_TO_KT
+                } else {
+                    f32::NAN
+                };
+            assert_eq!(got_shear[i].to_bits(), exp.to_bits(), "shear cell {i}");
+        }
+
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let fields = PyDict::new(py);
+            let transposed = Array2::from_shape_fn((11, 7), |(c, r)| (r * 11 + c) as f32);
+            fields.set_item("weasn", transposed.clone().reversed_axes().into_pyarray(py))?;
+            let out = derive_hrdps_snow_10_1(py, &fields)?.readonly();
+            assert_eq!(out.shape(), &[7, 11]);
+            for r in 0..7 {
+                for c in 0..11 {
+                    let exp = transposed[[c, r]] * SWE_MM_TO_SNOW_10_1_IN;
+                    assert_eq!(out.as_array()[[r, c]].to_bits(), exp.to_bits());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 }

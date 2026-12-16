@@ -66,6 +66,10 @@ impl GroundLevel {
         self.thermo.values[0]
     }
 
+    pub(crate) fn height(self) -> f64 {
+        self.thermo.values[1]
+    }
+
     pub(crate) fn row(self, missing: f64) -> [f64; 9] {
         let [pressure, height, temperature, dewpoint] = self.thermo.values;
         let (u, v) = (self.u, self.v);

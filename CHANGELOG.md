@@ -14,6 +14,15 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   same point. A single qualifying level keeps zero effective helicity, while
   an unavailable inflow layer keeps helicity missing.
 
+## [v3.11.4] - 2026-12-15
+
+### Fixed
+
+- HRRR soundings can now open when the first pressure level sits at or
+  slightly below the model terrain. The Rust GRIB decoder keeps the verified
+  surface row and skips only the overlapping level. Larger height discrepancies
+  and inversions aloft still fail quality control.
+
 ## [v3.11.3] - 2026-12-14
 
 ### Changed

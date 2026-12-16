@@ -279,6 +279,7 @@ fn fill_dense_rows_csr(
     band_offsets: &[usize],
     longitudes: &[(f64, f64)],
     rows: &mut [u32],
+    first_row: usize,
 ) -> bool {
     // In radians, a skipped band is at least 1.5 steps away in latitude.
     // For a longitude gap d <= pi/2, chord distance is at least
@@ -290,13 +291,13 @@ fn fill_dense_rows_csr(
     rows.par_chunks_mut(WIDTH * DENSE_ROW_BAND)
         .enumerate()
         .all(|(band_idx, row_band)| {
-            let first_offset = band_idx * DENSE_ROW_BAND;
+            let band_first_row = first_row + band_idx * DENSE_ROW_BAND;
             let mut targets_x = [0.0_f64; WIDTH];
             let mut targets_y = [0.0_f64; WIDTH];
             let mut best_dist = [f64::INFINITY; WIDTH];
             let mut best_idx = [u32::MAX; WIDTH];
             for (sub, row) in row_band.as_chunks_mut::<WIDTH>().0.iter_mut().enumerate() {
-                let i = first_offset + sub + 1;
+                let i = band_first_row + sub;
                 let lat = 90.0 - i as f64 * SPACING;
                 let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
                 let radius = (1.6 / cos_lat).ceil() as usize;
@@ -427,16 +428,9 @@ fn nearest_indices_with_threshold(
 
     // Avoid building a second index on coarse meshes. The normal
     // 2,949,120-cell ICON grid has more than one million sources.
-    let (north, south, mut cells) = if lats.len() >= dense_threshold {
+    let (north, south, mut cells, band_offsets) = if lats.len() >= dense_threshold {
         let (north, south, cells, band_offsets) = build_dense_bands(lats, lons)?;
-        let mut indices = vec![0u32; WIDTH * HEIGHT];
-        indices[..WIDTH].fill(north as u32);
-        indices[(HEIGHT - 1) * WIDTH..].fill(south as u32);
-        let rows = &mut indices[WIDTH..(HEIGHT - 1) * WIDTH];
-        if fill_dense_rows_csr(&cells, &band_offsets, &longitudes, rows) {
-            return Ok(indices);
-        }
-        (north, south, cells)
+        (north, south, cells, Some(band_offsets))
     } else {
         let (north, south) = validate_and_poles(lats, lons)?;
         let mut cells = Vec::new();
@@ -448,7 +442,7 @@ fn nearest_indices_with_threshold(
             .enumerate()
             .map(|(index, (&lat, &lon))| Cell::from_degrees(lat.into(), lon.into(), index as u32))
             .collect_into_vec(&mut cells);
-        (north, south, cells)
+        (north, south, cells, None)
     };
 
     let mut indices = vec![0u32; WIDTH * HEIGHT];
@@ -457,6 +451,12 @@ fn nearest_indices_with_threshold(
     indices[..WIDTH].fill(north as u32);
     indices[(HEIGHT - 1) * WIDTH..].fill(south as u32);
     let rows = &mut indices[WIDTH..(HEIGHT - 1) * WIDTH];
+
+    if band_offsets
+        .is_some_and(|offsets| fill_dense_rows_csr(&cells, &offsets, &longitudes, rows, 1))
+    {
+        return Ok(indices);
+    }
 
     build_tree(&mut cells);
     rows.par_chunks_mut(WIDTH)
@@ -515,7 +515,7 @@ fn fill_dense_rows(
         };
         heads[row] = pos + 1;
     }
-    fill_dense_rows_csr(&band_cells, &band_offsets, longitudes, rows)
+    fill_dense_rows_csr(&band_cells, &band_offsets, longitudes, rows, 1)
 }
 
 #[inline]
@@ -814,19 +814,27 @@ mod tests {
         let dense_err = build_dense_bands(&bad_lats, &lons).unwrap_err();
         assert_eq!(dense_err, err);
 
-        // Dense CSR wraparound across left (< radius), interior, and right (+ radius >= WIDTH) columns
-        // across multiple rows must match the KD-tree bit-for-bit.
+        // Production CSR band search across left (< radius), interior, and right (+ radius >= WIDTH)
+        // columns and across a 16-row `DENSE_ROW_BAND` boundary (rows 353..=368 and 369..=370,
+        // around 45N where 2 * radius + 1 < WIDTH) must return true and match the KD-tree bit-for-bit.
+        let first_row = 353;
+        let end_row = 370;
+        assert_eq!(first_row + DENSE_ROW_BAND - 1, 368);
         let mut synth_lats = Vec::new();
         let mut synth_lons = Vec::new();
-        // Cover rows 0..=4 (lats 90.0 down to 89.5) and mid-latitude rows around 45N so radius < WIDTH/2.
-        // Instead of full global grid, test `build_dense_bands` + `fill_dense_rows_csr` on rows 359..=362 (~45N, radius = 3).
-        for r in 358..=363 {
+        for r in (first_row - 1)..=(end_row + 1) {
             let lat = (90.0 - r as f64 * SPACING) as f32;
             for c in (0..WIDTH).step_by(2) {
                 let lon = (-180.0 + c as f64 * SPACING + 0.03) as f32;
                 synth_lats.push(lat);
                 synth_lons.push(lon);
             }
+            // Off-center cells near the north/south edges of band `r` so neighboring CSR bands
+            // (`i - 1` and `i + 1`) win on odd columns.
+            synth_lats.push((90.0 - (r as f64 + 0.48) * SPACING) as f32);
+            synth_lons.push((-180.0 + ((r * 173 + 1) % WIDTH) as f64 * SPACING) as f32);
+            synth_lats.push((90.0 - (r as f64 - 0.48) * SPACING) as f32);
+            synth_lons.push((-180.0 + ((r * 173 + 3) % WIDTH) as f64 * SPACING) as f32);
             // Add dateline boundary aliases at +180 and -180 to test tie-breaking & wraparound.
             synth_lats.push(lat);
             synth_lons.push(180.0);
@@ -838,101 +846,39 @@ mod tests {
         let longitudes: Vec<_> = (0..WIDTH)
             .map(|column| longitude_sin_cos(-180.0 + column as f64 * SPACING))
             .collect();
-        // Check rows 359, 360, 361 via a temporary slice placed at their exact global row offset.
-        let mut full_rows = vec![0u32; (HEIGHT - 2) * WIDTH];
-        // Directly compare `consider_slice` / `fill_dense_rows_csr` on a full coarse-but-dense synthetic sphere:
+        let row_count = end_row - first_row + 1;
+        let mut csr_rows = vec![u32::MAX; row_count * WIDTH];
+        assert!(fill_dense_rows_csr(
+            &band_cells,
+            &band_offsets,
+            &longitudes,
+            &mut csr_rows,
+            first_row,
+        ));
+
         build_tree(&mut band_cells);
-        for r in 359..=361 {
+        let mut expected_rows = vec![0u32; row_count * WIDTH];
+        for (offset, r) in (first_row..=end_row).enumerate() {
             let lat = 90.0 - r as f64 * SPACING;
             let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
-            let row_slice = &mut full_rows[(r - 1) * WIDTH..r * WIDTH];
+            let radius = (1.6 / cos_lat).ceil() as usize;
+            assert!(2 * radius + 1 < WIDTH);
+            let row_slice = &mut expected_rows[offset * WIDTH..(offset + 1) * WIDTH];
             for (j, &(sin_lon, cos_lon)) in longitudes.iter().enumerate() {
                 row_slice[j] =
                     nearest_index(&band_cells, [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]);
             }
         }
-        // Re-run CSR band search on those rows and verify bit-for-bit match against KD-tree.
-        let (_, _, csr_cells, csr_offsets) = build_dense_bands(&synth_lats, &synth_lons).unwrap();
-        assert_eq!(csr_offsets, band_offsets);
-        for r in 359..=361 {
-            let lat = 90.0 - r as f64 * SPACING;
-            let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
-            let radius = (1.6 / cos_lat).ceil() as usize;
-            assert!(2 * radius + 1 < WIDTH);
-            let mut tx = [0.0_f64; WIDTH];
-            let mut ty = [0.0_f64; WIDTH];
-            for ((x, y), &(s, c)) in tx.iter_mut().zip(ty.iter_mut()).zip(&longitudes) {
-                *x = cos_lat * c;
-                *y = cos_lat * s;
-            }
-            let mut bd = [f64::INFINITY; WIDTH];
-            let mut bi = [u32::MAX; WIDTH];
-            for cell in &csr_cells[csr_offsets[r - 1]..csr_offsets[r + 2]] {
-                let [cx, cy, cz] = cell.point;
-                let dz = sin_lat - cz;
-                let dz2 = dz * dz;
-                let col = usize::from(cell.col);
-                if col >= radius && col + radius < WIDTH {
-                    consider_slice(
-                        &mut bd[col - radius..col + radius + 1],
-                        &mut bi[col - radius..col + radius + 1],
-                        &tx[col - radius..col + radius + 1],
-                        &ty[col - radius..col + radius + 1],
-                        [cx, cy],
-                        dz2,
-                        cell.index,
-                    );
-                } else if col < radius {
-                    let wrap_lo = WIDTH + col - radius;
-                    let head_hi = col + radius + 1;
-                    consider_slice(
-                        &mut bd[wrap_lo..WIDTH],
-                        &mut bi[wrap_lo..WIDTH],
-                        &tx[wrap_lo..WIDTH],
-                        &ty[wrap_lo..WIDTH],
-                        [cx, cy],
-                        dz2,
-                        cell.index,
-                    );
-                    consider_slice(
-                        &mut bd[..head_hi],
-                        &mut bi[..head_hi],
-                        &tx[..head_hi],
-                        &ty[..head_hi],
-                        [cx, cy],
-                        dz2,
-                        cell.index,
-                    );
-                } else {
-                    let tail_lo = col - radius;
-                    let wrap_hi = col + radius + 1 - WIDTH;
-                    consider_slice(
-                        &mut bd[tail_lo..WIDTH],
-                        &mut bi[tail_lo..WIDTH],
-                        &tx[tail_lo..WIDTH],
-                        &ty[tail_lo..WIDTH],
-                        [cx, cy],
-                        dz2,
-                        cell.index,
-                    );
-                    consider_slice(
-                        &mut bd[..wrap_hi],
-                        &mut bi[..wrap_hi],
-                        &tx[..wrap_hi],
-                        &ty[..wrap_hi],
-                        [cx, cy],
-                        dz2,
-                        cell.index,
-                    );
-                }
-            }
-            assert_eq!(&bi[..], &full_rows[(r - 1) * WIDTH..r * WIDTH]);
-        }
+        assert_eq!(csr_rows, expected_rows);
 
-        // Dense-branch incomplete regional mesh falls back cleanly to in-place KD-tree
-        // and matches the non-dense KD-tree path bit-for-bit.
-        let mut reg_lats = Vec::with_capacity(256);
-        let mut reg_lons = Vec::with_capacity(256);
+        // Dense-branch incomplete regional mesh (including a fully covered first interior row
+        // written before fallback) reuses the output buffer cleanly and matches the direct KD-tree.
+        let mut reg_lats = Vec::with_capacity(265);
+        let mut reg_lons = Vec::with_capacity(265);
+        for lon in [180.0_f32, -180., -135., -90., -45., 0., 45., 90., 135.] {
+            reg_lats.push(89.875);
+            reg_lons.push(lon);
+        }
         for r in 0..16 {
             for c in 0..16 {
                 reg_lats.push(25.0 + r as f32 * 2.0);

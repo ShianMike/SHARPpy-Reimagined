@@ -5,6 +5,30 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use numpy::ndarray::{Array2, ArrayView1, ArrayView2};
 use rayon::prelude::*;
 
+/// Failure modes for map frame bicubic reprojection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReprojectError {
+    InvalidInput(&'static str),
+    OutOfMemory,
+}
+
+impl std::fmt::Display for ReprojectError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidInput(message) => formatter.write_str(message),
+            Self::OutOfMemory => formatter.write_str("cannot allocate reprojected map frame"),
+        }
+    }
+}
+
+impl std::error::Error for ReprojectError {}
+
+impl From<ReprojectError> for String {
+    fn from(error: ReprojectError) -> Self {
+        error.to_string()
+    }
+}
+
 /// Value encoding bounds for precipitation-type bicubic reprojection.
 #[derive(Clone, Copy)]
 pub(crate) struct PtypeScale {
@@ -14,7 +38,7 @@ pub(crate) struct PtypeScale {
 }
 
 impl PtypeScale {
-    fn validate(self) -> Result<(), &'static str> {
+    fn validate(self) -> Result<(), ReprojectError> {
         if !(self.stride.is_finite()
             && self.floor.is_finite()
             && self.clamp.is_finite()
@@ -23,7 +47,9 @@ impl PtypeScale {
             && self.clamp > self.floor
             && self.clamp < self.stride)
         {
-            return Err("invalid precipitation-type reprojection bounds");
+            return Err(ReprojectError::InvalidInput(
+                "invalid precipitation-type reprojection bounds",
+            ));
         }
         Ok(())
     }
@@ -489,6 +515,12 @@ fn sample_global_scalar_output_row(
             }
         }
     }
+    // Conservative error bound across the 16 binary64 operations separating the
+    // column-collapsed sum from the 16-term row-outer sum (< 20 * eps * M).
+    // Recomputing whenever `[cubic - bound, cubic + bound]` straddles zero (including
+    // `-0.0` when `bound == 0.0`) or any `f32` rounding midpoint guarantees 0-ULP
+    // bit-exact `f32` parity across contiguous-with-scratch, direct, and strided paths.
+    let bound = 64.0 * f64::EPSILON * row_max_abs;
     let src_rows = [r0, r1, r2, r3];
     for (cell, col) in row.iter_mut().zip(cols) {
         let [x0, left, right, x3] = col.xs;
@@ -499,7 +531,9 @@ fn sample_global_scalar_output_row(
         }
         let [wx0, wx1, wx2, wx3] = col.wx;
         let mut cubic = col_y[x0] * wx0 + col_y[left] * wx1 + col_y[right] * wx2 + col_y[x3] * wx3;
-        if cubic.is_finite() && !(cubic.abs() >= 1.0e-5 * row_max_abs && cubic != 0.0) {
+        if cubic.is_finite()
+            && ((cubic - bound) as f32).to_bits() != ((cubic + bound) as f32).to_bits()
+        {
             cubic = 0.0;
             if interior {
                 for (&src_row, &wy_val) in src_rows.iter().zip(&wy) {
@@ -525,7 +559,7 @@ pub(crate) fn regular_global(
     field: ArrayView2<'_, f32>,
     size: (usize, usize),
     bounds: (f64, f64, f64, f64),
-) -> Result<Array2<f32>, &'static str> {
+) -> Result<Array2<f32>, ReprojectError> {
     regular_global_with_budget(field, size, bounds, OptionalMemoryBudget::global())
 }
 
@@ -534,18 +568,20 @@ fn regular_global_with_budget(
     (width, height): (usize, usize),
     (west, east, south, north): (f64, f64, f64, f64),
     budget: OptionalMemoryBudget<'_>,
-) -> Result<Array2<f32>, &'static str> {
+) -> Result<Array2<f32>, ReprojectError> {
     let (rows, columns) = field.dim();
     let cells = frame_cells(width, height)?;
     if rows < 2 || columns < 2 {
-        return Err("expected a regular global grid with at least two rows and columns");
+        return Err(ReprojectError::InvalidInput(
+            "expected a regular global grid with at least two rows and columns",
+        ));
     }
     let span = east - west;
     if !(span > 0.0 && span <= 360.0 && south >= -90.0 && north <= 90.0 && north > south) {
-        return Err("invalid map frame bounds");
+        return Err(ReprojectError::InvalidInput("invalid map frame bounds"));
     }
 
-    let mut values = vec![0.0_f32; cells];
+    let mut values = allocate_output_frame(cells)?;
     let columns_map = GlobalColumns::new(width, height, west, span, columns, budget);
     if let Some(flat) = field.as_slice() {
         if let (Some(sep_runs), Some(cols)) = (
@@ -637,7 +673,8 @@ fn regular_global_with_budget(
                 }
             });
     }
-    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
+    Array2::from_shape_vec((height, width), values)
+        .map_err(|_| ReprojectError::InvalidInput("invalid map frame dimensions"))
 }
 
 pub(crate) fn regional(
@@ -645,13 +682,15 @@ pub(crate) fn regional(
     x: ArrayView1<'_, f64>,
     y: ArrayView1<'_, f64>,
     (width, height): (usize, usize),
-) -> Result<Array2<f32>, &'static str> {
+) -> Result<Array2<f32>, ReprojectError> {
     let cells = frame_cells(width, height)?;
     let (rows, columns) = field.dim();
     if rows == 0 || columns == 0 || x.len() != cells || y.len() != cells {
-        return Err("projected cell coordinates do not match the map frame");
+        return Err(ReprojectError::InvalidInput(
+            "projected cell coordinates do not match the map frame",
+        ));
     }
-    let mut values = vec![0.0_f32; cells];
+    let mut values = allocate_output_frame(cells)?;
     let max_col = (columns - 1) as f64;
     let max_row = (rows - 1) as f64;
     let cols_f64 = columns as f64;
@@ -758,7 +797,8 @@ pub(crate) fn regional(
             });
         });
     }
-    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
+    Array2::from_shape_vec((height, width), values)
+        .map_err(|_| ReprojectError::InvalidInput("invalid map frame dimensions"))
 }
 
 fn sample_global_ptype_row_contiguous(
@@ -919,7 +959,7 @@ pub(crate) fn regular_global_ptype(
     size: (usize, usize),
     bounds: (f64, f64, f64, f64),
     scale: PtypeScale,
-) -> Result<Array2<f32>, &'static str> {
+) -> Result<Array2<f32>, ReprojectError> {
     regular_global_ptype_with_budget(field, size, bounds, scale, OptionalMemoryBudget::global())
 }
 
@@ -929,19 +969,21 @@ fn regular_global_ptype_with_budget(
     (west, east, south, north): (f64, f64, f64, f64),
     scale: PtypeScale,
     budget: OptionalMemoryBudget<'_>,
-) -> Result<Array2<f32>, &'static str> {
+) -> Result<Array2<f32>, ReprojectError> {
     scale.validate()?;
     let (rows, columns) = field.dim();
     let cells = frame_cells(width, height)?;
     if rows < 2 || columns < 2 {
-        return Err("expected a regular global grid with at least two rows and columns");
+        return Err(ReprojectError::InvalidInput(
+            "expected a regular global grid with at least two rows and columns",
+        ));
     }
     let span = east - west;
     if !(span > 0.0 && span <= 360.0 && south >= -90.0 && north <= 90.0 && north > south) {
-        return Err("invalid map frame bounds");
+        return Err(ReprojectError::InvalidInput("invalid map frame bounds"));
     }
 
-    let mut values = vec![0.0_f32; cells];
+    let mut values = allocate_output_frame(cells)?;
     let columns_map = GlobalColumns::new(width, height, west, span, columns, budget);
     if let Some(flat) = field.as_slice() {
         values
@@ -1006,7 +1048,8 @@ fn regular_global_ptype_with_budget(
                 }
             });
     }
-    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
+    Array2::from_shape_vec((height, width), values)
+        .map_err(|_| ReprojectError::InvalidInput("invalid map frame dimensions"))
 }
 
 pub(crate) fn regional_ptype(
@@ -1015,14 +1058,16 @@ pub(crate) fn regional_ptype(
     y: ArrayView1<'_, f64>,
     (width, height): (usize, usize),
     scale: PtypeScale,
-) -> Result<Array2<f32>, &'static str> {
+) -> Result<Array2<f32>, ReprojectError> {
     scale.validate()?;
     let cells = frame_cells(width, height)?;
     let (rows, columns) = field.dim();
     if rows == 0 || columns == 0 || x.len() != cells || y.len() != cells {
-        return Err("projected cell coordinates do not match the map frame");
+        return Err(ReprojectError::InvalidInput(
+            "projected cell coordinates do not match the map frame",
+        ));
     }
-    let mut values = vec![0.0_f32; cells];
+    let mut values = allocate_output_frame(cells)?;
     let max_col = (columns - 1) as f64;
     let max_row = (rows - 1) as f64;
     let cols_f64 = columns as f64;
@@ -1190,7 +1235,8 @@ pub(crate) fn regional_ptype(
             });
         });
     }
-    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
+    Array2::from_shape_vec((height, width), values)
+        .map_err(|_| ReprojectError::InvalidInput("invalid map frame dimensions"))
 }
 
 #[inline]
@@ -1221,11 +1267,20 @@ fn global_row(y: usize, height: usize, south: f64, north: f64, rows: usize) -> (
     (source_y.floor() as usize, source_y.fract())
 }
 
-fn frame_cells(width: usize, height: usize) -> Result<usize, &'static str> {
+fn frame_cells(width: usize, height: usize) -> Result<usize, ReprojectError> {
     width
         .checked_mul(height)
         .filter(|&cells| cells > 0 && cells <= isize::MAX as usize / size_of::<f32>())
-        .ok_or("invalid map frame dimensions")
+        .ok_or(ReprojectError::InvalidInput("invalid map frame dimensions"))
+}
+
+fn allocate_output_frame(cells: usize) -> Result<Vec<f32>, ReprojectError> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(cells)
+        .map_err(|_| ReprojectError::OutOfMemory)?;
+    values.resize(cells, 0.0_f32);
+    Ok(values)
 }
 
 fn extrap_axis(i: isize, len: usize, read: impl Fn(usize) -> f64) -> f64 {

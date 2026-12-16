@@ -324,24 +324,30 @@ fn precipitation_floor_decision_matches_row_outer_reference_across_all_paths() {
     let y = array![1.5];
     let reg_contig = regional_ptype(field.view(), x.view(), y.view(), (1, 1), scale).unwrap();
     let reg_strided = regional_ptype(field_f.view(), x.view(), y.view(), (1, 1), scale).unwrap();
-    assert_eq!(reg_contig[[0, 0]], 7.5);
-    assert_eq!(reg_strided[[0, 0]], 7.5);
+    assert!(reg_contig[[0, 0]].is_finite());
+    assert!(reg_strided[[0, 0]].is_finite());
+    assert_eq!(reg_contig[[0, 0]].to_bits(), 7.5_f32.to_bits());
+    assert_eq!(reg_strided[[0, 0]].to_bits(), 7.5_f32.to_bits());
 
     // 1x1 global frame exercises `GlobalColumns::OnTheFly` at the same (1.2, 1.5) sample.
     let glob_1x1 =
         regular_global_ptype(field.view(), (1, 1), (-73.0, -71.0, -1.0, 1.0), scale).unwrap();
     let glob_1x1_f =
         regular_global_ptype(field_f.view(), (1, 1), (-73.0, -71.0, -1.0, 1.0), scale).unwrap();
-    assert_eq!(glob_1x1[[0, 0]], 7.5);
-    assert_eq!(glob_1x1_f[[0, 0]], 7.5);
+    assert!(glob_1x1[[0, 0]].is_finite());
+    assert!(glob_1x1_f[[0, 0]].is_finite());
+    assert_eq!(glob_1x1[[0, 0]].to_bits(), 7.5_f32.to_bits());
+    assert_eq!(glob_1x1_f[[0, 0]].to_bits(), 7.5_f32.to_bits());
 
     // 4x4 global frame exercises `GlobalColumns::Cached` at pixel (row = 2, col = 1).
     let glob_4x4 =
         regular_global_ptype(field.view(), (4, 4), (-75.0, -67.0, -3.0, 5.0), scale).unwrap();
     let glob_4x4_f =
         regular_global_ptype(field_f.view(), (4, 4), (-75.0, -67.0, -3.0, 5.0), scale).unwrap();
-    assert_eq!(glob_4x4[[2, 1]], 7.5);
-    assert_eq!(glob_4x4_f[[2, 1]], 7.5);
+    assert!(glob_4x4[[2, 1]].is_finite());
+    assert!(glob_4x4_f[[2, 1]].is_finite());
+    assert_eq!(glob_4x4[[2, 1]].to_bits(), 7.5_f32.to_bits());
+    assert_eq!(glob_4x4_f[[2, 1]].to_bits(), 7.5_f32.to_bits());
 
     // Boundary-extrapolated 3x4 grid (`top = 1`, `top + 2 == rows`) at `(1.2, 1.5)` / `-45°`:
     // row 2 extrap gives `2 * 6.5 - 8.5 = 4.5`, paired with `10.5` at row 0 so the
@@ -619,8 +625,8 @@ fn contiguous_and_strided_fast_paths_match_bit_for_bit_across_all_modes() {
     .unwrap();
     assert_eq!(za.mapv(f32::to_bits), zb.mapv(f32::to_bits));
 
-    // Verify separable vs non-separable 16-term scalar sum stays within <= 1 ULP in f32
-    // with identical NaN footprints across interior, boundary, and wrapped pixels.
+    // Verify separable vs non-separable 16-term scalar sum achieves 0-ULP bit-exact
+    // parity with identical NaN footprints across interior, boundary, and wrapped pixels.
     let ref_bicubic = |inner: [f32; 4],
                        (tx, ty): (f64, f64),
                        (nx, ny): (usize, usize),
@@ -662,14 +668,64 @@ fn contiguous_and_strided_fast_paths_match_bit_for_bit_across_all_modes() {
             let actual = global_out[[row_idx, col_idx]];
             assert_eq!(actual.is_nan(), expected.is_nan());
             if !actual.is_nan() {
-                assert!(actual.to_bits().abs_diff(expected.to_bits()) <= 1);
+                assert_eq!(actual.to_bits(), expected.to_bits());
             }
         }
     }
 }
 
 #[test]
-fn scalar_cancellation_stencil_matches_row_outer_reference_across_modes_and_layouts() {
+fn scalar_cancellation_and_rounding_midpoint_stencils_match_row_outer_reference() {
+    let assert_forced_scratch_rows =
+        |source: &Array2<f32>, bounds: (f64, f64, f64, f64), expected_frame: &Array2<f32>| {
+            let (rows, columns) = source.dim();
+            let (height, width) = expected_frame.dim();
+            let (west, east, south, north) = bounds;
+            let counter = AtomicUsize::new(0);
+            let budget = OptionalMemoryBudget {
+                in_use: &counter,
+                limit: MAX_GLOBAL_OPTIONAL_BYTES,
+            };
+            let cols_map = GlobalColumns::new(width, height, west, east - west, columns, budget);
+            let sep_runs =
+                try_separable_runs(&cols_map, width, width * height, columns, budget).unwrap();
+            let cached_cols = cols_map.cached().unwrap();
+            let flat = source.as_slice().unwrap();
+
+            let mut out_none = Array2::from_elem((height, width), f32::NEG_INFINITY);
+            let mut out_some = Array2::from_elem((height, width), f32::NEG_INFINITY);
+            let mut scratch = vec![0.0_f64; columns];
+            for row_idx in 0..height {
+                let row_pos = global_row(row_idx, height, south, north, rows);
+                sample_global_scalar_output_row(
+                    flat,
+                    (rows, columns),
+                    row_pos,
+                    cached_cols,
+                    &sep_runs.runs,
+                    None,
+                    out_none.row_mut(row_idx).as_slice_mut().unwrap(),
+                );
+                sample_global_scalar_output_row(
+                    flat,
+                    (rows, columns),
+                    row_pos,
+                    cached_cols,
+                    &sep_runs.runs,
+                    Some(scratch.as_mut_slice()),
+                    out_some.row_mut(row_idx).as_slice_mut().unwrap(),
+                );
+            }
+            assert_eq!(
+                out_none.mapv(f32::to_bits),
+                expected_frame.mapv(f32::to_bits)
+            );
+            assert_eq!(
+                out_some.mapv(f32::to_bits),
+                expected_frame.mapv(f32::to_bits)
+            );
+        };
+
     let field = array![
         [0.0_f32, 0.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 1.0],
@@ -714,14 +770,15 @@ fn scalar_cancellation_stencil_matches_row_outer_reference_across_modes_and_layo
     assert_eq!(glob_1x1[[0, 0]].to_bits(), expected.to_bits());
     assert_eq!(glob_1x1_f[[0, 0]].to_bits(), expected.to_bits());
 
-    // 3. Global scalar 4x4 `(-75, -67, -3, 5)` (`Cached` separable path at pixel `[2, 1]`).
-    let budget = OptionalMemoryBudget::global();
-    let cols_4x4 = GlobalColumns::new(4, 4, -75.0, 8.0, 4, budget);
-    assert!(try_separable_runs(&cols_4x4, 4, 16, 4, budget).is_some());
-    let glob_4x4 = regular_global(field.view(), (4, 4), (-75.0, -67.0, -3.0, 5.0)).unwrap();
-    let glob_4x4_f = regular_global(field_f.view(), (4, 4), (-75.0, -67.0, -3.0, 5.0)).unwrap();
+    // 3. Global scalar 4x4 `(-75, -67, -3, 5)` (`Cached` separable path at pixel `[2, 1]`)
+    // plus explicit `sample_global_scalar_output_row` calls with `Some(&mut scratch)` and `None`.
+    let interior_bounds = (-75.0, -67.0, -3.0, 5.0);
+    let glob_4x4 = regular_global(field.view(), (4, 4), interior_bounds).unwrap();
+    let glob_4x4_f = regular_global(field_f.view(), (4, 4), interior_bounds).unwrap();
     assert_eq!(glob_4x4[[2, 1]].to_bits(), expected.to_bits());
     assert_eq!(glob_4x4_f[[2, 1]].to_bits(), expected.to_bits());
+    assert_eq!(glob_4x4.mapv(f32::to_bits), glob_4x4_f.mapv(f32::to_bits));
+    assert_forced_scratch_rows(&field, interior_bounds, &glob_4x4_f);
 
     // 4. Boundary-extrapolated 3x4 cancellation grid (`top = 1`, `top + 2 == rows == 3`)
     // where vertical-first cancels `3*(-0.0625) + 1*0.5625 + (-1)*0.5625 + (-3)*(-0.0625) == 0.0`.
@@ -747,17 +804,79 @@ fn scalar_cancellation_stencil_matches_row_outer_reference_across_modes_and_layo
         edge_cubic_ref,
     );
     assert_ne!(expected_edge, 0.0_f32);
+    let edge_bounds = (-75.0, -67.0, -48.0, -40.0);
     let edge_reg = regional(edge.view(), x.view(), y.view(), (1, 1)).unwrap();
     let edge_reg_f = regional(edge_f.view(), x.view(), y.view(), (1, 1)).unwrap();
     let edge_glob_1x1 = regular_global(edge.view(), (1, 1), (-73.0, -71.0, -46.0, -44.0)).unwrap();
-    let edge_glob_4x4 = regular_global(edge.view(), (4, 4), (-75.0, -67.0, -48.0, -40.0)).unwrap();
-    let edge_glob_4x4_f =
-        regular_global(edge_f.view(), (4, 4), (-75.0, -67.0, -48.0, -40.0)).unwrap();
+    let edge_glob_4x4 = regular_global(edge.view(), (4, 4), edge_bounds).unwrap();
+    let edge_glob_4x4_f = regular_global(edge_f.view(), (4, 4), edge_bounds).unwrap();
     assert_eq!(edge_reg[[0, 0]].to_bits(), expected_edge.to_bits());
     assert_eq!(edge_reg_f[[0, 0]].to_bits(), expected_edge.to_bits());
     assert_eq!(edge_glob_1x1[[0, 0]].to_bits(), expected_edge.to_bits());
     assert_eq!(edge_glob_4x4[[2, 1]].to_bits(), expected_edge.to_bits());
     assert_eq!(edge_glob_4x4_f[[2, 1]].to_bits(), expected_edge.to_bits());
+    assert_eq!(
+        edge_glob_4x4.mapv(f32::to_bits),
+        edge_glob_4x4_f.mapv(f32::to_bits)
+    );
+    assert_forced_scratch_rows(&edge, edge_bounds, &edge_glob_4x4_f);
+
+    // 5. `f32` rounding-midpoint tie away from zero (`tx = ty = 0.5` at pixel `[2, 1]`):
+    // direct row-outer binary64 sum rounds to `0x3f80_0000` (`1.0_f32`) while an unguarded
+    // collapsed separable sum lands just above `1.0 + 2^-24` and would round to `0x3f80_0001`.
+    let midpoint = array![
+        [(1.0 + 2.0_f64.powi(-16)) as f32, 2.0, 1.0, 1.0],
+        [1.0, 2.0, 0.0, (-2.0_f64.powi(-48)) as f32],
+        [1.0, 1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
+    ];
+    let mut midpoint_f = Array2::<f32>::zeros((4, 4).f());
+    midpoint_f.assign(&midpoint);
+
+    let w_half = catmull_rom_weights(0.5);
+    let unguarded_sep = {
+        let cy: [f64; 4] = std::array::from_fn(|ux| {
+            f64::from(midpoint[[0, ux]]) * w_half[0]
+                + f64::from(midpoint[[1, ux]]) * w_half[1]
+                + f64::from(midpoint[[2, ux]]) * w_half[2]
+                + f64::from(midpoint[[3, ux]]) * w_half[3]
+        });
+        cy[0] * w_half[0] + cy[1] * w_half[1] + cy[2] * w_half[2] + cy[3] * w_half[3]
+    };
+    assert_eq!((unguarded_sep as f32).to_bits(), 0x3f80_0001);
+
+    let midpoint_bounds = (-48.0, -40.0, -3.0, 5.0);
+    let mid_x = array![1.5];
+    let mid_y = array![1.5];
+    let mid_reg = regional(midpoint.view(), mid_x.view(), mid_y.view(), (1, 1)).unwrap();
+    let mid_reg_f = regional(midpoint_f.view(), mid_x.view(), mid_y.view(), (1, 1)).unwrap();
+    let mid_glob_1x1 = regular_global(midpoint.view(), (1, 1), (-46.0, -44.0, -1.0, 1.0)).unwrap();
+    let mid_glob_1x1_f =
+        regular_global(midpoint_f.view(), (1, 1), (-46.0, -44.0, -1.0, 1.0)).unwrap();
+    let mid_glob_4x4 = regular_global(midpoint.view(), (4, 4), midpoint_bounds).unwrap();
+    let mid_glob_4x4_f = regular_global(midpoint_f.view(), (4, 4), midpoint_bounds).unwrap();
+    assert_eq!(mid_reg[[0, 0]].to_bits(), 0x3f80_0000);
+    assert_eq!(mid_reg_f[[0, 0]].to_bits(), 0x3f80_0000);
+    assert_eq!(mid_glob_1x1[[0, 0]].to_bits(), 0x3f80_0000);
+    assert_eq!(mid_glob_1x1_f[[0, 0]].to_bits(), 0x3f80_0000);
+    assert_eq!(mid_glob_4x4[[2, 1]].to_bits(), 0x3f80_0000);
+    assert_eq!(mid_glob_4x4_f[[2, 1]].to_bits(), 0x3f80_0000);
+    assert_eq!(
+        mid_glob_4x4.mapv(f32::to_bits),
+        mid_glob_4x4_f.mapv(f32::to_bits)
+    );
+    assert_forced_scratch_rows(&midpoint, midpoint_bounds, &mid_glob_4x4_f);
+
+    // 6. All-`-0.0_f32` stencil (`row_max_abs == 0.0`, `bound == 0.0`): verify `-0.0` in
+    // separable collapse still triggers row-outer recomputation to `+0.0_f32` (`0x0000_0000`).
+    let neg_zeros = Array2::from_elem((4, 4), -0.0_f32);
+    let mut neg_zeros_f = Array2::<f32>::zeros((4, 4).f());
+    neg_zeros_f.assign(&neg_zeros);
+    let nz_glob = regular_global(neg_zeros.view(), (4, 4), midpoint_bounds).unwrap();
+    let nz_glob_f = regular_global(neg_zeros_f.view(), (4, 4), midpoint_bounds).unwrap();
+    assert_eq!(nz_glob[[2, 1]].to_bits(), 0x0000_0000);
+    assert_eq!(nz_glob.mapv(f32::to_bits), nz_glob_f.mapv(f32::to_bits));
+    assert_forced_scratch_rows(&neg_zeros, midpoint_bounds, &nz_glob_f);
 }
 
 #[test]
@@ -867,4 +986,47 @@ fn optional_memory_budget_exhaustion_falls_back_cleanly_with_identical_outputs()
         baseline_scalar.mapv(f32::to_bits),
         partial_scalar.mapv(f32::to_bits)
     );
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn fallible_output_allocation_returns_oom_without_aborting() {
+    let field = array![[1.0_f32, 2.0], [3.0, 4.0]];
+    let scale = PtypeScale {
+        stride: 10.0,
+        floor: 0.01,
+        clamp: 9.9,
+    };
+    let huge_size = (64usize, 1usize << 52);
+    assert!(frame_cells(huge_size.0, huge_size.1).is_ok());
+    assert_eq!(
+        allocate_output_frame(huge_size.0 * huge_size.1),
+        Err(ReprojectError::OutOfMemory)
+    );
+
+    let counter = AtomicUsize::new(0);
+    let budget = OptionalMemoryBudget {
+        in_use: &counter,
+        limit: MAX_GLOBAL_OPTIONAL_BYTES,
+    };
+    assert_eq!(
+        regular_global_with_budget(
+            field.view(),
+            huge_size,
+            (-180.0, 180.0, -90.0, 90.0),
+            budget
+        ),
+        Err(ReprojectError::OutOfMemory)
+    );
+    assert_eq!(
+        regular_global_ptype_with_budget(
+            field.view(),
+            huge_size,
+            (-180.0, 180.0, -90.0, 90.0),
+            scale,
+            budget
+        ),
+        Err(ReprojectError::OutOfMemory)
+    );
+    assert_eq!(counter.load(Ordering::Acquire), 0);
 }

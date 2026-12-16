@@ -99,3 +99,58 @@ fn nearest_match_chooses_older_on_ties_and_keeps_inclusive_tolerance() {
         Some(0)
     );
 }
+
+#[test]
+fn observation_time_and_unit_fast_paths_match_rfc3339_and_unicode_fallbacks() {
+    let reference = |ts: &str| {
+        let instant = OffsetDateTime::parse(ts, &Rfc3339)
+            .ok()?
+            .checked_to_offset(UtcOffset::UTC)?;
+        (1..=9999).contains(&instant.year()).then_some(instant)
+    };
+    for sample in [
+        "2026-09-13T01:30:00Z",
+        "2026-09-13t01:30:00z",
+        "2026-09-13T01:30:00.5Z",
+        "2026-09-13T01:30:00.250Z",
+        "2026-09-13T01:30:00.123456789Z",
+        "2026-09-13T01:30:00.1234567891Z",
+        "2026-09-13T01:30:00.Z",
+        "2026-09-13T03:35:00+02:00",
+        "2026-09-13T00:15:00-00:30",
+        "2026-09-13T01:30:00-00:00",
+        "2026-09-13T01:30:00+24:00",
+        "0000-09-13T00:00:00Z",
+        "0001-01-01T00:30:00+01:00",
+        "0001-01-01T00:30:00Z",
+        "9999-12-31T23:30:00-01:00",
+        "9999-12-31T23:30:00Z",
+        "2024-02-29T23:59:59Z",
+        "2026-02-29T00:00:00Z",
+        "2026-13-01T00:00:00Z",
+        "2026-09-13T24:00:00Z",
+        "2026-09-13T23:59:60Z",
+    ] {
+        assert_eq!(
+            observation_time(sample),
+            reference(sample),
+            "sample={sample}"
+        );
+    }
+
+    let long_ascii = format!("wmoUnit:{}_degC", "x".repeat(70));
+    assert_eq!(
+        quantity(
+            Some(&json!({"value": 12.5, "unitCode": long_ascii})),
+            Unit::Celsius
+        ),
+        Some(12.5)
+    );
+    assert_eq!(
+        quantity(
+            Some(&json!({"value": 10.0, "unitCode": "custom:µ_kt"})),
+            Unit::Knots
+        ),
+        Some(10.0)
+    );
+}

@@ -183,6 +183,99 @@ impl Metar<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct MetarColumns {
+    raw_text: usize,
+    station_id: usize,
+    observation_time: usize,
+    latitude: usize,
+    longitude: usize,
+    temp_c: usize,
+    dewpoint_c: usize,
+    wind_dir_degrees: usize,
+    wind_speed_kt: usize,
+    wind_gust_kt: usize,
+}
+
+impl MetarColumns {
+    fn from_header(header: &StringRecord) -> Option<Self> {
+        let unique_col = |name: &str| -> Option<usize> {
+            let mut found = None;
+            for (idx, col) in header.iter().enumerate() {
+                if col == name {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(idx);
+                }
+            }
+            found
+        };
+        Some(Self {
+            raw_text: unique_col("raw_text")?,
+            station_id: unique_col("station_id")?,
+            observation_time: unique_col("observation_time")?,
+            latitude: unique_col("latitude")?,
+            longitude: unique_col("longitude")?,
+            temp_c: unique_col("temp_c")?,
+            dewpoint_c: unique_col("dewpoint_c")?,
+            wind_dir_degrees: unique_col("wind_dir_degrees")?,
+            wind_speed_kt: unique_col("wind_speed_kt")?,
+            wind_gust_kt: unique_col("wind_gust_kt")?,
+        })
+    }
+
+    #[inline]
+    fn extract<'a>(&self, row: &'a StringRecord) -> Option<Metar<'a>> {
+        Some(Metar {
+            raw_text: row.get(self.raw_text)?,
+            station_id: row.get(self.station_id)?,
+            observation_time: row.get(self.observation_time)?,
+            latitude: row.get(self.latitude)?,
+            longitude: row.get(self.longitude)?,
+            temp_c: row.get(self.temp_c)?,
+            dewpoint_c: row.get(self.dewpoint_c)?,
+            wind_dir_degrees: row.get(self.wind_dir_degrees)?,
+            wind_speed_kt: row.get(self.wind_speed_kt)?,
+            wind_gust_kt: row.get(self.wind_gust_kt)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct StationKey {
+    len: u8,
+    bytes: [u8; 16],
+}
+
+impl StationKey {
+    #[inline]
+    fn from_ascii_graphic(id: &str) -> Option<Self> {
+        let raw = id.as_bytes();
+        if !(1..=16).contains(&raw.len()) || !raw.iter().all(u8::is_ascii_graphic) {
+            return None;
+        }
+        let mut bytes = [0u8; 16];
+        for (dst, &src) in bytes.iter_mut().zip(raw) {
+            *dst = src.to_ascii_uppercase();
+        }
+        Some(Self {
+            len: raw.len() as u8,
+            bytes,
+        })
+    }
+
+    #[inline]
+    fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+
+    #[inline]
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(self.as_bytes()).expect("ASCII graphic station id")
+    }
+}
+
 fn parse(
     compressed_csv: &[u8],
     published_at: OffsetDateTime,
@@ -191,22 +284,21 @@ fn parse(
     let mut reader = ReaderBuilder::new().trim(Trim::All).from_reader(gzip);
     let csv_error = |error: csv::Error| format!("AWC METAR cache returned invalid CSV: {error}");
     let header = reader.headers().map_err(csv_error)?.clone();
+    let columns = MetarColumns::from_header(&header);
     let mut row = StringRecord::new();
-    let mut reports = HashMap::new();
+    let mut reports: HashMap<StationKey, ((f64, f64), Observation)> = HashMap::new();
     while reader.read_record(&mut row).map_err(csv_error)? {
-        let report: Metar<'_> = row.deserialize(Some(&header)).map_err(csv_error)?;
-        if !(1..=16).contains(&report.station_id.len())
-            || !report
-                .station_id
-                .bytes()
-                .all(|byte| byte.is_ascii_graphic())
-        {
+        let report: Metar<'_> = match columns.and_then(|cols| cols.extract(&row)) {
+            Some(report) => report,
+            None => row.deserialize(Some(&header)).map_err(csv_error)?,
+        };
+        let Some(key) = StationKey::from_ascii_graphic(report.station_id) else {
             continue;
-        }
+        };
         let Some((coordinates, observation)) = report.observation() else {
             continue;
         };
-        match reports.entry(report.station_id.to_ascii_uppercase()) {
+        match reports.entry(key) {
             Entry::Vacant(entry) => {
                 entry.insert((coordinates, observation));
             }
@@ -227,25 +319,28 @@ fn parse(
     if reports.is_empty() {
         return Err("AWC returned no usable METAR station reports".into());
     }
-    let mut plots: Vec<_> = reports
-        .into_iter()
-        .map(|(id, (coordinates, obs))| {
-            observed_plot(
-                id.clone(),
-                id,
-                coordinates,
-                &obs,
-                PlotReference::Snapshot(published_at),
-            )
-        })
-        .collect();
-    plots.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    let mut entries: Vec<_> = reports.into_iter().collect();
+    entries.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut stale_count = 0u32;
+    let mut plots = Vec::with_capacity(entries.len());
+    for (key, (coordinates, obs)) in entries {
+        let id = key.as_str().to_owned();
+        let plot = observed_plot(
+            id.clone(),
+            id,
+            coordinates,
+            &obs,
+            PlotReference::Snapshot(published_at),
+        );
+        stale_count += u32::from(plot.stale);
+        plots.push(plot);
+    }
     let stations = plots.len() as u32;
     let snapshot = SurfacePlotsSnapshot {
         valid_time: format_rfc3339_utc(published_at),
         counts: SurfacePlotCounts {
             matched: stations,
-            stale: plots.iter().filter(|plot| plot.stale).count() as u32,
+            stale: stale_count,
             no_observation: 0,
             failed: 0,
             nearby: stations,
@@ -254,10 +349,12 @@ fn parse(
         },
         plots,
     };
-    let bridge_json = serde_json::to_string(&snapshot).map_err(|error| error.to_string())?;
-    if bridge_json.len() > MAX_BRIDGE_JSON_BYTES {
+    let mut bridge_bytes = Vec::with_capacity((stations as usize).saturating_mul(256));
+    serde_json::to_writer(&mut bridge_bytes, &snapshot).map_err(|error| error.to_string())?;
+    if bridge_bytes.len() > MAX_BRIDGE_JSON_BYTES {
         return Err("AWC METAR snapshot exceeds its bridge byte budget".into());
     }
+    let bridge_json = String::from_utf8(bridge_bytes).map_err(|error| error.to_string())?;
     Ok(LatestSurfacePlots {
         snapshot,
         bridge_json,

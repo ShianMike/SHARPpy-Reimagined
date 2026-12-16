@@ -10,6 +10,9 @@ use std::time::Duration;
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
 mod levels;
+mod station_list;
+
+pub use station_list::parse_station_list;
 
 const STATION_LIST_URL: &str = "https://weather.uwyo.edu/wsgi/sounding_json";
 const UWYO_STATIONS_JSON: &str = include_str!("../../../sharpmod/resources/uwyo_stations.json");
@@ -110,76 +113,24 @@ fn bundled_catalog() -> &'static BundledCatalog {
     })
 }
 
-fn clean_name(raw: Option<&Value>) -> String {
-    let text = match raw {
-        Some(Value::String(s)) => s.as_str(),
-        _ => return String::new(),
-    };
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        return String::new();
+#[inline]
+fn find_ignore_ascii_case(haystack: &str, needle_lower: &[u8]) -> Option<usize> {
+    if needle_lower.is_empty() {
+        return Some(0);
     }
-    let low = collapsed.to_ascii_lowercase();
-    if low.contains("dtype:") || low.contains("stationid") {
-        return String::new();
-    }
-    collapsed
+    haystack
+        .as_bytes()
+        .windows(needle_lower.len())
+        .position(|w| {
+            w.iter()
+                .zip(needle_lower)
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        })
 }
 
-fn json_float(value: Option<&Value>) -> f64 {
-    match value {
-        Some(Value::Number(num)) => num.as_f64().unwrap_or(f64::NAN),
-        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(f64::NAN),
-        _ => f64::NAN,
-    }
-}
-
-pub fn parse_station_list(raw: &[u8]) -> Result<Vec<StationRecord>, String> {
-    let text = String::from_utf8_lossy(raw);
-    let payload: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("UWyo station list was not valid JSON: {e}"))?;
-    let rows = payload
-        .as_object()
-        .and_then(|obj| obj.get("stations"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            "UWyo station list response did not contain a 'stations' array".to_owned()
-        })?;
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for row in rows {
-        let Some(obj) = row.as_object() else {
-            continue;
-        };
-        let raw_id = obj.get("stationid").or_else(|| obj.get("id"));
-        let sid = match raw_id {
-            Some(Value::String(s)) => s.trim().to_owned(),
-            Some(Value::Number(n)) => n.to_string(),
-            _ => String::new(),
-        };
-        if sid.is_empty() || !seen.insert(sid.clone()) {
-            continue;
-        }
-        let lat = json_float(obj.get("lat"));
-        let lon = json_float(obj.get("lon"));
-        let name = clean_name(obj.get("name"));
-        let src = match obj.get("src") {
-            Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_owned(),
-            _ => "UNKNOWN".to_owned(),
-        };
-        out.push(StationRecord {
-            id: sid,
-            name,
-            lat,
-            lon,
-            src,
-        });
-    }
-    if out.is_empty() {
-        return Err("UWyo reported no stations for the requested time".into());
-    }
-    out.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(out)
+#[inline]
+pub(super) fn contains_ignore_ascii_case(haystack: &str, needle_lower: &[u8]) -> bool {
+    find_ignore_ascii_case(haystack, needle_lower).is_some()
 }
 
 pub fn filter_records(records: Vec<StationRecord>) -> (Vec<StationRecord>, u32) {
@@ -380,31 +331,55 @@ pub fn decode_uwyo_text(text: &str) -> Result<UwyoDecoded, DecodeError> {
     }
 
     let field_cols = [0_usize, 1, 2, 3, 6, 7];
-    let mut cols: [Vec<f64>; 6] = Default::default();
+    let cap = end - bgn;
+    let mut cols: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::with_capacity(cap));
     let mut n_levels = 0;
     for (offset, row) in lines[bgn..end].iter().enumerate() {
         if row.trim().is_empty() {
             continue;
         }
-        let chars: Vec<char> = row.chars().collect();
-        for (k, &col_idx) in field_cols.iter().enumerate() {
-            let start = 7 * col_idx;
-            let stop = 7 * (col_idx + 1);
-            let val: String = if start < chars.len() {
-                chars[start..stop.min(chars.len())].iter().collect()
-            } else {
-                String::new()
-            };
-            let trimmed = val.trim();
-            if trimmed.is_empty() {
-                cols[k].push(MISSING);
-            } else {
-                let num = trimmed.parse::<f64>().map_err(|error| {
-                    DecodeError::Parse(format!(
-                        "could not parse UWyo sounding level {offset}: {error}"
-                    ))
-                })?;
-                cols[k].push(num);
+        if row.is_ascii() {
+            for (k, &col_idx) in field_cols.iter().enumerate() {
+                let start = 7 * col_idx;
+                let stop = 7 * (col_idx + 1);
+                let slice = if start < row.len() {
+                    &row[start..stop.min(row.len())]
+                } else {
+                    ""
+                };
+                let trimmed = slice.trim();
+                if trimmed.is_empty() {
+                    cols[k].push(MISSING);
+                } else {
+                    let num = trimmed.parse::<f64>().map_err(|error| {
+                        DecodeError::Parse(format!(
+                            "could not parse UWyo sounding level {offset}: {error}"
+                        ))
+                    })?;
+                    cols[k].push(num);
+                }
+            }
+        } else {
+            let chars: Vec<char> = row.chars().collect();
+            for (k, &col_idx) in field_cols.iter().enumerate() {
+                let start = 7 * col_idx;
+                let stop = 7 * (col_idx + 1);
+                let val: String = if start < chars.len() {
+                    chars[start..stop.min(chars.len())].iter().collect()
+                } else {
+                    String::new()
+                };
+                let trimmed = val.trim();
+                if trimmed.is_empty() {
+                    cols[k].push(MISSING);
+                } else {
+                    let num = trimmed.parse::<f64>().map_err(|error| {
+                        DecodeError::Parse(format!(
+                            "could not parse UWyo sounding level {offset}: {error}"
+                        ))
+                    })?;
+                    cols[k].push(num);
+                }
             }
         }
         n_levels += 1;
@@ -458,18 +433,17 @@ pub fn decode_uwyo_text(text: &str) -> Result<UwyoDecoded, DecodeError> {
 }
 
 fn looks_unavailable(text: &str) -> bool {
-    let low = text.to_ascii_lowercase();
     [
-        "can't get",
-        "cannot get",
-        "no data",
-        "sorry",
-        "unable to",
-        "not available",
-        "invalid",
+        &b"can't get"[..],
+        &b"cannot get"[..],
+        &b"no data"[..],
+        &b"sorry"[..],
+        &b"unable to"[..],
+        &b"not available"[..],
+        &b"invalid"[..],
     ]
     .iter()
-    .any(|marker| low.contains(marker))
+    .any(|marker| contains_ignore_ascii_case(text, marker))
 }
 
 fn pressure_spaced_indices(pres: &[f64], min_dp: f64) -> Vec<usize> {
@@ -579,14 +553,15 @@ fn parse_h2_stamp(when: &str) -> Option<String> {
     ))
 }
 
-fn parse_coord_after(haystack: &str, key: &str) -> Option<f64> {
-    let idx = haystack.find(key)?;
-    let rest = haystack[idx + key.len()..].trim_start();
-    let token: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
-        .collect();
-    token.parse::<f64>().ok()
+fn parse_coord_after_icase(haystack: &str, key_lower: &[u8]) -> Option<f64> {
+    let idx = find_ignore_ascii_case(haystack, key_lower)?;
+    let rest = haystack[idx + key_lower.len()..].trim_start();
+    let end = rest
+        .as_bytes()
+        .iter()
+        .position(|b| !(b.is_ascii_digit() || matches!(*b, b'.' | b'-' | b'+')))
+        .unwrap_or(rest.len());
+    rest[..end].parse::<f64>().ok()
 }
 
 fn parse_metadata(lines: &[&str]) -> (Option<String>, String, f64, f64) {
@@ -596,7 +571,9 @@ fn parse_metadata(lines: &[&str]) -> (Option<String>, String, f64, f64) {
     let mut lon = f64::NAN;
     for line in lines {
         let s = line.trim();
-        let low = s.to_ascii_lowercase();
+        if s.is_empty() {
+            continue;
+        }
         if valid.is_none() && s.starts_with("<H1>") && s.contains(" UTC ") {
             if let Some(frag) = s[4..].split("</H1>").next() {
                 if let Some((_, when)) = frag.split_once(" at ") {
@@ -616,40 +593,48 @@ fn parse_metadata(lines: &[&str]) -> (Option<String>, String, f64, f64) {
             }
             if valid.is_none() {
                 let inner = &s[4..s.len() - 5];
-                let char_count = inner.chars().count();
-                if char_count >= 15 {
-                    let tail: String = inner.chars().skip(char_count - 15).collect();
-                    valid = parse_h2_stamp(&tail);
+                if inner.is_ascii() {
+                    if inner.len() >= 15 {
+                        valid = parse_h2_stamp(&inner[inner.len() - 15..]);
+                    }
+                } else {
+                    let char_count = inner.chars().count();
+                    if char_count >= 15 {
+                        let tail: String = inner.chars().skip(char_count - 15).collect();
+                        valid = parse_h2_stamp(&tail);
+                    }
                 }
             }
             continue;
         }
         if loc.is_empty() && s.starts_with("<H3>") && s.ends_with("</H3>") {
             let name = s[4..s.len() - 5].trim();
-            if !name.to_ascii_lowercase().contains("station information") {
+            if !contains_ignore_ascii_case(name, b"station information") {
                 loc = name.to_owned();
             }
             continue;
         }
-        if low.contains("latitude") && low.contains("longitude") && lat.is_nan() {
-            if let (Some(parsed_lat), Some(parsed_lon)) = (
-                parse_coord_after(&low, "latitude:"),
-                parse_coord_after(&low, "longitude:"),
-            ) {
-                lat = parsed_lat;
-                lon = parsed_lon;
+        if lat.is_nan() && contains_ignore_ascii_case(s, b"latitude") {
+            if contains_ignore_ascii_case(s, b"longitude") {
+                if let (Some(parsed_lat), Some(parsed_lon)) = (
+                    parse_coord_after_icase(s, b"latitude:"),
+                    parse_coord_after_icase(s, b"longitude:"),
+                ) {
+                    lat = parsed_lat;
+                    lon = parsed_lon;
+                }
+                continue;
             }
-            continue;
-        }
-        if low.contains("station latitude") && lat.is_nan() {
-            if let Some(val) = s
-                .rsplit(':')
-                .next()
-                .and_then(|v| v.trim().parse::<f64>().ok())
-            {
-                lat = val;
+            if contains_ignore_ascii_case(s, b"station latitude") {
+                if let Some(val) = s
+                    .rsplit(':')
+                    .next()
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                {
+                    lat = val;
+                }
+                continue;
             }
-            continue;
         }
     }
     (valid, loc, lat, lon)
@@ -778,5 +763,75 @@ mod tests {
         assert_eq!(profile.tmpc, [20., 15., 13., 9., 0., -17., -51.1]);
         assert_eq!(profile.wdir, [180., 195., 205., 205., 210., 250., 165.]);
         assert_eq!(profile.wspd.last(), Some(&21.));
+    }
+
+    #[test]
+    fn station_list_and_html_decoder_preserve_duplicate_key_surrogate_and_unicode_semantics() {
+        let complex = br#"{
+            "stations": [],
+            "extra": {"nested": [1, true, null, "ok"]},
+            "stations": [
+                null,
+                42,
+                "skip",
+                [1, 2],
+                {"stationid": null, "id": "72357", "lat": 35.18, "lon": -97.44},
+                {"id": "111", "stationid": 72357, "lat": "35.18", "lon": -97.44, "name": "  OUN\tNorman  ", "src": "  FM35 "},
+                {"stationid": "222", "id": "999", "stationid": "333", "lat": 40, "lon": -100, "src": "A", "src": "   "},
+                {"id": "333", "lat": 0, "lon": 0, "name": "duplicate ignored"}
+            ]
+        }"#;
+        let records = parse_station_list(complex).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].id, "333");
+        assert_eq!(records[0].src, "UNKNOWN");
+        assert_eq!(records[1].id, "72357");
+        assert_eq!(records[1].name, "OUN Norman");
+        assert_eq!(records[1].lat, 35.18);
+        assert_eq!(records[1].src, "FM35");
+
+        assert!(
+            parse_station_list(br#"{"stations":[{"stationid":"72357"}],"stations":[]}"#).is_err()
+        );
+        assert!(
+            parse_station_list(br#"{"stations":[{"stationid":"72357"}],"bad":"\uD800"}"#).is_err()
+        );
+        assert!(
+            parse_station_list(br#"{"stations":[{"stationid":"72357"}],"bad":1e400}"#).is_err()
+        );
+        let deep = format!(
+            r#"{{"stations":[{{"stationid":"72357"}}],"deep":{}{}{}}}"#,
+            "[".repeat(130),
+            "0",
+            "]".repeat(130)
+        );
+        assert!(parse_station_list(deep.as_bytes()).is_err());
+
+        let mut non_utf8 = br#"{"stations":[{"stationid":"72357","name":"Norm"#.to_vec();
+        non_utf8.push(0xFF);
+        non_utf8.extend_from_slice(br#"an","lat":35.18,"lon":-97.44}]}"#);
+        let lossy = parse_station_list(&non_utf8).unwrap();
+        assert_eq!(lossy[0].id, "72357");
+        assert!(lossy[0].name.contains('\u{FFFD}'));
+
+        let unicode_page = concat!(
+            "<H2>72558 OAX — Omaha Observations at 12Z 04 Oct 2026</H2>\n",
+            "<I>Station Information — LATITUDE: 41.32°N LONGITUDE: -96.37°W</I>\n",
+            "<PRE>\n",
+            "-\n",
+            "   PRES   HGHT   TEMP   DWPT   RELH   MIXR   DRCT   SKNT\n",
+            "    hPa     m      C      C      %    g/kg    deg   knot\n",
+            "-\n",
+            " 1000.0    110   24.0   20.0     78   14.8    160   12.0  µ\n",
+            "  500.0   5760  -12.0  -18.0     40    2.1    270   25.0\n",
+            "</PRE>\n"
+        );
+        let decoded = decode_uwyo_text(unicode_page).unwrap();
+        assert_eq!(decoded.valid_iso.as_deref(), Some("2026-10-04T12:00:00"));
+        assert_eq!(decoded.loc, "72558 OAX — Omaha");
+        assert_eq!(decoded.lat, 41.32);
+        assert_eq!(decoded.lon, -96.37);
+        assert_eq!(decoded.pres, vec![1000.0, 500.0]);
+        assert_eq!(decoded.wspd, vec![12.0, 25.0]);
     }
 }

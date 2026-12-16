@@ -115,41 +115,55 @@ fn reading(value: Option<f64>) -> String {
     }
 }
 
-fn sample_text(value: Option<f64>) -> String {
-    match value {
-        None => "missing".to_owned(),
-        Some(v) => format!("{v:.1} °C"),
+#[inline]
+fn write_two_digits(buf: &mut [u8], pos: usize, val: u8) {
+    buf[pos] = b'0' + (val / 10);
+    buf[pos + 1] = b'0' + (val % 10);
+}
+
+#[inline]
+fn write_utc_stamp(out: &mut String, u: OffsetDateTime, sep: u8) {
+    let year = u.year();
+    if (0..=9999).contains(&year) {
+        let y = year as u32;
+        let mut buf = [0u8; 20];
+        buf[0] = b'0' + ((y / 1000) as u8);
+        buf[1] = b'0' + (((y / 100) % 10) as u8);
+        buf[2] = b'0' + (((y / 10) % 10) as u8);
+        buf[3] = b'0' + ((y % 10) as u8);
+        buf[4] = b'-';
+        write_two_digits(&mut buf, 5, u8::from(u.month()));
+        buf[7] = b'-';
+        write_two_digits(&mut buf, 8, u.day());
+        buf[10] = sep;
+        write_two_digits(&mut buf, 11, u.hour());
+        buf[13] = b':';
+        write_two_digits(&mut buf, 14, u.minute());
+        buf[16] = b':';
+        write_two_digits(&mut buf, 17, u.second());
+        buf[19] = b'Z';
+        out.push_str(std::str::from_utf8(&buf).expect("ASCII digits"));
+    } else {
+        use std::fmt::Write as _;
+        let _ = write!(
+            out,
+            "{:04}-{:02}-{:02}{}{:02}:{:02}:{:02}Z",
+            year,
+            u8::from(u.month()),
+            u.day(),
+            sep as char,
+            u.hour(),
+            u.minute(),
+            u.second()
+        );
     }
 }
 
-fn wind_text(obs: &Observation, state: &str) -> String {
-    let mut text = match state {
-        "calm" => "calm (0 kt)".to_owned(),
-        "direction-missing" => format!("{:.0} kt; direction missing", obs.speed_kt.unwrap_or(0.0)),
-        "available" => format!(
-            "{:.0}° at {:.0} kt",
-            obs.direction_deg.unwrap_or(0.0),
-            obs.speed_kt.unwrap_or(0.0)
-        ),
-        _ => "missing (not calm)".to_owned(),
-    };
-    if let Some(gust) = obs.gust_kt {
-        text.push_str(&format!(", gusting {gust:.0} kt"));
-    }
-    text
-}
-
-fn fmt_utc_ymdhms(dt: OffsetDateTime) -> String {
+fn fast_rfc3339_string(dt: OffsetDateTime) -> String {
     let u = dt.to_offset(UtcOffset::UTC);
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}Z",
-        u.year(),
-        u8::from(u.month()),
-        u.day(),
-        u.hour(),
-        u.minute(),
-        u.second()
-    )
+    let mut s = String::with_capacity(20);
+    write_utc_stamp(&mut s, u, b'T');
+    s
 }
 
 fn fmt_utc_ymdhm(dt: OffsetDateTime) -> String {
@@ -164,6 +178,47 @@ fn fmt_utc_ymdhm(dt: OffsetDateTime) -> String {
     )
 }
 
+fn write_readings(out: &mut String, obs: &Observation, state: &str) {
+    use std::fmt::Write as _;
+    out.push_str("Temperature ");
+    match obs.temperature_c {
+        None => out.push_str("missing"),
+        Some(v) => {
+            let _ = write!(out, "{v:.1} °C");
+        }
+    }
+    out.push_str("; dewpoint ");
+    match obs.dewpoint_c {
+        None => out.push_str("missing"),
+        Some(v) => {
+            let _ = write!(out, "{v:.1} °C");
+        }
+    }
+    out.push_str("; wind ");
+    match state {
+        "calm" => out.push_str("calm (0 kt)"),
+        "direction-missing" => {
+            let _ = write!(
+                out,
+                "{:.0} kt; direction missing",
+                obs.speed_kt.unwrap_or(0.0)
+            );
+        }
+        "available" => {
+            let _ = write!(
+                out,
+                "{:.0}° at {:.0} kt",
+                obs.direction_deg.unwrap_or(0.0),
+                obs.speed_kt.unwrap_or(0.0)
+            );
+        }
+        _ => out.push_str("missing (not calm)"),
+    }
+    if let Some(gust) = obs.gust_kt {
+        let _ = write!(out, ", gusting {gust:.0} kt");
+    }
+}
+
 pub(super) enum PlotReference {
     Requested(OffsetDateTime),
     Snapshot(OffsetDateTime),
@@ -176,6 +231,7 @@ pub(super) fn observed_plot(
     obs: &Observation,
     reference: PlotReference,
 ) -> SurfacePlot {
+    use std::fmt::Write as _;
     let reference_time = match reference {
         PlotReference::Requested(time) | PlotReference::Snapshot(time) => time,
     };
@@ -195,38 +251,35 @@ pub(super) fn observed_plot(
         offset_rounded
     };
     let state = wind_state(obs);
-    let observed = fmt_utc_ymdhms(obs.observed_at);
-    let readings = format!(
-        "Temperature {}; dewpoint {}; wind {}",
-        sample_text(obs.temperature_c),
-        sample_text(obs.dewpoint_c),
-        wind_text(obs, state)
-    );
-    let (stale, description) = match reference {
+    let utc_obs = obs.observed_at.to_offset(UtcOffset::UTC);
+    let mut description = String::with_capacity(160);
+    description.push_str("Observed ");
+    write_utc_stamp(&mut description, utc_obs, b' ');
+    let stale = match reference {
         PlotReference::Requested(_) => {
             let stale = offset_secs.abs() > 1800.0;
             let offset_whole = if offset.round() == 0.0 { 0.0 } else { offset };
-            let mut description = format!(
-                "Observed {observed} ({offset_whole:+.0} min from requested)\n{readings}\nSource: NOAA/NWS API station observation"
-            );
+            let _ = writeln!(description, " ({offset_whole:+.0} min from requested)");
+            write_readings(&mut description, obs, state);
+            description.push_str("\nSource: NOAA/NWS API station observation");
             if stale {
                 description
                     .push_str("\nStale/mismatched: more than 30 minutes from requested time");
             }
-            (stale, description)
+            stale
         }
-        PlotReference::Snapshot(_) => (
-            offset_secs < -1800.0,
-            format!(
-                "Observed {observed}\n{readings}\nSource: NOAA/NWS Aviation Weather Center METAR"
-            ),
-        ),
+        PlotReference::Snapshot(_) => {
+            description.push('\n');
+            write_readings(&mut description, obs, state);
+            description.push_str("\nSource: NOAA/NWS Aviation Weather Center METAR");
+            offset_secs < -1800.0
+        }
     };
     SurfacePlot {
         id,
         longitude,
         latitude,
-        valid: Some(format_rfc3339_utc(obs.observed_at)),
+        valid: Some(fast_rfc3339_string(obs.observed_at)),
         offset_min: Some(offset_min),
         stale,
         availability: "available".to_owned(),

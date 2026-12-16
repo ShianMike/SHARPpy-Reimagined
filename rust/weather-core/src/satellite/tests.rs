@@ -2401,13 +2401,15 @@ fn multi_filter_chunk_scratch_bounds_raw_serial_and_parallel_plans() {
         other => panic!("expected bounded multi-stage scratch, got {other:?}"),
     }
 
-    // Single SZIP: <=16-bit is 1 buffer, 32/64-bit deinterleaves into a second buffer.
+    // Single SZIP: <=16-bit holds 1 output buffer plus `blocks_per_rsi * pixels_per_block * 4`
+    // bytes of `u32` scanline workspace; 32/64-bit drops that workspace before allocating its
+    // second `deinterleave` output buffer (`max(chunk + workspace, chunk * 2)`).
     assert_eq!(
         chunk_filter_scratch_from_filters(
             Some(&[filter(FILTER_SZIP, vec![0, 16, 16, 64])]),
             chunk_32m
         ),
-        ChunkFilterScratch::SingleBuffer
+        ChunkFilterScratch::BoundedBytes(chunk_32m + 64 * std::mem::size_of::<u32>())
     );
     assert_eq!(
         chunk_filter_scratch_from_filters(
@@ -2415,6 +2417,13 @@ fn multi_filter_chunk_scratch_bounds_raw_serial_and_parallel_plans() {
             chunk_32m
         ),
         ChunkFilterScratch::BoundedBytes(chunk_32m * 2)
+    );
+    // When 32-bit SZIP's scanline workspace (`512 * 4 = 2,048` B) exceeds a second `256`-byte
+    // chunk buffer, `max(256 + 2_048, 256 * 2)` charges the `2,304`-byte decode phase without
+    // double-counting `deinterleave`.
+    assert_eq!(
+        chunk_filter_scratch_from_filters(Some(&[filter(FILTER_SZIP, vec![0, 16, 32, 512])]), 256),
+        ChunkFilterScratch::BoundedBytes(256 + 512 * std::mem::size_of::<u32>())
     );
 
     // SZIP before DEFLATE or an unknown filter cannot be tightly bounded -> Unbounded.
@@ -4131,6 +4140,7 @@ enum TestChunkIndexLayout {
     SingleChunk,
     BTreeV1,
     BTreeV1MultiLeaf,
+    BTreeV2,
     FixedArray { page_bits: u8 },
 }
 
@@ -4523,6 +4533,92 @@ fn build_filtered_goes_hdf5(
                 p.push(3);
                 p.push(page_bits);
                 p.extend_from_slice(&fahd_addr.to_le_bytes());
+                ohdr_msg(0x08, &p)
+            }
+            TestChunkIndexLayout::BTreeV2 => {
+                let is_filtered = !spec.filters.is_empty();
+                let btree_type: u8 = if is_filtered { 11 } else { 10 };
+                let record_size: usize = if is_filtered { 32 } else { 24 };
+                let node_size: usize = 512;
+                let mut placed = Vec::with_capacity(spec.chunks.len());
+                for (off_y, off_x, mask, payload) in &spec.chunks {
+                    let addr = place_dedup(buf, payload);
+                    placed.push((
+                        *off_y / u64::from(cy),
+                        *off_x / u64::from(cx),
+                        *mask,
+                        payload.len() as u32,
+                        addr,
+                    ));
+                }
+                placed.sort_by_key(|&(sy, sx, _, _, _)| (sy, sx));
+                assert!(placed.len() >= 3 && placed.len() <= 31);
+                let push_v2_rec =
+                    |dst: &mut Vec<u8>, &(sy, sx, mask, sz, addr): &(u64, u64, u32, u32, u64)| {
+                        dst.extend_from_slice(&addr.to_le_bytes());
+                        if is_filtered {
+                            dst.extend_from_slice(&sz.to_le_bytes());
+                            dst.extend_from_slice(&mask.to_le_bytes());
+                        }
+                        dst.extend_from_slice(&sy.to_le_bytes());
+                        dst.extend_from_slice(&sx.to_le_bytes());
+                    };
+                let build_btlf = |recs: &[(u64, u64, u32, u32, u64)]| -> Vec<u8> {
+                    let mut node = Vec::with_capacity(node_size);
+                    node.extend_from_slice(b"BTLF");
+                    node.push(0);
+                    node.push(btree_type);
+                    for r in recs {
+                        push_v2_rec(&mut node, r);
+                    }
+                    let csum = jenkins_lookup3(&node);
+                    node.extend_from_slice(&csum.to_le_bytes());
+                    node.resize(node_size, 0);
+                    node
+                };
+                let mid = placed.len() / 2;
+                let leaf0_recs = &placed[..mid];
+                let sep_rec = &placed[mid];
+                let leaf1_recs = &placed[mid + 1..];
+                let leaf0_addr = push_blob(buf, &build_btlf(leaf0_recs));
+                let leaf1_addr = push_blob(buf, &build_btlf(leaf1_recs));
+
+                let mut root = Vec::with_capacity(node_size);
+                root.extend_from_slice(b"BTIN");
+                root.push(0);
+                root.push(btree_type);
+                push_v2_rec(&mut root, sep_rec);
+                root.extend_from_slice(&leaf0_addr.to_le_bytes());
+                root.push(leaf0_recs.len() as u8);
+                root.extend_from_slice(&leaf1_addr.to_le_bytes());
+                root.push(leaf1_recs.len() as u8);
+                let root_csum = jenkins_lookup3(&root);
+                root.extend_from_slice(&root_csum.to_le_bytes());
+                root.resize(node_size, 0);
+                let root_addr = push_blob(buf, &root);
+
+                let mut bthd = Vec::with_capacity(38);
+                bthd.extend_from_slice(b"BTHD");
+                bthd.push(0);
+                bthd.push(btree_type);
+                bthd.extend_from_slice(&(node_size as u32).to_le_bytes());
+                bthd.extend_from_slice(&(record_size as u16).to_le_bytes());
+                bthd.extend_from_slice(&1_u16.to_le_bytes());
+                bthd.push(100);
+                bthd.push(40);
+                bthd.extend_from_slice(&root_addr.to_le_bytes());
+                bthd.extend_from_slice(&1_u16.to_le_bytes());
+                bthd.extend_from_slice(&(placed.len() as u64).to_le_bytes());
+                let bthd_csum = jenkins_lookup3(&bthd);
+                bthd.extend_from_slice(&bthd_csum.to_le_bytes());
+                let bthd_addr = push_blob(buf, &bthd);
+
+                let mut p = vec![4, 2, 0, 2, 4];
+                p.extend_from_slice(&cy.to_le_bytes());
+                p.extend_from_slice(&cx.to_le_bytes());
+                p.push(5);
+                p.extend_from_slice(&[0_u8; 6]);
+                p.extend_from_slice(&bthd_addr.to_le_bytes());
                 ohdr_msg(0x08, &p)
             }
         }
@@ -5428,7 +5524,7 @@ fn szip_before_fletcher32_dqf_bounds_scratch_and_masks_rejected_pixels() {
             256,
             Some(270),
         ),
-        ChunkFilterScratch::BoundedBytes(266 + 256)
+        ChunkFilterScratch::BoundedBytes(266 + 256 + 16 * std::mem::size_of::<u32>())
     );
     assert_eq!(
         chunk_filter_scratch_for_stored_chunk(
@@ -5448,10 +5544,16 @@ fn szip_before_fletcher32_dqf_bounds_scratch_and_masks_rejected_pixels() {
         ),
         ChunkFilterScratch::BoundedBytes(512)
     );
-    // `SZIP -> DEFLATE` remains `Unbounded` even when `stored_chunk_bytes` is known.
+    // `SZIP -> DEFLATE` is `Unbounded` when `stored_chunk_bytes` is unknown, and bounded by
+    // `deflate::decompress_bounded`'s `stored * 1032 + 64` cap plus `SZIP` output + scanline
+    // workspace when `stored_chunk_bytes` is verified.
+    assert_eq!(
+        chunk_filter_scratch_for_stored_chunk(&[szip_8.clone(), deflate.clone()], 0, 256, None),
+        ChunkFilterScratch::Unbounded
+    );
     assert_eq!(
         chunk_filter_scratch_for_stored_chunk(&[szip_8, deflate], 0, 256, Some(120)),
-        ChunkFilterScratch::Unbounded
+        ChunkFilterScratch::BoundedBytes((120 * 1032 + 64) + 256 + 16 * std::mem::size_of::<u32>())
     );
 
     // 2. End-to-end GOES render with `DQF` declaring `[SZIP, Fletcher32]` (`filter_mask = 0`):
@@ -5546,7 +5648,7 @@ fn szip_before_fletcher32_dqf_bounds_scratch_and_masks_rejected_pixels() {
     let dqf_ds = parsed.dataset("DQF").unwrap();
     assert_eq!(
         inspect_dataset_region_chunk_filter_scratch(&parsed, &dqf_ds, 1, 0, ny, 0, nx),
-        RegionFilterInspection::Verified(ChunkFilterScratch::BoundedBytes(266 + 256))
+        RegionFilterInspection::Verified(ChunkFilterScratch::BoundedBytes(586))
     );
 
     for (channel, alpha_stride, alpha_offset) in [("visible", 2_usize, 1_usize), ("infrared", 4, 3)]
@@ -5869,8 +5971,19 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
         render_goes_frame(&h5_no_dqf, full_bounds, "infrared", 4096).unwrap();
     let (ref_full_png, ref_full_cov, _) =
         render_goes_frame(&h5_ref_masked, full_bounds, "infrared", 4096).unwrap();
+    let stream_bounds = Bounds {
+        west: -150.0,
+        east: 0.0,
+        south: -60.0,
+        north: 60.0,
+    };
+    let (_, no_dqf_stream_cov, _) =
+        render_goes_frame(&h5_no_dqf, stream_bounds, "infrared", 1024).unwrap();
+    let (ref_stream_png, ref_stream_cov, _) =
+        render_goes_frame(&h5_ref_masked, stream_bounds, "infrared", 1024).unwrap();
     assert!(ref_crop_cov < no_dqf_crop_cov);
     assert!(ref_full_cov < no_dqf_full_cov);
+    assert!(ref_stream_cov < no_dqf_stream_cov);
 
     let cmi_skipped_chunks =
         pack_u8_btree_chunks(&cmi_u8, ny, nx, 2, 2, 255, |_, _, raw| (0b01, raw));
@@ -5906,6 +6019,7 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
         );
 
         let parsed = Hdf5File::from_bytes_with_options(&h5_fa, hdf5_open_options()).unwrap();
+        let cmi_ds = parsed.dataset("CMI").unwrap();
         let dqf_ds = parsed.dataset("DQF").unwrap();
         // Sub-region (`100 x 100 = 10,000 <= 65,536` chunks) succeeds in single-region direct inspection,
         // while full-grid (`67,600 > 65,536` chunks) hits `InspectionCapExceeded` and succeeds via tiled inspection!
@@ -5930,24 +6044,120 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
             decode_test_png(&ref_crop_png)
         );
 
+        // `stream_bounds` projects beyond the limb at the corners, so `needed_source_window`
+        // selects the full `(0, 520, 0, 520)` grid (`270,400` B raw CMI). Under a `290,000`-byte
+        // ceiling, BOTH ordinary (`Concurrent` / `Sequential`) and `CompactDqf` planning fail
+        // (`>= 316,488` B required to hold the DQF bitmask + retained caches + whole-grid CMI),
+        // while `plan_streamed_cmi_render_with_full_specs` fits (`~263 KiB`) and renders cleanly!
         let tight_stream_budget = ReadBudget {
             parallel_total_bytes: 0,
             parallel_scratch_bytes: 0,
-            serial_slice_peak_bytes: 4 * 1024 * 1024,
-            max_peak_bytes: 8 * 1024 * 1024,
+            serial_slice_peak_bytes: 128 * 1024,
+            max_peak_bytes: 290_000,
         };
+        let (stream_w, stream_h) = render_dimensions(stream_bounds, 2.0, 1024);
+        let semi_major = 6_378_137.0_f64;
+        let semi_minor = 6_356_752.314_14_f64;
+        let geom = ProjectionGeom {
+            e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
+            ratio_sq: (semi_minor / semi_major).powi(2),
+            inv_ratio_sq: (semi_major / semi_minor).powi(2),
+            semi_minor,
+            r_sat: semi_major + 35_786_023.0,
+            sweep_y: false,
+        };
+        let x_lk = AxisLookup::new_without_table(&x_axis, false);
+        let y_lk = AxisLookup::new_without_table(&y_axis, true);
+        let stream_lons: Vec<_> = (0..stream_w)
+            .map(|col| {
+                let lon = stream_bounds.west
+                    + (stream_bounds.east - stream_bounds.west) * (col as f64)
+                        / ((stream_w - 1) as f64);
+                let lam = (lon - (-75.0)).to_radians();
+                (lam.sin(), lam.cos())
+            })
+            .collect();
+        assert_eq!(
+            needed_source_window(
+                stream_bounds,
+                -75.0,
+                stream_w,
+                stream_h,
+                ny,
+                nx,
+                &stream_lons,
+                &x_lk,
+                &y_lk,
+                &geom,
+            ),
+            (0, ny, 0, nx)
+        );
+        let cmi_fa_chunks = cmi_ds.chunks();
+        let dqf_fa_chunks = dqf_ds.chunks();
+        let cmi_fa_spec = RegionPlanSpec {
+            chunks: cmi_fa_chunks.as_deref(),
+            chunk_index: dataset_chunk_index_profile(&parsed, &cmi_ds),
+            chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+            elem_size: 1,
+            is_full_dataset: true,
+        };
+        let dqf_fa_spec = RegionPlanSpec {
+            chunks: dqf_fa_chunks.as_deref(),
+            chunk_index: dataset_chunk_index_profile(&parsed, &dqf_ds),
+            chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+            elem_size: 1,
+            is_full_dataset: true,
+        };
+        assert!(
+            plan_goes_render_window_with_full_specs(
+                cmi_fa_spec,
+                cmi_fa_spec,
+                Some(dqf_fa_spec),
+                Some(dqf_fa_spec),
+                false,
+                ny,
+                nx,
+                0,
+                ny,
+                0,
+                nx,
+                4,
+                tight_stream_budget,
+            )
+            .is_err(),
+            "expected ordinary and CompactDqf planning to fail under tight_stream_budget"
+        );
+        let (planned_win, planned_stream) = plan_streamed_cmi_render_with_full_specs(
+            cmi_fa_spec,
+            cmi_fa_spec,
+            Some(dqf_fa_spec),
+            Some(dqf_fa_spec),
+            ny,
+            nx,
+            0,
+            ny,
+            0,
+            nx,
+            stream_w * stream_h * 4,
+            4,
+            tight_stream_budget,
+        )
+        .expect("expected streamed CMI+DQF planner to fit tight_stream_budget");
+        assert_eq!(planned_win, (0, ny, 0, nx));
+        assert!(planned_stream.peak_bytes <= tight_stream_budget.max_peak_bytes);
+
         let (got_stream_png, got_stream_cov, _) = render_goes_frame_with_budget(
             &h5_fa,
-            full_bounds,
+            stream_bounds,
             "infrared",
-            4096,
+            1024,
             tight_stream_budget,
         )
         .unwrap();
-        assert_eq!(got_stream_cov, ref_full_cov);
+        assert_eq!(got_stream_cov, ref_stream_cov);
         assert_eq!(
             decode_test_png(&got_stream_png),
-            decode_test_png(&ref_full_png)
+            decode_test_png(&ref_stream_png)
         );
 
         let (got_full_png, got_full_cov, _) =
@@ -6054,21 +6264,255 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
         inspect_dataset_region_with_tile_fallback(&parsed_bt, &bt_dqf_ds, 1, 0, bt_ny, 0, bt_nx),
         RegionFilterInspection::InspectionCapExceeded
     );
+    assert_eq!(
+        verify_btree_dataset_regions_for_render(
+            &parsed_bt, &bt_dqf_ds, 1, 0, bt_ny, 0, bt_nx, bt_ny, bt_nx,
+        )
+        .map(|(crop, full, _)| (crop, full)),
+        Some((
+            RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer),
+            RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer),
+        ))
+    );
     assert!(render_goes_frame(&h5_oversized_btree_dqf, full_bounds, "visible", 4096).is_err());
     assert!(render_goes_frame_owned(h5_oversized_btree_dqf, full_bounds, "visible", 4096).is_err());
 
-    // (c2) Reader-decodable unbounded `DQF` (`SZIP -> DEFLATE` active with `filter_mask = 0`,
-    //      where `hdf5-reader` decodes `DQF = 2` at runtime): must also return `Err` rather than
-    //      silently omitting `DQF`!
+    // (c1b) `64 x 520` (`521 > 512` B-tree v1 nodes) with alternating `DQF = 0` and `DQF = 2`
+    //       columns and skipped optional `Filter(32000)` (`filter_mask = 0b01`) on BOTH `CMI` and
+    //       `DQF`: bounded B-tree verification admits and masks the frame so accepted (`0`) and
+    //       rejected (`2`) pixels match reference masked rendering bit-for-bit!
+    let bt_cmi_u8: Vec<u8> = (0..(bt_ny * bt_nx))
+        .map(|i| 45 + ((i * 17 + 11) % 180) as u8)
+        .collect();
+    let bt_dqf_alternating: Vec<u8> = (0..(bt_ny * bt_nx))
+        .map(|i| if (i % bt_nx).is_multiple_of(2) { 0 } else { 2 })
+        .collect();
+    let h5_bt_unmasked_ref = build_filtered_goes_hdf5(
+        &bt_x,
+        &bt_y,
+        TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
+            chunk_dims: (64, 65),
+            filters: &[],
+            chunks: pack_u8_btree_chunks(&bt_cmi_u8, bt_ny, bt_nx, 64, 65, 255, |_, _, raw| {
+                (0, raw)
+            }),
+            use_single_chunk_layout: false,
+            index_layout: None,
+            fill: 255,
+            scale: 0.005,
+            offset: 0.0,
+        }),
+        None,
+        -75.0,
+    );
+    let h5_bt_masked_ref = build_filtered_goes_hdf5(
+        &bt_x,
+        &bt_y,
+        TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
+            chunk_dims: (64, 65),
+            filters: &[],
+            chunks: pack_u8_btree_chunks(&bt_cmi_u8, bt_ny, bt_nx, 64, 65, 255, |_, _, raw| {
+                (0, raw)
+            }),
+            use_single_chunk_layout: false,
+            index_layout: None,
+            fill: 255,
+            scale: 0.005,
+            offset: 0.0,
+        }),
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (64, 65),
+            filters: &[],
+            chunks: pack_u8_btree_chunks(
+                &bt_dqf_alternating,
+                bt_ny,
+                bt_nx,
+                64,
+                65,
+                255,
+                |_, _, raw| (0, raw),
+            ),
+            use_single_chunk_layout: false,
+            index_layout: None,
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+    let h5_bt_521_masked = build_filtered_goes_hdf5(
+        &bt_x,
+        &bt_y,
+        TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
+            chunk_dims: (64, 1),
+            filters: optional_unknown,
+            chunks: pack_u8_btree_chunks(&bt_cmi_u8, bt_ny, bt_nx, 64, 1, 255, |_, _, raw| {
+                (0b01, raw)
+            }),
+            use_single_chunk_layout: false,
+            index_layout: Some(TestChunkIndexLayout::BTreeV1MultiLeaf),
+            fill: 255,
+            scale: 0.005,
+            offset: 0.0,
+        }),
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (64, 1),
+            filters: optional_unknown,
+            chunks: pack_u8_btree_chunks(
+                &bt_dqf_alternating,
+                bt_ny,
+                bt_nx,
+                64,
+                1,
+                255,
+                |_, _, raw| (0b01, raw),
+            ),
+            use_single_chunk_layout: false,
+            index_layout: Some(TestChunkIndexLayout::BTreeV1MultiLeaf),
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+    let (bt_unmasked_png, bt_unmasked_cov, _) =
+        render_goes_frame(&h5_bt_unmasked_ref, full_bounds, "visible", 4096).unwrap();
+    let (bt_ref_png, bt_ref_cov, _) =
+        render_goes_frame(&h5_bt_masked_ref, full_bounds, "visible", 4096).unwrap();
+    let (bt_got_png, bt_got_cov, _) =
+        render_goes_frame(&h5_bt_521_masked, full_bounds, "visible", 4096).unwrap();
+    let (bt_owned_png, bt_owned_cov, _) =
+        render_goes_frame_owned(h5_bt_521_masked, full_bounds, "visible", 4096).unwrap();
+    assert!(bt_ref_cov > 0.01 && bt_ref_cov < bt_unmasked_cov);
+    assert_eq!(bt_got_cov, bt_ref_cov);
+    assert_eq!(bt_owned_cov, bt_ref_cov);
+    let (_, bt_unmasked_px) = decode_test_png(&bt_unmasked_png);
+    let (bt_ref_hdr, bt_ref_px) = decode_test_png(&bt_ref_png);
+    let (bt_got_hdr, bt_got_px) = decode_test_png(&bt_got_png);
+    let (_, bt_owned_px) = decode_test_png(&bt_owned_png);
+    assert_eq!(bt_got_hdr, bt_ref_hdr);
+    assert_eq!(bt_got_px, bt_ref_px);
+    assert_eq!(bt_owned_px, bt_ref_px);
+    assert!(bt_got_px.as_chunks::<2>().0.iter().any(|px| px[1] == 255));
+    assert!(bt_unmasked_px
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(bt_got_px.as_chunks::<2>().0)
+        .any(|(u, m)| u[1] == 255 && m[1] == 0));
+
+    // (c1c) B-tree v1 exceeding `MAX_VERIFIED_BTREE_NODES` (`16,384` leaves + 1 root = `16,385`
+    //       nodes) on `DQF` with skipped `Filter(32000)` and alternating `0` / `2` columns fails
+    //       closed with an explicit `DQF` quality-mask admission refusal error.
+    let huge_bt_ny = 2_usize;
+    let huge_bt_nx = MAX_VERIFIED_BTREE_NODES;
+    let huge_bt_x: Vec<f64> = (0..huge_bt_nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((huge_bt_nx - 1) as f64))
+        .collect();
+    let huge_bt_y = vec![0.14, -0.14];
+    let huge_bt_cmi = vec![600_i16; huge_bt_ny * huge_bt_nx];
+    let huge_bt_dqf: Vec<u8> = (0..(huge_bt_ny * huge_bt_nx))
+        .map(|i| {
+            if (i % huge_bt_nx).is_multiple_of(2) {
+                0
+            } else {
+                2
+            }
+        })
+        .collect();
+    let h5_beyond_verified_btree_cap = build_filtered_goes_hdf5(
+        &huge_bt_x,
+        &huge_bt_y,
+        TestCmiSpec::I16Implicit {
+            values: &huge_bt_cmi,
+            chunk_dims: (2, 1024),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (2, 1),
+            filters: optional_unknown,
+            chunks: pack_u8_btree_chunks(
+                &huge_bt_dqf,
+                huge_bt_ny,
+                huge_bt_nx,
+                2,
+                1,
+                255,
+                |_, _, raw| (0b01, raw),
+            ),
+            use_single_chunk_layout: false,
+            index_layout: Some(TestChunkIndexLayout::BTreeV1MultiLeaf),
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+    let huge_err =
+        render_goes_frame(&h5_beyond_verified_btree_cap, full_bounds, "visible", 4096).unwrap_err();
+    let huge_owned_err =
+        render_goes_frame_owned(h5_beyond_verified_btree_cap, full_bounds, "visible", 4096)
+            .unwrap_err();
+    assert!(
+        huge_err.starts_with(DQF_ADMISSION_REFUSED_PREFIX),
+        "expected DQF quality-mask admission refusal, got {huge_err:?}"
+    );
+    assert_eq!(huge_owned_err, huge_err);
+
+    // (c2) `[SZIP, DEFLATE]` `DQF` (`64 x 64` with alternating `DQF = 0` and `DQF = 2` columns):
+    //      verified from stored chunk byte sizes via `deflate::decompress_bounded`'s `1032x + 64`
+    //      ceiling, rendering masked output within budget while failing closed with an explicit
+    //      `DQF` quality-mask admission refusal when exceeding budget (or on `> 32`-stage
+    //      `ReaderDecodableUnbounded` `DQF`).
     let szip_deflate: &[(u16, &[u32])] =
         &[(FILTER_SZIP, &[128 | 8, 16, 8, 16]), (FILTER_DEFLATE, &[6])];
     let small_x: Vec<f64> = (0..64).map(|i| -0.14 + 0.28 * (i as f64) / 63.0).collect();
     let small_y: Vec<f64> = (0..64).map(|i| 0.14 - 0.28 * (i as f64) / 63.0).collect();
+    let small_cmi: Vec<i16> = (0..(64 * 64))
+        .map(|i| 300 + ((i * 23 + 9) % 700) as i16)
+        .collect();
+    let small_dqf_alt: Vec<u8> = (0..(64_usize * 64))
+        .map(|i| if (i % 64).is_multiple_of(2) { 0 } else { 2 })
+        .collect();
+    let h5_sd_no_dqf = build_filtered_goes_hdf5(
+        &small_x,
+        &small_y,
+        TestCmiSpec::I16Implicit {
+            values: &small_cmi,
+            chunk_dims: (16, 16),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        None,
+        -75.0,
+    );
+    let h5_sd_ref_dqf = build_filtered_goes_hdf5(
+        &small_x,
+        &small_y,
+        TestCmiSpec::I16Implicit {
+            values: &small_cmi,
+            chunk_dims: (16, 16),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: &[],
+            chunks: pack_u8_btree_chunks(&small_dqf_alt, 64, 64, 16, 16, 255, |_, _, raw| (0, raw)),
+            use_single_chunk_layout: false,
+            index_layout: None,
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
     let h5_szip_deflate_dqf = build_filtered_goes_hdf5(
         &small_x,
         &small_y,
         TestCmiSpec::I16Implicit {
-            values: &vec![600_i16; 64 * 64],
+            values: &small_cmi,
             chunk_dims: (16, 16),
             scale: 0.001,
             offset: 0.0,
@@ -6076,7 +6520,7 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
         Some(TestChunkedU8Dataset {
             chunk_dims: (16, 16),
             filters: szip_deflate,
-            chunks: pack_u8_btree_chunks(&vec![2_u8; 64 * 64], 64, 64, 16, 16, 255, |_, _, raw| {
+            chunks: pack_u8_btree_chunks(&small_dqf_alt, 64, 64, 16, 16, 255, |_, _, raw| {
                 let szip_bytes = encode_szip_8bit_raw_blocks(&raw, 16, 16);
                 let mut enc =
                     flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
@@ -6094,11 +6538,476 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
     let parsed_sd =
         Hdf5File::from_bytes_with_options(&h5_szip_deflate_dqf, hdf5_open_options()).unwrap();
     let sd_dqf_ds = parsed_sd.dataset("DQF").unwrap();
-    assert_eq!(sd_dqf_ds.read_raw_bytes().unwrap(), vec![2_u8; 64 * 64]);
+    assert_eq!(sd_dqf_ds.read_raw_bytes().unwrap(), small_dqf_alt);
+    let sd_scratch =
+        match inspect_dataset_region_with_tile_fallback(&parsed_sd, &sd_dqf_ds, 1, 0, 64, 0, 64) {
+            RegionFilterInspection::Verified(ChunkFilterScratch::BoundedBytes(bytes)) => bytes,
+            other => panic!("expected BoundedBytes scratch for [SZIP, DEFLATE] DQF, got {other:?}"),
+        };
+    assert!(sd_scratch > 32 * 1024 && sd_scratch < 512 * 1024);
+
+    let (sd_unmasked_png, sd_unmasked_cov, _) =
+        render_goes_frame(&h5_sd_no_dqf, full_bounds, "visible", 4096).unwrap();
+    let (sd_ref_png, sd_ref_cov, _) =
+        render_goes_frame(&h5_sd_ref_dqf, full_bounds, "visible", 4096).unwrap();
+    let (sd_got_png, sd_got_cov, _) =
+        render_goes_frame(&h5_szip_deflate_dqf, full_bounds, "visible", 4096).unwrap();
+    let (sd_owned_png, sd_owned_cov, _) =
+        render_goes_frame_owned(h5_szip_deflate_dqf.clone(), full_bounds, "visible", 4096).unwrap();
+    assert!(sd_ref_cov > 0.01 && sd_ref_cov < sd_unmasked_cov);
+    assert_eq!(sd_got_cov, sd_ref_cov);
+    assert_eq!(sd_owned_cov, sd_ref_cov);
+    let (_, sd_unmasked_px) = decode_test_png(&sd_unmasked_png);
+    let (_, sd_ref_px) = decode_test_png(&sd_ref_png);
+    let (_, sd_got_px) = decode_test_png(&sd_got_png);
+    let (_, sd_owned_px) = decode_test_png(&sd_owned_png);
+    assert_eq!(sd_got_px, sd_ref_px);
+    assert_eq!(sd_owned_px, sd_ref_px);
+    assert!(sd_got_px.as_chunks::<2>().0.iter().any(|px| px[1] == 255));
+    assert!(sd_unmasked_px
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(sd_got_px.as_chunks::<2>().0)
+        .any(|(u, m)| u[1] == 255 && m[1] == 0));
+
+    // Over-budget `[SZIP, DEFLATE]` `DQF`: `32 KiB` ceiling fits `h5_sd_no_dqf` (`CMI` alone is
+    // `8 KiB`), while `[SZIP, DEFLATE]` `DQF` (`> 32 KiB` intermediate DEFLATE bound) fails closed
+    // with an explicit `DQF` quality-mask admission refusal error!
+    let below_sd_scratch_budget = ReadBudget {
+        parallel_total_bytes: 0,
+        parallel_scratch_bytes: 0,
+        serial_slice_peak_bytes: 32 * 1024,
+        max_peak_bytes: 32 * 1024,
+    };
+    assert!(render_goes_frame_with_budget(
+        &h5_sd_no_dqf,
+        full_bounds,
+        "visible",
+        256,
+        below_sd_scratch_budget,
+    )
+    .is_ok());
+    let sd_budget_err = render_goes_frame_with_budget(
+        &h5_szip_deflate_dqf,
+        full_bounds,
+        "visible",
+        256,
+        below_sd_scratch_budget,
+    )
+    .unwrap_err();
+    assert!(
+        sd_budget_err.starts_with(DQF_ADMISSION_REFUSED_PREFIX),
+        "expected DQF quality-mask admission refusal on over-budget [SZIP, DEFLATE], got {sd_budget_err:?}"
+    );
+
+    // Truly `ReaderDecodableUnbounded` `DQF` (`[SZIP, SZIP]` active with `filter_mask = 0`:
+    // `hdf5-reader` 0.13.0 decodes it cleanly at runtime, while outer `SZIP` declares its output
+    // length inside the compressed header without any input-size bound below 4 GiB): fails closed
+    // with an explicit `DQF` quality-mask admission refusal error!
+    let szip_twice: &[(u16, &[u32])] = &[
+        (FILTER_SZIP, &[128 | 8, 16, 8, 16]),
+        (FILTER_SZIP, &[128 | 8, 2, 8, 2]),
+    ];
+    let h5_szip_twice_dqf = build_filtered_goes_hdf5(
+        &small_x,
+        &small_y,
+        TestCmiSpec::I16Implicit {
+            values: &small_cmi,
+            chunk_dims: (16, 16),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: szip_twice,
+            chunks: pack_u8_btree_chunks(&small_dqf_alt, 64, 64, 16, 16, 255, |_, _, raw| {
+                let inner = encode_szip_8bit_raw_blocks(&raw, 16, 16);
+                assert_eq!(inner.len() % 2, 0);
+                let outer = encode_szip_8bit_raw_blocks(&inner, 2, 2);
+                (0, outer)
+            }),
+            use_single_chunk_layout: false,
+            index_layout: None,
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+    let parsed_ss =
+        Hdf5File::from_bytes_with_options(&h5_szip_twice_dqf, hdf5_open_options()).unwrap();
+    let dqf_ss_ds = parsed_ss.dataset("DQF").unwrap();
+    assert_eq!(dqf_ss_ds.read_raw_bytes().unwrap(), small_dqf_alt);
     assert_eq!(
-        inspect_dataset_region_with_tile_fallback(&parsed_sd, &sd_dqf_ds, 1, 0, 64, 0, 64),
+        inspect_dataset_region_with_tile_fallback(&parsed_ss, &dqf_ss_ds, 1, 0, 64, 0, 64),
         RegionFilterInspection::ReaderDecodableUnbounded
     );
-    assert!(render_goes_frame(&h5_szip_deflate_dqf, full_bounds, "visible", 4096).is_err());
-    assert!(render_goes_frame_owned(h5_szip_deflate_dqf, full_bounds, "visible", 4096).is_err());
+    let err_ss = render_goes_frame(&h5_szip_twice_dqf, full_bounds, "visible", 4096).unwrap_err();
+    assert!(
+        err_ss.starts_with(DQF_ADMISSION_REFUSED_PREFIX),
+        "expected DQF quality-mask admission refusal on [SZIP, SZIP] pipeline, got {err_ss:?}"
+    );
+}
+
+#[test]
+fn large_fixed_array_input_sized_filters_keep_inspection_cap_and_verify_tiles() {
+    use hdf5_reader::checksum::fletcher32;
+    use hdf5_reader::messages::filter_pipeline::{FILTER_FLETCHER32, FILTER_SHUFFLE};
+
+    let ny = 520_usize;
+    let nx = 520_usize;
+    let x_axis: Vec<f64> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let y_axis: Vec<f64> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .collect();
+    let cmi_vals: Vec<i16> = (0..(ny * nx))
+        .map(|i| 300 + ((i * 19 + 5) % 700) as i16)
+        .collect();
+    let dqf_u8: Vec<u8> = (0..(ny * nx))
+        .map(|i| if (i % nx).is_multiple_of(2) { 0 } else { 2 })
+        .collect();
+    let bounds = Bounds {
+        west: -78.5,
+        east: -71.5,
+        south: 29.0,
+        north: 41.0,
+    };
+
+    let h5_ref = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Implicit {
+            values: &cmi_vals,
+            chunk_dims: (65, 65),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (2, 2),
+            filters: &[],
+            chunks: pack_u8_btree_chunks(&dqf_u8, ny, nx, 2, 2, 255, |_, _, raw| (0, raw)),
+            use_single_chunk_layout: false,
+            index_layout: Some(TestChunkIndexLayout::FixedArray { page_bits: 10 }),
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+    let (ref_png, ref_cov, _) = render_goes_frame(&h5_ref, bounds, "visible", 4096).unwrap();
+
+    // 1. `> 65,536`-chunk (`67,600`) FixedArray with `Shuffle` and `Fletcher32` MUST NOT prematurely
+    //    mark full-grid single-region inspection as `Verified(SingleBuffer)` — single-region
+    //    inspection must return `InspectionCapExceeded` so tiled inspection verifies every chunk!
+    let shuffle_pipeline: &[(u16, &[u32])] = &[(FILTER_SHUFFLE, &[])];
+    let fletcher_pipeline: &[(u16, &[u32])] = &[(FILTER_FLETCHER32, &[])];
+
+    let h5_shuffle = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Implicit {
+            values: &cmi_vals,
+            chunk_dims: (65, 65),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (2, 2),
+            filters: shuffle_pipeline,
+            chunks: pack_u8_btree_chunks(&dqf_u8, ny, nx, 2, 2, 255, |_, _, raw| (0, raw)),
+            use_single_chunk_layout: false,
+            index_layout: Some(TestChunkIndexLayout::FixedArray { page_bits: 10 }),
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+    let h5_fletcher = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Implicit {
+            values: &cmi_vals,
+            chunk_dims: (65, 65),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (2, 2),
+            filters: fletcher_pipeline,
+            chunks: pack_u8_btree_chunks(&dqf_u8, ny, nx, 2, 2, 255, |_, _, mut raw| {
+                let csum = fletcher32(&raw);
+                raw.extend_from_slice(&csum.to_le_bytes());
+                (0, raw)
+            }),
+            use_single_chunk_layout: false,
+            index_layout: Some(TestChunkIndexLayout::FixedArray { page_bits: 10 }),
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+
+    for payload in [&h5_shuffle, &h5_fletcher] {
+        let parsed = Hdf5File::from_bytes_with_options(payload, hdf5_open_options()).unwrap();
+        let dqf_ds = parsed.dataset("DQF").unwrap();
+        assert_eq!(
+            inspect_dataset_region_chunk_filter_scratch(&parsed, &dqf_ds, 1, 0, ny, 0, nx),
+            RegionFilterInspection::InspectionCapExceeded
+        );
+        assert_eq!(
+            inspect_dataset_region_with_tile_fallback(&parsed, &dqf_ds, 1, 0, ny, 0, nx),
+            RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer)
+        );
+        let (got_png, got_cov, _) = render_goes_frame(payload, bounds, "visible", 4096).unwrap();
+        assert_eq!(got_cov, ref_cov);
+        assert_eq!(decode_test_png(&got_png), decode_test_png(&ref_png));
+    }
+
+    // 2. Oversized stored chunk in tile #2 (`(259, 259)`, linear index `67,599 >= 65,536`) under
+    //    `Shuffle`: tiled inspection catches the `96 KiB` stored payload instead of assuming `4 B`!
+    let h5_inflated_shuffle = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Implicit {
+            values: &cmi_vals,
+            chunk_dims: (65, 65),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (2, 2),
+            filters: shuffle_pipeline,
+            chunks: pack_u8_btree_chunks(&dqf_u8, ny, nx, 2, 2, 255, |cr, cc, raw| {
+                if cr == 259 && cc == 259 {
+                    (0, vec![0_u8; 96 * 1024])
+                } else {
+                    (0, raw)
+                }
+            }),
+            use_single_chunk_layout: false,
+            index_layout: Some(TestChunkIndexLayout::FixedArray { page_bits: 10 }),
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+    let parsed_inf =
+        Hdf5File::from_bytes_with_options(&h5_inflated_shuffle, hdf5_open_options()).unwrap();
+    let inf_dqf = parsed_inf.dataset("DQF").unwrap();
+    assert_eq!(
+        inspect_dataset_region_chunk_filter_scratch(&parsed_inf, &inf_dqf, 1, 0, ny, 0, nx),
+        RegionFilterInspection::InspectionCapExceeded
+    );
+    assert_eq!(
+        inspect_dataset_region_with_tile_fallback(&parsed_inf, &inf_dqf, 1, 0, ny, 0, nx),
+        RegionFilterInspection::Verified(ChunkFilterScratch::BoundedBytes(96 * 1024))
+    );
+}
+
+#[test]
+fn compact_and_streamed_dqf_bitmask_allocation_failure_propagates_error() {
+    let ny = 64_usize;
+    let nx = 64_usize;
+    let x_axis: Vec<f64> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let y_axis: Vec<f64> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .collect();
+    let cmi_vals: Vec<i16> = (0..(ny * nx))
+        .map(|i| 300 + ((i * 31 + 7) % 800) as i16)
+        .collect();
+    let dqf_vals: Vec<u8> = (0..(ny * nx))
+        .map(|i| if (i % nx).is_multiple_of(2) { 0 } else { 2 })
+        .collect();
+    let bounds = Bounds {
+        west: -78.0,
+        east: -72.0,
+        south: 30.0,
+        north: 40.0,
+    };
+
+    let h5_no_dqf = build_test_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        &cmi_vals,
+        None,
+        Some((16, 16)),
+        -75.0,
+        "x",
+    );
+    let h5 = build_test_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        &cmi_vals,
+        Some(&dqf_vals),
+        Some((16, 16)),
+        -75.0,
+        "x",
+    );
+    let (_, unmasked_cov, _) = render_goes_frame(&h5_no_dqf, bounds, "visible", 256).unwrap();
+    let (ref_png, ref_cov, _) = render_goes_frame(&h5, bounds, "visible", 256).unwrap();
+    assert!(ref_cov < unmasked_cov);
+
+    // 1. `CompactDqf` via `execute_cmi_dqf_reads` and frame render:
+    //    `compact_budget` (`17 KiB`) cannot retain `8 KiB` CMI + `4 KiB` DQF + both 16-slot index
+    //    caches (`19,008` B) simultaneously, so `plan_goes_render_window_with_full_specs` selects
+    //    `CompactDqf` (`16,448` B).
+    let compact_budget = ReadBudget {
+        parallel_total_bytes: 0,
+        parallel_scratch_bytes: 0,
+        serial_slice_peak_bytes: 12 * 1024,
+        max_peak_bytes: 17 * 1024,
+    };
+    let file = Hdf5File::from_bytes_with_options(&h5, hdf5_open_options()).unwrap();
+    let cmi_ds = file.dataset("CMI").unwrap();
+    let dqf_ds = file.dataset("DQF").unwrap();
+    let cmi_chunks = cmi_ds.chunks();
+    let dqf_chunks = dqf_ds.chunks();
+    let cmi_spec = RegionPlanSpec {
+        chunks: cmi_chunks.as_deref(),
+        chunk_index: dataset_chunk_index_profile(&file, &cmi_ds),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 2,
+        is_full_dataset: true,
+    };
+    let dqf_spec = RegionPlanSpec {
+        chunks: dqf_chunks.as_deref(),
+        chunk_index: dataset_chunk_index_profile(&file, &dqf_ds),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 1,
+        is_full_dataset: true,
+    };
+    let (_, compact_sched) = plan_goes_render_window_with_full_specs(
+        cmi_spec,
+        cmi_spec,
+        Some(dqf_spec),
+        Some(dqf_spec),
+        false,
+        ny,
+        nx,
+        0,
+        ny,
+        0,
+        nx,
+        2,
+        compact_budget,
+    )
+    .unwrap();
+    assert!(
+        matches!(compact_sched, PairReadSchedule::CompactDqf { .. }),
+        "expected CompactDqf schedule under 14 KiB budget, got {compact_sched:?}"
+    );
+    let (compact_png, compact_cov, _) =
+        render_goes_frame_with_budget(&h5, bounds, "visible", 256, compact_budget).unwrap();
+    assert_eq!(compact_cov, ref_cov);
+    assert_eq!(decode_test_png(&compact_png), decode_test_png(&ref_png));
+
+    let compact_alloc_err = with_test_dqf_bitmask_alloc_failure(|| {
+        render_goes_frame_with_budget(&h5, bounds, "visible", 256, compact_budget)
+    })
+    .unwrap_err();
+    assert_eq!(
+        compact_alloc_err,
+        "GOES decoded grid exceeded available memory"
+    );
+
+    // 2. `StreamedCmiRenderPlan` (`11 KiB` ceiling < `16,448` B `CompactDqf` minimum, so BOTH
+    //    ordinary and `CompactDqf` planning fail while streamed CMI tiles fit in `9,472` B):
+    let stream_budget = ReadBudget {
+        parallel_total_bytes: 0,
+        parallel_scratch_bytes: 0,
+        serial_slice_peak_bytes: 4 * 1024,
+        max_peak_bytes: 11 * 1024,
+    };
+    assert!(plan_goes_render_window_with_full_specs(
+        cmi_spec,
+        cmi_spec,
+        Some(dqf_spec),
+        Some(dqf_spec),
+        false,
+        ny,
+        nx,
+        0,
+        ny,
+        0,
+        nx,
+        2,
+        stream_budget,
+    )
+    .is_err());
+    let (stream_png, stream_cov, _) =
+        render_goes_frame_with_budget(&h5, bounds, "visible", 256, stream_budget).unwrap();
+    assert_eq!(stream_cov, ref_cov);
+    assert_eq!(decode_test_png(&stream_png), decode_test_png(&ref_png));
+
+    let stream_alloc_err = with_test_dqf_bitmask_alloc_failure(|| {
+        render_goes_frame_with_budget(&h5, bounds, "visible", 256, stream_budget)
+    })
+    .unwrap_err();
+    assert_eq!(
+        stream_alloc_err,
+        "GOES decoded grid exceeded available memory"
+    );
+
+    // 3. Depth-1 `BTreeV2` (`BTIN` root + `BTLF` leaves, type-11 filtered chunks) with `[SZIP,
+    //    DEFLATE]` on `DQF` (`16` chunks of `16 x 16`): verifies `inspect_btree_v2_regions_2d`
+    //    and `verify_btree_dataset_regions_for_render` end-to-end against `hdf5-reader` 0.13.0!
+    let szip_deflate: &[(u16, &[u32])] = &[
+        (
+            hdf5_reader::messages::filter_pipeline::FILTER_SZIP,
+            &[128 | 8, 16, 8, 16],
+        ),
+        (hdf5_reader::messages::filter_pipeline::FILTER_DEFLATE, &[6]),
+    ];
+    let h5_v2 = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Implicit {
+            values: &cmi_vals,
+            chunk_dims: (16, 16),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: szip_deflate,
+            chunks: pack_u8_btree_chunks(&dqf_vals, ny, nx, 16, 16, 255, |_, _, raw| {
+                let szip_bytes = encode_szip_8bit_raw_blocks(&raw, 16, 16);
+                let mut enc =
+                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+                std::io::Write::write_all(&mut enc, &szip_bytes).unwrap();
+                (0, enc.finish().unwrap())
+            }),
+            use_single_chunk_layout: false,
+            index_layout: Some(TestChunkIndexLayout::BTreeV2),
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+    let parsed_v2 = Hdf5File::from_bytes_with_options(&h5_v2, hdf5_open_options()).unwrap();
+    let v2_dqf_ds = parsed_v2.dataset("DQF").unwrap();
+    assert_eq!(v2_dqf_ds.read_raw_bytes().unwrap(), dqf_vals);
+    assert!(matches!(
+        verify_btree_dataset_regions_for_render(&parsed_v2, &v2_dqf_ds, 1, 0, ny, 0, nx, ny, nx),
+        Some((
+            RegionFilterInspection::Verified(ChunkFilterScratch::BoundedBytes(_)),
+            RegionFilterInspection::Verified(ChunkFilterScratch::BoundedBytes(_)),
+            Some(ChunkIndexProfile::FullWalk {
+                total_records: 16,
+                ..
+            }),
+        ))
+    ));
+    let (v2_png, v2_cov, _) = render_goes_frame(&h5_v2, bounds, "visible", 256).unwrap();
+    assert_eq!(v2_cov, ref_cov);
+    assert_eq!(decode_test_png(&v2_png), decode_test_png(&ref_png));
 }

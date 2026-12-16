@@ -29,6 +29,41 @@ const TARGET_STREAM_TILE_BYTES: usize = 16 * 1024 * 1024;
 thread_local! {
     static TEST_SPAWN_LIMIT: std::cell::RefCell<Option<std::sync::Arc<AtomicUsize>>> =
         const { std::cell::RefCell::new(None) };
+    static TEST_FAIL_DQF_BITMASK_ALLOC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+struct TestBitmaskAllocFailGuard(bool);
+
+#[cfg(test)]
+impl Drop for TestBitmaskAllocFailGuard {
+    fn drop(&mut self) {
+        TEST_FAIL_DQF_BITMASK_ALLOC.with(|flag| flag.set(self.0));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn with_test_dqf_bitmask_alloc_failure<R>(f: impl FnOnce() -> R) -> R {
+    let prev = TEST_FAIL_DQF_BITMASK_ALLOC.with(|flag| flag.replace(true));
+    let _guard = TestBitmaskAllocFailGuard(prev);
+    f()
+}
+
+pub(super) const DQF_ADMISSION_REFUSED_PREFIX: &str = "GOES DQF quality mask admission refused";
+
+pub(super) fn format_dqf_admission_refusal(detail: impl std::fmt::Display) -> String {
+    let text = detail.to_string();
+    if text.starts_with(DQF_ADMISSION_REFUSED_PREFIX) {
+        text
+    } else {
+        format!("{DQF_ADMISSION_REFUSED_PREFIX}: {text}")
+    }
+}
+
+fn is_hard_memory_or_limit_error(err: &str) -> bool {
+    err == "GOES decoded grid exceeded available memory"
+        || err.contains("cannot allocate")
+        || err.starts_with("resource limit:")
 }
 
 #[cfg(test)]
@@ -619,6 +654,10 @@ pub(super) const fn dqf_bitmask_bytes(total_elems: usize) -> usize {
 
 impl DqfBitmask {
     pub(super) fn try_new_zeroed(total_elems: usize) -> Result<Self, String> {
+        #[cfg(test)]
+        if TEST_FAIL_DQF_BITMASK_ALLOC.with(|flag| flag.get()) {
+            return Err("GOES decoded grid exceeded available memory".into());
+        }
         Ok(Self {
             words: try_alloc_vec::<u64>(total_elems.div_ceil(64))?,
         })
@@ -1563,19 +1602,38 @@ fn stream_step_candidates(
     sub_nx: usize,
     elem_size: usize,
     headroom_bytes: usize,
-) -> [(usize, usize); 2] {
+) -> [(usize, usize); 3] {
     let target = TARGET_STREAM_TILE_BYTES
         .min(headroom_bytes / (SLICE_BUFFER_MULTIPLIER + 1))
         .max(1);
     let primary = stream_tile_steps_with_target(chunks, sub_ny, sub_nx, elem_size, target);
-    let min_step = if let Some(c) = chunks.filter(|c| c.len() == 2) {
+    let (balanced_step, min_step) = if let Some(c) = chunks.filter(|c| c.len() == 2) {
         let cy = usize::try_from(c[0]).unwrap_or(usize::MAX).max(1);
         let cx = usize::try_from(c[1]).unwrap_or(usize::MAX).max(1);
-        (cy.min(sub_ny).max(1), cx.min(sub_nx).max(1))
+        let min_s = (cy.min(sub_ny).max(1), cx.min(sub_nx).max(1));
+        let num_cr = sub_ny.div_ceil(cy).max(1);
+        let num_cc = sub_nx.div_ceil(cx).max(1);
+        let total_chunks = num_cr.saturating_mul(num_cc);
+        // Balance the 32-slot retained HDF5 slice-index cache (`32 * tile_chunks * 64` B) against
+        // per-tile `StreamTileDestRect` metadata (`(total_chunks / tile_chunks) * 32` B) on
+        // fine-chunked grids (`sqrt(total_chunks) / 8` chunks per tile).
+        let target_tile_chunks =
+            ((total_chunks as f64).sqrt() as usize / 8).clamp(1, total_chunks.max(1));
+        let balanced = if target_tile_chunks >= num_cc {
+            let cr_mult = (target_tile_chunks / num_cc).max(1);
+            (cy.saturating_mul(cr_mult).min(sub_ny).max(1), sub_nx.max(1))
+        } else {
+            (
+                cy.min(sub_ny).max(1),
+                cx.saturating_mul(target_tile_chunks).min(sub_nx).max(1),
+            )
+        };
+        (balanced, min_s)
     } else {
-        (1, sub_nx.max(1))
+        let min_s = (1, sub_nx.max(1));
+        (min_s, min_s)
     };
-    [primary, min_step]
+    [primary, balanced_step, min_step]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1817,16 +1875,19 @@ pub(super) fn plan_dqf_bitmask(
     budget: ReadBudget,
 ) -> Result<DqfMaskPlan, String> {
     if dqf.chunks.is_some() && dqf.chunk_filter_scratch == ChunkFilterScratch::Unbounded {
-        return Err("GOES chunk filter pipeline has unbounded decode scratch".into());
+        return Err(format_dqf_admission_refusal(
+            "chunk filter pipeline has unbounded or unverified decode scratch",
+        ));
     }
     let (d_ny, d_nx, total_elems, dqf_dest_bytes) =
-        checked_region_elems(dy0, dy1, dx0, dx1, dqf.elem_size)?;
+        checked_region_elems(dy0, dy1, dx0, dx1, dqf.elem_size)
+            .map_err(format_dqf_admission_refusal)?;
     let bitmask_bytes = dqf_bitmask_bytes(total_elems);
     if bitmask_bytes >= budget.max_peak_bytes {
-        return Err(format!(
+        return Err(format_dqf_admission_refusal(format!(
             "GOES DQF bitmask ({bitmask_bytes} bytes) exceeds safety limit ({} bytes)",
             budget.max_peak_bytes
-        ));
+        )));
     }
     let dqf_region_chunks = region_chunk_count(dqf.chunks, dy0, dy1, dx0, dx1);
     let inner_budget = budget_after_retained(budget, bitmask_bytes);
@@ -1859,8 +1920,8 @@ pub(super) fn plan_dqf_bitmask(
     );
     let mut last_err = String::new();
     for (idx, (step_y, step_x)) in candidates.into_iter().enumerate() {
-        if idx > 0 && (step_y, step_x) == candidates[0] {
-            break;
+        if candidates[..idx].contains(&(step_y, step_x)) {
+            continue;
         }
         let total_retained_idx =
             tiled_stream_retained_index_bytes(dqf, dy0, dy1, dx0, dx1, step_y, step_x);
@@ -1874,7 +1935,8 @@ pub(super) fn plan_dqf_bitmask(
         }
         let tile_grid = StreamTileGrid::new(dy0, dy1, dx0, dx1, dqf.chunks, step_y, step_x);
         dqf.chunk_index
-            .multi_call_walk_records(dqf_region_chunks, tile_grid.num_tiles())?;
+            .multi_call_walk_records(dqf_region_chunks, tile_grid.num_tiles())
+            .map_err(format_dqf_admission_refusal)?;
         let tile_budget = budget_after_retained(budget, retained_after_drop_bytes);
         let tile_spec = RegionPlanSpec {
             is_full_dataset: false,
@@ -1895,7 +1957,8 @@ pub(super) fn plan_dqf_bitmask(
             };
             total_calls = total_calls.saturating_add(tile_plan.slice_calls());
             dqf.chunk_index
-                .multi_call_walk_records(dqf_region_chunks, total_calls)?;
+                .multi_call_walk_records(dqf_region_chunks, total_calls)
+                .map_err(format_dqf_admission_refusal)?;
             max_peak =
                 max_peak.max(retained_after_drop_bytes.saturating_add(tile_plan.peak_bytes()));
         }
@@ -1918,7 +1981,7 @@ pub(super) fn plan_dqf_bitmask(
             budget.max_peak_bytes
         );
     }
-    Err(last_err)
+    Err(format_dqf_admission_refusal(last_err))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2027,8 +2090,8 @@ pub(super) fn plan_streamed_cmi_render_with_full_specs(
         );
         let mut last_err = String::new();
         for (idx, (cmi_step_y, cmi_step_x)) in candidates.into_iter().enumerate() {
-            if idx > 0 && (cmi_step_y, cmi_step_x) == candidates[0] {
-                break;
+            if candidates[..idx].contains(&(cmi_step_y, cmi_step_x)) {
+                continue;
             }
             let tile_grid =
                 StreamTileGrid::new(wy0, wy1, wx0, wx1, cmi_spec.chunks, cmi_step_y, cmi_step_x);
@@ -2109,7 +2172,7 @@ pub(super) fn plan_streamed_cmi_render_with_full_specs(
         Err(last_err)
     };
 
-    if let Ok(plan) = try_window(
+    let primary_err = match try_window(
         y0,
         y1,
         x0,
@@ -2118,8 +2181,9 @@ pub(super) fn plan_streamed_cmi_render_with_full_specs(
         Some(dqf_primary_spec),
         DqfReadWindow::SameAsCmi,
     ) {
-        return Ok(((y0, y1, x0, x1), plan));
-    }
+        Ok(plan) => return Ok(((y0, y1, x0, x1), plan)),
+        Err(err) => err,
+    };
     if !is_full {
         if let Ok(plan) = try_window(y0, y1, x0, x1, cmi_crop, dqf_full, DqfReadWindow::FullGrid) {
             return Ok(((y0, y1, x0, x1), plan));
@@ -2127,6 +2191,9 @@ pub(super) fn plan_streamed_cmi_render_with_full_specs(
         if let Ok(plan) = try_window(0, ny, 0, nx, cmi_full, dqf_full, DqfReadWindow::SameAsCmi) {
             return Ok(((0, ny, 0, nx), plan));
         }
+    }
+    if primary_err.starts_with(DQF_ADMISSION_REFUSED_PREFIX) {
+        return Err(primary_err);
     }
     Err(format!(
         "GOES CMI + DQF combined peak memory exceeds safety limit ({} bytes)",
@@ -2195,10 +2262,13 @@ pub(super) fn plan_cmi_dqf_reads(
         let cmi_plan = plan_region_read(cmi, y0, y1, x0, x1, io_workers, budget)?;
         return Ok(PairReadSchedule::CmiOnly(cmi_plan));
     };
-    if (cmi.chunks.is_some() && cmi.chunk_filter_scratch == ChunkFilterScratch::Unbounded)
-        || (dqf.chunks.is_some() && dqf.chunk_filter_scratch == ChunkFilterScratch::Unbounded)
-    {
+    if cmi.chunks.is_some() && cmi.chunk_filter_scratch == ChunkFilterScratch::Unbounded {
         return Err("GOES chunk filter pipeline has unbounded decode scratch".into());
+    }
+    if dqf.chunks.is_some() && dqf.chunk_filter_scratch == ChunkFilterScratch::Unbounded {
+        return Err(format_dqf_admission_refusal(
+            "chunk filter pipeline has unbounded or unverified decode scratch",
+        ));
     }
 
     let cmi_region_chunks = region_chunk_count(cmi.chunks, y0, y1, x0, x1);
@@ -2380,27 +2450,35 @@ pub(super) fn plan_cmi_dqf_reads(
 
     // If CMI-first left too little headroom for DQF's transient scratch (e.g. large DQF chunks
     // or byte-order conversion), try reading DQF first and charging retained DQF against CMI.
-    if let Ok(dqf_plan) = plan_region_read(dqf, y0, y1, x0, x1, io_workers, budget) {
-        let dqf_retained = dqf_plan.retained_bytes(dqf_dest_bytes);
-        let cmi_budget = budget_after_retained(budget, dqf_retained);
-        if let Ok(cmi_after_dqf) = plan_region_read(cmi, y0, y1, x0, x1, io_workers, cmi_budget) {
-            if pair_walks_fit(&cmi_after_dqf, &dqf_plan) {
-                return Ok(PairReadSchedule::Sequential {
-                    cmi: cmi_after_dqf,
-                    dqf: dqf_plan,
-                    dqf_first: true,
-                    dqf_window: DqfReadWindow::SameAsCmi,
-                });
+    let dqf_alone_err = match plan_region_read(dqf, y0, y1, x0, x1, io_workers, budget) {
+        Ok(dqf_plan) => {
+            let dqf_retained = dqf_plan.retained_bytes(dqf_dest_bytes);
+            let cmi_budget = budget_after_retained(budget, dqf_retained);
+            if let Ok(cmi_after_dqf) = plan_region_read(cmi, y0, y1, x0, x1, io_workers, cmi_budget)
+            {
+                if pair_walks_fit(&cmi_after_dqf, &dqf_plan) {
+                    return Ok(PairReadSchedule::Sequential {
+                        cmi: cmi_after_dqf,
+                        dqf: dqf_plan,
+                        dqf_first: true,
+                        dqf_window: DqfReadWindow::SameAsCmi,
+                    });
+                }
             }
+            None
         }
-    }
+        Err(err) => Some(err),
+    };
 
-    // Never silently drop a readable in-budget quality mask; refuse the pair plan so callers
-    // can try a compact-bitmask or full-grid fallback, or report the limit error.
-    Err(format!(
-        "GOES CMI + DQF combined peak memory exceeds safety limit ({} bytes)",
+    // Never silently drop a readable in-budget quality mask; `cmi_plan` above already proved CMI
+    // alone fits `budget`, so report an explicit DQF quality-mask admission refusal.
+    if let Some(dqf_err) = dqf_alone_err {
+        return Err(format_dqf_admission_refusal(dqf_err));
+    }
+    Err(format_dqf_admission_refusal(format!(
+        "CMI + DQF combined peak memory exceeds safety limit ({} bytes)",
         budget.max_peak_bytes
-    ))
+    )))
 }
 
 fn try_plan_compact_dqf_pair(
@@ -3166,7 +3244,11 @@ where
             dqf_window,
         } => {
             if *dqf_first {
-                let dqf_opt = read_dqf(dqf, *dqf_window).ok();
+                let dqf_opt = match read_dqf(dqf, *dqf_window) {
+                    Ok(mask) => Some(mask),
+                    Err(err) if is_hard_memory_or_limit_error(&err) => return (Err(err), None),
+                    Err(_) => None,
+                };
                 let cmi_res = read_cmi(cmi);
                 if cmi_res.is_ok() {
                     (cmi_res, dqf_opt)
@@ -3176,7 +3258,13 @@ where
             } else {
                 let cmi_res = read_cmi(cmi);
                 let dqf_opt = if cmi_res.is_ok() {
-                    read_dqf(dqf, *dqf_window).ok()
+                    match read_dqf(dqf, *dqf_window) {
+                        Ok(mask) => Some(mask),
+                        Err(err) if is_hard_memory_or_limit_error(&err) => {
+                            return (Err(err), None);
+                        }
+                        Err(_) => None,
+                    }
                 } else {
                     None
                 };
@@ -3187,21 +3275,29 @@ where
             cmi,
             dqf: DqfMaskPlan::Whole { plan, .. },
             dqf_window,
-        } => {
-            let dqf_opt = read_dqf(plan, *dqf_window).ok();
-            let cmi_res = read_cmi(cmi);
-            if cmi_res.is_ok() {
+        } => match read_dqf(plan, *dqf_window) {
+            Ok(mask) => {
+                let cmi_res = read_cmi(cmi);
+                let dqf_opt = cmi_res.is_ok().then_some(mask);
                 (cmi_res, dqf_opt)
-            } else {
-                (cmi_res, None)
             }
-        }
-        PairReadSchedule::CompactDqf { cmi, .. } => (read_cmi(cmi), None),
+            Err(err) => (Err(err), None),
+        },
+        PairReadSchedule::CompactDqf { .. } => (
+            Err("GOES tiled DQF bitmask requires execute_cmi_dqf_reads".into()),
+            None,
+        ),
         PairReadSchedule::Concurrent { cmi, dqf } => std::thread::scope(|scope| {
-            match spawn_scoped_worker(scope, || read_dqf(dqf, DqfReadWindow::SameAsCmi).ok()) {
+            match spawn_scoped_worker(scope, || read_dqf(dqf, DqfReadWindow::SameAsCmi)) {
                 Ok(dqf_handle) => {
                     let cmi_res = read_cmi(cmi);
-                    let dqf_opt = dqf_handle.join().ok().flatten();
+                    let dqf_opt = match dqf_handle.join() {
+                        Ok(Ok(mask)) => cmi_res.is_ok().then_some(mask),
+                        Ok(Err(err)) if is_hard_memory_or_limit_error(&err) => {
+                            return (Err(err), None);
+                        }
+                        _ => None,
+                    };
                     (cmi_res, dqf_opt)
                 }
                 Err(_) => {
@@ -3209,7 +3305,13 @@ where
                     let dqf_single = dqf.as_single_worker();
                     let cmi_res = read_cmi(&cmi_single);
                     let dqf_opt = if cmi_res.is_ok() {
-                        read_dqf(&dqf_single, DqfReadWindow::SameAsCmi).ok()
+                        match read_dqf(&dqf_single, DqfReadWindow::SameAsCmi) {
+                            Ok(mask) => Some(mask),
+                            Err(err) if is_hard_memory_or_limit_error(&err) => {
+                                return (Err(err), None);
+                            }
+                            Err(_) => None,
+                        }
                     } else {
                         None
                     };
@@ -3239,19 +3341,22 @@ pub(super) fn execute_cmi_dqf_reads(
         dqf_window,
     } = schedule
     {
-        let dqf_opt = dqf_ds.zip(dqf_spec).and_then(|(ds, spec)| {
-            let (dy0, dy1, dx0, dx1) = match *dqf_window {
-                DqfReadWindow::SameAsCmi => (y0, y1, x0, x1),
-                DqfReadWindow::FullGrid => (0, ny, 0, nx),
-            };
-            let win_spec = RegionPlanSpec {
-                is_full_dataset: (dy0, dy1, dx0, dx1) == (0, ny, 0, nx),
-                ..spec
-            };
-            read_dqf_bitmask(ds, win_spec, dy0, dy1, dx0, dx1, dqf)
-                .ok()
-                .map(DqfSource::Bitmask)
-        });
+        let dqf_opt = match dqf_ds.zip(dqf_spec) {
+            Some((ds, spec)) => {
+                let (dy0, dy1, dx0, dx1) = match *dqf_window {
+                    DqfReadWindow::SameAsCmi => (y0, y1, x0, x1),
+                    DqfReadWindow::FullGrid => (0, ny, 0, nx),
+                };
+                let win_spec = RegionPlanSpec {
+                    is_full_dataset: (dy0, dy1, dx0, dx1) == (0, ny, 0, nx),
+                    ..spec
+                };
+                Some(DqfSource::Bitmask(read_dqf_bitmask(
+                    ds, win_spec, dy0, dy1, dx0, dx1, dqf,
+                )?))
+            }
+            None => None,
+        };
         let cmi_samples = read_grid_samples_with_plan(cmi_ds, cmi, y0, y1, x0, x1, None)?;
         return Ok((cmi_samples, dqf_opt, *dqf_window));
     }

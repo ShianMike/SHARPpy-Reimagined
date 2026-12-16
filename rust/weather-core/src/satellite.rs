@@ -1276,10 +1276,19 @@ fn validate_render_inputs(
 /// - Source payload size: up to [`MAX_SOURCE_BYTES`] (`96 MiB`).
 /// - Per-dataset decoded region (`CMI` or `DQF`): up to `160 MiB`, with individual HDF5 chunks up
 ///   to `32 MiB` and bounded filter pipelines (`Shuffle`, `DEFLATE`, `Fletcher32`, `NBit`,
-///   `ScaleOffset`, or single/inner `SZIP`).
+///   `ScaleOffset`, and `SZIP`, including `[SZIP, DEFLATE]` and `[SZIP, Fletcher32]` when verified
+///   stored chunk sizes keep intermediate scratch within budget).
 /// - Combined `CMI` + `DQF` decode peak (including HDF5 chunk-index working sets, retained slice
 ///   index caches, compact 1-bit `DQF` bitmasks, and streamed `CMI` tile buffers): capped at
 ///   `192 MiB`.
+/// - Stored-chunk filter/size verification limits: up to `1,048,576` chunks on direct-indexed
+///   layouts (`FixedArray` / `ExtensibleArray`) and up to `16,384` B-tree nodes / `262,144` chunk
+///   records (`<= 4 MiB` per node) on B-tree layouts (`BTreeV1` / `BTreeV2`).
+/// - Quality-mask (`DQF`) fail-closed policy: a present, shape-matched `DQF` dataset is omitted
+///   only when `hdf5-reader` cannot decode its dtype or active filter (`ReaderUnsupported`). If a
+///   present `DQF` mask cannot be verified or admitted within the bounded decode budget (or its
+///   compact bitmask cannot be constructed), rendering fails closed with a
+///   `GOES DQF quality mask admission refused: ...` error rather than emitting unscreened pixels.
 pub fn render_goes_frame(
     payload: &[u8],
     bounds: Bounds,
@@ -1299,8 +1308,10 @@ pub fn render_goes_frame(
     )
 }
 
-/// Owned-buffer counterpart to [`render_goes_frame`] with the same per-dataset (`160 MiB`),
-/// per-chunk (`32 MiB`), bounded-filter, and `192 MiB` combined decode peak limits.
+/// Owned-buffer counterpart to [`render_goes_frame`] enforcing the same per-dataset (`160 MiB`),
+/// per-chunk (`32 MiB`), `192 MiB` combined peak, stored-chunk verification (`1,048,576`
+/// direct-indexed chunks; `16,384` B-tree nodes / `262,144` records), and fail-closed `DQF`
+/// quality-mask admission limits.
 pub fn render_goes_frame_owned(
     payload: Vec<u8>,
     bounds: Bounds,
@@ -1508,8 +1519,8 @@ fn render_goes_frame_file(
         .unwrap_or(1);
     let crop_is_full = (crop_y0, crop_y1, crop_x0, crop_x1) == (0, ny, 0, nx);
     let cmi_chunks = cmi_ds.chunks();
-    let cmi_chunk_index = dataset_chunk_index_profile(&file, &cmi_ds);
-    let cmi_crop_scratch = inspect_dataset_region_with_tile_fallback(
+    let mut cmi_chunk_index = dataset_chunk_index_profile(&file, &cmi_ds);
+    let mut cmi_crop_inspection = inspect_dataset_region_with_tile_fallback(
         &file,
         &cmi_ds,
         cmi_elem_size,
@@ -1517,14 +1528,41 @@ fn render_goes_frame_file(
         crop_y1,
         crop_x0,
         crop_x1,
-    )
-    .into_scratch_or_unbounded();
-    let cmi_full_scratch = if crop_is_full {
-        cmi_crop_scratch
+    );
+    let mut cmi_full_inspection = if crop_is_full {
+        cmi_crop_inspection
     } else {
         inspect_dataset_region_with_tile_fallback(&file, &cmi_ds, cmi_elem_size, 0, ny, 0, nx)
-            .into_scratch_or_unbounded()
     };
+    if cmi_crop_inspection == RegionFilterInspection::InspectionCapExceeded
+        || cmi_full_inspection == RegionFilterInspection::InspectionCapExceeded
+    {
+        if let Some((verified_crop, verified_full, verified_profile)) =
+            verify_btree_dataset_regions_for_render(
+                &file,
+                &cmi_ds,
+                cmi_elem_size,
+                crop_y0,
+                crop_y1,
+                crop_x0,
+                crop_x1,
+                ny,
+                nx,
+            )
+        {
+            if cmi_crop_inspection == RegionFilterInspection::InspectionCapExceeded {
+                cmi_crop_inspection = verified_crop;
+            }
+            if cmi_full_inspection == RegionFilterInspection::InspectionCapExceeded {
+                cmi_full_inspection = verified_full;
+            }
+            if let Some(profile) = verified_profile {
+                cmi_chunk_index = profile;
+            }
+        }
+    }
+    let cmi_crop_scratch = cmi_crop_inspection.into_scratch_or_unbounded();
+    let cmi_full_scratch = cmi_full_inspection.into_scratch_or_unbounded();
     let cmi_crop_spec = RegionPlanSpec {
         chunks: cmi_chunks.as_deref(),
         chunk_index: cmi_chunk_index,
@@ -1554,16 +1592,35 @@ fn render_goes_frame_file(
         .zip(dqf_chunk_index)
     {
         None => (None, None),
-        Some(((ds, elem_size), chunk_index)) => {
-            let crop_inspection = inspect_dataset_region_with_tile_fallback(
+        Some(((ds, elem_size), mut chunk_index)) => {
+            let mut crop_inspection = inspect_dataset_region_with_tile_fallback(
                 &file, ds, elem_size, crop_y0, crop_y1, crop_x0, crop_x1,
             );
-            let full_inspection =
+            let mut full_inspection =
                 if crop_is_full || crop_inspection == RegionFilterInspection::ReaderUnsupported {
                     crop_inspection
                 } else {
                     inspect_dataset_region_with_tile_fallback(&file, ds, elem_size, 0, ny, 0, nx)
                 };
+            if crop_inspection == RegionFilterInspection::InspectionCapExceeded
+                || full_inspection == RegionFilterInspection::InspectionCapExceeded
+            {
+                if let Some((verified_crop, verified_full, verified_profile)) =
+                    verify_btree_dataset_regions_for_render(
+                        &file, ds, elem_size, crop_y0, crop_y1, crop_x0, crop_x1, ny, nx,
+                    )
+                {
+                    if crop_inspection == RegionFilterInspection::InspectionCapExceeded {
+                        crop_inspection = verified_crop;
+                    }
+                    if full_inspection == RegionFilterInspection::InspectionCapExceeded {
+                        full_inspection = verified_full;
+                    }
+                    if let Some(profile) = verified_profile {
+                        chunk_index = profile;
+                    }
+                }
+            }
             let to_spec = |inspection: RegionFilterInspection, is_full_dataset: bool| {
                 (inspection != RegionFilterInspection::ReaderUnsupported).then(|| RegionPlanSpec {
                     chunks: dqf_chunks.as_deref(),
@@ -1664,19 +1721,28 @@ fn render_goes_frame_file(
             DqfReadWindow::SameAsCmi if win_is_full => dqf_full_spec,
             DqfReadWindow::SameAsCmi => dqf_crop_spec,
         };
-        let dqf_source = dqf_ds.as_ref().zip(active_dqf_spec).and_then(|(ds, spec)| {
-            let (dy0, dy1, dx0, dx1) = match stream_plan.dqf_window {
-                DqfReadWindow::SameAsCmi => (y0, y1, x0, x1),
-                DqfReadWindow::FullGrid => (0, ny, 0, nx),
-            };
-            let dqf_win_spec = RegionPlanSpec {
-                is_full_dataset: (dy0, dy1, dx0, dx1) == (0, ny, 0, nx),
-                ..spec
-            };
-            read_dqf_bitmask(ds, dqf_win_spec, dy0, dy1, dx0, dx1, &stream_plan.dqf)
-                .ok()
-                .map(DqfSource::Bitmask)
-        });
+        let dqf_source = match dqf_ds.as_ref().zip(active_dqf_spec) {
+            Some((ds, spec)) => {
+                let (dy0, dy1, dx0, dx1) = match stream_plan.dqf_window {
+                    DqfReadWindow::SameAsCmi => (y0, y1, x0, x1),
+                    DqfReadWindow::FullGrid => (0, ny, 0, nx),
+                };
+                let dqf_win_spec = RegionPlanSpec {
+                    is_full_dataset: (dy0, dy1, dx0, dx1) == (0, ny, 0, nx),
+                    ..spec
+                };
+                Some(DqfSource::Bitmask(read_dqf_bitmask(
+                    ds,
+                    dqf_win_spec,
+                    dy0,
+                    dy1,
+                    dx0,
+                    dx1,
+                    &stream_plan.dqf,
+                )?))
+            }
+            None => None,
+        };
         x_lookup.prepare_ratio_table();
         y_lookup.prepare_ratio_table();
         let grid = RenderGrid {
@@ -1799,7 +1865,15 @@ fn render_goes_frame_file(
                                 io_workers,
                                 retry_budget,
                             )
-                            .map_err(|_| full_err)?;
+                            .map_err(|stream_err| {
+                                if full_err.starts_with(DQF_ADMISSION_REFUSED_PREFIX) {
+                                    full_err
+                                } else if stream_err.starts_with(DQF_ADMISSION_REFUSED_PREFIX) {
+                                    stream_err
+                                } else {
+                                    full_err
+                                }
+                            })?;
                             render_streamed_window(
                                 full_win,
                                 &full_stream,
@@ -1832,7 +1906,15 @@ fn render_goes_frame_file(
                 io_workers,
                 budget,
             )
-            .map_err(|_| primary_err)?;
+            .map_err(|stream_err| {
+                if primary_err.starts_with(DQF_ADMISSION_REFUSED_PREFIX) {
+                    primary_err
+                } else if stream_err.starts_with(DQF_ADMISSION_REFUSED_PREFIX) {
+                    stream_err
+                } else {
+                    primary_err
+                }
+            })?;
             match render_streamed_window(stream_win, &stream_plan, &mut x_lookup, &mut y_lookup)? {
                 Some(rendered) => rendered,
                 None if stream_win != (0, ny, 0, nx) => {
@@ -1937,6 +2019,10 @@ impl Default for SatelliteClient {
 }
 
 impl SatelliteClient {
+    /// Discover and render the GOES ABI-L2-CMIPC sector frame nearest `when`, enforcing
+    /// [`render_goes_frame_owned`]'s bounded decode memory and fail-closed `DQF` quality-mask
+    /// admission limits (returning a `GOES DQF quality mask admission refused: ...` error if a
+    /// present quality mask cannot be safely verified or admitted within budget).
     pub async fn fetch(
         &self,
         when: OffsetDateTime,

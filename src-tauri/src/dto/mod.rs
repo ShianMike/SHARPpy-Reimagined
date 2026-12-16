@@ -4,6 +4,7 @@ pub mod analysis;
 pub mod box_sounding;
 pub mod checks;
 pub mod contours;
+pub mod field_grid;
 pub mod health;
 pub mod map;
 pub mod models;

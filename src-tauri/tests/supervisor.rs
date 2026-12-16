@@ -278,6 +278,10 @@ async fn a_corrupt_stream_fails_pending_requests_and_restarts_the_child() {
     let corrupt: Vec<Vec<u8>> = vec![
         b"not json\n".to_vec(),
         b"{\"id\":1,\"result\":NaN}\n".to_vec(),
+        b"{\"id\":1,\"result\":\"\\uD800\"}\n".to_vec(),
+        b"{\"id\":1,\"result\":1e400}\n".to_vec(),
+        b"{\"id\":null,\"error\":{\"code\":\"BRIDGE_PROTOCOL\",\"message\":\"\\uD800\"}}\n"
+            .to_vec(),
         b"\xff\xfe\n".to_vec(),
         b"{\"id\":1,\"result\":{},\"extra\":1}\n".to_vec(),
         oversized,

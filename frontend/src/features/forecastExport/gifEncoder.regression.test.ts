@@ -127,3 +127,35 @@ it("matches brute-force lowest-index palette lookup across equidistant ties and 
     expect([decoded?.[o], decoded?.[o + 1], decoded?.[o + 2]]).toEqual(want);
   }
 });
+
+it("matches pre-optimization delta-frame bytes when a cropped update leaves an interior pixel unchanged", () => {
+  const cA = [20, 40, 200, 255] as const;
+  const cB = [220, 180, 40, 255] as const;
+  const cC = [40, 210, 90, 255] as const;
+  const paletteSample = new Uint8Array([...cA, ...cB, ...cC]);
+  const makeRow = (colors: readonly (readonly [number, number, number, number])[]): Uint8Array<ArrayBuffer> =>
+    new Uint8Array(colors.flatMap((c) => [...c]));
+
+  const encode = createGifEncoder();
+  // Frame 0: initial 5-pixel row
+  encode({ rgba: makeRow([cA, cB, cA, cB, cA]).buffer, width: 5, height: 1, delay: 100, paletteSample });
+  // Frame 1: full-frame update (all 5 pixels change, clearing every dirty-mask bit to 0)
+  encode({ rgba: makeRow([cB, cC, cB, cC, cB]).buffer, width: 5, height: 1, delay: 100 });
+  // Frame 2: change pixels 0 and 2 while leaving interior pixel 1 (and 3, 4) unchanged -> 3x1 crop at x=0
+  const croppedAfterFull = encode({ rgba: makeRow([cA, cC, cA, cC, cB]).buffer, width: 5, height: 1, delay: 100 });
+  // Frame 3: change pixels 1 and 3 after the cropped update while leaving interior pixel 2 unchanged -> 3x1 crop at x=1
+  const croppedAfterCrop = encode({ rgba: makeRow([cA, cB, cA, cA, cB]).buffer, width: 5, height: 1, delay: 100 });
+
+  // Exact bytes emitted by the pre-optimization encoder (where interior unchanged pixels emit transparentIndex = 3
+  // rather than retaining a stale unchanged=0 flag from the prior frame, which RGBA compositing alone would mask).
+  expect(Array.from(croppedAfterFull)).toEqual([
+    33, 249, 4, 5, 10, 0, 3, 0,
+    44, 0, 0, 0, 0, 3, 0, 1, 0, 0,
+    2, 2, 196, 80, 0,
+  ]);
+  expect(Array.from(croppedAfterCrop)).toEqual([
+    33, 249, 4, 5, 10, 0, 3, 0,
+    44, 1, 0, 0, 0, 3, 0, 1, 0, 0,
+    2, 2, 212, 80, 0,
+  ]);
+});

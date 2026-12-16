@@ -159,6 +159,7 @@ export function encodeTransparent(
           if (entry === 0) {
             dictionary[slot] = (key << 12) | codeToAdd;
             usedSlots[used++] = slot;
+            tables.usedCount = used;
             hasHashChild[prevCode] = 1;
             break;
           }
@@ -225,7 +226,6 @@ export function encodeTransparent(
               blockLen = 0;
             }
           }
-          tables.usedCount = used;
           tables.clear(true);
           used = 0;
           nextCode = initialNextCode;
@@ -242,8 +242,6 @@ export function encodeTransparent(
       }
     }
   }
-
-  tables.usedCount = used;
 
   bitBuf |= eoiCode << bitCount;
   bitCount += codeBits;

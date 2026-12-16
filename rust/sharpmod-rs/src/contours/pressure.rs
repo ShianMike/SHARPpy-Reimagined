@@ -215,7 +215,7 @@ pub(crate) fn smooth_grid(
                     }
                     accumulate_taps_1d(filtered_sum, &pad_val, kslice);
                     let full_cov = kslice.iter().fold(0.0, |acc, &w| acc + w);
-                    if wraps {
+                    if wraps || radius == 0 {
                         row_uniform_cov[offset] = Some((0, full_cov));
                     } else {
                         let border = radius.min(width);
@@ -465,6 +465,17 @@ mod tests {
         }
     }
 
+    fn reference_weights(degrees_per_sample: f64, samples: usize) -> Vec<f64> {
+        let sigma = (SIGMA_DEGREES / degrees_per_sample).min(MAX_SIGMA_SAMPLES);
+        let radius = ((3.0 * sigma) as usize).min(samples - 1) as isize;
+        let mut weights: Vec<_> = (-radius..=radius)
+            .map(|offset| (-0.5 * (offset as f64 / sigma).powi(2)).exp())
+            .collect();
+        let sum: f64 = weights.iter().sum();
+        weights.iter_mut().for_each(|weight| *weight /= sum);
+        weights
+    }
+
     fn reference_smooth_grid(
         values: &[f64],
         height: usize,
@@ -474,8 +485,7 @@ mod tests {
         let latitude_step = projection.latitude_span / projection.height;
         let longitude_step = projection.longitude_span / projection.width;
         let wraps = projection.longitude_span == 360.0;
-        let vertical_kernel = weights(latitude_step, height);
-        let vertical_weights = vertical_kernel.as_slice();
+        let vertical_weights = reference_weights(latitude_step, height);
         let vertical_radius = vertical_weights.len() / 2;
         let mut result = vec![f64::NAN; values.len()];
         const BAND_ROWS: usize = 64;
@@ -488,13 +498,13 @@ mod tests {
                 let base = first.saturating_sub(vertical_radius);
                 let limit = (last + vertical_radius).min(height);
                 let mut horizontal = vec![(0.0, 0.0); (limit - base) * width];
-                let mut padded = Vec::with_capacity(width + 2 * MAX_KERNEL_RADIUS);
+                let mut padded = Vec::new();
                 for (offset, filtered) in horizontal.chunks_exact_mut(width).enumerate() {
                     let row = base + offset;
                     let source = &values[row * width..(row + 1) * width];
                     let latitude = projection.north - (row as f64 + 0.5) * latitude_step;
-                    let kernel = weights(longitude_step * latitude.to_radians().cos(), width);
-                    let kslice = kernel.as_slice();
+                    let kslice =
+                        reference_weights(longitude_step * latitude.to_radians().cos(), width);
                     let radius = kslice.len() / 2;
                     padded.clear();
                     padded.resize(radius, (0.0, 0.0));
@@ -550,11 +560,32 @@ mod tests {
 
     #[test]
     fn soa_smooth_grid_matches_reference_bit_for_bit_for_global_regional_and_masked_fields() {
+        // Verify that the (-120, -70, 20, 55) regional fixture puts unequal horizontal
+        // margins (2 and 1) inside the same radius-1 vertical window around row 44.
+        let unequal_proj = Projection::new(140, 240, (-120.0, -70.0, 20.0, 55.0)).unwrap();
+        let unequal_lat_step = unequal_proj.latitude_span / unequal_proj.height;
+        let unequal_lon_step = unequal_proj.longitude_span / unequal_proj.width;
+        assert_eq!(reference_weights(unequal_lat_step, 140).len() / 2, 1);
+        let row_radius = |row: usize| {
+            let lat = unequal_proj.north - (row as f64 + 0.5) * unequal_lat_step;
+            reference_weights(unequal_lon_step * lat.to_radians().cos(), 240).len() / 2
+        };
+        assert_eq!(row_radius(43), 2);
+        assert_eq!(row_radius(44), 1);
+
         for (h, w, bounds, with_nans) in [
             (140usize, 240usize, (-180.0, 180.0, -90.0, 90.0), false),
             (140, 240, (-180.0, 180.0, -90.0, 90.0), true),
             (140, 240, (-130.0, -60.0, 20.0, 55.0), false),
             (140, 240, (-130.0, -60.0, 20.0, 55.0), true),
+            // Regional grid whose rows cross a horizontal radius boundary (`r_margin` 2 -> 1)
+            // inside the same vertical window so `0..margin` and `right_start..width` mix
+            // packed edge coverage and uniform coverage.
+            (140, 240, (-120.0, -70.0, 20.0, 55.0), false),
+            (140, 240, (-120.0, -70.0, 20.0, 55.0), true),
+            // Regional grid whose rows cross `r_margin` 1 -> 0 inside the same vertical window.
+            (140, 140, (-120.0, -60.0, 20.0, 60.0), false),
+            (140, 140, (-120.0, -60.0, 20.0, 60.0), true),
             // Narrow high-latitude regional grid where `border * 2 >= width`
             (32, 8, (-10.0, -9.5, 70.0, 80.0), false),
             (32, 8, (-10.0, -9.5, 70.0, 80.0), true),

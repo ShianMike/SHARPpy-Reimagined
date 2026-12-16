@@ -1,15 +1,16 @@
 //! WPC Excessive Rainfall Outlook (ERO) Day 1-3 GeoJSON & discussion client.
 
 use crate::format_rfc3339_utc;
+use crate::geojson_stream::{stream_feature_collection, FeatureProperties, IntOrText, MaybeString};
 use crate::outlook_discussion::{
     parse_wpc_ero_page, parse_wpc_qpferd, OutlookDiscussion, ParsedWpcDayDiscussion,
 };
 use crate::spc_outlook::{
-    bounds_of, format_window_subtitle, rings_from_geometry, OutlookArea, OutlookLayer,
-    MAX_POINTS_PER_LAYER, MAX_SHAPES_PER_LAYER,
+    bounds_of, format_window_subtitle, OutlookArea, OutlookLayer, MAX_POINTS_PER_LAYER,
+    MAX_SHAPES_PER_LAYER,
 };
 use reqwest::{Client, StatusCode};
-use serde_json::Value;
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -68,13 +69,15 @@ fn ero_category(
     }
 }
 
-fn parse_sql_or_epoch_time(value: Option<&Value>) -> Option<OffsetDateTime> {
-    let value = value?;
-    if let Some(ms) = value.as_i64() {
-        let secs = ms.div_euclid(1000);
-        return OffsetDateTime::from_unix_timestamp(secs).ok();
-    }
-    let text = value.as_str()?.trim();
+fn parse_sql_or_epoch_time(value: Option<&IntOrText>) -> Option<OffsetDateTime> {
+    let text = match value? {
+        IntOrText::Int(ms) => {
+            let secs = ms.div_euclid(1000);
+            return OffsetDateTime::from_unix_timestamp(secs).ok();
+        }
+        IntOrText::Text(s) => s.trim(),
+        IntOrText::Other => return None,
+    };
     if text.is_empty() {
         return None;
     }
@@ -96,25 +99,46 @@ fn parse_sql_or_epoch_time(value: Option<&Value>) -> Option<OffsetDateTime> {
     Some(PrimitiveDateTime::new(date, time).assume_utc())
 }
 
+fn parse_ero_dn(value: Option<&IntOrText>) -> Option<i64> {
+    match value? {
+        IntOrText::Int(v) => Some(*v),
+        IntOrText::Text(s) => s.trim().parse::<i64>().ok(),
+        IntOrText::Other => None,
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct WpcEroProps {
+    #[serde(default)]
+    start_time: Option<IntOrText>,
+    #[serde(default)]
+    end_time: Option<IntOrText>,
+    #[serde(default)]
+    issue_time: Option<IntOrText>,
+    #[serde(default)]
+    dn: Option<IntOrText>,
+    #[serde(default)]
+    outlook: Option<MaybeString>,
+}
+
+impl<'de> FeatureProperties<'de> for WpcEroProps {
+    fn wants_geometry(&self) -> bool {
+        let dn = parse_ero_dn(self.dn.as_ref());
+        let outlook_text = self
+            .outlook
+            .as_ref()
+            .and_then(|v| v.0.as_deref())
+            .map(str::trim)
+            .unwrap_or("");
+        ero_category(dn, outlook_text).is_some()
+    }
+}
+
 pub fn parse_wpc_geojson(
     payload: &[u8],
     day: u8,
     source_url: &str,
 ) -> Result<Option<OutlookLayer>, String> {
-    let text = std::str::from_utf8(payload)
-        .map_err(|error| format!("WPC outlook payload is not UTF-8: {error}"))?;
-    let document: Value = serde_json::from_str(text)
-        .map_err(|error| format!("WPC outlook payload is not valid JSON: {error}"))?;
-    let Some(obj) = document.as_object() else {
-        return Err("WPC outlook payload is not a GeoJSON object".into());
-    };
-    let Some(features) = obj.get("features").and_then(Value::as_array) else {
-        return Err("WPC outlook payload has no feature list".into());
-    };
-    if features.is_empty() {
-        return Ok(None);
-    }
-
     let mut areas: Vec<OutlookArea> = Vec::new();
     let mut total_points = 0usize;
     let mut truncated = false;
@@ -122,63 +146,61 @@ pub fn parse_wpc_geojson(
     let mut valid_to: Option<OffsetDateTime> = None;
     let mut issued: Option<OffsetDateTime> = None;
 
-    for feature in features.iter().take(MAX_SHAPES_PER_LAYER) {
-        if truncated {
-            break;
-        }
-        let Some(feature_obj) = feature.as_object() else {
-            continue;
-        };
-        let props = feature_obj.get("properties").and_then(Value::as_object);
-        if let Some(props) = props {
-            valid_from = valid_from.or_else(|| parse_sql_or_epoch_time(props.get("start_time")));
-            valid_to = valid_to.or_else(|| parse_sql_or_epoch_time(props.get("end_time")));
-            issued = issued.or_else(|| parse_sql_or_epoch_time(props.get("issue_time")));
-        }
-        let dn = props.and_then(|p| p.get("dn")).and_then(|v| {
-            if v.is_boolean() {
-                None
-            } else {
-                v.as_i64()
-                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+    let feature_count = stream_feature_collection::<WpcEroProps, _>(
+        payload,
+        "WPC outlook payload",
+        Some(MAX_SHAPES_PER_LAYER),
+        |feature| {
+            let props = feature.properties.as_ref();
+            if let Some(props) = props {
+                valid_from =
+                    valid_from.or_else(|| parse_sql_or_epoch_time(props.start_time.as_ref()));
+                valid_to = valid_to.or_else(|| parse_sql_or_epoch_time(props.end_time.as_ref()));
+                issued = issued.or_else(|| parse_sql_or_epoch_time(props.issue_time.as_ref()));
             }
-        });
-        let outlook_text = props
-            .and_then(|p| p.get("outlook"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        let Some((code, default_desc, rank, fill, stroke)) = ero_category(dn, outlook_text) else {
-            continue;
-        };
-        let description = if outlook_text.is_empty() {
-            default_desc.to_owned()
-        } else {
-            outlook_text.to_owned()
-        };
-
-        for rings in rings_from_geometry(feature_obj.get("geometry")) {
-            let Some(bounds) = bounds_of(&rings) else {
-                continue;
+            let dn = parse_ero_dn(props.and_then(|p| p.dn.as_ref()));
+            let outlook_text = props
+                .and_then(|p| p.outlook.as_ref())
+                .and_then(|v| v.0.as_deref())
+                .map(str::trim)
+                .unwrap_or("");
+            let Some((code, default_desc, rank, fill, stroke)) = ero_category(dn, outlook_text)
+            else {
+                return true;
             };
-            let points: usize = rings.iter().map(Vec::len).sum();
-            if total_points + points > MAX_POINTS_PER_LAYER {
-                truncated = true;
-                break;
+            let description = if outlook_text.is_empty() {
+                default_desc.to_owned()
+            } else {
+                outlook_text.to_owned()
+            };
+
+            for rings in feature.geometry {
+                let Some(bounds) = bounds_of(&rings) else {
+                    continue;
+                };
+                let points: usize = rings.iter().map(Vec::len).sum();
+                if total_points + points > MAX_POINTS_PER_LAYER {
+                    truncated = true;
+                    break;
+                }
+                total_points += points;
+                areas.push(OutlookArea {
+                    rings,
+                    bounds,
+                    stroke: stroke.to_owned(),
+                    fill: fill.to_owned(),
+                    label: code.to_owned(),
+                    description: description.clone(),
+                    rank,
+                    hatch: false,
+                    hatch_level: 0,
+                });
             }
-            total_points += points;
-            areas.push(OutlookArea {
-                rings,
-                bounds,
-                stroke: stroke.to_owned(),
-                fill: fill.to_owned(),
-                label: code.to_owned(),
-                description: description.clone(),
-                rank,
-                hatch: false,
-                hatch_level: 0,
-            });
-        }
+            !truncated
+        },
+    )?;
+    if feature_count == 0 {
+        return Ok(None);
     }
 
     if !matches!((valid_from, valid_to), (Some(from), Some(to)) if from < to) {

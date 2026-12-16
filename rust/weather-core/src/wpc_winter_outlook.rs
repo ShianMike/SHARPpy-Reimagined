@@ -1,13 +1,13 @@
 //! WPC Winter Weather Outlook (WSSI Day 1-3) GeoJSON & QPFHSD discussion client.
 
 use crate::format_rfc3339_utc;
+use crate::geojson_stream::{stream_feature_collection, FeatureProperties, MaybeString};
 use crate::outlook_discussion::{parse_wpc_qpfhsd, OutlookDiscussion};
 use crate::spc_outlook::{
-    bounds_of, format_window_subtitle, rings_from_geometry, OutlookArea, OutlookLayer,
-    MAX_POINTS_PER_LAYER,
+    bounds_of, format_window_subtitle, OutlookArea, OutlookLayer, MAX_POINTS_PER_LAYER,
 };
 use reqwest::{Client, StatusCode};
-use serde_json::Value;
+use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -53,15 +53,19 @@ fn wssi_geojson_url(layer_id: u8) -> String {
 fn wssi_category(
     impact: &str,
 ) -> Option<(&'static str, &'static str, i64, &'static str, &'static str)> {
-    match impact.trim().to_ascii_uppercase().as_str() {
-        "WINTER WEATHER AREA" | "WWA" => {
-            Some(("WWA", "Winter Weather Area", 1, "#D2DFE7", "#7B95A8"))
-        }
-        "MINOR" => Some(("MINOR", "Minor Impacts", 2, "#FAF5A3", "#C9B428")),
-        "MODERATE" => Some(("MODERATE", "Moderate Impacts", 3, "#F7962F", "#B85A00")),
-        "MAJOR" => Some(("MAJOR", "Major Impacts", 4, "#E61F26", "#8F0E14")),
-        "EXTREME" => Some(("EXTREME", "Extreme Impacts", 5, "#7853A1", "#4A2B6E")),
-        _ => None,
+    let trimmed = impact.trim();
+    if trimmed.eq_ignore_ascii_case("WINTER WEATHER AREA") || trimmed.eq_ignore_ascii_case("WWA") {
+        Some(("WWA", "Winter Weather Area", 1, "#D2DFE7", "#7B95A8"))
+    } else if trimmed.eq_ignore_ascii_case("MINOR") {
+        Some(("MINOR", "Minor Impacts", 2, "#FAF5A3", "#C9B428"))
+    } else if trimmed.eq_ignore_ascii_case("MODERATE") {
+        Some(("MODERATE", "Moderate Impacts", 3, "#F7962F", "#B85A00"))
+    } else if trimmed.eq_ignore_ascii_case("MAJOR") {
+        Some(("MAJOR", "Major Impacts", 4, "#E61F26", "#8F0E14"))
+    } else if trimmed.eq_ignore_ascii_case("EXTREME") {
+        Some(("EXTREME", "Extreme Impacts", 5, "#7853A1", "#4A2B6E"))
+    } else {
+        None
     }
 }
 
@@ -132,92 +136,109 @@ fn outer_ring_area(rings: &[Vec<[f64; 2]>]) -> f64 {
     (sum * 0.5).abs()
 }
 
+#[derive(Default, Deserialize)]
+struct WssiProps {
+    #[serde(default)]
+    start_time: Option<MaybeString>,
+    #[serde(default)]
+    end_time: Option<MaybeString>,
+    #[serde(default)]
+    valid_time: Option<MaybeString>,
+    #[serde(default)]
+    issue_time: Option<MaybeString>,
+    #[serde(default)]
+    impact: Option<MaybeString>,
+}
+
+impl<'de> FeatureProperties<'de> for WssiProps {
+    fn wants_geometry(&self) -> bool {
+        let impact_raw = self
+            .impact
+            .as_ref()
+            .and_then(|v| v.0.as_deref())
+            .unwrap_or("");
+        wssi_category(impact_raw).is_some()
+    }
+}
+
 pub fn parse_wssi_geojson(
     payload: &[u8],
     day: u8,
     product_label: &str,
 ) -> Result<Option<OutlookLayer>, String> {
-    let text = std::str::from_utf8(payload)
-        .map_err(|error| format!("WPC WSSI payload is not UTF-8: {error}"))?;
-    let document: Value = serde_json::from_str(text)
-        .map_err(|error| format!("WPC WSSI payload is not valid JSON: {error}"))?;
-    let Some(obj) = document.as_object() else {
-        return Err("WPC WSSI payload is not a GeoJSON object".into());
-    };
-    let Some(features) = obj.get("features").and_then(Value::as_array) else {
-        return Err("WPC WSSI payload has no feature list".into());
-    };
-    if features.is_empty() {
-        return Ok(None);
-    }
-
     let mut valid_from: Option<OffsetDateTime> = None;
     let mut valid_to: Option<OffsetDateTime> = None;
     let mut issued: Option<OffsetDateTime> = None;
     let mut by_tier: BTreeMap<i64, Vec<(f64, OutlookArea)>> = BTreeMap::new();
 
-    for feature in features {
-        let Some(feature_obj) = feature.as_object() else {
-            continue;
-        };
-        let props = feature_obj.get("properties").and_then(Value::as_object);
-        if let Some(props) = props {
-            if valid_from.is_none() {
-                valid_from = props
-                    .get("start_time")
-                    .and_then(Value::as_str)
-                    .and_then(parse_wssi_endpoint);
-            }
-            if valid_to.is_none() {
-                valid_to = props
-                    .get("end_time")
-                    .and_then(Value::as_str)
-                    .and_then(parse_wssi_endpoint);
-            }
-            if (valid_from.is_none() || valid_to.is_none()) && props.get("valid_time").is_some() {
-                if let Some((left, right)) = props
-                    .get("valid_time")
-                    .and_then(Value::as_str)
-                    .and_then(|s| s.split_once(" - "))
-                {
-                    valid_from = valid_from.or_else(|| parse_wssi_endpoint(left));
-                    valid_to = valid_to.or_else(|| parse_wssi_endpoint(right));
+    let feature_count =
+        stream_feature_collection::<WssiProps, _>(payload, "WPC WSSI payload", None, |feature| {
+            let props = feature.properties.as_ref();
+            if let Some(props) = props {
+                if valid_from.is_none() {
+                    valid_from = props
+                        .start_time
+                        .as_ref()
+                        .and_then(|v| v.0.as_deref())
+                        .and_then(parse_wssi_endpoint);
+                }
+                if valid_to.is_none() {
+                    valid_to = props
+                        .end_time
+                        .as_ref()
+                        .and_then(|v| v.0.as_deref())
+                        .and_then(parse_wssi_endpoint);
+                }
+                if valid_from.is_none() || valid_to.is_none() {
+                    if let Some((left, right)) = props
+                        .valid_time
+                        .as_ref()
+                        .and_then(|v| v.0.as_deref())
+                        .and_then(|s| s.split_once(" - "))
+                    {
+                        valid_from = valid_from.or_else(|| parse_wssi_endpoint(left));
+                        valid_to = valid_to.or_else(|| parse_wssi_endpoint(right));
+                    }
+                }
+                if issued.is_none() {
+                    issued = props
+                        .issue_time
+                        .as_ref()
+                        .and_then(|v| v.0.as_deref())
+                        .and_then(parse_wssi_issue_time);
                 }
             }
-            if issued.is_none() {
-                issued = props
-                    .get("issue_time")
-                    .and_then(Value::as_str)
-                    .and_then(parse_wssi_issue_time);
-            }
-        }
-        let impact_raw = props
-            .and_then(|p| p.get("impact"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let Some((code, desc, rank, fill, stroke)) = wssi_category(impact_raw) else {
-            continue;
-        };
-        for rings in rings_from_geometry(feature_obj.get("geometry")) {
-            let Some(bounds) = bounds_of(&rings) else {
-                continue;
+            let impact_raw = props
+                .and_then(|p| p.impact.as_ref())
+                .and_then(|v| v.0.as_deref())
+                .unwrap_or("");
+            let Some((code, desc, rank, fill, stroke)) = wssi_category(impact_raw) else {
+                return true;
             };
-            let area_deg2 = outer_ring_area(&rings);
-            by_tier.entry(rank).or_default().push((
-                area_deg2,
-                OutlookArea {
-                    rings,
-                    bounds,
-                    stroke: stroke.to_owned(),
-                    fill: fill.to_owned(),
-                    label: code.to_owned(),
-                    description: desc.to_owned(),
-                    rank,
-                    hatch: false,
-                    hatch_level: 0,
-                },
-            ));
-        }
+            for rings in feature.geometry {
+                let Some(bounds) = bounds_of(&rings) else {
+                    continue;
+                };
+                let area_deg2 = outer_ring_area(&rings);
+                by_tier.entry(rank).or_default().push((
+                    area_deg2,
+                    OutlookArea {
+                        rings,
+                        bounds,
+                        stroke: stroke.to_owned(),
+                        fill: fill.to_owned(),
+                        label: code.to_owned(),
+                        description: desc.to_owned(),
+                        rank,
+                        hatch: false,
+                        hatch_level: 0,
+                    },
+                ));
+            }
+            true
+        })?;
+    if feature_count == 0 {
+        return Ok(None);
     }
 
     if !matches!((valid_from, valid_to), (Some(from), Some(to)) if from < to) {

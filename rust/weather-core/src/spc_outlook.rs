@@ -4,10 +4,12 @@ pub(crate) mod affected_areas;
 pub mod forecast;
 
 use crate::format_rfc3339_utc;
+use crate::geojson_stream::{
+    stream_feature_collection, FeatureProperties, MaybeI64NoBool, MaybeString, SpcLabelValue,
+};
 use crate::outlook_discussion::{parse_spc_discussion, OutlookDiscussion};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -19,10 +21,7 @@ const CONVECTIVE_DAY_START_HOUR: u8 = 12;
 const MAX_CANDIDATES: usize = 12;
 const MAX_OUTLOOK_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_SHAPES_PER_LAYER: usize = 256;
-const MAX_RINGS_PER_SHAPE: usize = 512;
-const MAX_POINTS_PER_RING: usize = 100_000;
 pub(crate) const MAX_POINTS_PER_LAYER: usize = 500_000;
-const MIN_RING_POINTS: usize = 3;
 const LIVE_CACHE_TTL: Duration = Duration::from_secs(300);
 const ARCHIVE_CACHE_TTL: Duration = Duration::from_secs(24 * 3600);
 const MISS_CACHE_TTL: Duration = Duration::from_secs(900);
@@ -421,8 +420,8 @@ fn display_label(product: &str, raw: &str) -> String {
     }
 }
 
-fn colour_or_fallback(value: Option<&Value>, fallback: &str) -> String {
-    if let Some(text) = value.and_then(Value::as_str) {
+fn colour_or_fallback(value: Option<&str>, fallback: &str) -> String {
+    if let Some(text) = value {
         let trimmed = text.trim();
         if trimmed.len() == 7
             && trimmed.starts_with('#')
@@ -434,8 +433,8 @@ fn colour_or_fallback(value: Option<&Value>, fallback: &str) -> String {
     fallback.to_owned()
 }
 
-fn parse_stamp(value: Option<&Value>) -> Option<OffsetDateTime> {
-    let text = value.and_then(Value::as_str)?;
+fn parse_stamp(value: Option<&str>) -> Option<OffsetDateTime> {
+    let text = value?;
     if text.len() != 12 || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -450,67 +449,36 @@ fn parse_stamp(value: Option<&Value>) -> Option<OffsetDateTime> {
     Some(PrimitiveDateTime::new(date, time).assume_utc())
 }
 
-fn parse_ring(raw_ring: &Value) -> Option<Vec<[f64; 2]>> {
-    let items = raw_ring.as_array()?;
-    if items.len() > MAX_POINTS_PER_RING {
-        return None;
-    }
-    let mut points: Vec<[f64; 2]> = Vec::new();
-    for item in items {
-        let pair = item.as_array()?;
-        if pair.len() < 2 {
-            continue;
-        }
-        let (Some(lon), Some(lat)) = (pair[0].as_f64(), pair[1].as_f64()) else {
-            continue;
-        };
-        if !lon.is_finite()
-            || !lat.is_finite()
-            || !(-180.0..=180.0).contains(&lon)
-            || !(-90.0..=90.0).contains(&lat)
-        {
-            continue;
-        }
-        if points.last() == Some(&[lon, lat]) {
-            continue;
-        }
-        points.push([lon, lat]);
-    }
-    if points.len() > 1 && points.first() == points.last() {
-        points.pop();
-    }
-    (points.len() >= MIN_RING_POINTS).then_some(points)
+#[derive(Default, Deserialize)]
+struct SpcProps {
+    #[serde(default, rename = "VALID")]
+    valid: Option<MaybeString>,
+    #[serde(default, rename = "EXPIRE")]
+    expire: Option<MaybeString>,
+    #[serde(default, rename = "ISSUE")]
+    issue: Option<MaybeString>,
+    #[serde(default, rename = "DN")]
+    dn: Option<MaybeI64NoBool>,
+    #[serde(default, rename = "LABEL")]
+    label: Option<SpcLabelValue>,
+    #[serde(default, rename = "LABEL2")]
+    label2: Option<MaybeString>,
+    #[serde(default)]
+    stroke: Option<MaybeString>,
+    #[serde(default)]
+    fill: Option<MaybeString>,
 }
 
-pub(crate) fn rings_from_geometry(geometry: Option<&Value>) -> Vec<Vec<Vec<[f64; 2]>>> {
-    let Some(obj) = geometry.and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
-    let Some(coords) = obj.get("coordinates").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let raw_polygons: Vec<&Value> = match kind {
-        "Polygon" => vec![obj.get("coordinates").expect("checked above")],
-        "MultiPolygon" => coords.iter().collect(),
-        _ => return Vec::new(),
-    };
-    let mut groups = Vec::new();
-    for raw_polygon in raw_polygons {
-        let Some(raw_rings) = raw_polygon.as_array() else {
-            continue;
-        };
-        let mut rings = Vec::new();
-        for raw_ring in raw_rings.iter().take(MAX_RINGS_PER_SHAPE) {
-            if let Some(ring) = parse_ring(raw_ring) {
-                rings.push(ring);
-            }
-        }
-        if !rings.is_empty() {
-            groups.push(rings);
-        }
+impl<'de> FeatureProperties<'de> for SpcProps {
+    fn wants_geometry(&self) -> bool {
+        let dn = self.dn.as_ref().and_then(|v| v.0);
+        let code = self
+            .label
+            .as_ref()
+            .and_then(|v| v.0.as_deref())
+            .unwrap_or("");
+        !(dn == Some(0) || (code.is_empty() && dn.is_none()))
     }
-    groups
 }
 
 pub(crate) fn bounds_of(rings: &[Vec<[f64; 2]>]) -> Option<[f64; 4]> {
@@ -596,17 +564,6 @@ pub fn parse_outlook(
     label: &str,
     product: &str,
 ) -> Result<OutlookLayer, String> {
-    let text = std::str::from_utf8(payload)
-        .map_err(|error| format!("outlook payload is not UTF-8: {error}"))?;
-    let document: Value = serde_json::from_str(text)
-        .map_err(|error| format!("outlook payload is not valid JSON: {error}"))?;
-    let Some(obj) = document.as_object() else {
-        return Err("outlook payload is not a GeoJSON object".into());
-    };
-    let Some(features) = obj.get("features").and_then(Value::as_array) else {
-        return Err("outlook payload has no feature list".into());
-    };
-
     let mut areas: Vec<OutlookArea> = Vec::new();
     let mut total_points = 0;
     let mut truncated = false;
@@ -614,73 +571,76 @@ pub fn parse_outlook(
     let mut valid_to: Option<OffsetDateTime> = None;
     let mut issued: Option<OffsetDateTime> = None;
 
-    for feature in features.iter().take(MAX_SHAPES_PER_LAYER) {
-        if truncated {
-            break;
-        }
-        let Some(feature_obj) = feature.as_object() else {
-            continue;
-        };
-        let props = feature_obj.get("properties").and_then(Value::as_object);
-        if let Some(props) = props {
-            valid_from = valid_from.or_else(|| parse_stamp(props.get("VALID")));
-            valid_to = valid_to.or_else(|| parse_stamp(props.get("EXPIRE")));
-            issued = issued.or_else(|| parse_stamp(props.get("ISSUE")));
-        }
-        let dn = props.and_then(|p| p.get("DN")).and_then(|v| {
-            if v.is_boolean() {
-                None
-            } else {
-                v.as_i64()
+    stream_feature_collection::<SpcProps, _>(
+        payload,
+        "outlook payload",
+        Some(MAX_SHAPES_PER_LAYER),
+        |feature| {
+            let props = feature.properties.as_ref();
+            if let Some(props) = props {
+                valid_from = valid_from
+                    .or_else(|| parse_stamp(props.valid.as_ref().and_then(|v| v.0.as_deref())));
+                valid_to = valid_to
+                    .or_else(|| parse_stamp(props.expire.as_ref().and_then(|v| v.0.as_deref())));
+                issued = issued
+                    .or_else(|| parse_stamp(props.issue.as_ref().and_then(|v| v.0.as_deref())));
             }
-        });
-        let code = props
-            .and_then(|p| p.get("LABEL"))
-            .and_then(|v| match v {
-                Value::Null => None,
-                Value::String(s) => Some(s.trim().to_owned()),
-                other => Some(other.to_string().trim().to_owned()),
-            })
-            .unwrap_or_default();
-        if dn == Some(0) || (code.is_empty() && dn.is_none()) {
-            continue;
-        }
-        let (default_name, rank, default_stroke, default_fill, hatch, hatch_level) =
-            feature_style(product, dn, &code);
-        let description = props
-            .and_then(|p| p.get("LABEL2"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&default_name)
-            .to_owned();
-        let stroke = colour_or_fallback(props.and_then(|p| p.get("stroke")), default_stroke);
-        let fill = colour_or_fallback(props.and_then(|p| p.get("fill")), default_fill);
-        let display = display_label(product, &code);
+            let dn = props.and_then(|p| p.dn.as_ref()).and_then(|v| v.0);
+            let code = props
+                .and_then(|p| p.label.as_ref())
+                .and_then(|v| v.0.as_deref())
+                .unwrap_or("");
+            if dn == Some(0) || (code.is_empty() && dn.is_none()) {
+                return true;
+            }
+            let (default_name, rank, default_stroke, default_fill, hatch, hatch_level) =
+                feature_style(product, dn, code);
+            let description = props
+                .and_then(|p| p.label2.as_ref())
+                .and_then(|v| v.0.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&default_name)
+                .to_owned();
+            let stroke = colour_or_fallback(
+                props
+                    .and_then(|p| p.stroke.as_ref())
+                    .and_then(|v| v.0.as_deref()),
+                default_stroke,
+            );
+            let fill = colour_or_fallback(
+                props
+                    .and_then(|p| p.fill.as_ref())
+                    .and_then(|v| v.0.as_deref()),
+                default_fill,
+            );
+            let display = display_label(product, code);
 
-        for rings in rings_from_geometry(feature_obj.get("geometry")) {
-            let Some(bounds) = bounds_of(&rings) else {
-                continue;
-            };
-            let points: usize = rings.iter().map(Vec::len).sum();
-            if total_points + points > MAX_POINTS_PER_LAYER {
-                truncated = true;
-                break;
+            for rings in feature.geometry {
+                let Some(bounds) = bounds_of(&rings) else {
+                    continue;
+                };
+                let points: usize = rings.iter().map(Vec::len).sum();
+                if total_points + points > MAX_POINTS_PER_LAYER {
+                    truncated = true;
+                    break;
+                }
+                total_points += points;
+                areas.push(OutlookArea {
+                    rings,
+                    bounds,
+                    stroke: stroke.clone(),
+                    fill: fill.clone(),
+                    label: display.clone(),
+                    description: description.clone(),
+                    rank,
+                    hatch,
+                    hatch_level,
+                });
             }
-            total_points += points;
-            areas.push(OutlookArea {
-                rings,
-                bounds,
-                stroke: stroke.clone(),
-                fill: fill.clone(),
-                label: display.clone(),
-                description: description.clone(),
-                rank,
-                hatch,
-                hatch_level,
-            });
-        }
-    }
+            !truncated
+        },
+    )?;
 
     areas.sort_by_key(|area| area.rank);
     let layer_bounds = if areas.is_empty() {

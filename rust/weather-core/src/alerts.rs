@@ -50,17 +50,17 @@ impl AlertsClient {
             async { tokio::try_join!(self.colours(0), self.colours(1)) },
             async { tokio::try_join!(self.collection(0), self.collection(1)) }
         )?;
-        let snapshot = parse::snapshot(
+        let snapshot = parse::snapshot_bytes(
             valid_time,
             now,
-            storms,
-            zones,
+            &storms,
+            &zones,
             &storm_colours,
             &zone_colours,
         )?;
         if snapshot.1 {
-            parse::confirm_empty(
-                self.json(Url::parse(CAP).expect("static CAP URL")).await?,
+            parse::confirm_empty_bytes(
+                &self.bytes(Url::parse(CAP).expect("static CAP URL")).await?,
                 now,
             )?;
         }
@@ -84,7 +84,7 @@ impl AlertsClient {
         Ok(colours)
     }
 
-    async fn collection(&self, layer: usize) -> Result<Value, String> {
+    async fn collection(&self, layer: usize) -> Result<Vec<u8>, String> {
         let mut url = Url::parse(&format!("{BASE}/{layer}/query")).expect("static NWS URL");
         url.query_pairs_mut().extend_pairs([
             ("f", "geojson"),
@@ -98,10 +98,10 @@ impl AlertsClient {
             url.query_pairs_mut()
                 .append_pair("maxAllowableOffset", "0.001");
         }
-        self.json(url).await
+        self.bytes(url).await
     }
 
-    async fn json(&self, url: Url) -> Result<Value, String> {
+    async fn bytes(&self, url: Url) -> Result<Vec<u8>, String> {
         let response = self
             .client
             .as_ref()
@@ -113,7 +113,11 @@ impl AlertsClient {
             .map_err(|error| format!("NWS alerts could not be read: {error}"))?
             .error_for_status()
             .map_err(|error| format!("NWS alerts could not be read: {error}"))?;
-        let body = crate::http::body(response, MAX_BYTES).await?;
+        crate::http::body(response, MAX_BYTES).await
+    }
+
+    async fn json(&self, url: Url) -> Result<Value, String> {
+        let body = self.bytes(url).await?;
         let payload: Value = serde_json::from_slice(&body)
             .map_err(|error| format!("NWS alerts could not be read: {error}"))?;
         if !payload.is_object() || payload.get("error").is_some() {

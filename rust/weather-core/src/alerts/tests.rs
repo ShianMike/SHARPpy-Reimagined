@@ -204,6 +204,66 @@ fn cap_check_prevents_false_all_clear_and_rejects_pagination() {
     assert!(snapshot(vec![feature("warning", "W")], vec![]).unwrap().1);
 }
 
+#[test]
+fn streaming_alert_bytes_handles_inverted_keys_error_envelopes_and_ring_error_precedence() {
+    let sc = colours(0);
+    let zc = colours(1);
+
+    // 1. ArcGIS `"error"` envelope and non-object top-level JSON are rejected cleanly.
+    assert_eq!(
+        parse::snapshot_bytes(
+            now(),
+            now(),
+            br#"{"error":{"code":500,"message":"ArcGIS error"}}"#,
+            br#"{"features":[]}"#,
+            &sc,
+            &zc,
+        )
+        .unwrap_err(),
+        "NWS did not return a usable alert collection"
+    );
+    assert!(
+        parse::snapshot_bytes(now(), now(), b"{broken", br#"{"features":[]}"#, &sc, &zc)
+            .unwrap_err()
+            .starts_with("NWS alerts could not be read:")
+    );
+
+    // 2. `"geometry"` before `"properties"` and `"coordinates"` before `"type"` succeeds on valid polygons
+    //    and enforces `MAX_ALERT_POINTS` without allocating unbounded buffers.
+    let inverted_valid = br#"{"features":[{
+        "geometry":{
+            "coordinates":[[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]],
+            "type":"Polygon"
+        },
+        "properties":{
+            "cap_id":"inv-1","sig":"W","phenom":"TO","prod_type":"Tornado Warning",
+            "issuance":"2026-10-04T20:45:00Z","expiration":"2026-10-04T22:00:00Z",
+            "wfo":"KOUN","url":"https://api.weather.gov/alerts/inv-1"
+        }
+    }]}"#;
+    let (snap, _) = parse::snapshot_bytes(
+        now(),
+        now(),
+        inverted_valid,
+        br#"{"features":[]}"#,
+        &sc,
+        &zc,
+    )
+    .unwrap();
+    assert_eq!(snap.alerts.len(), 1);
+    assert_eq!(snap.alerts[0].id, "inv-1");
+
+    // 3. When ring 0 is unclosed and ring 1 exceeds 250,000 points, ring 0's unclosed-boundary error
+    //    is reported first (preserving exact ring-by-ring error precedence).
+    let unclosed = vec![[-98.0, 34.0], [-96.0, 34.0], [-96.0, 36.0], [-97.0, 34.0]];
+    let huge = vec![[-98.0, 34.0]; 250_001];
+    let mut item = feature("warning", "W");
+    item["geometry"] = json!({"coordinates": [unclosed, huge], "type": "Polygon"});
+    assert!(snapshot(vec![item], vec![])
+        .unwrap_err()
+        .contains("unclosed alert boundary"));
+}
+
 #[tokio::test]
 async fn uncached_history_is_rejected_before_the_network() {
     let client = AlertsClient::default();

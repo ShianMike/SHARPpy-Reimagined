@@ -5,6 +5,7 @@ pub mod animation;
 pub mod australian_radar;
 pub mod bridge_cache;
 pub mod dwd_radar;
+pub(crate) mod geojson_stream;
 pub mod github_star;
 pub mod hgt500_climatology;
 mod http;

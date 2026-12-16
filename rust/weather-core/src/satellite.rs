@@ -2,10 +2,11 @@
 
 use crate::format_rfc3339_utc;
 use crate::polar_radar::Bounds;
-use hdf5_reader::{ByteOrder, Datatype, Hdf5File, OpenOptions};
+use hdf5_reader::{ByteOrder, Datatype, H5Type, Hdf5File, OpenOptions, SliceInfo, SliceInfoElem};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 use time::{Date, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
@@ -77,12 +78,26 @@ pub fn choose_satellite(bounds: Bounds) -> &'static str {
     }
 }
 
-fn xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let (_, rest) = xml.split_once(&open)?;
-    let (value, _) = rest.split_once(&close)?;
+fn xml_tag<'a>(xml: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let (_, rest) = xml.split_once(open)?;
+    let (value, _) = rest.split_once(close)?;
     Some(value)
+}
+
+fn contains_xml_decl(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find("<!") {
+        let pos = offset + rel;
+        let tail = &bytes[pos..];
+        if (tail.len() >= 9 && tail[..9].eq_ignore_ascii_case(b"<!DOCTYPE"))
+            || (tail.len() >= 8 && tail[..8].eq_ignore_ascii_case(b"<!ENTITY"))
+        {
+            return true;
+        }
+        offset = pos + 2;
+    }
+    false
 }
 
 fn parse_abi_channel(key: &str) -> Option<u8> {
@@ -136,10 +151,7 @@ pub fn parse_listing(
         channel_spec(channel).ok_or("unknown GOES satellite or channel")?;
     let text = std::str::from_utf8(payload)
         .map_err(|error| format!("GOES listing is not valid XML: {error}"))?;
-    if text.to_ascii_uppercase().contains("<!DOCTYPE")
-        || text.to_ascii_uppercase().contains("<!ENTITY")
-        || !text.contains("<ListBucketResult")
-    {
+    if contains_xml_decl(text) || !text.contains("<ListBucketResult") {
         return Err("GOES listing is not valid XML".into());
     }
     let marker = format!("_{satellite}_");
@@ -148,7 +160,7 @@ pub fn parse_listing(
         let Some((body, _)) = chunk.split_once("</Contents>") else {
             return Err("GOES listing is not valid XML".into());
         };
-        let Some(key) = xml_tag(body, "Key") else {
+        let Some(key) = xml_tag(body, "<Key>", "</Key>") else {
             continue;
         };
         if !key.ends_with(".nc") || !key.contains(&marker) {
@@ -160,7 +172,8 @@ pub fn parse_listing(
         let Some(scan) = parse_abi_scan_start(key) else {
             continue;
         };
-        let size_bytes = xml_tag(body, "Size").and_then(|s| s.trim().parse::<usize>().ok());
+        let size_bytes =
+            xml_tag(body, "<Size>", "</Size>").and_then(|s| s.trim().parse::<usize>().ok());
         candidates.push(SatelliteCandidate {
             satellite: satellite.to_owned(),
             channel: channel.to_owned(),
@@ -338,47 +351,628 @@ fn read_axis(dataset: &hdf5_reader::Dataset, len: usize) -> Result<Vec<f64>, Str
     Ok((0..len).map(|i| samples.value(i)).collect())
 }
 
-// GOES fixed-grid axes normally have nearly uniform spacing. Use the
-// endpoints to predict a bracket, then verify it against the actual samples.
-fn axis_lookup(axis: &[f64]) -> impl Fn(f64) -> Option<usize> + Copy + '_ {
-    let first = axis[0];
-    let last = axis[axis.len() - 1];
-    let ascending = last > first;
-    let ordered = axis
-        .windows(2)
-        .all(|w| if ascending { w[0] < w[1] } else { w[0] > w[1] });
-    let scale = (axis.len() - 1) as f64 / (last - first);
-    move |value| {
-        if !value.is_finite() || value < first.min(last) || value > first.max(last) {
+struct AxisLookup<'a> {
+    axis: &'a [f64],
+    first: f64,
+    min_v: f64,
+    max_v: f64,
+    ascending: bool,
+    ordered: bool,
+    scale: f64,
+    edges: Vec<f64>,
+    inv_edge_span: f64,
+    use_tan: bool,
+}
+
+#[derive(Clone, Copy)]
+struct AxisCursor {
+    hint: usize,
+    step: isize,
+    lo: f64,
+    hi: f64,
+    idx: usize,
+}
+
+impl AxisCursor {
+    #[inline(always)]
+    const fn new() -> Self {
+        Self {
+            hint: 0,
+            step: 0,
+            lo: f64::INFINITY,
+            hi: f64::NEG_INFINITY,
+            idx: 0,
+        }
+    }
+}
+
+impl<'a> AxisLookup<'a> {
+    const SAFE_ANGLE_LIMIT: f64 = 1.4;
+    const EDGE_MARGIN: f64 = 1e-11;
+
+    fn new(axis: &'a [f64], use_tan: bool) -> Self {
+        let n = axis.len();
+        let first = axis[0];
+        let last = axis[n - 1];
+        let ascending = last > first;
+        let min_v = first.min(last);
+        let max_v = first.max(last);
+        let ordered = axis
+            .windows(2)
+            .all(|w| if ascending { w[0] < w[1] } else { w[0] > w[1] });
+        let scale = (n - 1) as f64 / (last - first);
+        let (edges, inv_edge_span) =
+            if ordered && min_v >= -Self::SAFE_ANGLE_LIMIT && max_v <= Self::SAFE_ANGLE_LIMIT {
+                let transform = |v: f64| if use_tan { v.tan() } else { v.sin() };
+                let mut edges = Vec::with_capacity(n + 1);
+                if ascending {
+                    edges.push(transform(axis[0]));
+                    for w in axis.windows(2) {
+                        edges.push(transform(0.5 * (w[0] + w[1])));
+                    }
+                    edges.push(transform(axis[n - 1]));
+                } else {
+                    edges.push(transform(axis[n - 1]));
+                    for i in (1..n).rev() {
+                        edges.push(transform(0.5 * (axis[i - 1] + axis[i])));
+                    }
+                    edges.push(transform(axis[0]));
+                }
+                let span = edges[n] - edges[0];
+                if span > 0.0 && span.is_finite() {
+                    (edges, (n as f64) / span)
+                } else {
+                    (Vec::new(), 0.0)
+                }
+            } else {
+                (Vec::new(), 0.0)
+            };
+        Self {
+            axis,
+            first,
+            min_v,
+            max_v,
+            ascending,
+            ordered,
+            scale,
+            edges,
+            inv_edge_span,
+            use_tan,
+        }
+    }
+
+    #[inline]
+    fn exact_angle(&self, value: f64) -> Option<usize> {
+        if !value.is_finite() || value < self.min_v || value > self.max_v {
             return None;
         }
+        let n = self.axis.len();
         let before = |&entry: &f64| {
-            if ascending {
+            if self.ascending {
                 entry < value
             } else {
                 entry > value
             }
         };
-        let guess = (((value - first) * scale) as usize).min(axis.len() - 2);
-        let lower = if ordered && before(&axis[guess]) && !before(&axis[guess + 1]) {
+        let guess = (((value - self.first) * self.scale) as usize).min(n - 2);
+        let lower = if self.ordered && before(&self.axis[guess]) && !before(&self.axis[guess + 1]) {
             guess
         } else {
-            axis.partition_point(before).clamp(1, axis.len() - 1) - 1
+            self.axis.partition_point(before).clamp(1, n - 1) - 1
         };
         let upper = lower + 1;
         Some(
-            if (axis[upper] - value).abs() < (axis[lower] - value).abs() {
+            if (self.axis[upper] - value).abs() < (self.axis[lower] - value).abs() {
                 upper
             } else {
                 lower
             },
         )
     }
+
+    #[inline(always)]
+    fn bin_to_index(&self, bin: usize) -> usize {
+        if self.ascending {
+            bin
+        } else {
+            self.axis.len() - 1 - bin
+        }
+    }
+
+    #[inline(always)]
+    fn accept_bin(&self, u: f64, bin: usize, cursor: &mut AxisCursor) -> Option<usize> {
+        let lo = self.edges[bin] + Self::EDGE_MARGIN;
+        let hi = self.edges[bin + 1] - Self::EDGE_MARGIN;
+        if u > lo && u < hi {
+            let idx = self.bin_to_index(bin);
+            cursor.step = bin as isize - cursor.hint as isize;
+            cursor.hint = bin;
+            cursor.lo = lo;
+            cursor.hi = hi;
+            cursor.idx = idx;
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    fn lookup_ratio(&self, u: f64, cursor: &mut AxisCursor) -> Option<usize> {
+        if u > cursor.lo && u < cursor.hi {
+            return Some(cursor.idx);
+        }
+        self.lookup_ratio_slow(u, cursor)
+    }
+
+    #[inline]
+    fn lookup_ratio_slow(&self, u: f64, cursor: &mut AxisCursor) -> Option<usize> {
+        if !u.is_finite() {
+            return None;
+        }
+        let edges = &self.edges;
+        if edges.is_empty() {
+            let angle = if self.use_tan { u.atan() } else { u.asin() };
+            return self.exact_angle(angle);
+        }
+        let n = self.axis.len();
+        let lo0 = edges[0];
+        let hi_n = edges[n];
+        if u < lo0 - Self::EDGE_MARGIN || u > hi_n + Self::EDGE_MARGIN {
+            return None;
+        }
+        if u <= lo0 + Self::EDGE_MARGIN || u >= hi_n - Self::EDGE_MARGIN {
+            let angle = if self.use_tan { u.atan() } else { u.asin() };
+            return self.exact_angle(angle);
+        }
+        let pred = (cursor.hint as isize + cursor.step).clamp(0, (n - 1) as isize) as usize;
+        if let Some(idx) = self.accept_bin(u, pred, cursor) {
+            return Some(idx);
+        }
+        if pred + 1 < n {
+            if let Some(idx) = self.accept_bin(u, pred + 1, cursor) {
+                return Some(idx);
+            }
+        }
+        if pred > 0 {
+            if let Some(idx) = self.accept_bin(u, pred - 1, cursor) {
+                return Some(idx);
+            }
+        }
+        let g = (((u - lo0) * self.inv_edge_span) as usize).min(n - 1);
+        if let Some(idx) = self.accept_bin(u, g, cursor) {
+            return Some(idx);
+        }
+        let b = edges
+            .partition_point(|&e| e <= u)
+            .saturating_sub(1)
+            .min(n - 1);
+        if let Some(idx) = self.accept_bin(u, b, cursor) {
+            return Some(idx);
+        }
+        let angle = if self.use_tan { u.atan() } else { u.asin() };
+        self.exact_angle(angle)
+    }
 }
 
-fn colour_visible(value: f64) -> [u8; 3] {
+#[cfg(test)]
+fn axis_lookup(axis: &[f64]) -> impl Fn(f64) -> Option<usize> + '_ {
+    let lookup = AxisLookup::new(axis, true);
+    move |value| lookup.exact_angle(value)
+}
+
+struct SampleMeta {
+    fill: Option<f64>,
+    scale: f64,
+    offset: f64,
+    unsigned_attr: bool,
+}
+
+fn read_sample_meta(dataset: &hdf5_reader::Dataset, default_fill: Option<f64>) -> SampleMeta {
+    let fill = dataset
+        .attribute("_FillValue")
+        .ok()
+        .and_then(|a| a.read_as_f64().ok())
+        .or(default_fill);
+    let scale = dataset
+        .attribute("scale_factor")
+        .ok()
+        .and_then(|a| a.read_as_f64().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(1.0);
+    let offset = dataset
+        .attribute("add_offset")
+        .ok()
+        .and_then(|a| a.read_as_f64().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    let unsigned_attr = dataset
+        .attribute("_Unsigned")
+        .ok()
+        .and_then(|a| a.read_string().ok())
+        .is_some_and(|s| s.eq_ignore_ascii_case("true"));
+    SampleMeta {
+        fill,
+        scale,
+        offset,
+        unsigned_attr,
+    }
+}
+
+enum TypedData {
+    U8(Vec<u8>),
+    I8(Vec<i8>),
+    U16(Vec<u16>),
+    I16(Vec<i16>),
+    F32(Vec<f32>),
+    F64(Vec<f64>),
+}
+
+struct GridSamples {
+    data: TypedData,
+    unsigned_attr: bool,
+    fill: Option<f64>,
+    scale: f64,
+    offset: f64,
+}
+
+impl GridSamples {
+    #[inline]
+    fn value(&self, index: usize) -> f64 {
+        let scale_float = |value: f64, tolerance: f64| {
+            if !value.is_finite()
+                || self
+                    .fill
+                    .is_some_and(|f| (value - f).abs() <= tolerance * f.abs().max(1.0))
+            {
+                f64::NAN
+            } else {
+                value * self.scale + self.offset
+            }
+        };
+        let value = match &self.data {
+            TypedData::U8(v) => f64::from(v[index]),
+            TypedData::I8(v) => {
+                if self.unsigned_attr {
+                    f64::from(v[index] as u8)
+                } else {
+                    f64::from(v[index])
+                }
+            }
+            TypedData::U16(v) => f64::from(v[index]),
+            TypedData::I16(v) => {
+                if self.unsigned_attr {
+                    f64::from(v[index] as u16)
+                } else {
+                    f64::from(v[index])
+                }
+            }
+            TypedData::F32(v) => return scale_float(f64::from(v[index]), 1e-6),
+            TypedData::F64(v) => return scale_float(v[index], 1e-12),
+        };
+        if self.fill == Some(value) {
+            f64::NAN
+        } else {
+            value * self.scale + self.offset
+        }
+    }
+
+    fn build_dqf_ok_byte_lut(&self) -> Option<[bool; 256]> {
+        let signed = match &self.data {
+            TypedData::U8(_) => false,
+            TypedData::I8(_) => !self.unsigned_attr,
+            _ => return None,
+        };
+        let mut lut = [false; 256];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            let raw_f = if signed {
+                f64::from(i as i8)
+            } else {
+                f64::from(i as u8)
+            };
+            if self.fill != Some(raw_f) {
+                let flag = raw_f * self.scale + self.offset;
+                *slot = flag.is_finite() && flag <= 1.0;
+            }
+        }
+        Some(lut)
+    }
+
+    fn build_visible_lut(&self, total_pixels: usize) -> Option<Vec<[u8; 2]>> {
+        let (len, signed) = match &self.data {
+            TypedData::U8(_) => (256, false),
+            TypedData::I8(_) => (256, !self.unsigned_attr),
+            TypedData::U16(_) if total_pixels >= 65_536 => (65_536, false),
+            TypedData::I16(_) if total_pixels >= 65_536 => (65_536, !self.unsigned_attr),
+            _ => return None,
+        };
+        let mut lut = vec![[0_u8; 2]; len];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            let raw_f = if len == 256 {
+                if signed {
+                    f64::from(i as i8)
+                } else {
+                    f64::from(i as u8)
+                }
+            } else if signed {
+                f64::from(i as i16)
+            } else {
+                f64::from(i as u16)
+            };
+            if self.fill == Some(raw_f) {
+                continue;
+            }
+            let val = raw_f * self.scale + self.offset;
+            if !val.is_finite() {
+                continue;
+            }
+            let grey = if val <= 0.0 {
+                0
+            } else if val >= 1.2 {
+                255
+            } else {
+                colour_visible_grey(val)
+            };
+            *slot = [grey, 255];
+        }
+        Some(lut)
+    }
+
+    fn build_infrared_lut(&self, total_pixels: usize) -> Option<Vec<[u8; 4]>> {
+        let (len, signed) = match &self.data {
+            TypedData::U8(_) => (256, false),
+            TypedData::I8(_) => (256, !self.unsigned_attr),
+            TypedData::U16(_) if total_pixels >= 65_536 => (65_536, false),
+            TypedData::I16(_) if total_pixels >= 65_536 => (65_536, !self.unsigned_attr),
+            _ => return None,
+        };
+        let mut lut = vec![[0_u8; 4]; len];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            let raw_f = if len == 256 {
+                if signed {
+                    f64::from(i as i8)
+                } else {
+                    f64::from(i as u8)
+                }
+            } else if signed {
+                f64::from(i as i16)
+            } else {
+                f64::from(i as u16)
+            };
+            if self.fill == Some(raw_f) {
+                continue;
+            }
+            let val = raw_f * self.scale + self.offset;
+            if !val.is_finite() {
+                continue;
+            }
+            let rgb = if val >= 310.0 {
+                [15, 20, 30]
+            } else if val <= 190.0 {
+                [255, 255, 255]
+            } else {
+                colour_infrared(val)
+            };
+            *slot = [rgb[0], rgb[1], rgb[2], 255];
+        }
+        Some(lut)
+    }
+}
+
+fn read_slice_2d<T: H5Type>(
+    dataset: &hdf5_reader::Dataset,
+    y0: usize,
+    y1: usize,
+    x0: usize,
+    x1: usize,
+) -> Result<Vec<T>, String> {
+    let selection = SliceInfo {
+        selections: vec![
+            SliceInfoElem::Slice {
+                start: y0 as u64,
+                end: y1 as u64,
+                step: 1,
+            },
+            SliceInfoElem::Slice {
+                start: x0 as u64,
+                end: x1 as u64,
+                step: 1,
+            },
+        ],
+    };
+    let arr = dataset
+        .read_slice::<T>(&selection)
+        .map_err(|e| e.to_string())?;
+    let expected = (y1 - y0) * (x1 - x0);
+    let (vec, offset) = arr.into_raw_vec_and_offset();
+    if offset == Some(0) && vec.len() == expected {
+        Ok(vec)
+    } else {
+        Err("GOES slice storage was not contiguous".into())
+    }
+}
+
+fn read_typed_region<T: H5Type + Default + Copy + Send + Sync>(
+    dataset: &hdf5_reader::Dataset,
+    y0: usize,
+    y1: usize,
+    x0: usize,
+    x1: usize,
+    workers: usize,
+) -> Result<Vec<T>, String> {
+    let sub_ny = y1 - y0;
+    let sub_nx = x1 - x0;
+    let Some(chunks) = dataset.chunks() else {
+        return read_slice_2d::<T>(dataset, y0, y1, x0, x1);
+    };
+    if workers <= 1 || chunks.len() != 2 {
+        return read_slice_2d::<T>(dataset, y0, y1, x0, x1);
+    }
+    let cy = (chunks[0] as usize).max(1);
+    let cx = (chunks[1] as usize).max(1);
+    let cr0 = y0 / cy;
+    let cr1 = (y1 - 1) / cy;
+    let cc0 = x0 / cx;
+    let cc1 = (x1 - 1) / cx;
+    let num_cr = cr1 - cr0 + 1;
+    let num_cc = cc1 - cc0 + 1;
+    if num_cr * num_cc <= 1 {
+        return read_slice_2d::<T>(dataset, y0, y1, x0, x1);
+    }
+    if num_cr >= workers || num_cc == 1 {
+        let mut bands = Vec::new();
+        let bands_count = workers.min(num_cr);
+        let cr_per_band = num_cr.div_ceil(bands_count);
+        for b in 0..bands_count {
+            let b_cr0 = cr0 + b * cr_per_band;
+            if b_cr0 > cr1 {
+                break;
+            }
+            let b_cr1 = (b_cr0 + cr_per_band - 1).min(cr1);
+            let r0 = (b_cr0 * cy).max(y0);
+            let r1 = ((b_cr1 + 1) * cy).min(y1);
+            bands.push((r0, r1));
+        }
+        let mut out = vec![T::default(); sub_ny * sub_nx];
+        let mut slices: Vec<(usize, usize, &mut [T])> = Vec::with_capacity(bands.len());
+        let mut rest = out.as_mut_slice();
+        for (r0, r1) in bands {
+            let len = (r1 - r0) * sub_nx;
+            let (head, tail) = rest.split_at_mut(len);
+            slices.push((r0, r1, head));
+            rest = tail;
+        }
+        let results: Vec<Result<(), String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = slices
+                .into_iter()
+                .map(|(r0, r1, dst)| {
+                    scope.spawn(move || {
+                        let band = read_slice_2d::<T>(dataset, r0, r1, x0, x1)?;
+                        dst.copy_from_slice(&band);
+                        Ok(())
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("hdf5 band worker"))
+                .collect()
+        });
+        for res in results {
+            res?;
+        }
+        return Ok(out);
+    }
+    let mut tiles = Vec::with_capacity(num_cr * num_cc);
+    for cr in cr0..=cr1 {
+        let r0 = (cr * cy).max(y0);
+        let r1 = ((cr + 1) * cy).min(y1);
+        for cc in cc0..=cc1 {
+            let c0 = (cc * cx).max(x0);
+            let c1 = ((cc + 1) * cx).min(x1);
+            tiles.push((r0, r1, c0, c1));
+        }
+    }
+    let next_tile = AtomicUsize::new(0);
+    let tile_count = tiles.len();
+    let active_workers = workers.min(tile_count);
+    let decoded_batches: Vec<Result<Vec<(usize, usize, usize, usize, Vec<T>)>, String>> =
+        std::thread::scope(|scope| {
+            let tiles_ref = &tiles;
+            let next_ref = &next_tile;
+            let handles: Vec<_> = (0..active_workers)
+                .map(|_| {
+                    scope.spawn(move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= tile_count {
+                                break;
+                            }
+                            let (r0, r1, c0, c1) = tiles_ref[idx];
+                            let data = read_slice_2d::<T>(dataset, r0, r1, c0, c1)?;
+                            local.push((r0, r1, c0, c1, data));
+                        }
+                        Ok(local)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("hdf5 tile worker"))
+                .collect()
+        });
+    let mut out = vec![T::default(); sub_ny * sub_nx];
+    for batch in decoded_batches {
+        for (r0, r1, c0, c1, data) in batch? {
+            let tile_w = c1 - c0;
+            for r in 0..(r1 - r0) {
+                let dst_start = (r0 - y0 + r) * sub_nx + (c0 - x0);
+                let src_start = r * tile_w;
+                out[dst_start..dst_start + tile_w]
+                    .copy_from_slice(&data[src_start..src_start + tile_w]);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn read_grid_samples(
+    dataset: &hdf5_reader::Dataset,
+    y0: usize,
+    y1: usize,
+    x0: usize,
+    x1: usize,
+    default_fill: Option<f64>,
+    workers: usize,
+) -> Result<GridSamples, String> {
+    let meta = read_sample_meta(dataset, default_fill);
+    let data = match *dataset.dtype() {
+        Datatype::FixedPoint {
+            size: 1,
+            signed: false,
+            ..
+        } => TypedData::U8(read_typed_region::<u8>(dataset, y0, y1, x0, x1, workers)?),
+        Datatype::FixedPoint {
+            size: 1,
+            signed: true,
+            ..
+        } => TypedData::I8(read_typed_region::<i8>(dataset, y0, y1, x0, x1, workers)?),
+        Datatype::FixedPoint {
+            size: 2,
+            signed: false,
+            ..
+        } => TypedData::U16(read_typed_region::<u16>(dataset, y0, y1, x0, x1, workers)?),
+        Datatype::FixedPoint {
+            size: 2,
+            signed: true,
+            ..
+        } => TypedData::I16(read_typed_region::<i16>(dataset, y0, y1, x0, x1, workers)?),
+        Datatype::FloatingPoint { size: 4, .. } => {
+            TypedData::F32(read_typed_region::<f32>(dataset, y0, y1, x0, x1, workers)?)
+        }
+        Datatype::FloatingPoint { size: 8, .. } => {
+            TypedData::F64(read_typed_region::<f64>(dataset, y0, y1, x0, x1, workers)?)
+        }
+        _ => return Err("GOES netCDF lacks supported imagery array dtype".into()),
+    };
+    Ok(GridSamples {
+        data,
+        unsigned_attr: meta.unsigned_attr,
+        fill: meta.fill,
+        scale: meta.scale,
+        offset: meta.offset,
+    })
+}
+
+#[inline]
+fn colour_visible_grey(value: f64) -> u8 {
     let brightness = (value.clamp(0.0, 1.2) / 1.2).sqrt();
-    let grey = (brightness * 255.0).round() as u8;
+    (brightness * 255.0).round() as u8
+}
+
+#[cfg(test)]
+fn colour_visible(value: f64) -> [u8; 3] {
+    let grey = colour_visible_grey(value);
     [grey, grey, grey]
 }
 
@@ -409,12 +1003,314 @@ fn colour_infrared(value: f64) -> [u8; 3] {
     ]
 }
 
-pub fn render_goes_frame(
-    payload: &[u8],
+struct ProjectionGeom {
+    e2: f64,
+    ratio_sq: f64,
+    inv_ratio_sq: f64,
+    semi_minor: f64,
+    r_sat: f64,
+    sweep_y: bool,
+}
+
+impl ProjectionGeom {
+    #[inline]
+    fn row_constants(&self, lat: f64) -> (f64, f64, f64, f64) {
+        let phi = lat.to_radians();
+        let phi_c = (self.ratio_sq * phi.tan()).atan();
+        let cos_phic = phi_c.cos();
+        let sin_phic = phi_c.sin();
+        let r_c = self.semi_minor / (1.0 - self.e2 * cos_phic * cos_phic).sqrt();
+        let r_xy = r_c * cos_phic;
+        let sz = r_c * sin_phic;
+        let sz2 = sz * sz;
+        let sz2_scaled = self.inv_ratio_sq * sz * sz;
+        (r_xy, sz, sz2, sz2_scaled)
+    }
+
+    #[inline(always)]
+    fn project_cell(
+        &self,
+        r_xy: f64,
+        sz: f64,
+        sz2: f64,
+        sz2_scaled: f64,
+        sin_lam: f64,
+        cos_lam: f64,
+        x_lookup: &AxisLookup<'_>,
+        y_lookup: &AxisLookup<'_>,
+        x_cursor: &mut AxisCursor,
+        y_cursor: &mut AxisCursor,
+    ) -> Option<(usize, usize)> {
+        let sx = self.r_sat - r_xy * cos_lam;
+        let sy = -r_xy * sin_lam;
+        let sy2 = sy * sy;
+        if self.r_sat * (self.r_sat - sx) < sy2 + sz2_scaled {
+            return None;
+        }
+        if self.sweep_y {
+            let xi = x_lookup.lookup_ratio(-sy / sx, x_cursor)?;
+            let dist = (sx * sx + sy2 + sz2).sqrt();
+            let yi = y_lookup.lookup_ratio(sz / dist, y_cursor)?;
+            Some((xi, yi))
+        } else {
+            let yi = y_lookup.lookup_ratio(sz / sx, y_cursor)?;
+            let dist = (sx * sx + sy2 + sz2).sqrt();
+            let xi = x_lookup.lookup_ratio(-sy / dist, x_cursor)?;
+            Some((xi, yi))
+        }
+    }
+}
+
+fn needed_source_window(
+    bounds: Bounds,
+    lon_origin: f64,
+    width: usize,
+    height_px: usize,
+    ny: usize,
+    nx: usize,
+    longitude: &[(f64, f64)],
+    x_lookup: &AxisLookup<'_>,
+    y_lookup: &AxisLookup<'_>,
+    geom: &ProjectionGeom,
+) -> (usize, usize, usize, usize) {
+    if !x_lookup.ordered || !y_lookup.ordered || ny * nx < 65_536 {
+        return (0, ny, 0, nx);
+    }
+    let mut min_x = nx;
+    let mut max_x = 0_usize;
+    let mut min_y = ny;
+    let mut max_y = 0_usize;
+    let mut x_cursor = AxisCursor::new();
+    let mut y_cursor = AxisCursor::new();
+
+    let mut visit = |r_xy: f64, sz: f64, sz2: f64, sz2_scaled: f64, sin_lam: f64, cos_lam: f64| {
+        let (xi, yi) = geom.project_cell(
+            r_xy,
+            sz,
+            sz2,
+            sz2_scaled,
+            sin_lam,
+            cos_lam,
+            x_lookup,
+            y_lookup,
+            &mut x_cursor,
+            &mut y_cursor,
+        )?;
+        min_x = min_x.min(xi);
+        max_x = max_x.max(xi);
+        min_y = min_y.min(yi);
+        max_y = max_y.max(yi);
+        Some(())
+    };
+
+    for lat in [bounds.north, bounds.south] {
+        let (r_xy, sz, sz2, sz2_scaled) = geom.row_constants(lat);
+        for &(sin_lam, cos_lam) in longitude {
+            if visit(r_xy, sz, sz2, sz2_scaled, sin_lam, cos_lam).is_none() {
+                return (0, ny, 0, nx);
+            }
+        }
+    }
+    if bounds.south < 0.0 && 0.0 < bounds.north {
+        let (r_xy, sz, sz2, sz2_scaled) = geom.row_constants(0.0);
+        for &(sin_lam, cos_lam) in longitude {
+            if visit(r_xy, sz, sz2, sz2_scaled, sin_lam, cos_lam).is_none() {
+                return (0, ny, 0, nx);
+            }
+        }
+    }
+    let sub_sat = bounds.west < lon_origin && lon_origin < bounds.east;
+    let left_lon = longitude[0];
+    let right_lon = longitude[width - 1];
+    for row in 0..height_px {
+        let lat = if height_px > 1 {
+            bounds.north + (bounds.south - bounds.north) * (row as f64) / ((height_px - 1) as f64)
+        } else {
+            bounds.north
+        };
+        let (r_xy, sz, sz2, sz2_scaled) = geom.row_constants(lat);
+        if visit(r_xy, sz, sz2, sz2_scaled, left_lon.0, left_lon.1).is_none()
+            || visit(r_xy, sz, sz2, sz2_scaled, right_lon.0, right_lon.1).is_none()
+            || (sub_sat && visit(r_xy, sz, sz2, sz2_scaled, 0.0, 1.0).is_none())
+        {
+            return (0, ny, 0, nx);
+        }
+    }
+    if min_x > max_x || min_y > max_y {
+        return (0, ny, 0, nx);
+    }
+    let y0 = min_y.saturating_sub(2);
+    let y1 = (max_y + 3).min(ny);
+    let x0 = min_x.saturating_sub(2);
+    let x1 = (max_x + 3).min(nx);
+    (y0, y1, x0, x1)
+}
+
+enum DqfCheck<'a> {
+    None,
+    U8MaxOne(&'a [u8]),
+    U8(&'a [u8], [bool; 256]),
+    I8(&'a [i8], [bool; 256]),
+    Slow(&'a GridSamples),
+}
+
+impl<'a> DqfCheck<'a> {
+    fn from_opt(dqf: Option<&'a GridSamples>) -> Self {
+        let Some(dqf) = dqf else {
+            return Self::None;
+        };
+        if let Some(lut) = dqf.build_dqf_ok_byte_lut() {
+            match &dqf.data {
+                TypedData::U8(v) => {
+                    if lut[0] && lut[1] && lut[2..].iter().all(|&ok| !ok) {
+                        return Self::U8MaxOne(v);
+                    }
+                    return Self::U8(v, lut);
+                }
+                TypedData::I8(v) => return Self::I8(v, lut),
+                _ => {}
+            }
+        }
+        Self::Slow(dqf)
+    }
+
+    #[inline(always)]
+    fn is_ok(&self, cell: usize) -> bool {
+        match self {
+            Self::None => true,
+            Self::U8MaxOne(v) => v[cell] <= 1,
+            Self::U8(v, lut) => lut[v[cell] as usize],
+            Self::I8(v, lut) => lut[v[cell] as u8 as usize],
+            Self::Slow(q) => {
+                let flag = q.value(cell);
+                flag.is_finite() && flag <= 1.0
+            }
+        }
+    }
+}
+
+struct RenderGrid<'a> {
+    width: usize,
+    height_px: usize,
+    bounds: Bounds,
+    longitude: &'a [(f64, f64)],
+    x_lookup: &'a AxisLookup<'a>,
+    y_lookup: &'a AxisLookup<'a>,
+    y_off: usize,
+    x_off: usize,
+    sub_nx: usize,
+    geom: &'a ProjectionGeom,
+    workers: usize,
+}
+
+fn render_rows<const BPP: usize, F>(out: &mut [u8], grid: &RenderGrid<'_>, sample_pixel: F) -> usize
+where
+    F: Fn(usize, &mut [u8]) -> bool + Sync,
+{
+    let rows_per_chunk = grid.height_px.div_ceil(grid.workers).max(1);
+    let row_bytes = grid.width * BPP;
+    let sample_ref = &sample_pixel;
+    let counts: Vec<usize> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        let mut row_start = 0;
+        for chunk in out.chunks_mut(rows_per_chunk * row_bytes) {
+            let chunk_rows = chunk.len() / row_bytes;
+            let first_row = row_start;
+            row_start += chunk_rows;
+            handles.push(scope.spawn(move || {
+                let mut local_valid = 0_usize;
+                for local_row in 0..chunk_rows {
+                    let row = first_row + local_row;
+                    let lat = if grid.height_px > 1 {
+                        grid.bounds.north
+                            + (grid.bounds.south - grid.bounds.north) * (row as f64)
+                                / ((grid.height_px - 1) as f64)
+                    } else {
+                        grid.bounds.north
+                    };
+                    let (r_xy, sz, sz2, sz2_scaled) = grid.geom.row_constants(lat);
+                    let row_slice = &mut chunk[local_row * row_bytes..(local_row + 1) * row_bytes];
+                    let mut x_cursor = AxisCursor::new();
+                    let mut y_cursor = AxisCursor::new();
+                    for (col, &(sin_lam, cos_lam)) in grid.longitude.iter().enumerate() {
+                        let Some((xi, yi)) = grid.geom.project_cell(
+                            r_xy,
+                            sz,
+                            sz2,
+                            sz2_scaled,
+                            sin_lam,
+                            cos_lam,
+                            grid.x_lookup,
+                            grid.y_lookup,
+                            &mut x_cursor,
+                            &mut y_cursor,
+                        ) else {
+                            continue;
+                        };
+                        let cell = (yi - grid.y_off) * grid.sub_nx + (xi - grid.x_off);
+                        let px = col * BPP;
+                        if sample_ref(cell, &mut row_slice[px..px + BPP]) {
+                            local_valid += 1;
+                        }
+                    }
+                }
+                local_valid
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("satellite worker"))
+            .collect()
+    });
+    counts.into_iter().sum()
+}
+
+fn render_lut_grid<const BPP: usize>(
+    out: &mut [u8],
+    grid: &RenderGrid<'_>,
+    data: &TypedData,
+    lut: &[[u8; BPP]],
+    dqf: &DqfCheck<'_>,
+) -> usize {
+    macro_rules! run_lut {
+        ($raw:expr, $conv:expr) => {
+            render_rows::<BPP, _>(out, grid, |cell, dst| {
+                if !dqf.is_ok(cell) {
+                    return false;
+                }
+                let px = lut[$conv($raw[cell])];
+                if px[BPP - 1] == 0 {
+                    return false;
+                }
+                dst.copy_from_slice(&px);
+                true
+            })
+        };
+    }
+    match data {
+        TypedData::I16(raw) => run_lut!(raw, |v: i16| v as u16 as usize),
+        TypedData::U16(raw) => run_lut!(raw, |v: u16| v as usize),
+        TypedData::U8(raw) => run_lut!(raw, |v: u8| v as usize),
+        TypedData::I8(raw) => run_lut!(raw, |v: i8| v as u8 as usize),
+        TypedData::F32(_) | TypedData::F64(_) => unreachable!("LUT only built for integer data"),
+    }
+}
+
+fn hdf5_open_options() -> OpenOptions {
+    OpenOptions {
+        chunk_cache_bytes: 0,
+        max_chunk_bytes: 32 * 1024 * 1024,
+        max_read_bytes: 160 * 1024 * 1024,
+        max_object_header_bytes: 4 * 1024 * 1024,
+        ..Default::default()
+    }
+}
+
+fn validate_render_inputs(
+    payload_len: usize,
     bounds: Bounds,
     channel: &str,
-    max_output_pixels: usize,
-) -> Result<(Vec<u8>, f64, f64), String> {
+) -> Result<f64, String> {
     let (_, _, source_resolution) =
         channel_spec(channel).ok_or_else(|| format!("unsupported imagery choice {channel:?}"))?;
     if !bounds.west.is_finite()
@@ -430,21 +1326,43 @@ pub fn render_goes_frame(
     {
         return Err("map bounds are outside ordered lon/lat limits".into());
     }
-    if payload.is_empty() || payload.len() > MAX_SOURCE_BYTES {
+    if payload_len == 0 || payload_len > MAX_SOURCE_BYTES {
         return Err("GOES source payload is empty or too large".into());
     }
-    let file = Hdf5File::from_bytes_with_options(
-        payload,
-        OpenOptions {
-            chunk_cache_bytes: 0,
-            max_chunk_bytes: 32 * 1024 * 1024,
-            max_read_bytes: 160 * 1024 * 1024,
-            max_object_header_bytes: 4 * 1024 * 1024,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| format!("GOES netCDF could not be opened: {e}"))?;
+    Ok(source_resolution)
+}
 
+pub fn render_goes_frame(
+    payload: &[u8],
+    bounds: Bounds,
+    channel: &str,
+    max_output_pixels: usize,
+) -> Result<(Vec<u8>, f64, f64), String> {
+    let source_resolution = validate_render_inputs(payload.len(), bounds, channel)?;
+    let file = Hdf5File::from_bytes_with_options(payload, hdf5_open_options())
+        .map_err(|e| format!("GOES netCDF could not be opened: {e}"))?;
+    render_goes_frame_file(file, bounds, channel, source_resolution, max_output_pixels)
+}
+
+pub fn render_goes_frame_owned(
+    payload: Vec<u8>,
+    bounds: Bounds,
+    channel: &str,
+    max_output_pixels: usize,
+) -> Result<(Vec<u8>, f64, f64), String> {
+    let source_resolution = validate_render_inputs(payload.len(), bounds, channel)?;
+    let file = Hdf5File::from_vec_with_options(payload, hdf5_open_options())
+        .map_err(|e| format!("GOES netCDF could not be opened: {e}"))?;
+    render_goes_frame_file(file, bounds, channel, source_resolution, max_output_pixels)
+}
+
+fn render_goes_frame_file(
+    file: Hdf5File,
+    bounds: Bounds,
+    channel: &str,
+    source_resolution: f64,
+    max_output_pixels: usize,
+) -> Result<(Vec<u8>, f64, f64), String> {
     let x_ds = file
         .dataset("x")
         .map_err(|_| "GOES netCDF lacks fixed-grid imagery fields".to_owned())?;
@@ -476,13 +1394,6 @@ pub fn render_goes_frame(
     if x_axis.iter().any(|v| !v.is_finite()) || y_axis.iter().any(|v| !v.is_finite()) {
         return Err("GOES fixed-grid coordinate axis is malformed".into());
     }
-    let data = read_samples(&cmi_ds, nx * ny, None)?;
-    let dqf = match file.dataset("DQF") {
-        Ok(dqf_ds) if dqf_ds.shape() == cmi_shape => {
-            read_samples(&dqf_ds, nx * ny, Some(255.0)).ok()
-        }
-        _ => None,
-    };
 
     let height = proj_ds
         .attribute("perspective_point_height")
@@ -507,21 +1418,23 @@ pub fn render_goes_frame(
 
     let (width, height_px) = render_dimensions(bounds, source_resolution, max_output_pixels);
     let total_pixels = width * height_px;
-    let mut rgba = vec![0_u8; total_pixels * 4];
-    let e2 = (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major);
-    let ratio_sq = (semi_minor / semi_major).powi(2);
-    let inv_ratio_sq = (semi_major / semi_minor).powi(2);
-    let r_sat = semi_major + height;
     let sweep_y = sweep.eq_ignore_ascii_case("y");
     let visible = channel == "visible";
+    let geom = ProjectionGeom {
+        e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
+        ratio_sq: (semi_minor / semi_major).powi(2),
+        inv_ratio_sq: (semi_major / semi_minor).powi(2),
+        semi_minor,
+        r_sat: semi_major + height,
+        sweep_y,
+    };
     let workers = if total_pixels >= 65_536 {
         std::thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 4))
+            .map(|n| n.get().clamp(1, 8))
             .unwrap_or(1)
     } else {
         1
     };
-    let rows_per_chunk = height_px.div_ceil(workers).max(1);
     let longitude: Vec<_> = (0..width)
         .map(|col| {
             let lon = if width > 1 {
@@ -533,96 +1446,117 @@ pub fn render_goes_frame(
             (lam.sin(), lam.cos())
         })
         .collect();
-    let longitude = &longitude;
-    let x_index = axis_lookup(&x_axis);
-    let y_index = axis_lookup(&y_axis);
-    let data_ref = &data;
-    let dqf_ref = dqf.as_ref();
+    let x_lookup = AxisLookup::new(&x_axis, sweep_y);
+    let y_lookup = AxisLookup::new(&y_axis, !sweep_y);
 
-    let counts: Vec<usize> = std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        let mut row_start = 0;
-        for chunk in rgba.chunks_mut(rows_per_chunk * width * 4) {
-            let chunk_rows = chunk.len() / (width * 4);
-            let first_row = row_start;
-            row_start += chunk_rows;
-            handles.push(scope.spawn(move || {
-                let mut local_valid = 0_usize;
-                for local_row in 0..chunk_rows {
-                    let row = first_row + local_row;
-                    let lat = if height_px > 1 {
-                        bounds.north
-                            + (bounds.south - bounds.north) * (row as f64)
-                                / ((height_px - 1) as f64)
-                    } else {
-                        bounds.north
-                    };
-                    let phi = lat.to_radians();
-                    let phi_c = (ratio_sq * phi.tan()).atan();
-                    let cos_phic = phi_c.cos();
-                    let sin_phic = phi_c.sin();
-                    let r_c = semi_minor / (1.0 - e2 * cos_phic * cos_phic).sqrt();
-                    let sz = r_c * sin_phic;
-                    let row_offset = local_row * width * 4;
-                    for (col, &(sin_lam, cos_lam)) in longitude.iter().enumerate() {
-                        let sx = r_sat - r_c * cos_phic * cos_lam;
-                        let sy = -r_c * cos_phic * sin_lam;
-                        if r_sat * (r_sat - sx) < sy * sy + inv_ratio_sq * sz * sz {
-                            continue;
-                        }
-                        let dist = (sx * sx + sy * sy + sz * sz).sqrt();
-                        let (x_rad, y_rad) = if sweep_y {
-                            ((-sy / sx).atan(), (sz / dist).asin())
-                        } else {
-                            ((-sy / dist).asin(), (sz / sx).atan())
-                        };
-                        let (Some(xi), Some(yi)) = (x_index(x_rad), y_index(y_rad)) else {
-                            continue;
-                        };
-                        let cell = yi * nx + xi;
-                        let val = data_ref.value(cell);
-                        if !val.is_finite() {
-                            continue;
-                        }
-                        if dqf_ref.is_some_and(|q| {
-                            let flag = q.value(cell);
-                            !flag.is_finite() || flag > 1.0
-                        }) {
-                            continue;
-                        }
-                        let rgb = if visible {
-                            colour_visible(val)
-                        } else {
-                            colour_infrared(val)
-                        };
-                        let px = row_offset + col * 4;
-                        chunk[px] = rgb[0];
-                        chunk[px + 1] = rgb[1];
-                        chunk[px + 2] = rgb[2];
-                        chunk[px + 3] = 255;
-                        local_valid += 1;
-                    }
+    let (mut y0, mut y1, mut x0, mut x1) = needed_source_window(
+        bounds, lon_origin, width, height_px, ny, nx, &longitude, &x_lookup, &y_lookup, &geom,
+    );
+    // For contiguous datasets, a full-dataset slice takes hdf5-reader's single-copy
+    // `read_contiguous` path, whereas a partial slice allocates intermediate buffers.
+    // Only crop contiguous datasets when the window covers less than 25% of the grid.
+    if cmi_ds.chunks().is_none() && (y1 - y0) * (x1 - x0) * 4 >= ny * nx {
+        y0 = 0;
+        y1 = ny;
+        x0 = 0;
+        x1 = nx;
+    }
+    let sub_nx = x1 - x0;
+
+    let dqf_ds = match file.dataset("DQF") {
+        Ok(ds) if ds.shape() == cmi_shape => Some(ds),
+        _ => None,
+    };
+    let io_workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 8))
+        .unwrap_or(1);
+    let (data_res, dqf) = if let Some(ref dqf_ds) = dqf_ds {
+        let cmi_workers = if dqf_ds.chunks().is_some() {
+            (io_workers * 3 / 4).max(1)
+        } else {
+            (io_workers.saturating_sub(1)).max(1)
+        };
+        let dqf_workers = (io_workers - cmi_workers).max(1);
+        std::thread::scope(|scope| {
+            let dqf_handle = scope
+                .spawn(|| read_grid_samples(dqf_ds, y0, y1, x0, x1, Some(255.0), dqf_workers).ok());
+            let cmi_res = read_grid_samples(&cmi_ds, y0, y1, x0, x1, None, cmi_workers);
+            let dqf_opt = dqf_handle.join().expect("dqf reader");
+            (cmi_res, dqf_opt)
+        })
+    } else {
+        (
+            read_grid_samples(&cmi_ds, y0, y1, x0, x1, None, io_workers),
+            None,
+        )
+    };
+    let data = data_res?;
+    let dqf_check = DqfCheck::from_opt(dqf.as_ref());
+    let grid = RenderGrid {
+        width,
+        height_px,
+        bounds,
+        longitude: &longitude,
+        x_lookup: &x_lookup,
+        y_lookup: &y_lookup,
+        y_off: y0,
+        x_off: x0,
+        sub_nx,
+        geom: &geom,
+        workers,
+    };
+
+    let (pixels, color_type, valid_count) = if visible {
+        let mut ga = vec![0_u8; total_pixels * 2];
+        let valid = if let Some(lut) = data.build_visible_lut(total_pixels) {
+            render_lut_grid::<2>(&mut ga, &grid, &data.data, &lut, &dqf_check)
+        } else {
+            render_rows::<2, _>(&mut ga, &grid, |cell, dst| {
+                let val = data.value(cell);
+                if !val.is_finite() || !dqf_check.is_ok(cell) {
+                    return false;
                 }
-                local_valid
-            }));
-        }
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("satellite worker"))
-            .collect()
-    });
-    let valid_count: usize = counts.into_iter().sum();
+                dst[0] = colour_visible_grey(val);
+                dst[1] = 255;
+                true
+            })
+        };
+        (ga, png::ColorType::GrayscaleAlpha, valid)
+    } else {
+        let mut rgba = vec![0_u8; total_pixels * 4];
+        let valid = if let Some(lut) = data.build_infrared_lut(total_pixels) {
+            render_lut_grid::<4>(&mut rgba, &grid, &data.data, &lut, &dqf_check)
+        } else {
+            render_rows::<4, _>(&mut rgba, &grid, |cell, dst| {
+                let val = data.value(cell);
+                if !val.is_finite() || !dqf_check.is_ok(cell) {
+                    return false;
+                }
+                let rgb = colour_infrared(val);
+                dst[0] = rgb[0];
+                dst[1] = rgb[1];
+                dst[2] = rgb[2];
+                dst[3] = 255;
+                true
+            })
+        };
+        (rgba, png::ColorType::Rgba, valid)
+    };
+
     let coverage = (valid_count as f64) / (total_pixels as f64);
     if coverage < 0.01 {
         return Err("the selected GOES sector does not cover this map view".into());
     }
-    let mut png = Vec::new();
+    let mut png = Vec::with_capacity(pixels.len() / 3);
     let mut encoder = png::Encoder::new(&mut png, width as u32, height_px as u32);
-    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_color(color_type);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
+    encoder.set_filter(png::Filter::Up);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+    writer
+        .write_image_data(&pixels)
+        .map_err(|e| e.to_string())?;
     writer.finish().map_err(|e| e.to_string())?;
     Ok((png, coverage, source_resolution))
 }
@@ -674,8 +1608,7 @@ impl SatelliteClient {
             .and_then(|t| t.replace_nanosecond(0))
             .expect("hour start");
         let client = self.client.as_ref().map_err(Clone::clone)?;
-        let mut found: HashMap<String, SatelliteCandidate> = HashMap::new();
-        for offset in [-1_i64, 0, 1] {
+        let fetch_hour = |offset: i64| async move {
             let hour = base_hour + time::Duration::hours(offset);
             let prefix = format!(
                 "ABI-L2-CMIPC/{:04}/{:03}/{:02}/OR_ABI-L2-CMIPC-M",
@@ -695,9 +1628,12 @@ impl SatelliteClient {
                 .error_for_status()
                 .map_err(|e| format!("GOES request failed: {e}"))?;
             let bytes = crate::http::body(resp, MAX_LISTING_BYTES).await?;
-            for candidate in parse_listing(&bytes, satellite, channel)? {
-                found.insert(candidate.key.clone(), candidate);
-            }
+            parse_listing(&bytes, satellite, channel)
+        };
+        let (prev, curr, next) = tokio::try_join!(fetch_hour(-1), fetch_hour(0), fetch_hour(1))?;
+        let mut found: HashMap<String, SatelliteCandidate> = HashMap::new();
+        for candidate in prev.into_iter().chain(curr).chain(next) {
+            found.insert(candidate.key.clone(), candidate);
         }
         let winner = found
             .into_values()
@@ -729,7 +1665,7 @@ impl SatelliteClient {
         let channel_owned = channel.to_owned();
         let (png_bytes, coverage_fraction, native_resolution_km) =
             tokio::task::spawn_blocking(move || {
-                render_goes_frame(&payload, bounds, &channel_owned, MAX_OUTPUT_PIXELS)
+                render_goes_frame_owned(payload, bounds, &channel_owned, MAX_OUTPUT_PIXELS)
             })
             .await
             .map_err(|e| e.to_string())??;
@@ -863,5 +1799,127 @@ mod tests {
             "G18"
         );
         assert_eq!(choose_satellite(FRAME_BOUNDS), "G19");
+    }
+
+    #[test]
+    fn axis_lookup_ratio_matches_exact_trig_across_boundaries() {
+        let cases: &[(&str, Vec<f64>)] = &[
+            (
+                "goes_x_asc",
+                (0..64)
+                    .map(|i| -0.148 + 0.213 * (i as f64) / 63.0)
+                    .collect(),
+            ),
+            (
+                "goes_y_desc",
+                (0..64).map(|i| 0.15 - 0.142 * (i as f64) / 63.0).collect(),
+            ),
+            ("irregular_asc", vec![-0.12, -0.119, -0.05, 0.0, 0.08, 0.14]),
+            (
+                "irregular_desc",
+                vec![0.14, 0.08, 0.0, -0.05, -0.119, -0.12],
+            ),
+            ("repeated", vec![-0.1, 0.0, 0.0, 0.1]),
+            ("wide_fallback", vec![-1.5, -0.5, 0.5, 1.5]),
+        ];
+        for (label, axis) in cases {
+            let exact = axis_lookup(axis);
+            for use_tan in [true, false] {
+                let lookup = AxisLookup::new(axis, use_tan);
+                let mut cursor = AxisCursor::new();
+                let mut probes = vec![f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -2.0, 2.0];
+                for &v in axis {
+                    let r = if use_tan { v.tan() } else { v.sin() };
+                    probes.extend([r.next_down(), r, r.next_up()]);
+                }
+                for w in axis.windows(2) {
+                    let mid = 0.5 * (w[0] + w[1]);
+                    let r = if use_tan { mid.tan() } else { mid.sin() };
+                    probes.extend([r - 1e-10, r.next_down(), r, r.next_up(), r + 1e-10]);
+                }
+                let lo = axis[0].min(*axis.last().unwrap()) - 0.02;
+                let hi = axis[0].max(*axis.last().unwrap()) + 0.02;
+                for step in 0..400 {
+                    let a = lo + (hi - lo) * (step as f64) / 399.0;
+                    if a.abs() < 1.55 {
+                        probes.push(if use_tan { a.tan() } else { a.sin() });
+                    }
+                }
+                for u in probes {
+                    let angle = if use_tan { u.atan() } else { u.asin() };
+                    let want = exact(angle);
+                    let got = lookup.lookup_ratio(u, &mut cursor);
+                    assert_eq!(got, want, "{label} use_tan={use_tan} u={u:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grid_samples_luts_match_scalar_coloring_and_dqf() {
+        let vis_u16 = GridSamples {
+            data: TypedData::I16(vec![0, 500, 1200, 1500, 32767, -1]),
+            unsigned_attr: true,
+            fill: Some(32767.0),
+            scale: 0.001,
+            offset: 0.0,
+        };
+        let v_lut = vis_u16.build_visible_lut(100_000).unwrap();
+        for code in [0_i16, 1, 500, 1200, 1500, 32767, -1, -32768] {
+            let idx = code as u16 as usize;
+            let raw_f = f64::from(code as u16);
+            let want = if vis_u16.fill == Some(raw_f) {
+                [0, 0]
+            } else {
+                [colour_visible(raw_f * 0.001)[0], 255]
+            };
+            assert_eq!(v_lut[idx], want);
+        }
+
+        let ir_i16 = GridSamples {
+            data: TypedData::I16(vec![0, 400, 1000, -10, 32767]),
+            unsigned_attr: false,
+            fill: Some(32767.0),
+            scale: 0.125,
+            offset: 185.0,
+        };
+        let ir_lut = ir_i16.build_infrared_lut(100_000).unwrap();
+        for code in [-100_i16, 0, 40, 400, 1000, 2000, 32767] {
+            let idx = code as u16 as usize;
+            let raw_f = f64::from(code);
+            let want = if ir_i16.fill == Some(raw_f) {
+                [0, 0, 0, 0]
+            } else {
+                let rgb = colour_infrared(raw_f * 0.125 + 185.0);
+                [rgb[0], rgb[1], rgb[2], 255]
+            };
+            assert_eq!(ir_lut[idx], want);
+        }
+
+        let dqf_std = GridSamples {
+            data: TypedData::U8(vec![0, 1, 2, 255]),
+            unsigned_attr: false,
+            fill: Some(255.0),
+            scale: 1.0,
+            offset: 0.0,
+        };
+        let check = DqfCheck::from_opt(Some(&dqf_std));
+        assert!(matches!(check, DqfCheck::U8MaxOne(_)));
+        assert!(check.is_ok(0));
+        assert!(check.is_ok(1));
+        assert!(!check.is_ok(2));
+        assert!(!check.is_ok(3));
+    }
+
+    #[test]
+    fn parse_listing_rejects_case_insensitive_xml_declarations() {
+        for bad in [
+            "<!doctype foo><ListBucketResult></ListBucketResult>",
+            "<!DoCtYpE foo><ListBucketResult></ListBucketResult>",
+            "<ListBucketResult><!entity x 'y'></ListBucketResult>",
+            "<ListBucketResult><Contents><Key>a.nc</Key></ListBucketResult>",
+        ] {
+            assert!(parse_listing(bad.as_bytes(), "G19", "infrared").is_err());
+        }
     }
 }

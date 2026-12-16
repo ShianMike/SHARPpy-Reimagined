@@ -224,8 +224,8 @@ fn goes_render_frame(
     };
     let (png, coverage, resolution) = py
         .detach(move || {
-            sharpmod_weather::satellite::render_goes_frame(
-                &payload,
+            sharpmod_weather::satellite::render_goes_frame_owned(
+                payload,
                 bounds,
                 &channel,
                 max_output_pixels,

@@ -478,13 +478,10 @@ impl<'a> AsciiJsonScanner<'a> {
             }
         }
 
-        // Fallback to standard f64 validation (rejects > f64::MAX / 1e400 just like serde_json).
-        let text = std::str::from_utf8(&self.bytes[start..self.pos])
+        // Fallback to serde_json number validation so floats, integer overflows,
+        // and extreme exponents match serde_json's accept/reject boundary 100%.
+        serde_json::from_slice::<serde_json::Number>(&self.bytes[start..self.pos])
             .map_err(|_| TileDecodeError::MalformedJson)?;
-        let val: f64 = text.parse().map_err(|_| TileDecodeError::MalformedJson)?;
-        if !val.is_finite() {
-            return Err(TileDecodeError::MalformedJson);
-        }
         Ok(ParsedNumber::NonI64)
     }
 
@@ -1883,22 +1880,39 @@ mod tests {
         overflow_bad.push_str("INVALID]");
         cases.push(overflow_bad.into_bytes());
 
+        // Extreme-exponent number tokens beside a valid line must match
+        // serde_json's accept/reject boundary 100%.
+        let accepted_extreme_exp =
+            format!("[[0,0,1,1],1{}e-1000000]", "0".repeat(1_000_000)).into_bytes();
+        assert_eq!(
+            reference_decode_county_tile(&accepted_extreme_exp, 0, 0).unwrap(),
+            vec![vec![(0.0, 0.0), (1.0e-5, 1.0e-5)]]
+        );
+        cases.push(accepted_extreme_exp);
+
+        let rejected_extreme_exp =
+            format!("[[0,0,1,1],0.{}1e1001000]", "0".repeat(1_000_000)).into_bytes();
+        assert!(matches!(
+            reference_decode_county_tile(&rejected_extreme_exp, 0, 0),
+            Err(TileDecodeError::MalformedJson)
+        ));
+        assert!(matches!(
+            decode_county_tile_core(&rejected_extreme_exp, 0, 0),
+            Err(TileDecodeError::MalformedJson)
+        ));
+        cases.push(rejected_extreme_exp);
+
         for payload in &cases {
             let expected = reference_decode_county_tile(payload, 0, 0);
             let actual = decode_county_tile_core(payload, 0, 0);
+            let preview = String::from_utf8_lossy(&payload[..payload.len().min(128)]);
             assert_eq!(
                 actual.is_ok(),
                 expected.is_ok(),
-                "ok/err mismatch for {:?}",
-                String::from_utf8_lossy(payload)
+                "ok/err mismatch for {preview:?}"
             );
             if let (Ok(a), Ok(e)) = (actual, expected) {
-                assert_eq!(
-                    a,
-                    e,
-                    "value mismatch for {:?}",
-                    String::from_utf8_lossy(payload)
-                );
+                assert_eq!(a, e, "value mismatch for {preview:?}");
             }
         }
     }

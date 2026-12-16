@@ -500,23 +500,48 @@ mod tests {
     fn multi_chunk_hrdps_kernels_and_strided_extraction_match_reference() {
         use numpy::{ndarray::Array2, PyArrayMethods};
 
-        let cells = 9_991; // > 2 x 4,096 chunks
+        let cells = 9_991; // > 2 x 4,096 chunks (0..4096, 4096..8192, 8192..9991)
         let accum: Vec<f32> = (0..cells)
             .map(|i| match i % 10 {
-                0..=5 => 0.0,
-                6 => 1.0,
-                7 => f32::NAN,
-                8 => f32::INFINITY,
-                _ => 1.53 + (i % 25) as f32 * 0.8,
+                0 => 0.0,
+                1 => -0.5,
+                2 => 1.0,
+                3 => 1.2,
+                4 => f32::NAN,
+                5 => f32::INFINITY,
+                6..=8 => 1.53 + (i % 25) as f32 * 0.8,
+                _ => 1_600.0,
             })
             .collect();
+        // Use modulus 11 (coprime to 10) so every 4,096-cell chunk and the final
+        // partial chunk pair finite > 1.0 mm accumulations with all four ECCC
+        // p-type bands (+0, +10, +20, +30) as well as unclassified and NaN codes.
         let codes: Vec<f32> = (0..cells)
-            .map(|i| [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, f32::NAN][i % 10])
+            .map(|i| [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.0, f32::NAN][i % 11])
             .collect();
         let got_ptype = encode_hrdps_prate_ptype(&accum, &codes);
         for i in 0..cells {
             let exp = encode_hrdps_cell(accum[i], codes[i]);
             assert_eq!(got_ptype[i].to_bits(), exp.to_bits(), "ptype cell {i}");
+        }
+        for (start, end) in [(0, 4096), (4096, 8192), (8192, cells)] {
+            let chunk = &got_ptype[start..end];
+            assert!(
+                chunk.iter().any(|v| v.is_finite()),
+                "chunk {start}..{end} must contain finite encoded ptype rates"
+            );
+            assert!(
+                chunk.iter().any(|v| v.is_nan()),
+                "chunk {start}..{end} must contain NaN/dry cells"
+            );
+            for offset in [0.0_f32, 10.0, 20.0, 30.0] {
+                assert!(
+                    chunk
+                        .iter()
+                        .any(|&v| v.is_finite() && (offset..offset + 10.0).contains(&v)),
+                    "chunk {start}..{end} must exercise band +{offset}"
+                );
+            }
         }
 
         let got_snow = snow_10_1_inches(&accum);

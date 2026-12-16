@@ -4,6 +4,7 @@ use pyo3::types::PyList;
 
 #[test]
 fn box_motion_diagnostics_match_opening_the_same_sounding() {
+    let _backend = crate::lock_python_backend_test();
     Python::initialize();
     Python::attach(|py| -> PyResult<()> {
         let analysis = py.import("sharpmod.analysis.box_analysis")?;
@@ -83,6 +84,7 @@ fn box_motion_diagnostics_match_opening_the_same_sounding() {
 #[ignore = "requires SHARPMOD_BOX_DIAGNOSTIC_FIXTURE and the existing Python environment"]
 fn unavailable_effective_winds_remain_masked_in_the_existing_diagnostic_pipeline() {
     let fixture = std::env::var("SHARPMOD_BOX_DIAGNOSTIC_FIXTURE").unwrap();
+    let _backend = crate::lock_python_backend_test();
     Python::initialize();
     Python::attach(|py| -> PyResult<()> {
         let path = PyModule::import(py, "pathlib")?
@@ -132,6 +134,7 @@ fn unavailable_effective_winds_remain_masked_in_the_existing_diagnostic_pipeline
 #[test]
 #[ignore = "requires the existing Python environment"]
 fn malformed_box_inputs_use_existing_request_errors() {
+    let _backend = crate::lock_python_backend_test();
     Python::initialize();
     Python::attach(|py| -> PyResult<()> {
         let kind =
@@ -186,6 +189,7 @@ fn a_single_native_column_preserves_existing_sharppy_diagnostics() {
         Some(-9999.0),
     )
     .unwrap();
+    let _backend = crate::lock_python_backend_test();
     Python::initialize();
     Python::attach(|py| -> PyResult<()> {
         let mx = PyModule::import(py, "sharpmod.tools.model_extract")?;

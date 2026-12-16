@@ -8,7 +8,7 @@ pub const DEFAULT_METRICS: [&str; 3] = ["mlcape", "shear_6km", "srh_3km"];
 pub const DISCLAIMER: &str =
     "Ensemble ingredient agreement; not a calibrated severe-weather probability.";
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParameterSpec {
     pub key: &'static str,
     pub label: &'static str,
@@ -31,12 +31,30 @@ impl ParameterSpec {
     }
 
     pub fn display_label(&self) -> String {
-        let units = self.display_units();
-        if units.is_empty() {
-            self.label.to_owned()
+        format_display_label(self.label, self.display_units())
+    }
+}
+
+fn format_display_label(label: &str, display_units: &str) -> String {
+    if display_units.is_empty() {
+        label.to_owned()
+    } else {
+        let mut out = String::with_capacity(label.len() + display_units.len() + 3);
+        out.push_str(label);
+        out.push_str(" (");
+        out.push_str(display_units);
+        out.push(')');
+        out
+    }
+}
+
+fn push_derived_label(out: &mut String, key: &str) {
+    for ch in key.chars() {
+        out.push(if ch == '_' {
+            ' '
         } else {
-            format!("{} ({units})", self.label)
-        }
+            ch.to_ascii_uppercase()
+        });
     }
 }
 
@@ -119,7 +137,69 @@ pub const PARAMETERS: [ParameterSpec; 59] = [
 ];
 
 pub fn parameter(key: &str) -> Option<&'static ParameterSpec> {
-    PARAMETERS.iter().find(|p| p.key == key)
+    let idx = match key {
+        "sbcape" => 0,
+        "sbcin" => 1,
+        "mlcape" => 2,
+        "mlcin" => 3,
+        "mucape" => 4,
+        "mucin" => 5,
+        "mucape_3km" => 6,
+        "mucape_6km" => 7,
+        "eff_cape" => 8,
+        "eff_cin" => 9,
+        "dcape" => 10,
+        "downrush_t" => 11,
+        "ml_lcl" => 12,
+        "ml_lfc" => 13,
+        "mu_el" => 14,
+        "sb_lcl" => 15,
+        "eff_inflow_base" => 16,
+        "eff_inflow_top" => 17,
+        "shear_1km" => 18,
+        "shear_3km" => 19,
+        "shear_6km" => 20,
+        "shear_8km" => 21,
+        "srh_1km" => 22,
+        "srh_3km" => 23,
+        "mean_wind_6km" => 24,
+        "storm_motion_r" => 25,
+        "stp_cin" => 26,
+        "stp_fixed" => 27,
+        "scp" => 28,
+        "ship" => 29,
+        "sig_severe" => 30,
+        "mmp" => 31,
+        "wndg" => 32,
+        "esp" => 33,
+        "sherbe" => 34,
+        "esrh" => 35,
+        "ebwd" => 36,
+        "critical_angle" => 37,
+        "lhp" => 38,
+        "hpi" => 39,
+        "peskov" => 40,
+        "mcs_index" => 41,
+        "left_scp" => 42,
+        "dcp" => 43,
+        "ehi_1km" => 44,
+        "ehi_3km" => 45,
+        "vgp" => 46,
+        "nst" => 47,
+        "pwat" => 48,
+        "mean_mixr" => 49,
+        "low_rh" => 50,
+        "mid_rh" => 51,
+        "lapse_3km" => 52,
+        "lapse_700_500" => 53,
+        "k_index" => 54,
+        "totals_totals" => 55,
+        "wbz" => 56,
+        "conv_t" => 57,
+        "max_t" => 58,
+        _ => return None,
+    };
+    Some(&PARAMETERS[idx])
 }
 
 fn unit_range(units: &str) -> Option<(f64, f64, f64)> {
@@ -210,26 +290,7 @@ pub struct ThresholdMetricsCatalog {
     pub default_metrics: Vec<String>,
 }
 
-pub fn control_for(key: &str) -> ThresholdMetricEntry {
-    let Some(item) = parameter(key) else {
-        let label = key.replace('_', " ").to_ascii_uppercase();
-        let entry = ThresholdMetricEntry {
-            key: key.to_owned(),
-            label: label.clone(),
-            units: String::new(),
-            display_label: label.clone(),
-            decimals: 1,
-            minimum: -100_000.0,
-            maximum: 100_000.0,
-            step: 1.0,
-            suggested: 0.0,
-            guidance: format!(
-                "{label} in unitless values, to 1 decimal place, stepping by 1.0, between -100000.0 and 100000.0."
-            ),
-            derived: true,
-        };
-        return entry;
-    };
+fn control_for_spec(item: &ParameterSpec) -> ThresholdMetricEntry {
     let bounds = if item.units.is_empty() {
         unitless_range(item.decimals)
     } else {
@@ -253,20 +314,25 @@ pub fn control_for(key: &str) -> ThresholdMetricEntry {
     };
     let plural = if item.decimals == 1 { "" } else { "s" };
     let prec = usize::from(item.decimals);
-    let guidance = format!(
-        "{} in {units_text}, to {} decimal place{plural}, stepping by {:.prec$}, between {:.prec$} and {:.prec$}.",
-        item.label,
-        item.decimals,
-        step,
-        minimum,
-        maximum,
-        prec = prec,
+    let mut guidance = String::with_capacity(item.label.len() + units_text.len() + 80);
+    let _ = std::fmt::Write::write_fmt(
+        &mut guidance,
+        format_args!(
+            "{} in {units_text}, to {} decimal place{plural}, stepping by {:.prec$}, between {:.prec$} and {:.prec$}.",
+            item.label,
+            item.decimals,
+            step,
+            minimum,
+            maximum,
+            prec = prec,
+        ),
     );
+    let display_label = format_display_label(item.label, display_units);
     ThresholdMetricEntry {
         key: item.key.to_owned(),
         label: item.label.to_owned(),
         units: display_units.to_owned(),
-        display_label: item.display_label(),
+        display_label,
         decimals: item.decimals,
         minimum,
         maximum,
@@ -277,12 +343,33 @@ pub fn control_for(key: &str) -> ThresholdMetricEntry {
     }
 }
 
+pub fn control_for(key: &str) -> ThresholdMetricEntry {
+    if let Some(item) = parameter(key) {
+        return control_for_spec(item);
+    }
+    let mut label = String::with_capacity(key.len());
+    push_derived_label(&mut label, key);
+    let guidance = format!(
+        "{label} in unitless values, to 1 decimal place, stepping by 1.0, between -100000.0 and 100000.0."
+    );
+    ThresholdMetricEntry {
+        key: key.to_owned(),
+        display_label: label.clone(),
+        label,
+        units: String::new(),
+        decimals: 1,
+        minimum: -100_000.0,
+        maximum: 100_000.0,
+        step: 1.0,
+        suggested: 0.0,
+        guidance,
+        derived: true,
+    }
+}
+
 pub fn metrics_catalog() -> ThresholdMetricsCatalog {
     ThresholdMetricsCatalog {
-        metrics: PARAMETERS
-            .iter()
-            .map(|item| control_for(item.key))
-            .collect(),
+        metrics: PARAMETERS.iter().map(control_for_spec).collect(),
         operators: OPERATOR_ORDER.iter().map(|&op| op.to_owned()).collect(),
         default_metrics: DEFAULT_METRICS.iter().map(|&k| k.to_owned()).collect(),
     }
@@ -303,32 +390,40 @@ pub fn condition_summary(
     upper: Option<f64>,
     units: &str,
 ) -> String {
-    let (label, display_units, decimals) = if let Some(item) = parameter(metric) {
-        (
-            item.label.to_owned(),
+    use std::fmt::Write as _;
+
+    let (known_label, display_units, decimals) = match parameter(metric) {
+        Some(item) => (
+            Some(item.label),
             item.display_units(),
             usize::from(item.decimals),
-        )
-    } else {
-        (metric.replace('_', " ").to_ascii_uppercase(), units, 1)
+        ),
+        None => (None, units, 1),
     };
-    let suffix = if display_units.is_empty() {
-        String::new()
+    let base_len = known_label.map_or(metric.len(), str::len);
+    let mut out = String::with_capacity(base_len + display_units.len() + 28);
+    if let Some(label) = known_label {
+        out.push_str(label);
     } else {
-        format!(" {display_units}")
-    };
-    let low = format!("{value:.decimals$}");
-    if operator == "between" {
-        let high = format!("{:.decimals$}", upper.unwrap_or(value));
-        return format!("{label} between {low} and {high}{suffix}");
+        push_derived_label(&mut out, metric);
     }
-    let symbol = match operator {
-        ">=" => "≥",
-        "<=" => "≤",
-        "==" => "=",
-        other => other,
-    };
-    format!("{label} {symbol} {low}{suffix}")
+    if operator == "between" {
+        let high = upper.unwrap_or(value);
+        let _ = write!(out, " between {value:.decimals$} and {high:.decimals$}");
+    } else {
+        let symbol = match operator {
+            ">=" => "≥",
+            "<=" => "≤",
+            "==" => "=",
+            other => other,
+        };
+        let _ = write!(out, " {symbol} {value:.decimals$}");
+    }
+    if !display_units.is_empty() {
+        out.push(' ');
+        out.push_str(display_units);
+    }
+    out
 }
 
 pub fn evaluate_condition(
@@ -389,35 +484,71 @@ pub struct CsvResultInput {
     pub members: Vec<CsvMemberInput>,
 }
 
-fn py_bool(value: bool) -> &'static str {
+#[inline]
+fn py_bool_bytes(value: bool) -> &'static [u8] {
     if value {
-        "True"
+        b"True"
     } else {
-        "False"
+        b"False"
     }
 }
 
-fn format_py_json_values(values: &BTreeMap<String, Option<f64>>) -> Result<String, String> {
-    let mut out = String::from("{");
-    for (idx, (k, v)) in values.iter().enumerate() {
-        if idx > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(&serde_json::to_string(k).map_err(|e| e.to_string())?);
-        out.push_str(": ");
-        match v {
-            Some(num) => out.push_str(&serde_json::to_string(num).map_err(|e| e.to_string())?),
-            None => out.push_str("null"),
+#[inline]
+fn usize_to_ascii(mut n: usize, buf: &mut [u8; 20]) -> &[u8] {
+    const { assert!(usize::BITS <= 64) };
+    let mut idx = buf.len();
+    loop {
+        idx -= 1;
+        buf[idx] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
         }
     }
-    out.push('}');
-    Ok(out)
+    &buf[idx..]
+}
+
+fn write_py_json_values_into(
+    values: &BTreeMap<String, Option<f64>>,
+    buf: &mut Vec<u8>,
+) -> Result<(), String> {
+    buf.clear();
+    buf.push(b'{');
+    for (idx, (k, v)) in values.iter().enumerate() {
+        if idx > 0 {
+            buf.extend_from_slice(b", ");
+        }
+        serde_json::to_writer(&mut *buf, k).map_err(|e| e.to_string())?;
+        buf.extend_from_slice(b": ");
+        match v {
+            Some(num) => serde_json::to_writer(&mut *buf, num).map_err(|e| e.to_string())?,
+            None => buf.extend_from_slice(b"null"),
+        }
+    }
+    buf.push(b'}');
+    Ok(())
 }
 
 pub fn export_csv_text(results: &[CsvResultInput]) -> Result<String, String> {
+    let (total_rows, total_metrics) =
+        results.iter().fold((0usize, 0usize), |(rows, metrics), r| {
+            let r_metrics = r
+                .members
+                .iter()
+                .fold(0usize, |acc, m| acc.saturating_add(m.values.len()));
+            (
+                rows.saturating_add(r.members.len()),
+                metrics.saturating_add(r_metrics),
+            )
+        });
+    let initial_capacity = 384usize
+        .saturating_add(total_rows.saturating_mul(384))
+        .saturating_add(total_metrics.saturating_mul(24));
+    let mut csv_buf = Vec::new();
+    let _ = csv_buf.try_reserve(initial_capacity);
     let mut writer = csv::WriterBuilder::new()
         .terminator(csv::Terminator::Any(b'\n'))
-        .from_writer(Vec::new());
+        .from_writer(csv_buf);
     writer
         .write_record([
             "definition",
@@ -449,6 +580,8 @@ pub fn export_csv_text(results: &[CsvResultInput]) -> Result<String, String> {
             "interpretation",
         ])
         .map_err(|e| e.to_string())?;
+    let mut diag_buf = Vec::with_capacity(128);
+    let mut c_buf = [[0u8; 20]; 9];
     for result in results {
         let valid_time = result.valid_time.as_deref().unwrap_or("");
         let agreement_fraction = result
@@ -459,39 +592,58 @@ pub fn export_csv_text(results: &[CsvResultInput]) -> Result<String, String> {
             .requested_coverage
             .map(|v| v.to_string())
             .unwrap_or_default();
+        let [b0, b1, b2, b3, b4, b5, b6, b7, b8] = &mut c_buf;
+        let q_count = usize_to_ascii(result.qualifying_count, b0);
+        let nq_count = usize_to_ascii(result.nonqualifying_count, b1);
+        let lu_count = usize_to_ascii(result.loaded_unusable_count, b2);
+        let nl_count = usize_to_ascii(result.not_loaded_count, b3);
+        let u_count = usize_to_ascii(result.usable_count, b4);
+        let l_count = usize_to_ascii(result.loaded_count, b5);
+        let req_count = usize_to_ascii(result.requested_count, b6);
+        let res_count = usize_to_ascii(result.resolved_count, b7);
+        let ne_count = usize_to_ascii(result.not_evaluated_count, b8);
+        let def_name = result.definition_name.as_bytes();
+        let def_summary = result.definition_summary.as_bytes();
+        let vt_bytes = valid_time.as_bytes();
+        let af_bytes = agreement_fraction.as_bytes();
+        let agr_bytes = result.agreement.as_bytes();
+        let rc_bytes = requested_coverage.as_bytes();
+        let cov_bytes = result.coverage.as_bytes();
+        let cr_bytes = py_bool_bytes(result.counts_reconcile);
+        let can_bytes = py_bool_bytes(result.cancelled);
         for member in &result.members {
-            let satisfied = member.satisfied.map(py_bool).unwrap_or("");
+            let satisfied = member.satisfied.map(py_bool_bytes).unwrap_or(b"");
             let reason = member.reason.as_deref().unwrap_or("");
-            let diag = format_py_json_values(&member.values)?;
+            write_py_json_values_into(&member.values, &mut diag_buf)?;
             writer
                 .write_record([
-                    result.definition_name.as_str(),
-                    result.definition_summary.as_str(),
-                    valid_time,
-                    member.member.as_str(),
-                    py_bool(member.loaded),
-                    py_bool(member.usable),
+                    def_name,
+                    def_summary,
+                    vt_bytes,
+                    member.member.as_bytes(),
+                    py_bool_bytes(member.loaded),
+                    py_bool_bytes(member.usable),
                     satisfied,
-                    reason,
-                    member.state.as_str(),
-                    member.state_label.as_str(),
-                    &result.qualifying_count.to_string(),
-                    &result.nonqualifying_count.to_string(),
-                    &result.loaded_unusable_count.to_string(),
-                    &result.not_loaded_count.to_string(),
-                    &result.usable_count.to_string(),
-                    &result.loaded_count.to_string(),
-                    &result.requested_count.to_string(),
-                    &result.resolved_count.to_string(),
-                    &result.not_evaluated_count.to_string(),
-                    agreement_fraction.as_str(),
-                    result.agreement.as_str(),
-                    requested_coverage.as_str(),
-                    result.coverage.as_str(),
-                    py_bool(result.counts_reconcile),
-                    py_bool(result.cancelled),
-                    diag.as_str(),
-                    DISCLAIMER,
+                    reason.as_bytes(),
+                    member.state.as_bytes(),
+                    member.state_label.as_bytes(),
+                    q_count,
+                    nq_count,
+                    lu_count,
+                    nl_count,
+                    u_count,
+                    l_count,
+                    req_count,
+                    res_count,
+                    ne_count,
+                    af_bytes,
+                    agr_bytes,
+                    rc_bytes,
+                    cov_bytes,
+                    cr_bytes,
+                    can_bytes,
+                    diag_buf.as_slice(),
+                    DISCLAIMER.as_bytes(),
                 ])
                 .map_err(|e| e.to_string())?;
         }
@@ -526,5 +678,322 @@ mod tests {
         );
         assert_eq!(fraction_text(1, 3, 0), "1/3 (33%)");
         assert_eq!(fraction_text(0, 0, 0), "—");
+    }
+
+    #[test]
+    fn parameter_dispatch_and_summary_cover_all_specs_and_edge_cases() {
+        assert_eq!(PARAMETERS.len(), 59);
+        for (idx, spec) in PARAMETERS.iter().enumerate() {
+            assert!(PARAMETERS[idx + 1..]
+                .iter()
+                .all(|other| other.key != spec.key));
+            let found = parameter(spec.key).expect("every parameter key must resolve");
+            assert_eq!(found, &PARAMETERS[idx]);
+            assert_eq!(control_for(spec.key), control_for_spec(spec));
+            assert_eq!(spec.display_label(), control_for_spec(spec).display_label);
+        }
+        assert!(parameter("custom_index_é").is_none());
+        let custom = control_for("custom_index_é");
+        assert!(custom.derived);
+        assert_eq!(custom.label, "CUSTOM INDEX é");
+        assert_eq!(custom.display_label, "CUSTOM INDEX é");
+        assert_eq!(
+            condition_summary("custom_index_é", ">=", 2.5, None, "u"),
+            "CUSTOM INDEX é ≥ 2.5 u"
+        );
+
+        assert_eq!(
+            condition_summary("stp_cin", ">", 1.25, None, "ignored"),
+            "STP (CIN) > 1.25"
+        );
+        assert_eq!(
+            condition_summary("downrush_t", "<=", -5.0, None, ""),
+            "Downrush T ≤ -5.0 °C"
+        );
+        assert_eq!(
+            condition_summary("critical_angle", "==", 180.0, None, ""),
+            "Critical angle = 180 °"
+        );
+        assert_eq!(
+            condition_summary("pwat", "between", 1.5, None, ""),
+            "Precipitable water between 1.50 and 1.50 in"
+        );
+        assert_eq!(
+            condition_summary("my_custom_idx", ">=", 2.5, None, "u"),
+            "MY CUSTOM IDX ≥ 2.5 u"
+        );
+        assert_eq!(
+            condition_summary("my_custom_idx", "custom_op", 2.5, None, ""),
+            "MY CUSTOM IDX custom_op 2.5"
+        );
+
+        assert_eq!(evaluate_condition(">", 100.0, None, -9998.0), None);
+        assert_eq!(evaluate_condition(">", 100.0, None, f64::NAN), None);
+        assert_eq!(evaluate_condition(">", 100.0, None, f64::INFINITY), None);
+        assert_eq!(
+            evaluate_condition("==", 1e12, None, 1e12 + 500.0),
+            Some(true)
+        );
+        assert_eq!(
+            evaluate_condition("between", 10.0, Some(20.0), 20.0),
+            Some(true)
+        );
+        assert_eq!(evaluate_condition("invalid", 10.0, None, 15.0), None);
+    }
+
+    #[test]
+    fn export_csv_text_handles_large_ensembles_escapes_and_special_floats() {
+        let mut special_vals = BTreeMap::new();
+        special_vals.insert("quoted\"key,newline\n\\".to_owned(), Some(-0.0));
+        special_vals.insert("nan_val".to_owned(), Some(f64::NAN));
+        special_vals.insert("neg_inf_val".to_owned(), Some(f64::NEG_INFINITY));
+        special_vals.insert("inf_val".to_owned(), Some(f64::INFINITY));
+        special_vals.insert("missing".to_owned(), None);
+        special_vals.insert("mlcape".to_owned(), Some(2450.75));
+
+        let members = (0..52)
+            .map(|i| CsvMemberInput {
+                member: format!("mem_{i:02}"),
+                loaded: i % 5 != 0,
+                usable: i % 4 != 0,
+                satisfied: match i % 3 {
+                    0 => Some(true),
+                    1 => Some(false),
+                    _ => None,
+                },
+                reason: (i % 7 == 0).then(|| "comma, \"quote\"\nline".to_owned()),
+                state: "qualifying".to_owned(),
+                state_label: "Qualifying".to_owned(),
+                values: if i == 0 {
+                    special_vals.clone()
+                } else if i == 1 {
+                    BTreeMap::new()
+                } else {
+                    BTreeMap::from([
+                        ("mlcape".to_owned(), Some(1000.0 + f64::from(i) * 25.0)),
+                        ("shear_6km".to_owned(), Some(35.0 + f64::from(i % 15))),
+                    ])
+                },
+            })
+            .collect();
+
+        let results = vec![
+            CsvResultInput {
+                definition_name: "Large, \"Multi\"\nDef".to_owned(),
+                definition_summary: "MLCAPE ≥ 1500 J/kg".to_owned(),
+                valid_time: Some("2026-10-17T18:00:00Z".to_owned()),
+                qualifying_count: 18,
+                nonqualifying_count: 17,
+                loaded_unusable_count: 7,
+                not_loaded_count: 10,
+                usable_count: 35,
+                loaded_count: 42,
+                requested_count: 52,
+                resolved_count: 52,
+                not_evaluated_count: 0,
+                agreement_fraction: Some(18.0 / 35.0),
+                agreement: "18/35 (51%)".to_owned(),
+                requested_coverage: Some(35.0 / 52.0),
+                coverage: "35/52 (67%)".to_owned(),
+                counts_reconcile: true,
+                cancelled: false,
+                members,
+            },
+            CsvResultInput {
+                definition_name: "Empty".to_owned(),
+                definition_summary: "empty".to_owned(),
+                valid_time: None,
+                qualifying_count: 0,
+                nonqualifying_count: 0,
+                loaded_unusable_count: 0,
+                not_loaded_count: 0,
+                usable_count: 0,
+                loaded_count: 0,
+                requested_count: 10,
+                resolved_count: 0,
+                not_evaluated_count: 10,
+                agreement_fraction: None,
+                agreement: "—".to_owned(),
+                requested_coverage: None,
+                coverage: "0/10 (0%)".to_owned(),
+                counts_reconcile: true,
+                cancelled: true,
+                members: vec![CsvMemberInput {
+                    member: "m0".to_owned(),
+                    loaded: false,
+                    usable: false,
+                    satisfied: None,
+                    reason: None,
+                    state: "not_evaluated".to_owned(),
+                    state_label: "Not evaluated".to_owned(),
+                    values: BTreeMap::new(),
+                }],
+            },
+        ];
+
+        let csv_out = export_csv_text(&results).unwrap();
+        let mut rdr = csv::ReaderBuilder::new()
+            .has_headers(true)
+            .from_reader(csv_out.as_bytes());
+        assert_eq!(
+            rdr.headers().unwrap().iter().collect::<Vec<_>>(),
+            vec![
+                "definition",
+                "definition_summary",
+                "valid_time",
+                "member",
+                "loaded",
+                "usable",
+                "satisfied",
+                "reason",
+                "state",
+                "state_label",
+                "qualifying_count",
+                "nonqualifying_count",
+                "loaded_unusable_count",
+                "not_loaded_count",
+                "usable_count",
+                "loaded_count",
+                "requested_count",
+                "resolved_count",
+                "not_evaluated_count",
+                "agreement_fraction",
+                "agreement",
+                "requested_coverage",
+                "coverage",
+                "counts_reconcile",
+                "cancelled",
+                "diagnostic_values",
+                "interpretation",
+            ]
+        );
+        let rows: Vec<csv::StringRecord> = rdr.records().map(Result::unwrap).collect();
+        assert_eq!(rows.len(), 53);
+        assert_eq!(&rows[0][0], "Large, \"Multi\"\nDef");
+        assert_eq!(&rows[0][4], "False");
+        assert_eq!(&rows[0][6], "True");
+        assert_eq!(&rows[0][7], "comma, \"quote\"\nline");
+        assert_eq!(&rows[0][23], "True");
+        assert_eq!(&rows[0][24], "False");
+        assert_eq!(
+            (10..=18).map(|c| &rows[0][c]).collect::<Vec<_>>(),
+            vec!["18", "17", "7", "10", "35", "42", "52", "52", "0"]
+        );
+        assert_eq!(
+            &rows[0][25],
+            "{\"inf_val\": null, \"missing\": null, \"mlcape\": 2450.75, \"nan_val\": null, \"neg_inf_val\": null, \"quoted\\\"key,newline\\n\\\\\": -0.0}"
+        );
+        assert_eq!(&rows[0][26], DISCLAIMER);
+        assert_eq!(&rows[1][4], "True");
+        assert_eq!(&rows[1][6], "False");
+        assert_eq!(&rows[1][25], "{}");
+        assert_eq!(&rows[2][6], "");
+        assert_eq!(&rows[52][2], "");
+        assert_eq!(
+            (10..=18).map(|c| &rows[52][c]).collect::<Vec<_>>(),
+            vec!["0", "0", "0", "0", "0", "0", "10", "0", "10"]
+        );
+        assert_eq!(&rows[52][19], "");
+        assert_eq!(&rows[52][21], "");
+        assert_eq!(&rows[52][24], "True");
+
+        let leading_empty = CsvResultInput {
+            definition_name: "LeadingEmpty".to_owned(),
+            definition_summary: "sparse".to_owned(),
+            valid_time: Some("2026-10-17T18:00:00Z".to_owned()),
+            qualifying_count: 1,
+            nonqualifying_count: 0,
+            loaded_unusable_count: 0,
+            not_loaded_count: 1,
+            usable_count: 1,
+            loaded_count: 1,
+            requested_count: 2,
+            resolved_count: 2,
+            not_evaluated_count: 0,
+            agreement_fraction: Some(1.0),
+            agreement: "1/1 (100%)".to_owned(),
+            requested_coverage: Some(0.5),
+            coverage: "1/2 (50%)".to_owned(),
+            counts_reconcile: true,
+            cancelled: false,
+            members: vec![
+                CsvMemberInput {
+                    member: "m0".to_owned(),
+                    loaded: false,
+                    usable: false,
+                    satisfied: None,
+                    reason: Some("not_loaded".to_owned()),
+                    state: "not_loaded".to_owned(),
+                    state_label: "Not loaded".to_owned(),
+                    values: BTreeMap::new(),
+                },
+                CsvMemberInput {
+                    member: "m1".to_owned(),
+                    loaded: true,
+                    usable: true,
+                    satisfied: Some(true),
+                    reason: None,
+                    state: "qualifying".to_owned(),
+                    state_label: "Qualifying".to_owned(),
+                    values: BTreeMap::from([
+                        ("mlcape".to_owned(), Some(2100.0)),
+                        ("shear_6km".to_owned(), Some(45.0)),
+                    ]),
+                },
+            ],
+        };
+        let sparse_csv = export_csv_text(&[leading_empty]).unwrap();
+        let mut sparse_rdr = csv::ReaderBuilder::new()
+            .has_headers(true)
+            .from_reader(sparse_csv.as_bytes());
+        let sparse_rows: Vec<csv::StringRecord> =
+            sparse_rdr.records().map(Result::unwrap).collect();
+        assert_eq!(sparse_rows.len(), 2);
+        assert_eq!(&sparse_rows[0][3], "m0");
+        assert_eq!(&sparse_rows[0][4], "False");
+        assert_eq!(&sparse_rows[0][6], "");
+        assert_eq!(&sparse_rows[0][25], "{}");
+        assert_eq!(&sparse_rows[1][3], "m1");
+        assert_eq!(&sparse_rows[1][4], "True");
+        assert_eq!(&sparse_rows[1][6], "True");
+        assert_eq!(
+            &sparse_rows[1][25],
+            "{\"mlcape\": 2100.0, \"shear_6km\": 45.0}"
+        );
+
+        let empty_out = export_csv_text(&[]).unwrap();
+        assert_eq!(empty_out.lines().count(), 1);
+        assert!(empty_out.ends_with('\n'));
+        let header_only_result = CsvResultInput {
+            definition_name: "NoMembers".to_owned(),
+            definition_summary: "none".to_owned(),
+            valid_time: None,
+            qualifying_count: 0,
+            nonqualifying_count: 0,
+            loaded_unusable_count: 0,
+            not_loaded_count: 0,
+            usable_count: 0,
+            loaded_count: 0,
+            requested_count: 0,
+            resolved_count: 0,
+            not_evaluated_count: 0,
+            agreement_fraction: None,
+            agreement: "—".to_owned(),
+            requested_coverage: None,
+            coverage: "—".to_owned(),
+            counts_reconcile: true,
+            cancelled: false,
+            members: Vec::new(),
+        };
+        assert_eq!(export_csv_text(&[header_only_result]).unwrap(), empty_out);
+
+        let mut buf = [0u8; 20];
+        assert_eq!(usize_to_ascii(0, &mut buf), b"0");
+        assert_eq!(usize_to_ascii(9, &mut buf), b"9");
+        assert_eq!(usize_to_ascii(10, &mut buf), b"10");
+        assert_eq!(
+            usize_to_ascii(usize::MAX, &mut buf),
+            usize::MAX.to_string().as_bytes()
+        );
     }
 }

@@ -658,6 +658,7 @@ fn needed_source_window(
 
 enum DqfCheck<'a> {
     None,
+    Bitmask(&'a DqfBitmask),
     U8MaxOne(&'a [u8]),
     U8(&'a [u8], [bool; 256]),
     I8(&'a [i8], [bool; 256]),
@@ -699,12 +700,7 @@ impl<'a> DqfCheck<'a> {
         Self::Slow(dqf)
     }
 
-    fn from_opt_with_stride(
-        dqf: Option<&'a GridSamples>,
-        dqf_full_nx: Option<usize>,
-        grid: &RenderGrid<'_>,
-    ) -> Self {
-        let inner = Self::from_opt(dqf);
+    fn wrap_stride(inner: Self, dqf_full_nx: Option<usize>, grid: &RenderGrid<'_>) -> Self {
         match (inner, dqf_full_nx) {
             (Self::None, _) => Self::None,
             (inner, None) => inner,
@@ -723,10 +719,33 @@ impl<'a> DqfCheck<'a> {
         }
     }
 
+    #[cfg(test)]
+    fn from_opt_with_stride(
+        dqf: Option<&'a GridSamples>,
+        dqf_full_nx: Option<usize>,
+        grid: &RenderGrid<'_>,
+    ) -> Self {
+        Self::wrap_stride(Self::from_opt(dqf), dqf_full_nx, grid)
+    }
+
+    fn from_source_with_stride(
+        dqf: Option<&'a DqfSource>,
+        dqf_full_nx: Option<usize>,
+        grid: &RenderGrid<'_>,
+    ) -> Self {
+        let inner = match dqf {
+            None => Self::None,
+            Some(DqfSource::Grid(samples)) => Self::from_opt(Some(samples)),
+            Some(DqfSource::Bitmask(mask)) => Self::Bitmask(mask),
+        };
+        Self::wrap_stride(inner, dqf_full_nx, grid)
+    }
+
     #[inline(always)]
     fn is_ok(&self, cell: usize) -> bool {
         match self {
             Self::None => true,
+            Self::Bitmask(mask) => mask.is_ok(cell),
             Self::U8MaxOne(v) => v[cell] <= 1,
             Self::U8(v, lut) => lut[v[cell] as usize],
             Self::I8(v, lut) => lut[v[cell] as u8 as usize],
@@ -764,14 +783,18 @@ struct RenderGrid<'a> {
     workers: usize,
 }
 
-fn render_rows<const BPP: usize, F>(
+fn render_rows_impl<const BPP: usize, const TILED: bool, F>(
     out: &mut [u8],
     grid: &RenderGrid<'_>,
+    tile: SourceWindow,
     sample_pixel: F,
 ) -> Option<usize>
 where
-    F: Fn(usize, &mut [u8]) -> bool + Sync,
+    F: Fn(usize, usize, &mut [u8]) -> bool + Sync,
 {
+    let (ty0, ty1, tx0, tx1) = tile;
+    let tile_ny = ty1.saturating_sub(ty0);
+    let tile_nx = tx1.saturating_sub(tx0);
     let row_bytes = grid.width * BPP;
     let sample_ref = &sample_pixel;
     let out_of_window = AtomicBool::new(false);
@@ -820,9 +843,20 @@ where
                     oow_ref.store(true, Ordering::Relaxed);
                     return 0;
                 }
-                let cell = local_y * grid.sub_nx + local_x;
+                let window_cell = local_y * grid.sub_nx + local_x;
+                let tile_cell = if TILED {
+                    let (Some(ty), Some(tx)) = (yi.checked_sub(ty0), xi.checked_sub(tx0)) else {
+                        continue;
+                    };
+                    if ty >= tile_ny || tx >= tile_nx {
+                        continue;
+                    }
+                    ty * tile_nx + tx
+                } else {
+                    window_cell
+                };
                 let px = col * BPP;
-                if sample_ref(cell, &mut row_slice[px..px + BPP]) {
+                if sample_ref(tile_cell, window_cell, &mut row_slice[px..px + BPP]) {
                     local_valid += 1;
                 }
             }
@@ -896,20 +930,35 @@ where
     }
 }
 
-fn render_lut_grid<const BPP: usize>(
+#[cfg(test)]
+fn render_rows<const BPP: usize, F>(
     out: &mut [u8],
     grid: &RenderGrid<'_>,
+    sample_pixel: F,
+) -> Option<usize>
+where
+    F: Fn(usize, &mut [u8]) -> bool + Sync,
+{
+    render_rows_impl::<BPP, false, _>(out, grid, (0, 0, 0, 0), |cell, _, dst| {
+        sample_pixel(cell, dst)
+    })
+}
+
+fn render_lut_grid<const BPP: usize, const TILED: bool>(
+    out: &mut [u8],
+    grid: &RenderGrid<'_>,
+    tile: SourceWindow,
     data: &TypedData,
     lut: &[[u8; BPP]],
     dqf: &DqfCheck<'_>,
 ) -> Option<usize> {
     macro_rules! run_lut {
         ($raw:expr, $conv:expr) => {
-            render_rows::<BPP, _>(out, grid, |cell, dst| {
-                if !dqf.is_ok(cell) {
+            render_rows_impl::<BPP, TILED, _>(out, grid, tile, |tile_cell, window_cell, dst| {
+                if !dqf.is_ok(window_cell) {
                     return false;
                 }
-                let px = lut[$conv($raw[cell])];
+                let px = lut[$conv($raw[tile_cell])];
                 if px[BPP - 1] == 0 {
                     return false;
                 }
@@ -941,6 +990,48 @@ fn render_lut_grid<const BPP: usize>(
     }
 }
 
+fn render_samples_into<const TILED: bool>(
+    out: &mut [u8],
+    data: &GridSamples,
+    dqf_check: &DqfCheck<'_>,
+    grid: &RenderGrid<'_>,
+    tile: SourceWindow,
+    visible: bool,
+    total_pixels: usize,
+) -> Option<usize> {
+    if visible {
+        if let Some(lut) = data.build_visible_lut(total_pixels) {
+            render_lut_grid::<2, TILED>(out, grid, tile, &data.data, &lut, dqf_check)
+        } else {
+            render_rows_impl::<2, TILED, _>(out, grid, tile, |tile_cell, window_cell, dst| {
+                let val = data.value(tile_cell);
+                if !val.is_finite() || !dqf_check.is_ok(window_cell) {
+                    return false;
+                }
+                dst[0] = colour_visible_grey(val);
+                dst[1] = 255;
+                true
+            })
+        }
+    } else if let Some(lut) = data.build_infrared_lut(total_pixels) {
+        render_lut_grid::<4, TILED>(out, grid, tile, &data.data, &lut, dqf_check)
+    } else {
+        render_rows_impl::<4, TILED, _>(out, grid, tile, |tile_cell, window_cell, dst| {
+            let val = data.value(tile_cell);
+            if !val.is_finite() || !dqf_check.is_ok(window_cell) {
+                return false;
+            }
+            let rgb = colour_infrared(val);
+            dst[0] = rgb[0];
+            dst[1] = rgb[1];
+            dst[2] = rgb[2];
+            dst[3] = 255;
+            true
+        })
+    }
+}
+
+#[cfg(test)]
 fn render_samples_window(
     data: &GridSamples,
     dqf: Option<&GridSamples>,
@@ -950,42 +1041,22 @@ fn render_samples_window(
     total_pixels: usize,
 ) -> Option<(Vec<u8>, png::ColorType, usize)> {
     let dqf_check = DqfCheck::from_opt_with_stride(dqf, dqf_full_nx, grid);
-    if visible {
-        let mut ga = vec![0_u8; total_pixels * 2];
-        let valid = if let Some(lut) = data.build_visible_lut(total_pixels) {
-            render_lut_grid::<2>(&mut ga, grid, &data.data, &lut, &dqf_check)?
-        } else {
-            render_rows::<2, _>(&mut ga, grid, |cell, dst| {
-                let val = data.value(cell);
-                if !val.is_finite() || !dqf_check.is_ok(cell) {
-                    return false;
-                }
-                dst[0] = colour_visible_grey(val);
-                dst[1] = 255;
-                true
-            })?
-        };
-        Some((ga, png::ColorType::GrayscaleAlpha, valid))
+    let (bpp, color_type) = if visible {
+        (2, png::ColorType::GrayscaleAlpha)
     } else {
-        let mut rgba = vec![0_u8; total_pixels * 4];
-        let valid = if let Some(lut) = data.build_infrared_lut(total_pixels) {
-            render_lut_grid::<4>(&mut rgba, grid, &data.data, &lut, &dqf_check)?
-        } else {
-            render_rows::<4, _>(&mut rgba, grid, |cell, dst| {
-                let val = data.value(cell);
-                if !val.is_finite() || !dqf_check.is_ok(cell) {
-                    return false;
-                }
-                let rgb = colour_infrared(val);
-                dst[0] = rgb[0];
-                dst[1] = rgb[1];
-                dst[2] = rgb[2];
-                dst[3] = 255;
-                true
-            })?
-        };
-        Some((rgba, png::ColorType::Rgba, valid))
-    }
+        (4, png::ColorType::Rgba)
+    };
+    let mut pixels = vec![0_u8; total_pixels * bpp];
+    let valid = render_samples_into::<false>(
+        &mut pixels,
+        data,
+        &dqf_check,
+        grid,
+        (0, 0, 0, 0),
+        visible,
+        total_pixels,
+    )?;
+    Some((pixels, color_type, valid))
 }
 
 fn hdf5_open_options() -> OpenOptions {
@@ -1024,6 +1095,16 @@ fn validate_render_inputs(
     Ok(source_resolution)
 }
 
+/// Decode a GOES ABI-L2-CMIPC NetCDF4/HDF5 payload and render the requested lon/lat bounds as PNG.
+///
+/// Safety and decode memory limits:
+/// - Source payload size: up to [`MAX_SOURCE_BYTES`] (`96 MiB`).
+/// - Per-dataset decoded region (`CMI` or `DQF`): up to `160 MiB`, with individual HDF5 chunks up
+///   to `32 MiB` and bounded filter pipelines (`Shuffle`, `DEFLATE`, `Fletcher32`, `NBit`,
+///   `ScaleOffset`, or single/inner `SZIP`).
+/// - Combined `CMI` + `DQF` decode peak (including HDF5 chunk-index working sets, retained slice
+///   index caches, compact 1-bit `DQF` bitmasks, and streamed `CMI` tile buffers): capped at
+///   `192 MiB`.
 pub fn render_goes_frame(
     payload: &[u8],
     bounds: Bounds,
@@ -1036,6 +1117,8 @@ pub fn render_goes_frame(
     render_goes_frame_file(file, bounds, channel, source_resolution, max_output_pixels)
 }
 
+/// Owned-buffer counterpart to [`render_goes_frame`] with the same per-dataset (`160 MiB`),
+/// per-chunk (`32 MiB`), bounded-filter, and `192 MiB` combined decode peak limits.
 pub fn render_goes_frame_owned(
     payload: Vec<u8>,
     bounds: Bounds,
@@ -1161,7 +1244,7 @@ fn render_goes_frame_file(
     let cmi_chunks = cmi_ds.chunks();
     let cmi_spec = RegionPlanSpec {
         chunks: cmi_chunks.as_deref(),
-        full_walk_chunks: dataset_full_walk_chunks(&file, &cmi_ds),
+        chunk_index: dataset_chunk_index_profile(&file, &cmi_ds),
         chunk_filter_scratch: dataset_chunk_filter_scratch(&file, &cmi_ds, cmi_elem_size),
         elem_size: cmi_elem_size,
         is_full_dataset: false,
@@ -1172,16 +1255,154 @@ fn render_goes_frame_file(
         .zip(dqf_elem_size)
         .map(|(ds, elem_size)| RegionPlanSpec {
             chunks: dqf_chunks.as_deref(),
-            full_walk_chunks: dataset_full_walk_chunks(&file, ds),
+            chunk_index: dataset_chunk_index_profile(&file, ds),
             chunk_filter_scratch: dataset_chunk_filter_scratch(&file, ds, elem_size),
             elem_size,
             is_full_dataset: false,
         });
 
+    let (bpp, color_type) = if visible {
+        (2, png::ColorType::GrayscaleAlpha)
+    } else {
+        (4, png::ColorType::Rgba)
+    };
+    let output_pixels_bytes = total_pixels
+        .checked_mul(bpp)
+        .ok_or_else(|| "GOES decoded grid exceeds safety limit".to_owned())?;
+
+    let render_window = |win: SourceWindow,
+                         sched: &PairReadSchedule,
+                         x_lookup: &mut AxisLookup<'_>,
+                         y_lookup: &mut AxisLookup<'_>|
+     -> Result<Option<(Vec<u8>, usize)>, String> {
+        let (y0, y1, x0, x1) = win;
+        let (data, dqf, dqf_window) = execute_cmi_dqf_reads(
+            &cmi_ds,
+            dqf_ds.as_ref(),
+            dqf_spec,
+            ny,
+            nx,
+            y0,
+            y1,
+            x0,
+            x1,
+            sched,
+        )?;
+        x_lookup.prepare_ratio_table();
+        y_lookup.prepare_ratio_table();
+        let grid = RenderGrid {
+            width,
+            height_px,
+            bounds,
+            longitude: &longitude,
+            x_lookup,
+            y_lookup,
+            y_off: y0,
+            x_off: x0,
+            sub_ny: y1 - y0,
+            sub_nx: x1 - x0,
+            geom: &geom,
+            workers,
+        };
+        let dqf_full_nx = (dqf_window == DqfReadWindow::FullGrid).then_some(nx);
+        let dqf_check = DqfCheck::from_source_with_stride(dqf.as_ref(), dqf_full_nx, &grid);
+        let mut pixels = try_alloc_output_bytes(output_pixels_bytes)?;
+        let Some(valid) = render_samples_into::<false>(
+            &mut pixels,
+            &data,
+            &dqf_check,
+            &grid,
+            win,
+            visible,
+            total_pixels,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some((pixels, valid)))
+    };
+
+    let render_streamed_window = |win: SourceWindow,
+                                  stream_plan: &StreamedCmiRenderPlan,
+                                  x_lookup: &mut AxisLookup<'_>,
+                                  y_lookup: &mut AxisLookup<'_>|
+     -> Result<Option<(Vec<u8>, usize)>, String> {
+        let (y0, y1, x0, x1) = win;
+        let dqf_source = dqf_ds.as_ref().zip(dqf_spec).and_then(|(ds, spec)| {
+            let (dy0, dy1, dx0, dx1) = match stream_plan.dqf_window {
+                DqfReadWindow::SameAsCmi => (y0, y1, x0, x1),
+                DqfReadWindow::FullGrid => (0, ny, 0, nx),
+            };
+            let dqf_win_spec = RegionPlanSpec {
+                is_full_dataset: (dy0, dy1, dx0, dx1) == (0, ny, 0, nx),
+                ..spec
+            };
+            read_dqf_bitmask(ds, dqf_win_spec, dy0, dy1, dx0, dx1, &stream_plan.dqf)
+                .ok()
+                .map(DqfSource::Bitmask)
+        });
+        x_lookup.prepare_ratio_table();
+        y_lookup.prepare_ratio_table();
+        let mut pixels = try_alloc_output_bytes(output_pixels_bytes)?;
+        let grid = RenderGrid {
+            width,
+            height_px,
+            bounds,
+            longitude: &longitude,
+            x_lookup,
+            y_lookup,
+            y_off: y0,
+            x_off: x0,
+            sub_ny: y1 - y0,
+            sub_nx: x1 - x0,
+            geom: &geom,
+            workers,
+        };
+        let dqf_full_nx = (stream_plan.dqf_window == DqfReadWindow::FullGrid).then_some(nx);
+        let dqf_check = DqfCheck::from_source_with_stride(dqf_source.as_ref(), dqf_full_nx, &grid);
+        let tile_spec = RegionPlanSpec {
+            is_full_dataset: false,
+            ..cmi_spec
+        };
+        let mut total_valid = 0_usize;
+        for tile @ (ty0, ty1, tx0, tx1) in iter_stream_tiles(
+            y0,
+            y1,
+            x0,
+            x1,
+            cmi_spec.chunks,
+            stream_plan.cmi_step_y,
+            stream_plan.cmi_step_x,
+        ) {
+            let tp = plan_region_read(
+                tile_spec,
+                ty0,
+                ty1,
+                tx0,
+                tx1,
+                1,
+                stream_plan.cmi_tile_budget,
+            )?;
+            let tile_samples = read_grid_samples_with_plan(&cmi_ds, &tp, ty0, ty1, tx0, tx1, None)?;
+            let Some(tile_valid) = render_samples_into::<true>(
+                &mut pixels,
+                &tile_samples,
+                &dqf_check,
+                &grid,
+                tile,
+                visible,
+                total_pixels,
+            ) else {
+                return Ok(None);
+            };
+            total_valid += tile_valid;
+        }
+        Ok(Some((pixels, total_valid)))
+    };
+
     // Plan the source window up front: expand large contiguous crops when the full window fits,
-    // fall back to full-grid DQF or full-window `RawFull` when a crop exceeds the decode budget,
-    // and keep crop errors when neither crop nor full window fits.
-    let (window, schedule) = plan_goes_render_window(
+    // fall back to full-grid DQF, full-window `RawFull`, compact 1-bit DQF bitmask, or streamed
+    // CMI tiles when a pair exceeds simultaneous retention limits.
+    let (pixels, valid_count) = match plan_goes_render_window(
         cmi_spec,
         dqf_spec,
         cmi_chunks.is_none(),
@@ -1193,51 +1414,124 @@ fn render_goes_frame_file(
         crop_x1,
         io_workers,
         budget,
-    )?;
-
-    let mut render_window = |win: (usize, usize, usize, usize),
-                             sched: &PairReadSchedule|
-     -> Result<Option<(Vec<u8>, png::ColorType, usize)>, String> {
-        let (y0, y1, x0, x1) = win;
-        let (data, dqf, dqf_window) =
-            execute_cmi_dqf_reads(&cmi_ds, dqf_ds.as_ref(), ny, nx, y0, y1, x0, x1, sched)?;
-        x_lookup.prepare_ratio_table();
-        y_lookup.prepare_ratio_table();
-        let grid = RenderGrid {
-            width,
-            height_px,
-            bounds,
-            longitude: &longitude,
-            x_lookup: &x_lookup,
-            y_lookup: &y_lookup,
-            y_off: y0,
-            x_off: x0,
-            sub_ny: y1 - y0,
-            sub_nx: x1 - x0,
-            geom: &geom,
-            workers,
-        };
-        let dqf_full_nx = (dqf_window == DqfReadWindow::FullGrid).then_some(nx);
-        Ok(render_samples_window(
-            &data,
-            dqf.as_ref(),
-            dqf_full_nx,
-            &grid,
-            visible,
-            total_pixels,
-        ))
-    };
-
-    let (pixels, color_type, valid_count) = match render_window(window, &schedule)? {
-        Some(rendered) => rendered,
-        None if window != (0, ny, 0, nx) => {
-            let (full_window, full_schedule) = plan_cmi_dqf_for_window(
-                cmi_spec, dqf_spec, ny, nx, 0, ny, 0, nx, io_workers, budget,
-            )?;
-            render_window(full_window, &full_schedule)?
-                .ok_or_else(|| "GOES projected cell fell outside coordinate grid".to_owned())?
+    ) {
+        Ok((window, schedule)) => {
+            match render_window(window, &schedule, &mut x_lookup, &mut y_lookup)? {
+                Some(rendered) => rendered,
+                None if window != (0, ny, 0, nx) => {
+                    let (cy0, cy1, cx0, cx1) = window;
+                    let cmi_crop_bytes = (cy1 - cy0)
+                        .saturating_mul(cx1 - cx0)
+                        .saturating_mul(cmi_elem_size);
+                    let dqf_win_bytes = dqf_elem_size.map(|es| match schedule {
+                        PairReadSchedule::Sequential {
+                            dqf_window: DqfReadWindow::FullGrid,
+                            ..
+                        }
+                        | PairReadSchedule::CompactDqf {
+                            dqf_window: DqfReadWindow::FullGrid,
+                            ..
+                        } => ny.saturating_mul(nx).saturating_mul(es),
+                        _ => (cy1 - cy0).saturating_mul(cx1 - cx0).saturating_mul(es),
+                    });
+                    let retry_budget = budget_after_retained(
+                        budget,
+                        schedule.hdf5_cached_bytes(cmi_crop_bytes, dqf_win_bytes),
+                    );
+                    match plan_cmi_dqf_for_window(
+                        cmi_spec,
+                        dqf_spec,
+                        ny,
+                        nx,
+                        0,
+                        ny,
+                        0,
+                        nx,
+                        io_workers,
+                        retry_budget,
+                    ) {
+                        Ok((full_window, full_schedule)) => render_window(
+                            full_window,
+                            &full_schedule,
+                            &mut x_lookup,
+                            &mut y_lookup,
+                        )?
+                        .ok_or_else(|| {
+                            "GOES projected cell fell outside coordinate grid".to_owned()
+                        })?,
+                        Err(full_err) if dqf_spec.is_some() => {
+                            let (full_win, full_stream) = plan_streamed_cmi_render(
+                                cmi_spec,
+                                dqf_spec,
+                                ny,
+                                nx,
+                                0,
+                                ny,
+                                0,
+                                nx,
+                                output_pixels_bytes,
+                                io_workers,
+                                retry_budget,
+                            )
+                            .map_err(|_| full_err)?;
+                            render_streamed_window(
+                                full_win,
+                                &full_stream,
+                                &mut x_lookup,
+                                &mut y_lookup,
+                            )?
+                            .ok_or_else(|| {
+                                "GOES projected cell fell outside coordinate grid".to_owned()
+                            })?
+                        }
+                        Err(full_err) => return Err(full_err),
+                    }
+                }
+                None => return Err("GOES projected cell fell outside coordinate grid".into()),
+            }
         }
-        None => return Err("GOES projected cell fell outside coordinate grid".into()),
+        Err(primary_err) if dqf_spec.is_some() => {
+            let (stream_win, stream_plan) = plan_streamed_cmi_render(
+                cmi_spec,
+                dqf_spec,
+                ny,
+                nx,
+                crop_y0,
+                crop_y1,
+                crop_x0,
+                crop_x1,
+                output_pixels_bytes,
+                io_workers,
+                budget,
+            )
+            .map_err(|_| primary_err)?;
+            match render_streamed_window(stream_win, &stream_plan, &mut x_lookup, &mut y_lookup)? {
+                Some(rendered) => rendered,
+                None if stream_win != (0, ny, 0, nx) => {
+                    let retry_budget =
+                        budget_after_retained(budget, stream_plan.hdf5_cached_bytes());
+                    let (full_win, full_stream) = plan_streamed_cmi_render(
+                        cmi_spec,
+                        dqf_spec,
+                        ny,
+                        nx,
+                        0,
+                        ny,
+                        0,
+                        nx,
+                        output_pixels_bytes,
+                        io_workers,
+                        retry_budget,
+                    )?;
+                    render_streamed_window(full_win, &full_stream, &mut x_lookup, &mut y_lookup)?
+                        .ok_or_else(|| {
+                            "GOES projected cell fell outside coordinate grid".to_owned()
+                        })?
+                }
+                None => return Err("GOES projected cell fell outside coordinate grid".into()),
+            }
+        }
+        Err(primary_err) => return Err(primary_err),
     };
 
     let coverage = (valid_count as f64) / (total_pixels as f64);

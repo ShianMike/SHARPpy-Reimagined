@@ -341,7 +341,7 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
     let band_plan = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[16, 16]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::SyntheticNoIndex,
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size,
             is_full_dataset: false,
@@ -407,7 +407,7 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
     let tile_plan = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[16, 16]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::SyntheticNoIndex,
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size,
             is_full_dataset: false,
@@ -843,7 +843,7 @@ fn planners_budget_separate_raw_and_typed_slice_buffers() {
     let plan = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[64, 4]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::direct(),
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 4,
             is_full_dataset: true,
@@ -884,7 +884,7 @@ fn planners_budget_separate_raw_and_typed_slice_buffers() {
     let tight_tile = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[16, 16]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::SyntheticNoIndex,
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 2,
             is_full_dataset: false,
@@ -908,7 +908,7 @@ fn full_walk_btree_index_limits_subdivisions_without_hurting_goes_or_direct_inde
     let btree_plan = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[64, 4]),
-            full_walk_chunks: Some(65_536),
+            chunk_index: ChunkIndexProfile::full_walk(65_536),
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 4,
             is_full_dataset: true,
@@ -923,11 +923,11 @@ fn full_walk_btree_index_limits_subdivisions_without_hurting_goes_or_direct_inde
     .unwrap();
     assert!(matches!(btree_plan, ReadPlan::Serial { .. }));
 
-    // Direct-lookup index (FixedArray / ExtensibleArray / Implicit) keeps splitting.
+    // Direct-lookup index (FixedArray / Implicit / SingleChunk) keeps splitting.
     let direct_plan = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[64, 4]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::direct(),
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 4,
             is_full_dataset: true,
@@ -951,7 +951,7 @@ fn full_walk_btree_index_limits_subdivisions_without_hurting_goes_or_direct_inde
     let goes_ir = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[226, 226]),
-            full_walk_chunks: Some(84),
+            chunk_index: ChunkIndexProfile::full_walk(84),
             chunk_filter_scratch: goes_cmi_scratch,
             elem_size: 2,
             is_full_dataset: true,
@@ -969,7 +969,7 @@ fn full_walk_btree_index_limits_subdivisions_without_hurting_goes_or_direct_inde
     let goes_vis = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[226, 226]),
-            full_walk_chunks: Some(322),
+            chunk_index: ChunkIndexProfile::full_walk(322),
             chunk_filter_scratch: goes_cmi_scratch,
             elem_size: 2,
             is_full_dataset: true,
@@ -987,7 +987,7 @@ fn full_walk_btree_index_limits_subdivisions_without_hurting_goes_or_direct_inde
     let goes_fd_ir = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[226, 226]),
-            full_walk_chunks: Some(576),
+            chunk_index: ChunkIndexProfile::full_walk(576),
             chunk_filter_scratch: goes_cmi_scratch,
             elem_size: 2,
             is_full_dataset: true,
@@ -1002,12 +1002,38 @@ fn full_walk_btree_index_limits_subdivisions_without_hurting_goes_or_direct_inde
     .unwrap();
     assert!(matches!(goes_fd_ir, ReadPlan::Bands { bands_count, .. } if bands_count >= 4));
 
-    // Tile path also bounds total full-index walks: 1 x 2048 with 1x1 chunks
-    // (2,048 chunks) caps total_items to MAX_FULL_INDEX_WALK_RECORDS / 2048 = 8.
+    // Tile path bounds both total full-index walks and per-worker B-tree index working sets:
+    // 1 x 2048 with 1x1 chunks (2,048 chunks) caps total_items to MAX_FULL_INDEX_WALK_RECORDS / 2048 = 8
+    // when scratch allows the 2,048-chunk index working set, and falls back to Serial under a tiny
+    // 4 KiB scratch budget that cannot cover concurrent index traversals.
     let tile_capped = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[1, 1]),
-            full_walk_chunks: Some(2048),
+            chunk_index: ChunkIndexProfile::full_walk(2048),
+            chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+            elem_size: 1,
+            is_full_dataset: true,
+        },
+        0,
+        1,
+        0,
+        2048,
+        4,
+        ReadBudget::with_parallel_total(2048 + 512 * 1024),
+    )
+    .unwrap();
+    match tile_capped {
+        ReadPlan::Tiles { total_items, .. } => {
+            assert!(total_items * 2048 <= MAX_FULL_INDEX_WALK_RECORDS);
+            assert!(total_items >= 2);
+        }
+        other => panic!("expected capped tile plan, got {other:?}"),
+    }
+
+    let tile_index_throttled = plan_region_read(
+        RegionPlanSpec {
+            chunks: Some(&[1, 1]),
+            chunk_index: ChunkIndexProfile::full_walk(2048),
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 1,
             is_full_dataset: true,
@@ -1020,18 +1046,12 @@ fn full_walk_btree_index_limits_subdivisions_without_hurting_goes_or_direct_inde
         ReadBudget::with_parallel_total(2048 + 4096),
     )
     .unwrap();
-    match tile_capped {
-        ReadPlan::Tiles { total_items, .. } => {
-            assert!(total_items * 2048 <= MAX_FULL_INDEX_WALK_RECORDS);
-            assert!(total_items >= 2);
-        }
-        other => panic!("expected capped tile plan, got {other:?}"),
-    }
+    assert!(matches!(tile_index_throttled, ReadPlan::Serial { .. }));
 
     let tile_serial = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[1, 1]),
-            full_walk_chunks: Some(16_384),
+            chunk_index: ChunkIndexProfile::full_walk(16_384),
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 1,
             is_full_dataset: true,
@@ -1041,7 +1061,7 @@ fn full_walk_btree_index_limits_subdivisions_without_hurting_goes_or_direct_inde
         0,
         2048,
         4,
-        ReadBudget::with_parallel_total(2048 + 4096),
+        ReadBudget::with_parallel_total(2048 + 512 * 1024),
     )
     .unwrap();
     assert!(matches!(tile_serial, ReadPlan::Serial { .. }));
@@ -1124,14 +1144,14 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
     // and sequential DQF reserves CMI's 64 MiB destination so it stays memory-bounded.
     let cmi_f32 = RegionPlanSpec {
         chunks: Some(&[64, 64]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 4,
         is_full_dataset: true,
     };
     let dqf_f32 = RegionPlanSpec {
         chunks: Some(&[64, 64]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 4,
         is_full_dataset: true,
@@ -1165,7 +1185,7 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
     // rather than overlapping past the live destination budget.
     let dqf_unchunked_big = RegionPlanSpec {
         chunks: None,
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 4,
         is_full_dataset: true,
@@ -1202,14 +1222,14 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
     ] {
         let cmi_spec = RegionPlanSpec {
             chunks: Some(&[226, 226]),
-            full_walk_chunks: Some(walk_chunks),
+            chunk_index: ChunkIndexProfile::full_walk(walk_chunks),
             chunk_filter_scratch: ChunkFilterScratch::BoundedBytes(226 * 226 * 2 * 2),
             elem_size: 2,
             is_full_dataset: true,
         };
         let dqf_spec = RegionPlanSpec {
             chunks: Some(&[226, 226]),
-            full_walk_chunks: Some(walk_chunks),
+            chunk_index: ChunkIndexProfile::full_walk(walk_chunks),
             chunk_filter_scratch: ChunkFilterScratch::BoundedBytes(226 * 226 * 2),
             elem_size: 1,
             is_full_dataset: true,
@@ -1253,14 +1273,14 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
     // even under a tight 32 MiB combined budget (including live destinations).
     let goes_cmi = RegionPlanSpec {
         chunks: Some(&[226, 226]),
-        full_walk_chunks: Some(84),
+        chunk_index: ChunkIndexProfile::full_walk(84),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 2,
         is_full_dataset: true,
     };
     let goes_dqf_contig = RegionPlanSpec {
         chunks: None,
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 1,
         is_full_dataset: true,
@@ -1287,14 +1307,14 @@ fn cmi_dqf_scheduler_enforces_combined_parallel_budget_for_chunked_and_unchunked
     // Oversized DQF (> 160 MiB) is skipped cleanly without starving CMI.
     let cmi_u8_8k = RegionPlanSpec {
         chunks: Some(&[256, 256]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 1,
         is_full_dataset: true,
     };
     let dqf_f32_8k = RegionPlanSpec {
         chunks: Some(&[256, 256]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 4,
         is_full_dataset: true,
@@ -1332,7 +1352,7 @@ fn fallible_thread_spawning_drains_budgeted_work_in_band_tile_dqf_and_render_pat
     let band_plan = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[16, 16]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::direct(),
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 2,
             is_full_dataset: false,
@@ -1381,7 +1401,7 @@ fn fallible_thread_spawning_drains_budgeted_work_in_band_tile_dqf_and_render_pat
     let tile_plan = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[16, 16]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::direct(),
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 2,
             is_full_dataset: false,
@@ -1434,6 +1454,7 @@ fn fallible_thread_spawning_drains_budgeted_work_in_band_tile_dqf_and_render_pat
         dqf: ReadPlan::Serial {
             total_elems: 64 * 32,
             peak_bytes: 64 * 32 * 2,
+            retained_index_bytes: 0,
         },
     };
     for limit in [0, 1] {
@@ -1613,37 +1634,43 @@ fn render_rows_releases_queue_lock_before_rendering_chunks() {
                 let tid = std::thread::current().id();
                 let mut guard = lock.lock().unwrap();
                 if !guard.concurrent && !guard.timed_out {
-                    guard.active.insert(tid);
-                    if guard.active.len() >= 2 {
-                        guard.concurrent = true;
+                    if std::time::Instant::now() >= deadline {
+                        guard.timed_out = true;
                         done.store(true, Ordering::Release);
                         cvar.notify_all();
                     } else {
-                        while !guard.concurrent && !guard.timed_out {
-                            let Some(remaining) = deadline
-                                .checked_duration_since(std::time::Instant::now())
-                                .filter(|d| !d.is_zero())
-                            else {
-                                guard.timed_out = true;
-                                done.store(true, Ordering::Release);
-                                cvar.notify_all();
-                                break;
-                            };
-                            let (next_guard, wait_res) =
-                                cvar.wait_timeout(guard, remaining).unwrap();
-                            guard = next_guard;
-                            if guard.concurrent {
-                                break;
-                            }
-                            if wait_res.timed_out() {
-                                guard.timed_out = true;
-                                done.store(true, Ordering::Release);
-                                cvar.notify_all();
-                                break;
+                        guard.active.insert(tid);
+                        if guard.active.len() >= 2 {
+                            guard.concurrent = true;
+                            done.store(true, Ordering::Release);
+                            cvar.notify_all();
+                        } else {
+                            while !guard.concurrent && !guard.timed_out {
+                                let Some(remaining) = deadline
+                                    .checked_duration_since(std::time::Instant::now())
+                                    .filter(|d| !d.is_zero())
+                                else {
+                                    guard.timed_out = true;
+                                    done.store(true, Ordering::Release);
+                                    cvar.notify_all();
+                                    break;
+                                };
+                                let (next_guard, wait_res) =
+                                    cvar.wait_timeout(guard, remaining).unwrap();
+                                guard = next_guard;
+                                if guard.concurrent {
+                                    break;
+                                }
+                                if wait_res.timed_out() {
+                                    guard.timed_out = true;
+                                    done.store(true, Ordering::Release);
+                                    cvar.notify_all();
+                                    break;
+                                }
                             }
                         }
+                        guard.active.remove(&tid);
                     }
-                    guard.active.remove(&tid);
                 }
             }
             dst[0] = (cell & 0xff) as u8;
@@ -1685,14 +1712,14 @@ fn parallel_decode_budget_accounts_for_live_destinations_and_sequential_cmi_rete
     // dataset may launch parallel workers that ignore its live destination.
     let cmi_i16 = RegionPlanSpec {
         chunks: Some(&[256, 256]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 2,
         is_full_dataset: true,
     };
     let dqf_u8 = RegionPlanSpec {
         chunks: Some(&[256, 256]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 1,
         is_full_dataset: true,
@@ -1713,14 +1740,14 @@ fn parallel_decode_budget_accounts_for_live_destinations_and_sequential_cmi_rete
     // (1 MiB dest + 0.5 MiB scratch) for parallel DQF.
     let cmi_contig_4m = RegionPlanSpec {
         chunks: None,
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 4,
         is_full_dataset: false,
     };
     let dqf_chunked_1m = RegionPlanSpec {
         chunks: Some(&[64, 64]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 1,
         is_full_dataset: false,
@@ -1793,14 +1820,14 @@ fn concurrent_tile_spawn_failure_stays_within_budget_without_whole_window_fallba
     // whole-window f64 fallback would hold 32 MiB + 2 MiB DQF = 34 MiB (> 32 MiB).
     let cmi_big = RegionPlanSpec {
         chunks: Some(&[256, 256]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 8,
         is_full_dataset: false,
     };
     let dqf_contig = RegionPlanSpec {
         chunks: None,
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 1,
         is_full_dataset: false,
@@ -1830,7 +1857,7 @@ fn concurrent_tile_spawn_failure_stays_within_budget_without_whole_window_fallba
     // 2 (partial nested tile workers): zero whole-window reads and exact data assembly.
     let cmi_small = RegionPlanSpec {
         chunks: Some(&[16, 16]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 8,
         is_full_dataset: false,
@@ -1897,15 +1924,15 @@ fn serial_fallback_enforces_peak_memory_via_raw_full_streaming_and_rejection() {
     // whole-window typed `read_slice` would peak at 256 MiB (> 160 MiB MAX_READ_BYTES).
     // Full-dataset reads (even with 65,536-chunk B-trees or contiguous layouts) must select
     // single-buffer `RawFull` matching the merge base's memory footprint.
-    for (chunks, walk) in [
-        (Some(&[256_u32, 256][..]), None),
-        (Some(&[64_u32, 4][..]), Some(65_536)),
-        (None, None),
+    for (chunks, chunk_index) in [
+        (Some(&[256_u32, 256][..]), ChunkIndexProfile::direct()),
+        (Some(&[64_u32, 4][..]), ChunkIndexProfile::full_walk(65_536)),
+        (None, ChunkIndexProfile::direct()),
     ] {
         let plan = plan_region_read(
             RegionPlanSpec {
                 chunks,
-                full_walk_chunks: walk,
+                chunk_index,
                 chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
                 elem_size: 8,
                 is_full_dataset: true,
@@ -1930,7 +1957,7 @@ fn serial_fallback_enforces_peak_memory_via_raw_full_streaming_and_rejection() {
     let crop_bands = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[256, 256]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::direct(),
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 8,
             is_full_dataset: false,
@@ -1957,7 +1984,7 @@ fn serial_fallback_enforces_peak_memory_via_raw_full_streaming_and_rejection() {
     let crop_tiles = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[2048, 256]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::direct(),
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 8,
             is_full_dataset: false,
@@ -1983,7 +2010,7 @@ fn serial_fallback_enforces_peak_memory_via_raw_full_streaming_and_rejection() {
     let crop_contig = plan_region_read(
         RegionPlanSpec {
             chunks: None,
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::direct(),
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 8,
             is_full_dataset: false,
@@ -2012,7 +2039,7 @@ fn serial_fallback_enforces_peak_memory_via_raw_full_streaming_and_rejection() {
     let impossible = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[2048, 2048]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::direct(),
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 8,
             is_full_dataset: false,
@@ -2054,7 +2081,7 @@ fn serial_fallback_enforces_peak_memory_via_raw_full_streaming_and_rejection() {
         let plan = plan_region_read(
             RegionPlanSpec {
                 chunks,
-                full_walk_chunks: None,
+                chunk_index: ChunkIndexProfile::SyntheticNoIndex,
                 chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
                 elem_size: 2,
                 is_full_dataset: false,
@@ -2407,12 +2434,14 @@ fn multi_filter_chunk_scratch_bounds_raw_serial_and_parallel_plans() {
     );
 
     // CodeRabbit example: full 4096 x 5120 f64 (160 MiB) with 2048 x 2048 chunks (32 MiB).
-    // Unfiltered RawFull peaks at 192 MiB (admitted); Shuffle+DEFLATE peaks at 224 MiB (rejected).
+    // Without index overhead, unfiltered RawFull peaks at exactly 192 MiB (admitted) while
+    // Shuffle+DEFLATE peaks at 224 MiB (rejected); with real Direct index accounting, the 6-chunk
+    // retained index pushes 160 MiB + 32 MiB + 416 B past 192 MiB while 4095 x 5120 fits cleanly.
     let budget = ReadBudget::default_goes();
     let unfiltered = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[2048, 2048]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::SyntheticNoIndex,
             chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 8,
             is_full_dataset: true,
@@ -2433,11 +2462,11 @@ fn multi_filter_chunk_scratch_bounds_raw_serial_and_parallel_plans() {
         } if peak_bytes == MAX_SINGLE_READ_PEAK_BYTES
     ));
 
-    let multi_filtered = plan_region_read(
+    let unfiltered_with_index_over_ceiling = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[2048, 2048]),
-            full_walk_chunks: None,
-            chunk_filter_scratch: ChunkFilterScratch::BoundedBytes(chunk_32m * 2),
+            chunk_index: ChunkIndexProfile::direct(),
+            chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
             elem_size: 8,
             is_full_dataset: true,
         },
@@ -2448,24 +2477,90 @@ fn multi_filter_chunk_scratch_bounds_raw_serial_and_parallel_plans() {
         1,
         budget,
     );
+    assert!(unfiltered_with_index_over_ceiling.is_err());
+
+    let unfiltered_with_index_in_ceiling = plan_region_read(
+        RegionPlanSpec {
+            chunks: Some(&[2048, 2048]),
+            chunk_index: ChunkIndexProfile::direct(),
+            chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+            elem_size: 8,
+            is_full_dataset: true,
+        },
+        0,
+        4095,
+        0,
+        5120,
+        1,
+        budget,
+    )
+    .unwrap();
+    assert!(matches!(
+        unfiltered_with_index_in_ceiling,
+        ReadPlan::RawFull { peak_bytes, .. } if peak_bytes <= MAX_SINGLE_READ_PEAK_BYTES
+    ));
+
+    let multi_filtered = plan_region_read(
+        RegionPlanSpec {
+            chunks: Some(&[2048, 2048]),
+            chunk_index: ChunkIndexProfile::direct(),
+            chunk_filter_scratch: ChunkFilterScratch::BoundedBytes(chunk_32m * 2),
+            elem_size: 8,
+            is_full_dataset: true,
+        },
+        0,
+        4095,
+        0,
+        5120,
+        1,
+        budget,
+    );
     assert!(multi_filtered.is_err());
 
-    // Narrow selection into large filtered chunks: 2x chunk scratch must throttle workers.
-    // 4 x 1024 f64 (32 KiB dest) spanning 4 rows of 1 x 256? Use 4 chunk rows of 256 x 256 f64
-    // (512 KiB chunks -> 1 MiB Shuffle+DEFLATE scratch per worker). With 2.5 MiB scratch budget,
-    // 1-buffer would admit 4 workers, while 2-buffer must admit at most 2 workers.
+    // Narrow selection into filtered chunks: use a 3.5 MiB scratch budget that distinguishes
+    // 1-buffer filter scratch (~1.5 MiB/worker -> 2-worker Bands) from 2-buffer Shuffle+DEFLATE
+    // scratch (~2.0 MiB/worker -> throttled to Serial).
     let narrow_dest = 1024 * 256 * 8; // 2 MiB
-    let narrow_scratch_budget = 2_560 * 1024; // 2.5 MiB
+    let narrow_scratch_budget = 3_584 * 1024; // 3.5 MiB
     let narrow_budget = ReadBudget {
         parallel_total_bytes: narrow_dest + narrow_scratch_budget,
         parallel_scratch_bytes: narrow_scratch_budget,
         serial_slice_peak_bytes: MAX_READ_BYTES,
         max_peak_bytes: MAX_SINGLE_READ_PEAK_BYTES,
     };
+    let single_buffer_parallel = plan_region_read(
+        RegionPlanSpec {
+            chunks: Some(&[256, 256]),
+            chunk_index: ChunkIndexProfile::direct(),
+            chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+            elem_size: 8,
+            is_full_dataset: false,
+        },
+        0,
+        1024,
+        0,
+        256,
+        4,
+        narrow_budget,
+    )
+    .unwrap();
+    match single_buffer_parallel {
+        ReadPlan::Bands {
+            bands_count,
+            peak_bytes,
+            ..
+        } => {
+            assert_eq!(bands_count, 2);
+            assert!(peak_bytes <= narrow_budget.parallel_total_bytes);
+            assert!(peak_bytes - narrow_dest <= narrow_scratch_budget);
+        }
+        other => panic!("expected 2-worker Bands for 1-buffer filter scratch, got {other:?}"),
+    }
+
     let filtered_parallel = plan_region_read(
         RegionPlanSpec {
             chunks: Some(&[256, 256]),
-            full_walk_chunks: None,
+            chunk_index: ChunkIndexProfile::direct(),
             chunk_filter_scratch: ChunkFilterScratch::BoundedBytes(256 * 256 * 8 * 2),
             elem_size: 8,
             is_full_dataset: false,
@@ -2478,36 +2573,36 @@ fn multi_filter_chunk_scratch_bounds_raw_serial_and_parallel_plans() {
         narrow_budget,
     )
     .unwrap();
-    match filtered_parallel {
-        ReadPlan::Serial { .. } => {}
-        ReadPlan::Bands {
-            bands_count,
-            peak_bytes,
-            ..
-        } => {
-            assert!(bands_count <= 2);
-            assert!(peak_bytes <= narrow_budget.parallel_total_bytes);
-            assert!(peak_bytes - narrow_dest <= narrow_scratch_budget);
-        }
-        other => panic!("unexpected plan for narrow filtered chunks: {other:?}"),
-    }
+    assert!(
+        matches!(filtered_parallel, ReadPlan::Serial { .. }),
+        "2-buffer filter scratch must throttle 3.5 MiB scratch budget to Serial, got {filtered_parallel:?}"
+    );
 
-    // Unbounded filter pipelines must serialize reads (no multi-worker bands/tiles, no Concurrent).
+    // Unbounded filter pipelines (e.g. SZIP followed by DEFLATE, where `hdf5-reader` removes the
+    // output stage limit and can pre-reserve >1000x compressed input) must be rejected rather
+    // than admitted under a 3x chunk heuristic.
     let unbounded_cmi = RegionPlanSpec {
         chunks: Some(&[64, 64]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::Unbounded,
         elem_size: 2,
         is_full_dataset: true,
     };
     let normal_dqf = RegionPlanSpec {
         chunks: Some(&[64, 64]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 1,
         is_full_dataset: true,
     };
-    let sched_unbounded = plan_cmi_dqf_reads(
+    let unbounded_dqf = RegionPlanSpec {
+        chunk_filter_scratch: ChunkFilterScratch::Unbounded,
+        ..normal_dqf
+    };
+    assert!(
+        plan_region_read(unbounded_cmi, 0, 512, 0, 512, 4, ReadBudget::default_goes()).is_err()
+    );
+    assert!(plan_cmi_dqf_reads(
         unbounded_cmi,
         Some(normal_dqf),
         0,
@@ -2517,14 +2612,34 @@ fn multi_filter_chunk_scratch_bounds_raw_serial_and_parallel_plans() {
         4,
         ReadBudget::default_goes(),
     )
-    .unwrap();
-    assert!(matches!(
-        sched_unbounded,
-        PairReadSchedule::Sequential {
-            cmi: ReadPlan::Serial { .. },
-            ..
-        }
-    ));
+    .is_err());
+    assert!(plan_cmi_dqf_for_window(
+        normal_dqf,
+        Some(unbounded_dqf),
+        512,
+        512,
+        0,
+        512,
+        0,
+        512,
+        4,
+        ReadBudget::default_goes(),
+    )
+    .is_err());
+    assert!(plan_streamed_cmi_render(
+        normal_dqf,
+        Some(unbounded_dqf),
+        512,
+        512,
+        0,
+        512,
+        0,
+        512,
+        4096,
+        4,
+        ReadBudget::default_goes(),
+    )
+    .is_err());
 }
 
 #[test]
@@ -2539,14 +2654,14 @@ fn sequential_hard_admission_charges_retained_cmi_and_preserves_bounded_dqf() {
     // sneak past hard admission or silently return CmiOnly.
     let cmi_96m = RegionPlanSpec {
         chunks: Some(&[256, 256]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 8,
         is_full_dataset: false,
     };
     let dqf_96m_large_chunks = RegionPlanSpec {
         chunks: Some(&[2048, 2048]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 8,
         is_full_dataset: false,
@@ -2574,7 +2689,7 @@ fn sequential_hard_admission_charges_retained_cmi_and_preserves_bounded_dqf() {
     // choosing DQF-first (peak 112 MiB, then 48 + streamed CMI <= 160 MiB) while still applying DQF!
     let dqf_48m_16m_chunks = RegionPlanSpec {
         chunks: Some(&[2048, 2048]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 4,
         is_full_dataset: false,
@@ -2624,10 +2739,12 @@ fn sequential_hard_admission_charges_retained_cmi_and_preserves_bounded_dqf() {
         cmi: ReadPlan::Serial {
             total_elems: 4,
             peak_bytes: 32,
+            retained_index_bytes: 0,
         },
         dqf: ReadPlan::Serial {
             total_elems: 4,
             peak_bytes: 16,
+            retained_index_bytes: 0,
         },
         dqf_first: true,
         dqf_window: DqfReadWindow::SameAsCmi,
@@ -2666,7 +2783,7 @@ fn crop_plan_refusal_retries_full_window_and_preserves_full_grid_dqf_mask() {
     //    tiles (115.5 + 64 + 32 = 211.5 MiB > 192 MiB), while the full grid fits RawFull at 160 MiB.
     let cmi_4k_f64 = RegionPlanSpec {
         chunks: Some(&[2048, 2048]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 8,
         is_full_dataset: false,
@@ -2679,13 +2796,13 @@ fn crop_plan_refusal_retries_full_window_and_preserves_full_grid_dqf_mask() {
     assert!(matches!(
         sched_no_dqf,
         PairReadSchedule::CmiOnly(ReadPlan::RawFull { peak_bytes, .. })
-            if peak_bytes == 160 * 1024 * 1024
+            if peak_bytes > 160 * 1024 * 1024 && peak_bytes <= MAX_SINGLE_READ_PEAK_BYTES
     ));
 
     // Same crop with a small u8 DQF (16 MiB full) also retries full window and keeps DQF!
     let dqf_4k_u8 = RegionPlanSpec {
         chunks: Some(&[256, 256]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 1,
         is_full_dataset: false,
@@ -2717,7 +2834,7 @@ fn crop_plan_refusal_retries_full_window_and_preserves_full_grid_dqf_mask() {
     // 2048 x 2048 chunks -> RawFull = 224 MiB > 192 MiB), keep the existing error.
     let cmi_unreadable = RegionPlanSpec {
         chunks: Some(&[2048, 2048]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::BoundedBytes(64 * 1024 * 1024),
         elem_size: 8,
         is_full_dataset: false,
@@ -2742,14 +2859,14 @@ fn crop_plan_refusal_retries_full_window_and_preserves_full_grid_dqf_mask() {
     //    Must NOT silently drop DQF to CmiOnly — must preserve a bounded full-grid DQF mask!
     let cmi_4k_u8 = RegionPlanSpec {
         chunks: Some(&[256, 256]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 1,
         is_full_dataset: false,
     };
     let dqf_4k_f64 = RegionPlanSpec {
         chunks: Some(&[2048, 2048]),
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 8,
         is_full_dataset: false,
@@ -2797,7 +2914,7 @@ fn crop_plan_refusal_retries_full_window_and_preserves_full_grid_dqf_mask() {
     ));
     let contig_f64 = RegionPlanSpec {
         chunks: None,
-        full_walk_chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
         chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
         elem_size: 8,
         is_full_dataset: false,
@@ -2949,4 +3066,987 @@ fn crop_plan_refusal_retries_full_window_and_preserves_full_grid_dqf_mask() {
     );
     assert_eq!(got.2, want.2);
     assert_eq!(got.0, want.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_test_goes_hdf5(
+    x_axis: &[f64],
+    y_axis: &[f64],
+    cmi: &[i16],
+    dqf: Option<&[u8]>,
+    chunk_dims: Option<(u32, u32)>,
+    lon_origin: f64,
+    sweep: &str,
+) -> Vec<u8> {
+    use hdf5_reader::checksum::jenkins_lookup3;
+    use hdf5_reader::superblock::HDF5_MAGIC;
+
+    let nx = x_axis.len();
+    let ny = y_axis.len();
+    assert_eq!(cmi.len(), ny * nx);
+    if let Some(d) = dqf {
+        assert_eq!(d.len(), ny * nx);
+    }
+
+    let pad8 = |bytes: &[u8]| -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        out.resize((bytes.len() + 7) & !7, 0);
+        out
+    };
+    let ohdr_msg = |msg_type: u8, payload: &[u8]| -> Vec<u8> {
+        let mut m = Vec::with_capacity(4 + payload.len());
+        m.push(msg_type);
+        m.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        m.push(0);
+        m.extend_from_slice(payload);
+        m
+    };
+    let build_ohdr = |msgs: &[Vec<u8>]| -> Vec<u8> {
+        let body_len: usize = msgs.iter().map(Vec::len).sum();
+        let mut out = Vec::with_capacity(10 + body_len + 4);
+        out.extend_from_slice(b"OHDR");
+        out.push(2);
+        out.push(0x02);
+        out.extend_from_slice(&(body_len as u32).to_le_bytes());
+        for m in msgs {
+            out.extend_from_slice(m);
+        }
+        let csum = jenkins_lookup3(&out);
+        out.extend_from_slice(&csum.to_le_bytes());
+        out
+    };
+    let ds_bytes = |dims: &[u64]| -> Vec<u8> {
+        let mut b = vec![1, dims.len() as u8, 0, 0, 0, 0, 0, 0];
+        for &d in dims {
+            b.extend_from_slice(&d.to_le_bytes());
+        }
+        b
+    };
+    let dt_f64 = || -> Vec<u8> {
+        let mut b = Vec::with_capacity(20);
+        b.extend_from_slice(&(1_u32 | (1 << 4) | (0x20 << 8)).to_le_bytes());
+        b.extend_from_slice(&8_u32.to_le_bytes());
+        b.extend_from_slice(&0_u16.to_le_bytes());
+        b.extend_from_slice(&64_u16.to_le_bytes());
+        b.extend_from_slice(&[52, 11, 0, 52]);
+        b.extend_from_slice(&1023_u32.to_le_bytes());
+        b
+    };
+    let dt_int = |size: u8, signed: bool| -> Vec<u8> {
+        let mut b = Vec::with_capacity(12);
+        let flags = if signed { 0x08_u32 } else { 0 };
+        b.extend_from_slice(&((1 << 4) | (flags << 8)).to_le_bytes());
+        b.extend_from_slice(&(size as u32).to_le_bytes());
+        b.extend_from_slice(&0_u16.to_le_bytes());
+        b.extend_from_slice(&((size as u16) * 8).to_le_bytes());
+        b
+    };
+    let dt_str = |len: usize| -> Vec<u8> {
+        let mut b = Vec::with_capacity(8);
+        b.extend_from_slice(&(3_u32 | (1 << 4)).to_le_bytes());
+        b.extend_from_slice(&(len as u32).to_le_bytes());
+        b
+    };
+    let attr_msg = |name: &str, dt: &[u8], raw_val: &[u8]| -> Vec<u8> {
+        let ds = ds_bytes(&[]);
+        let mut p = Vec::new();
+        p.push(1);
+        p.push(0);
+        p.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        p.extend_from_slice(&(dt.len() as u16).to_le_bytes());
+        p.extend_from_slice(&(ds.len() as u16).to_le_bytes());
+        p.extend_from_slice(&pad8(name.as_bytes()));
+        p.extend_from_slice(&pad8(dt));
+        p.extend_from_slice(&pad8(&ds));
+        p.extend_from_slice(raw_val);
+        ohdr_msg(0x0C, &p)
+    };
+    let link_msg = |name: &str, addr: u64| -> Vec<u8> {
+        let mut p = Vec::with_capacity(3 + name.len() + 8);
+        p.push(1);
+        p.push(0);
+        p.push(name.len() as u8);
+        p.extend_from_slice(name.as_bytes());
+        p.extend_from_slice(&addr.to_le_bytes());
+        ohdr_msg(0x06, &p)
+    };
+    let layout_contig = |addr: u64, size: usize| -> Vec<u8> {
+        let mut p = vec![4, 1];
+        p.extend_from_slice(&addr.to_le_bytes());
+        p.extend_from_slice(&(size as u64).to_le_bytes());
+        ohdr_msg(0x08, &p)
+    };
+    let layout_implicit_2d = |cy: u32, cx: u32, addr: u64| -> Vec<u8> {
+        let mut p = vec![4, 2, 0, 2, 4];
+        p.extend_from_slice(&cy.to_le_bytes());
+        p.extend_from_slice(&cx.to_le_bytes());
+        p.push(2);
+        p.extend_from_slice(&addr.to_le_bytes());
+        ohdr_msg(0x08, &p)
+    };
+
+    let mut file = vec![0_u8; 48];
+    let push_blob = |buf: &mut Vec<u8>, bytes: &[u8]| -> u64 {
+        buf.resize((buf.len() + 7) & !7, 0);
+        let addr = buf.len() as u64;
+        buf.extend_from_slice(bytes);
+        addr
+    };
+
+    let x_raw: Vec<u8> = x_axis.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let y_raw: Vec<u8> = y_axis.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let x_data_addr = push_blob(&mut file, &x_raw);
+    let y_data_addr = push_blob(&mut file, &y_raw);
+    let proj_data_addr = push_blob(&mut file, &0_i32.to_le_bytes());
+
+    let cmi_bytes = if let Some((cy, cx)) = chunk_dims {
+        let cy_u = cy as usize;
+        let cx_u = cx as usize;
+        let n_cr = ny.div_ceil(cy_u);
+        let n_cc = nx.div_ceil(cx_u);
+        let mut out = Vec::with_capacity(n_cr * n_cc * cy_u * cx_u * 2);
+        for cr in 0..n_cr {
+            for cc in 0..n_cc {
+                for lr in 0..cy_u {
+                    for lc in 0..cx_u {
+                        let r = cr * cy_u + lr;
+                        let c = cc * cx_u + lc;
+                        let v = if r < ny && c < nx { cmi[r * nx + c] } else { 0 };
+                        out.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
+        }
+        out
+    } else {
+        cmi.iter().flat_map(|v| v.to_le_bytes()).collect()
+    };
+    let cmi_data_addr = push_blob(&mut file, &cmi_bytes);
+
+    let dqf_data_addr = dqf.map(|d| {
+        let d_bytes = if let Some((cy, cx)) = chunk_dims {
+            let cy_u = cy as usize;
+            let cx_u = cx as usize;
+            let n_cr = ny.div_ceil(cy_u);
+            let n_cc = nx.div_ceil(cx_u);
+            let mut out = Vec::with_capacity(n_cr * n_cc * cy_u * cx_u);
+            for cr in 0..n_cr {
+                for cc in 0..n_cc {
+                    for lr in 0..cy_u {
+                        for lc in 0..cx_u {
+                            let r = cr * cy_u + lr;
+                            let c = cc * cx_u + lc;
+                            out.push(if r < ny && c < nx { d[r * nx + c] } else { 255 });
+                        }
+                    }
+                }
+            }
+            out
+        } else {
+            d.to_vec()
+        };
+        push_blob(&mut file, &d_bytes)
+    });
+
+    let f64_dt = dt_f64();
+    let x_ohdr = build_ohdr(&[
+        ohdr_msg(0x01, &ds_bytes(&[nx as u64])),
+        ohdr_msg(0x03, &f64_dt),
+        layout_contig(x_data_addr, x_raw.len()),
+    ]);
+    let x_addr = push_blob(&mut file, &x_ohdr);
+
+    let y_ohdr = build_ohdr(&[
+        ohdr_msg(0x01, &ds_bytes(&[ny as u64])),
+        ohdr_msg(0x03, &f64_dt),
+        layout_contig(y_data_addr, y_raw.len()),
+    ]);
+    let y_addr = push_blob(&mut file, &y_ohdr);
+
+    let proj_ohdr = build_ohdr(&[
+        ohdr_msg(0x01, &ds_bytes(&[])),
+        ohdr_msg(0x03, &dt_int(4, true)),
+        layout_contig(proj_data_addr, 4),
+        attr_msg(
+            "perspective_point_height",
+            &f64_dt,
+            &35_786_023.0_f64.to_le_bytes(),
+        ),
+        attr_msg(
+            "longitude_of_projection_origin",
+            &f64_dt,
+            &lon_origin.to_le_bytes(),
+        ),
+        attr_msg("sweep_angle_axis", &dt_str(sweep.len()), sweep.as_bytes()),
+        attr_msg("semi_major_axis", &f64_dt, &6_378_137.0_f64.to_le_bytes()),
+        attr_msg(
+            "semi_minor_axis",
+            &f64_dt,
+            &6_356_752.314_14_f64.to_le_bytes(),
+        ),
+    ]);
+    let proj_addr = push_blob(&mut file, &proj_ohdr);
+
+    let i16_dt = dt_int(2, true);
+    let cmi_layout = match chunk_dims {
+        Some((cy, cx)) => layout_implicit_2d(cy, cx, cmi_data_addr),
+        None => layout_contig(cmi_data_addr, cmi_bytes.len()),
+    };
+    let cmi_ohdr = build_ohdr(&[
+        ohdr_msg(0x01, &ds_bytes(&[ny as u64, nx as u64])),
+        ohdr_msg(0x03, &i16_dt),
+        cmi_layout,
+        attr_msg("_FillValue", &i16_dt, &32767_i16.to_le_bytes()),
+        attr_msg("scale_factor", &f64_dt, &0.001_f64.to_le_bytes()),
+        attr_msg("add_offset", &f64_dt, &0.0_f64.to_le_bytes()),
+    ]);
+    let cmi_addr = push_blob(&mut file, &cmi_ohdr);
+
+    let mut root_links = vec![
+        link_msg("x", x_addr),
+        link_msg("y", y_addr),
+        link_msg("goes_imager_projection", proj_addr),
+        link_msg("CMI", cmi_addr),
+    ];
+
+    if let Some(d_addr) = dqf_data_addr {
+        let u8_dt = dt_int(1, false);
+        let dqf_layout = match chunk_dims {
+            Some((cy, cx)) => layout_implicit_2d(cy, cx, d_addr),
+            None => layout_contig(d_addr, ny * nx),
+        };
+        let dqf_ohdr = build_ohdr(&[
+            ohdr_msg(0x01, &ds_bytes(&[ny as u64, nx as u64])),
+            ohdr_msg(0x03, &u8_dt),
+            dqf_layout,
+            attr_msg("_FillValue", &u8_dt, &[255_u8]),
+        ]);
+        let dqf_ohdr_addr = push_blob(&mut file, &dqf_ohdr);
+        root_links.push(link_msg("DQF", dqf_ohdr_addr));
+    }
+
+    let root_ohdr = build_ohdr(&root_links);
+    let root_addr = push_blob(&mut file, &root_ohdr);
+
+    let total_len = file.len() as u64;
+    let mut sb = Vec::with_capacity(48);
+    sb.extend_from_slice(&HDF5_MAGIC);
+    sb.extend_from_slice(&[2, 8, 8, 0]);
+    sb.extend_from_slice(&0_u64.to_le_bytes());
+    sb.extend_from_slice(&u64::MAX.to_le_bytes());
+    sb.extend_from_slice(&total_len.to_le_bytes());
+    sb.extend_from_slice(&root_addr.to_le_bytes());
+    let sb_csum = jenkins_lookup3(&sb);
+    sb.extend_from_slice(&sb_csum.to_le_bytes());
+    file[..48].copy_from_slice(&sb);
+    file
+}
+
+#[test]
+fn large_cmi_dqf_pairs_fit_peak_limit_via_compact_bitmask_and_streamed_cmi() {
+    let budget = ReadBudget::default_goes();
+
+    // 1. Two full-sector 128 MiB grids (4096 x 4096 f64 CMI + 4096 x 4096 f64 DQF with 2048 x 2048
+    //    = 32 MiB chunks) exceed 192 MiB if both GridSamples are retained simultaneously, so
+    //    `plan_cmi_dqf_reads` rejects simultaneous retention while `plan_cmi_dqf_for_window` and
+    //    `plan_goes_render_window` admit the pair via `PairReadSchedule::CompactDqf`.
+    let full_128m_f64 = RegionPlanSpec {
+        chunks: Some(&[2048, 2048]),
+        chunk_index: ChunkIndexProfile::direct(),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 8,
+        is_full_dataset: true,
+    };
+    assert!(plan_cmi_dqf_reads(
+        full_128m_f64,
+        Some(full_128m_f64),
+        0,
+        4096,
+        0,
+        4096,
+        4,
+        budget
+    )
+    .is_err());
+    let (win, sched) = plan_goes_render_window(
+        full_128m_f64,
+        Some(full_128m_f64),
+        false,
+        4096,
+        4096,
+        0,
+        4096,
+        0,
+        4096,
+        4,
+        budget,
+    )
+    .unwrap();
+    assert_eq!(win, (0, 4096, 0, 4096));
+    match sched {
+        PairReadSchedule::CompactDqf {
+            cmi,
+            dqf,
+            dqf_window,
+        } => {
+            assert_eq!(dqf_window, DqfReadWindow::SameAsCmi);
+            assert_eq!(dqf.bitmask_bytes(), 2 * 1024 * 1024);
+            assert!(dqf.peak_bytes() <= MAX_SINGLE_READ_PEAK_BYTES);
+            assert!(
+                dqf.retained_after_drop_bytes() + cmi.peak_bytes() <= MAX_SINGLE_READ_PEAK_BYTES,
+                "retained 1-bit DQF mask + CMI peak must stay <= 192 MiB"
+            );
+        }
+        other => panic!("expected CompactDqf schedule for two 128 MiB grids, got {other:?}"),
+    }
+
+    // Partial crop of two 96 MiB selections (3072 x 4096 f64, 256x256 CMI chunks, 2048x2048 DQF
+    // chunks) also succeeds via tiled DQF bitmask reduction (`DqfMaskPlan::Tiled`) without needing
+    // a full-dataset read.
+    let cmi_96m = RegionPlanSpec {
+        chunks: Some(&[256, 256]),
+        chunk_index: ChunkIndexProfile::direct(),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 8,
+        is_full_dataset: false,
+    };
+    let dqf_96m_large = RegionPlanSpec {
+        chunks: Some(&[2048, 2048]),
+        chunk_index: ChunkIndexProfile::direct(),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 8,
+        is_full_dataset: false,
+    };
+    let (crop_win, crop_sched) = plan_cmi_dqf_for_window(
+        cmi_96m,
+        Some(dqf_96m_large),
+        8192,
+        8192,
+        0,
+        3072,
+        0,
+        4096,
+        1,
+        budget,
+    )
+    .unwrap();
+    assert_eq!(crop_win, (0, 3072, 0, 4096));
+    match crop_sched {
+        PairReadSchedule::CompactDqf { cmi, dqf, .. } => {
+            assert!(matches!(dqf, DqfMaskPlan::Tiled { .. }));
+            assert!(dqf.peak_bytes() <= MAX_SINGLE_READ_PEAK_BYTES);
+            assert!(
+                dqf.retained_after_drop_bytes() + cmi.peak_bytes() <= MAX_SINGLE_READ_PEAK_BYTES
+            );
+        }
+        other => panic!("expected tiled CompactDqf schedule for 96 MiB crop pair, got {other:?}"),
+    }
+
+    // 2. Two maximum 160 MiB datasets (4096 x 5120 f64) with maximum 32 MiB (2048 x 2048)
+    //    Shuffle + DEFLATE chunks (`BoundedBytes(64 MiB)`) and a 4M-pixel RGBA output buffer
+    //    (16 MB) cannot hold a whole CMI grid plus DqfBitmask within 192 MiB, yet succeed cleanly
+    //    through `plan_streamed_cmi_render` with total peak well below 192 MiB.
+    let max_160m_filtered = RegionPlanSpec {
+        chunks: Some(&[2048, 2048]),
+        chunk_index: ChunkIndexProfile::direct(),
+        chunk_filter_scratch: ChunkFilterScratch::BoundedBytes(64 * 1024 * 1024),
+        elem_size: 8,
+        is_full_dataset: true,
+    };
+    assert!(plan_cmi_dqf_for_window(
+        max_160m_filtered,
+        Some(max_160m_filtered),
+        4096,
+        5120,
+        0,
+        4096,
+        0,
+        5120,
+        4,
+        budget,
+    )
+    .is_err());
+    let (stream_win, stream_plan) = plan_streamed_cmi_render(
+        max_160m_filtered,
+        Some(max_160m_filtered),
+        4096,
+        5120,
+        0,
+        4096,
+        0,
+        5120,
+        MAX_OUTPUT_PIXELS * 4,
+        4,
+        budget,
+    )
+    .unwrap();
+    assert_eq!(stream_win, (0, 4096, 0, 5120));
+    assert!(matches!(stream_plan.dqf, DqfMaskPlan::Tiled { .. }));
+    assert!(stream_plan.peak_bytes <= MAX_SINGLE_READ_PEAK_BYTES);
+
+    // 3. End-to-end HDF5 verification: build a real chunked GOES HDF5 payload with flagged DQF
+    //    cells, render via `render_goes_frame`, and prove that `CompactDqf` (Whole & Tiled) and
+    //    streamed multi-tile CMI rendering produce bit-for-bit identical output and valid counts
+    //    to standard whole-grid `GridSamples` rendering while excluding flagged DQF cells.
+    let ny = 64;
+    let nx = 64;
+    let x_axis: Vec<f64> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let y_axis: Vec<f64> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .collect();
+    let cmi_vals: Vec<i16> = (0..(ny * nx))
+        .map(|i| {
+            if i % 29 == 0 {
+                32767
+            } else {
+                ((i * 43 + 19) % 1150) as i16
+            }
+        })
+        .collect();
+    let dqf_vals: Vec<u8> = (0..(ny * nx))
+        .map(|i| match i % 9 {
+            0 => 2,
+            1 => 255,
+            2 => 1,
+            _ => 0,
+        })
+        .collect();
+    let bounds = Bounds {
+        west: -78.0,
+        east: -72.0,
+        south: 30.0,
+        north: 40.0,
+    };
+    let h5_with_dqf = build_test_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        &cmi_vals,
+        Some(&dqf_vals),
+        Some((16, 16)),
+        -75.0,
+        "x",
+    );
+    let h5_no_dqf = build_test_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        &cmi_vals,
+        None,
+        Some((16, 16)),
+        -75.0,
+        "x",
+    );
+    let (png_masked, cov_masked, _) =
+        render_goes_frame(&h5_with_dqf, bounds, "visible", 4096).unwrap();
+    let (png_unmasked, cov_unmasked, _) =
+        render_goes_frame(&h5_no_dqf, bounds, "visible", 4096).unwrap();
+    assert!(!png_masked.is_empty());
+    assert!(cov_masked > 0.1 && cov_masked < cov_unmasked);
+    assert_ne!(png_masked, png_unmasked);
+
+    // Compare standard `Sequential`, `CompactDqf` (`Whole` and `Tiled`), and streamed multi-tile
+    // CMI rendering directly against the opened `Hdf5File` on both full and cropped windows.
+    let file = Hdf5File::from_bytes_with_options(&h5_with_dqf, hdf5_open_options()).unwrap();
+    let cmi_ds = file.dataset("CMI").unwrap();
+    let dqf_ds = file.dataset("DQF").unwrap();
+    let cmi_chunks = cmi_ds.chunks();
+    let dqf_chunks = dqf_ds.chunks();
+    let cmi_spec = RegionPlanSpec {
+        chunks: cmi_chunks.as_deref(),
+        chunk_index: dataset_chunk_index_profile(&file, &cmi_ds),
+        chunk_filter_scratch: dataset_chunk_filter_scratch(&file, &cmi_ds, 2),
+        elem_size: 2,
+        is_full_dataset: true,
+    };
+    let dqf_spec = RegionPlanSpec {
+        chunks: dqf_chunks.as_deref(),
+        chunk_index: dataset_chunk_index_profile(&file, &dqf_ds),
+        chunk_filter_scratch: dataset_chunk_filter_scratch(&file, &dqf_ds, 1),
+        elem_size: 1,
+        is_full_dataset: true,
+    };
+
+    let semi_major = 6_378_137.0;
+    let semi_minor = 6_356_752.314_14;
+    let geom = ProjectionGeom {
+        e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
+        ratio_sq: (semi_minor / semi_major).powi(2),
+        inv_ratio_sq: (semi_major / semi_minor).powi(2),
+        semi_minor,
+        r_sat: semi_major + 35_786_023.0,
+        sweep_y: false,
+    };
+    let x_lookup = AxisLookup::new(&x_axis, false);
+    let y_lookup = AxisLookup::new(&y_axis, true);
+    let width = 40;
+    let height_px = 40;
+    let total_pixels = width * height_px;
+    let longitude: Vec<_> = (0..width)
+        .map(|col| {
+            let lon =
+                bounds.west + (bounds.east - bounds.west) * (col as f64) / ((width - 1) as f64);
+            let lam = (lon - (-75.0)).to_radians();
+            (lam.sin(), lam.cos())
+        })
+        .collect();
+    let (cy0, cy1, cx0, cx1) = needed_source_window(
+        bounds, -75.0, width, height_px, ny, nx, &longitude, &x_lookup, &y_lookup, &geom,
+    );
+    // Force a non-chunk-aligned crop window on our 64x64 fixture (needed_source_window skips
+    // <65,536 cells). `40°N` projects to `yi = 7`, so `(8, 56, 8, 56)` must trigger out-of-window
+    // `None` while `(4, 60, 4, 60)` covers every projected pixel across partial 16x16 edge chunks.
+    let crop_win = if (cy0, cy1, cx0, cx1) == (0, ny, 0, nx) {
+        (4, 60, 4, 60)
+    } else {
+        (cy0, cy1, cx0, cx1)
+    };
+
+    let base_sched = plan_cmi_dqf_reads(cmi_spec, Some(dqf_spec), 0, ny, 0, nx, 2, budget).unwrap();
+    let (base_cmi, base_dqf, _) = execute_cmi_dqf_reads(
+        &cmi_ds,
+        Some(&dqf_ds),
+        Some(dqf_spec),
+        ny,
+        nx,
+        0,
+        ny,
+        0,
+        nx,
+        &base_sched,
+    )
+    .unwrap();
+    let full_grid = RenderGrid {
+        width,
+        height_px,
+        bounds,
+        longitude: &longitude,
+        x_lookup: &x_lookup,
+        y_lookup: &y_lookup,
+        y_off: 0,
+        x_off: 0,
+        sub_ny: ny,
+        sub_nx: nx,
+        geom: &geom,
+        workers: 2,
+    };
+    let base_check = DqfCheck::from_source_with_stride(base_dqf.as_ref(), None, &full_grid);
+    let mut ref_pixels = vec![0_u8; total_pixels * 2];
+    let ref_valid = render_samples_into::<false>(
+        &mut ref_pixels,
+        &base_cmi,
+        &base_check,
+        &full_grid,
+        (0, ny, 0, nx),
+        true,
+        total_pixels,
+    )
+    .unwrap();
+    assert!(ref_valid > 0);
+
+    // CompactDqf with Whole DQF bitmask and Tiled DQF bitmask on the cropped window.
+    let (wy0, wy1, wx0, wx1) = crop_win;
+    let crop_grid = RenderGrid {
+        y_off: wy0,
+        x_off: wx0,
+        sub_ny: wy1 - wy0,
+        sub_nx: wx1 - wx0,
+        ..full_grid
+    };
+    let cmi_crop_plan = plan_region_read(
+        RegionPlanSpec {
+            is_full_dataset: false,
+            ..cmi_spec
+        },
+        wy0,
+        wy1,
+        wx0,
+        wx1,
+        2,
+        budget,
+    )
+    .unwrap();
+    let whole_dqf_mask = plan_dqf_bitmask(
+        RegionPlanSpec {
+            is_full_dataset: false,
+            ..dqf_spec
+        },
+        wy0,
+        wy1,
+        wx0,
+        wx1,
+        2,
+        budget,
+    )
+    .unwrap();
+    let tiled_dqf_mask = DqfMaskPlan::Tiled {
+        step_y: 16,
+        step_x: 16,
+        tile_budget: budget,
+        bitmask_bytes: dqf_bitmask_bytes((wy1 - wy0) * (wx1 - wx0)),
+        peak_bytes: 4096,
+        retained_after_drop_bytes: 4096,
+    };
+    for mask_plan in [whole_dqf_mask, tiled_dqf_mask] {
+        let compact_sched = PairReadSchedule::CompactDqf {
+            cmi: cmi_crop_plan.clone(),
+            dqf: mask_plan,
+            dqf_window: DqfReadWindow::SameAsCmi,
+        };
+        let (c_cmi, c_dqf, _) = execute_cmi_dqf_reads(
+            &cmi_ds,
+            Some(&dqf_ds),
+            Some(dqf_spec),
+            ny,
+            nx,
+            wy0,
+            wy1,
+            wx0,
+            wx1,
+            &compact_sched,
+        )
+        .unwrap();
+        assert!(matches!(c_dqf, Some(DqfSource::Bitmask(_))));
+        let c_check = DqfCheck::from_source_with_stride(c_dqf.as_ref(), None, &crop_grid);
+        let mut got_pixels = vec![0_u8; total_pixels * 2];
+        let got_valid = render_samples_into::<false>(
+            &mut got_pixels,
+            &c_cmi,
+            &c_check,
+            &crop_grid,
+            crop_win,
+            true,
+            total_pixels,
+        )
+        .unwrap();
+        assert_eq!(got_valid, ref_valid);
+        assert_eq!(got_pixels, ref_pixels);
+    }
+
+    // Streamed multi-tile CMI rendering (16 x 16 tiles across the cropped window) with a
+    // full-grid DqfBitmask (`DqfReadWindow::FullGrid`).
+    let full_bitmask = read_dqf_bitmask(
+        &dqf_ds,
+        dqf_spec,
+        0,
+        ny,
+        0,
+        nx,
+        &DqfMaskPlan::Tiled {
+            step_y: 16,
+            step_x: 32,
+            tile_budget: budget,
+            bitmask_bytes: dqf_bitmask_bytes(ny * nx),
+            peak_bytes: 4096,
+            retained_after_drop_bytes: 4096,
+        },
+    )
+    .unwrap();
+    let full_bitmask_src = DqfSource::Bitmask(full_bitmask);
+    let stream_check =
+        DqfCheck::from_source_with_stride(Some(&full_bitmask_src), Some(nx), &crop_grid);
+    let mut streamed_pixels = vec![0_u8; total_pixels * 2];
+    let mut streamed_valid = 0;
+    let mut tile_count = 0;
+    for tile @ (ty0, ty1, tx0, tx1) in
+        iter_stream_tiles(wy0, wy1, wx0, wx1, cmi_spec.chunks, 16, 16)
+    {
+        tile_count += 1;
+        let tp = plan_region_read(
+            RegionPlanSpec {
+                is_full_dataset: false,
+                ..cmi_spec
+            },
+            ty0,
+            ty1,
+            tx0,
+            tx1,
+            1,
+            budget,
+        )
+        .unwrap();
+        let tile_samples =
+            read_grid_samples_with_plan(&cmi_ds, &tp, ty0, ty1, tx0, tx1, None).unwrap();
+        streamed_valid += render_samples_into::<true>(
+            &mut streamed_pixels,
+            &tile_samples,
+            &stream_check,
+            &crop_grid,
+            tile,
+            true,
+            total_pixels,
+        )
+        .unwrap();
+    }
+    assert!(tile_count >= 4);
+    assert_eq!(streamed_valid, ref_valid);
+    assert_eq!(streamed_pixels, ref_pixels);
+
+    // Out-of-window crop `(8, 56, 8, 56)` (which clips `yi = 7` at `40°N`) returns `None` on
+    // streamed tiles too so `render_goes_frame` retries the full `(0, ny, 0, nx)` grid.
+    let too_tight_grid = RenderGrid {
+        y_off: 8,
+        x_off: 8,
+        sub_ny: 48,
+        sub_nx: 48,
+        ..full_grid
+    };
+    let first_tile = (8, 16, 8, 16);
+    let tp_tight = plan_region_read(
+        RegionPlanSpec {
+            is_full_dataset: false,
+            ..cmi_spec
+        },
+        8,
+        16,
+        8,
+        16,
+        1,
+        budget,
+    )
+    .unwrap();
+    let tight_samples =
+        read_grid_samples_with_plan(&cmi_ds, &tp_tight, 8, 16, 8, 16, None).unwrap();
+    let tight_check =
+        DqfCheck::from_source_with_stride(Some(&full_bitmask_src), Some(nx), &too_tight_grid);
+    let mut scratch_px = vec![0_u8; total_pixels * 2];
+    assert!(render_samples_into::<true>(
+        &mut scratch_px,
+        &tight_samples,
+        &tight_check,
+        &too_tight_grid,
+        first_tile,
+        true,
+        total_pixels,
+    )
+    .is_none());
+}
+
+#[test]
+fn chunk_index_working_sets_and_retained_caches_are_budgeted_and_inspected() {
+    // 1. Heavy chunk-index working sets throttle parallel worker fan-out and reject pathological
+    //    chunk counts whose index traversal + retained cache exceeds `max_peak_bytes`.
+    let heavy_btree = RegionPlanSpec {
+        chunks: Some(&[4, 4]),
+        chunk_index: ChunkIndexProfile::FullWalk {
+            dataset_chunks: 262_144,
+            total_records: 262_144,
+            call_fixed_bytes: 12 * 1024 * 1024, // 12 MiB per concurrent traversal
+        },
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 2,
+        is_full_dataset: false,
+    };
+    let tight_scratch = ReadBudget {
+        parallel_total_bytes: 128 * 1024 * 1024,
+        parallel_scratch_bytes: 28 * 1024 * 1024, // fits 2 traversals (24 MiB), not 4 (48 MiB)
+        serial_slice_peak_bytes: MAX_READ_BYTES,
+        max_peak_bytes: MAX_SINGLE_READ_PEAK_BYTES,
+    };
+    let throttled = plan_region_read(heavy_btree, 0, 64, 0, 64, 4, tight_scratch).unwrap();
+    match throttled {
+        ReadPlan::Serial { .. } => {}
+        ReadPlan::Bands {
+            bands_count,
+            peak_bytes,
+            ..
+        } => {
+            assert!(bands_count <= 2);
+            assert!(peak_bytes <= tight_scratch.parallel_total_bytes);
+        }
+        other => {
+            panic!("expected Serial or <=2-worker Bands under 12 MiB index walk, got {other:?}")
+        }
+    }
+
+    // Pathological B-tree chunk count whose per-traversal working set + retained cache exceeds
+    // `max_peak_bytes` (8M records -> 256 MiB > 192 MiB) is rejected across RawFull, Serial,
+    // Bands, and Tiles before reading.
+    let excessive_chunks = RegionPlanSpec {
+        chunks: Some(&[1, 1]),
+        chunk_index: ChunkIndexProfile::full_walk(8_000_000),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 1,
+        is_full_dataset: true,
+    };
+    assert!(plan_region_read(
+        excessive_chunks,
+        0,
+        2000,
+        0,
+        4000,
+        4,
+        ReadBudget::default_goes()
+    )
+    .is_err());
+
+    // 2. Retained `Dataset::chunk_entry_cache` / `full_chunk_entries` bytes on the first dataset
+    //    are charged against the second dataset's admission budget.
+    let cmi_many_chunks = RegionPlanSpec {
+        chunks: Some(&[16, 16]),
+        chunk_index: ChunkIndexProfile::Direct {
+            dataset_chunks: 65_536, // ~3 MiB retained in full_chunk_entries / slice cache
+            call_fixed_bytes: 0,
+            raw_full_extra_bytes: 65_536 * 32,
+        },
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 2,
+        is_full_dataset: true,
+    };
+    let cmi_alone = plan_region_read(
+        cmi_many_chunks,
+        0,
+        4096,
+        0,
+        4096,
+        4,
+        ReadBudget::default_goes(),
+    )
+    .unwrap();
+    let cmi_dest = 4096 * 4096 * 2;
+    assert!(
+        cmi_alone.retained_bytes(cmi_dest) > cmi_dest,
+        "chunked plan must charge retained HDF5 chunk-entry cache bytes"
+    );
+
+    // Tight 128 MiB ceiling on two symmetric 2048 x 2048 f64 single-chunk datasets (32 MiB dest,
+    // 96 MiB serial decode peak each): without index accounting (32 MiB retained + 96 MiB peak =
+    // 128 MiB) the sequential pair fits, whereas charging the first dataset's retained
+    // `Dataset::chunk_entry_cache` allocation pushes `retained + second_peak` past 128 MiB.
+    let single_32m_no_idx = RegionPlanSpec {
+        chunks: Some(&[2048, 2048]),
+        chunk_index: ChunkIndexProfile::SyntheticNoIndex,
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 8,
+        is_full_dataset: false,
+    };
+    let single_32m_with_idx = RegionPlanSpec {
+        chunk_index: ChunkIndexProfile::direct(),
+        ..single_32m_no_idx
+    };
+    let razor_budget = ReadBudget {
+        parallel_total_bytes: 0,
+        parallel_scratch_bytes: 0,
+        serial_slice_peak_bytes: 128 * 1024 * 1024,
+        max_peak_bytes: 128 * 1024 * 1024,
+    };
+    assert!(plan_cmi_dqf_reads(
+        single_32m_no_idx,
+        Some(single_32m_no_idx),
+        0,
+        2048,
+        0,
+        2048,
+        1,
+        razor_budget,
+    )
+    .is_ok());
+    assert!(plan_cmi_dqf_reads(
+        single_32m_with_idx,
+        Some(single_32m_with_idx),
+        0,
+        2048,
+        0,
+        2048,
+        1,
+        razor_budget,
+    )
+    .is_err());
+
+    // 3. `ChunkIndexProfile::UnboundedLayout` disables multi-worker slice fan-out and concurrent
+    //    pair scheduling while still allowing bounded serial reads.
+    let unbounded_layout_cmi = RegionPlanSpec {
+        chunks: Some(&[64, 64]),
+        chunk_index: ChunkIndexProfile::UnboundedLayout {
+            dataset_chunks: 256,
+        },
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 2,
+        is_full_dataset: false,
+    };
+    let unbounded_single = plan_region_read(
+        unbounded_layout_cmi,
+        0,
+        1024,
+        0,
+        1024,
+        4,
+        ReadBudget::default_goes(),
+    )
+    .unwrap();
+    assert!(matches!(unbounded_single, ReadPlan::Serial { .. }));
+    let dqf_contig_small = RegionPlanSpec {
+        chunks: None,
+        chunk_index: ChunkIndexProfile::direct(),
+        chunk_filter_scratch: ChunkFilterScratch::SingleBuffer,
+        elem_size: 1,
+        is_full_dataset: false,
+    };
+    let unbounded_pair = plan_cmi_dqf_reads(
+        unbounded_layout_cmi,
+        Some(dqf_contig_small),
+        0,
+        1024,
+        0,
+        1024,
+        4,
+        ReadBudget::default_goes(),
+    )
+    .unwrap();
+    assert!(matches!(
+        unbounded_pair,
+        PairReadSchedule::Sequential {
+            cmi: ReadPlan::Serial { .. },
+            ..
+        }
+    ));
+
+    // 4. Real HDF5 inspection (`dataset_chunk_index_profile`):
+    //    - In-memory GOES HDF5 fixture: contiguous `x` and Implicit chunked `CMI` classify as
+    //      `ChunkIndexProfile::Direct` with exact `dataset_chunks`.
+    //    - Real OPERA HDF5 radar fixtures on disk: chunked B-tree v1 datasets classify as
+    //      `ChunkIndexProfile::FullWalk` with non-zero record counts and node traversal budgets.
+    let x_axis: Vec<f64> = (0..32).map(|i| -0.1 + 0.005 * (i as f64)).collect();
+    let y_axis: Vec<f64> = (0..32).map(|i| 0.1 - 0.005 * (i as f64)).collect();
+    let h5_goes = build_test_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        &vec![500_i16; 32 * 32],
+        Some(&vec![0_u8; 32 * 32]),
+        Some((16, 16)),
+        -75.0,
+        "x",
+    );
+    let goes_file = Hdf5File::from_bytes_with_options(&h5_goes, hdf5_open_options()).unwrap();
+    let x_ds = goes_file.dataset("x").unwrap();
+    let cmi_ds = goes_file.dataset("CMI").unwrap();
+    assert_eq!(
+        dataset_chunk_index_profile(&goes_file, &x_ds),
+        ChunkIndexProfile::direct()
+    );
+    assert_eq!(
+        dataset_chunk_index_profile(&goes_file, &cmi_ds),
+        ChunkIndexProfile::Direct {
+            dataset_chunks: 4,
+            call_fixed_bytes: 0,
+            raw_full_extra_bytes: 0,
+        }
+    );
+
+    let opera_bytes = include_bytes!("../../resources/opera_nohur_20261109_0330.h5");
+    let opera_file = Hdf5File::from_bytes_with_options(opera_bytes, hdf5_open_options()).unwrap();
+    let opera_ds = opera_file.dataset("dataset1/data1/data").unwrap();
+    assert!(opera_ds.chunks().is_some());
+    match dataset_chunk_index_profile(&opera_file, &opera_ds) {
+        ChunkIndexProfile::FullWalk {
+            dataset_chunks,
+            total_records,
+            call_fixed_bytes,
+        } => {
+            assert!(dataset_chunks >= 1);
+            assert!(total_records >= dataset_chunks);
+            assert!(call_fixed_bytes > 0);
+        }
+        other => panic!("expected FullWalk profile for B-tree v1 HDF5 dataset, got {other:?}"),
+    }
 }

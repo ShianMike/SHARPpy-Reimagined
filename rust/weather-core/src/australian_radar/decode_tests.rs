@@ -381,7 +381,7 @@ fn parallel_mrrl_blocks_preserve_byte_order_and_global_limit() {
     let bytes = include_bytes!("../../resources/mrrl_mf94_20261111_100933.ar2v");
     let packed = &bytes[24..];
     let expected = inflate(packed, MAX_DECOMPRESSED_BYTES).unwrap();
-    for workers in 2..=4 {
+    for workers in 2..=8 {
         assert_eq!(
             unpack_parallel(packed, MAX_DECOMPRESSED_BYTES, workers).unwrap(),
             expected
@@ -585,4 +585,43 @@ fn byte_calibration_cache_matches_scalar_across_scale_offset_changes() {
             assert_eq!(lut[usize::from(raw)].to_bits(), expected.to_bits());
         }
     }
+}
+
+#[test]
+fn parallel_mrrl_unpack_handles_small_block_counts_under_worker_cap() {
+    let mut seed = 99_u32;
+    let mut random_bytes = |len: usize| {
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            out.push((seed >> 24) as u8);
+        }
+        out
+    };
+    for block_count in [4, 5, 6, 7, 8] {
+        let per_block = (64 * 1024 / block_count) + 4_096;
+        let parts: Vec<Vec<u8>> = (0..block_count).map(|_| random_bytes(per_block)).collect();
+        let slices: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let expected: Vec<u8> = parts.iter().flatten().copied().collect();
+        let packed = compressed(&slices);
+        assert!(packed.len() >= 64 * 1024);
+        assert_eq!(
+            unpack_parallel(&packed, MAX_DECOMPRESSED_BYTES, 8).unwrap(),
+            expected
+        );
+        assert_eq!(unpack(&packed, expected.len()).unwrap().as_ref(), expected);
+        assert!(unpack(&packed, expected.len() - 1)
+            .unwrap_err()
+            .contains("limit"));
+    }
+    let single = random_bytes(68 * 1024);
+    let single_packed = compressed(&[single.as_slice()]);
+    assert!(single_packed.len() >= 64 * 1024);
+    assert!(unpack_parallel(&single_packed, MAX_DECOMPRESSED_BYTES, 8).is_none());
+    assert_eq!(
+        unpack(&single_packed, MAX_DECOMPRESSED_BYTES)
+            .unwrap()
+            .as_ref(),
+        single.as_slice()
+    );
 }

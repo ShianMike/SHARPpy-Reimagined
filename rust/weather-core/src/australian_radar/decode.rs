@@ -273,6 +273,9 @@ fn next_block<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], String> {
 // never spend more than its share of the expansion limit. On a skewed scan
 // or failed worker, release partial results and retry in source order.
 fn unpack_parallel(bytes: &[u8], limit: usize, workers: usize) -> Option<Vec<u8>> {
+    if workers < 2 {
+        return None;
+    }
     let mut rest = bytes;
     let mut start = 0;
     let mut groups = Vec::with_capacity(workers);
@@ -282,16 +285,24 @@ fn unpack_parallel(bytes: &[u8], limit: usize, workers: usize) -> Option<Vec<u8>
             next_block(&mut rest).ok()?;
         }
         let end = bytes.len() - rest.len();
-        if end == start || rest.is_empty() {
-            return None;
+        if end > start {
+            groups.push(&bytes[start..end]);
+            start = end;
         }
-        groups.push(&bytes[start..end]);
-        start = end;
+        if rest.is_empty() {
+            break;
+        }
     }
-    groups.push(rest);
-    let share = limit / workers;
+    if !rest.is_empty() {
+        groups.push(rest);
+    }
+    let active_workers = groups.len();
+    if active_workers < 2 {
+        return None;
+    }
+    let share = limit / active_workers;
     std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers - 1);
+        let mut handles = Vec::with_capacity(active_workers - 1);
         for &group in &groups[1..] {
             handles.push(
                 std::thread::Builder::new()

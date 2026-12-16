@@ -11,6 +11,7 @@ use time::{format_description::well_known::Rfc3339, Duration, OffsetDateTime};
 
 pub(super) const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DECOMPRESSED_BYTES: usize = 256 * 1024 * 1024;
+const MAX_BATCH_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
 const MIN_BATCH_BYTES: usize = 64 * 1024;
 const MAX_BATCH_BLOCKS: usize = 128;
 const MAX_RECORDS: usize = 100_000;
@@ -78,6 +79,16 @@ struct ParsedRadial<'a> {
     ref_moment: Option<(MomentGeometry, &'a [u8])>,
     rho_moment: Option<(MomentGeometry, &'a [u8])>,
 }
+
+struct PendingCut<'a> {
+    angle: f64,
+    when: OffsetDateTime,
+    geometry: MomentGeometry,
+    rays: Vec<MomentRay<'a>>,
+}
+
+type CutKey = (MomentKind, &'static str);
+type CutBatchResult = Result<Vec<(CutKey, Arc<DecodedCut>)>, String>;
 
 pub(super) struct DecodedCut {
     pub(super) sweep: Sweep,
@@ -162,13 +173,7 @@ pub(super) fn decode_volume(
         offset += length;
     }
 
-    struct PendingCut<'a> {
-        angle: f64,
-        when: OffsetDateTime,
-        geometry: MomentGeometry,
-        rays: Vec<MomentRay<'a>>,
-    }
-    let mut selected: HashMap<(MomentKind, &'static str), PendingCut<'_>> = HashMap::new();
+    let mut selected: HashMap<CutKey, PendingCut<'_>> = HashMap::new();
     for moment_kind in [MomentKind::Reflectivity, MomentKind::CorrelationCoefficient] {
         for (sweep_index, sweep_rays) in sweeps.iter_mut().enumerate() {
             let mut rays: Vec<MomentRay<'_>> = Vec::new();
@@ -259,97 +264,137 @@ pub(super) fn decode_volume(
     if selected.is_empty() {
         return Err("volume contains no usable radar cuts".into());
     }
-    let build_cut =
-        |moment_kind: MomentKind, pending: PendingCut<'_>| -> Result<Arc<DecodedCut>, String> {
-            let is_ref = moment_kind == MomentKind::Reflectivity;
-            let first_gate_m = pending.geometry.first_gate_m;
-            let gate_spacing_m = pending.geometry.gate_spacing_m;
-            let scale = pending.geometry.scale;
-            let offset = pending.geometry.offset;
-            let lut = calibration_lut(scale, offset, is_ref);
-            let radials = pending
-                .rays
-                .into_iter()
-                .map(|ray| {
-                    let values = match lut {
-                        Some(ref table) => ray
-                            .codes
-                            .iter()
-                            .map(|&raw| table[usize::from(raw)])
-                            .collect(),
-                        None => calibrate_gates_scalar(ray.codes, scale, offset, is_ref),
-                    };
-                    Radial {
-                        azimuth: ray.azimuth,
-                        width: ray.width,
-                        elevation_angle: None,
-                        first_gate_m,
-                        gate_spacing_m,
-                        values,
-                    }
-                })
-                .collect::<Vec<_>>();
-            Ok(Arc::new(DecodedCut {
-                sweep: Sweep {
-                    site_id: site.id.clone(),
-                    valid_time: pending.when.format(&Rfc3339).map_err(|e| e.to_string())?,
-                    elevation_angle: pending.angle,
-                    radials,
-                },
-                when: pending.when,
-            }))
-        };
-    let mut cuts: HashMap<_, Arc<DecodedCut>> = HashMap::with_capacity(selected.len());
-    let total_selected_gates: usize = selected
-        .values()
-        .map(|p| p.rays.len() * p.geometry.num_gates)
+    let items: Vec<_> = selected.into_iter().collect();
+    let total_selected_gates: usize = items
+        .iter()
+        .map(|(_, pending)| pending.rays.len() * pending.geometry.num_gates)
         .sum();
-    let workers = if selected.len() > 1 && total_selected_gates >= 250_000 {
+    let workers = if items.len() > 1 && total_selected_gates >= 250_000 {
         std::thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 8).min(selected.len()))
+            .map(|n| n.get().clamp(1, 8).min(items.len()))
             .unwrap_or(1)
     } else {
         1
     };
+    let site_id = site.id.as_str();
+    let cuts = calibrate_selected_cuts_with(site_id, &items, workers, |scope, chunk| {
+        std::thread::Builder::new().spawn_scoped(scope, move || build_cut_batch(site_id, chunk))
+    })?;
+    Ok(DecodedVolume { cuts })
+}
+
+fn build_cut(
+    site_id: &str,
+    moment_kind: MomentKind,
+    pending: &PendingCut<'_>,
+) -> Result<Arc<DecodedCut>, String> {
+    let is_ref = moment_kind == MomentKind::Reflectivity;
+    let first_gate_m = pending.geometry.first_gate_m;
+    let gate_spacing_m = pending.geometry.gate_spacing_m;
+    let scale = pending.geometry.scale;
+    let offset = pending.geometry.offset;
+    let lut = calibration_lut(scale, offset, is_ref);
+    let radials = pending
+        .rays
+        .iter()
+        .map(|ray| {
+            let values = match lut {
+                Some(ref table) => ray
+                    .codes
+                    .iter()
+                    .map(|&raw| table[usize::from(raw)])
+                    .collect(),
+                None => calibrate_gates_scalar(ray.codes, scale, offset, is_ref),
+            };
+            Radial {
+                azimuth: ray.azimuth,
+                width: ray.width,
+                elevation_angle: None,
+                first_gate_m,
+                gate_spacing_m,
+                values,
+            }
+        })
+        .collect::<Vec<_>>();
+    Ok(Arc::new(DecodedCut {
+        sweep: Sweep {
+            site_id: site_id.to_owned(),
+            valid_time: pending.when.format(&Rfc3339).map_err(|e| e.to_string())?,
+            elevation_angle: pending.angle,
+            radials,
+        },
+        when: pending.when,
+    }))
+}
+
+fn build_cut_batch(site_id: &str, batch: &[(CutKey, PendingCut<'_>)]) -> CutBatchResult {
+    batch
+        .iter()
+        .map(|((kind, tilt), pending)| Ok(((*kind, *tilt), build_cut(site_id, *kind, pending)?)))
+        .collect()
+}
+
+fn calibrate_selected_cuts_with<'env, S>(
+    site_id: &'env str,
+    items: &'env [(CutKey, PendingCut<'env>)],
+    workers: usize,
+    mut spawn: S,
+) -> Result<HashMap<CutKey, Arc<DecodedCut>>, String>
+where
+    S: for<'scope> FnMut(
+        &'scope std::thread::Scope<'scope, 'env>,
+        &'env [(CutKey, PendingCut<'env>)],
+    )
+        -> std::io::Result<std::thread::ScopedJoinHandle<'scope, CutBatchResult>>,
+{
+    let workers = workers.min(items.len());
     if workers <= 1 {
-        for ((moment_kind, tilt), pending) in selected {
-            cuts.insert((moment_kind, tilt), build_cut(moment_kind, pending)?);
+        let mut cuts = HashMap::with_capacity(items.len());
+        for ((kind, tilt), pending) in items {
+            cuts.insert((*kind, *tilt), build_cut(site_id, *kind, pending)?);
         }
-    } else {
-        let mut items: Vec<_> = selected.into_iter().collect();
-        let per_worker = items.len().div_ceil(workers);
-        let mut batches = Vec::with_capacity(workers);
-        while !items.is_empty() {
-            let split = items.len().saturating_sub(per_worker);
-            batches.push(items.split_off(split));
-        }
-        let built: Vec<Result<Vec<((MomentKind, &'static str), Arc<DecodedCut>)>, String>> =
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = batches
-                    .into_iter()
-                    .map(|batch| {
-                        scope.spawn(move || {
-                            batch
-                                .into_iter()
-                                .map(|((kind, tilt), pending)| {
-                                    Ok(((kind, tilt), build_cut(kind, pending)?))
-                                })
-                                .collect()
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("nexrad cut calibration worker"))
-                    .collect()
-            });
-        for batch in built {
-            for (key, cut) in batch? {
-                cuts.insert(key, cut);
+        return Ok(cuts);
+    }
+    let results = std::thread::scope(|scope| {
+        let split = |index: usize| (index * items.len()).div_ceil(workers);
+        let mut handles = Vec::with_capacity(workers - 1);
+        let mut local_ranges = Vec::with_capacity(workers);
+        local_ranges.push(0..split(1));
+        let mut spawn_failed = false;
+        for index in 1..workers {
+            let range = split(index)..split(index + 1);
+            if spawn_failed {
+                local_ranges.push(range);
+                continue;
+            }
+            match spawn(scope, &items[range.clone()]) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => {
+                    spawn_failed = true;
+                    local_ranges.push(range);
+                }
             }
         }
+        let mut built = Vec::with_capacity(local_ranges.len() + handles.len());
+        for range in local_ranges {
+            built.push(build_cut_batch(site_id, &items[range]));
+        }
+        for handle in handles {
+            built.push(
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err("nexrad cut calibration worker panicked".into())),
+            );
+        }
+        built
+    });
+    let mut cuts = HashMap::with_capacity(items.len());
+    for batch in results {
+        for (key, cut) in batch? {
+            cuts.insert(key, cut);
+        }
     }
-    Ok(DecodedVolume { cuts })
+    Ok(cuts)
 }
 
 fn tilt_for_angle(angle: f64) -> Option<&'static str> {
@@ -476,11 +521,14 @@ fn expand_batch(
     while !input.is_empty() && blocks.len() < MAX_BATCH_BLOCKS {
         blocks.push(next_block(&mut input).ok()?);
     }
-    if blocks.len() < workers || before - input.len() < MIN_BATCH_BYTES {
+    let active_workers = workers.min(blocks.len());
+    if active_workers < 2 || before - input.len() < MIN_BATCH_BYTES {
         return None;
     }
-    // Include the byte used to detect overflow in each worker's share.
-    let limit = (remaining / workers).min(8 * 1024 * 1024).checked_sub(1)?;
+    // Bound total temporary expanded batch memory independent of worker count,
+    // including the one-byte overflow probe in each worker's share.
+    let batch_budget = remaining.min(MAX_BATCH_DECOMPRESSED_BYTES);
+    let limit = (batch_budget / active_workers).checked_sub(1)?;
     let expand = |group: &[&[u8]]| {
         let mut bytes = Vec::new();
         for block in group {
@@ -489,9 +537,9 @@ fn expand_batch(
         Some(bytes)
     };
     std::thread::scope(|scope| {
-        let split = |index: usize| (index * blocks.len()).div_ceil(workers);
-        let mut handles = Vec::with_capacity(workers - 1);
-        for index in 1..workers {
+        let split = |index: usize| (index * blocks.len()).div_ceil(active_workers);
+        let mut handles = Vec::with_capacity(active_workers - 1);
+        for index in 1..active_workers {
             let group = &blocks[split(index)..split(index + 1)];
             handles.push(
                 std::thread::Builder::new()
@@ -499,7 +547,7 @@ fn expand_batch(
                     .ok()?,
             );
         }
-        let mut parts = Vec::with_capacity(workers);
+        let mut parts = Vec::with_capacity(active_workers);
         parts.push(expand(&blocks[..split(1)])?);
         for handle in handles {
             parts.push(
@@ -728,7 +776,8 @@ fn f32_at(bytes: &[u8], offset: usize) -> Result<f32, String> {
 
 #[cfg(test)]
 mod calibration_tests {
-    use super::calibrate_gates;
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn all_codes_match_scalar_calibration_on_both_sides_of_the_cutoff() {
@@ -764,6 +813,137 @@ mod calibration_tests {
             "non-finite calibrated Archive II moment"
         );
     }
+
+    #[test]
+    fn parallel_calibration_falls_back_to_serial_when_worker_spawn_fails() {
+        let ref_codes: Vec<u8> = (0..=255).collect();
+        let rho_codes: Vec<u8> = (0..=255).rev().collect();
+        let when = scan_time(20_756, 41_664_000).unwrap();
+        let specs = [
+            (MomentKind::Reflectivity, "z", 0.35, 2.0_f32, 66.0_f32),
+            (MomentKind::Reflectivity, "0", 0.5, 2.0, 66.0),
+            (MomentKind::Reflectivity, "a", 0.9, 2.0, 66.0),
+            (MomentKind::Reflectivity, "1", 1.3, 2.0, 66.0),
+            (MomentKind::CorrelationCoefficient, "0", 0.5, 300.0, -60.5),
+            (MomentKind::CorrelationCoefficient, "1", 1.3, 300.0, -60.5),
+        ];
+        let items: Vec<(CutKey, PendingCut<'_>)> = specs
+            .iter()
+            .enumerate()
+            .map(|(idx, &(kind, tilt, angle, scale, offset))| {
+                let codes = if kind == MomentKind::Reflectivity {
+                    ref_codes.as_slice()
+                } else {
+                    rho_codes.as_slice()
+                };
+                let rays = (0..4)
+                    .map(|ray_idx| MomentRay {
+                        azimuth: (idx * 10 + ray_idx) as f64 + 0.25,
+                        width: 0.5,
+                        angle,
+                        day: 20_756,
+                        millis: 41_664_000,
+                        lat: 35.33,
+                        lon: -97.28,
+                        geometry: MomentGeometry {
+                            num_gates: codes.len(),
+                            first_gate_m: 2125.0,
+                            gate_spacing_m: 250.0,
+                            scale,
+                            offset,
+                        },
+                        codes,
+                    })
+                    .collect();
+                (
+                    (kind, tilt),
+                    PendingCut {
+                        angle,
+                        when,
+                        geometry: MomentGeometry {
+                            num_gates: codes.len(),
+                            first_gate_m: 2125.0,
+                            gate_spacing_m: 250.0,
+                            scale,
+                            offset,
+                        },
+                        rays,
+                    },
+                )
+            })
+            .collect();
+
+        let assert_same = |actual: &HashMap<CutKey, Arc<DecodedCut>>,
+                           expected: &HashMap<CutKey, Arc<DecodedCut>>| {
+            assert_eq!(actual.len(), expected.len());
+            for (key, expected_cut) in expected {
+                let actual_cut = &actual[key];
+                assert_eq!(actual_cut.when, expected_cut.when);
+                assert_eq!(actual_cut.sweep.site_id, expected_cut.sweep.site_id);
+                assert_eq!(actual_cut.sweep.valid_time, expected_cut.sweep.valid_time);
+                assert_eq!(
+                    actual_cut.sweep.elevation_angle.to_bits(),
+                    expected_cut.sweep.elevation_angle.to_bits()
+                );
+                assert_eq!(
+                    actual_cut.sweep.radials.len(),
+                    expected_cut.sweep.radials.len()
+                );
+                for (a, b) in actual_cut
+                    .sweep
+                    .radials
+                    .iter()
+                    .zip(&expected_cut.sweep.radials)
+                {
+                    assert_eq!(a.azimuth.to_bits(), b.azimuth.to_bits());
+                    assert_eq!(a.width.to_bits(), b.width.to_bits());
+                    assert_eq!(a.values.len(), b.values.len());
+                    for (av, bv) in a.values.iter().zip(&b.values) {
+                        assert_eq!(av.to_bits(), bv.to_bits());
+                    }
+                }
+            }
+        };
+
+        let serial = calibrate_selected_cuts_with("KTLX", &items, 1, |_, _| {
+            unreachable!("serial path must not spawn workers")
+        })
+        .unwrap();
+
+        let parallel = calibrate_selected_cuts_with("KTLX", &items, 4, |scope, chunk| {
+            std::thread::Builder::new().spawn_scoped(scope, move || build_cut_batch("KTLX", chunk))
+        })
+        .unwrap();
+        assert_same(&parallel, &serial);
+
+        let worker_completed = AtomicBool::new(false);
+        let mut partial_attempts = 0_usize;
+        let partial = calibrate_selected_cuts_with("KTLX", &items, 4, |scope, chunk| {
+            partial_attempts += 1;
+            if partial_attempts > 1 {
+                return Err(std::io::Error::other("simulated thread spawn limit"));
+            }
+            let completed = &worker_completed;
+            std::thread::Builder::new().spawn_scoped(scope, move || {
+                let result = build_cut_batch("KTLX", chunk);
+                completed.store(true, Ordering::Release);
+                result
+            })
+        })
+        .unwrap();
+        assert_eq!(partial_attempts, 2);
+        assert!(worker_completed.load(Ordering::Acquire));
+        assert_same(&partial, &serial);
+
+        let mut total_attempts = 0_usize;
+        let total = calibrate_selected_cuts_with("KTLX", &items, 4, |_, _| {
+            total_attempts += 1;
+            Err(std::io::Error::other("simulated thread spawn limit"))
+        })
+        .unwrap();
+        assert_eq!(total_attempts, 1);
+        assert_same(&total, &serial);
+    }
 }
 
 #[cfg(test)]
@@ -786,7 +966,7 @@ mod compression_tests {
         for block in &blocks {
             inflate_block(block, &mut expected, MAX_DECOMPRESSED_BYTES).unwrap();
         }
-        for workers in [2, 3, 4] {
+        for workers in [2, 3, 4, 8] {
             let (rest, parts) =
                 expand_batch(&bytes[24..], workers, MAX_DECOMPRESSED_BYTES).unwrap();
             assert!(rest.is_empty());
@@ -899,5 +1079,93 @@ mod compression_tests {
         // but rejects any ray containing a code that overflows to infinity.
         assert!(validate_gate_calibration(&[0, 1, 2], f32::MIN_POSITIVE, 2.0).is_ok());
         assert!(validate_gate_calibration(&[0, 1, 255], f32::MIN_POSITIVE, 2.0).is_err());
+    }
+
+    fn compress_blocks(raw_blocks: &[Vec<u8>]) -> Vec<u8> {
+        let mut compressed = Vec::new();
+        for (index, raw) in raw_blocks.iter().enumerate() {
+            let mut encoder = BzEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(raw).unwrap();
+            let block = encoder.finish().unwrap();
+            let sign = if index + 1 == raw_blocks.len() { -1 } else { 1 };
+            compressed.extend_from_slice(&(sign * block.len() as i32).to_be_bytes());
+            compressed.extend_from_slice(&block);
+        }
+        compressed
+    }
+
+    fn pseudo_random_bytes(seed: &mut u32, len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            out.push((*seed >> 24) as u8);
+        }
+        out
+    }
+
+    #[test]
+    fn small_batches_under_worker_cap_still_expand_in_parallel() {
+        let mut seed = 42_u32;
+        for block_count in [4, 5, 6, 7, 8] {
+            let per_block = (MIN_BATCH_BYTES / block_count) + 4_096;
+            let raw_blocks: Vec<Vec<u8>> = (0..block_count)
+                .map(|_| pseudo_random_bytes(&mut seed, per_block))
+                .collect();
+            let expected: Vec<u8> = raw_blocks.iter().flatten().copied().collect();
+            let compressed = compress_blocks(&raw_blocks);
+            assert!(compressed.len() >= MIN_BATCH_BYTES);
+
+            let (rest, parts) =
+                expand_batch(&compressed, 8, MAX_DECOMPRESSED_BYTES).expect("parallel batch");
+            assert!(rest.is_empty());
+            assert_eq!(parts.len(), block_count);
+            assert_eq!(parts.concat(), expected);
+            assert_eq!(
+                unpack(&compressed, expected.len()).unwrap().as_ref(),
+                expected
+            );
+            assert_eq!(
+                unpack(&compressed, expected.len() - 1).unwrap_err(),
+                "Archive II decompressed byte limit exceeded"
+            );
+        }
+
+        let single_raw = vec![pseudo_random_bytes(&mut seed, MIN_BATCH_BYTES + 4_096)];
+        let single_compressed = compress_blocks(&single_raw);
+        assert!(single_compressed.len() >= MIN_BATCH_BYTES);
+        assert!(expand_batch(&single_compressed, 8, MAX_DECOMPRESSED_BYTES).is_none());
+        assert_eq!(
+            unpack(&single_compressed, MAX_DECOMPRESSED_BYTES)
+                .unwrap()
+                .as_ref(),
+            single_raw[0].as_slice()
+        );
+    }
+
+    #[test]
+    fn batch_temporary_memory_budget_does_not_scale_with_worker_count() {
+        let mut seed = 7_u32;
+        let mut raw_blocks = Vec::with_capacity(8);
+        // 5 MiB of zeros compresses tightly, exceeds the 8-worker share of the 32 MiB
+        // batch ceiling (4 MiB), and fits inside the 4-worker share (8 MiB).
+        raw_blocks.push(vec![0_u8; 5 * 1024 * 1024]);
+        for _ in 1..8 {
+            raw_blocks.push(pseudo_random_bytes(&mut seed, 10 * 1024));
+        }
+        let expected: Vec<u8> = raw_blocks.iter().flatten().copied().collect();
+        let compressed = compress_blocks(&raw_blocks);
+        assert!(compressed.len() >= MIN_BATCH_BYTES);
+
+        assert!(expand_batch(&compressed, 8, MAX_DECOMPRESSED_BYTES).is_none());
+        let (rest, parts) = expand_batch(&compressed, 4, MAX_DECOMPRESSED_BYTES).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts.concat(), expected);
+        assert_eq!(
+            unpack(&compressed, MAX_DECOMPRESSED_BYTES)
+                .unwrap()
+                .as_ref(),
+            expected
+        );
     }
 }

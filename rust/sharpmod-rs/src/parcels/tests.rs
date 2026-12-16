@@ -595,6 +595,85 @@ fn effective_layer_gating_matches_ungated_reference_across_regimes() {
     }
 }
 
+#[test]
+fn effective_layer_top_scan_continues_past_above_top_lcl_candidates() {
+    let same = |a: f64, b: f64| (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits();
+
+    // Row 0 qualifies as the effective bottom. Row 1 has finite (p, t, td),
+    // but its ultra-dry dewpoint puts its LCL above the observed profile top
+    // so `lift_parcel` returns `(NaN, NaN)` for CAPE and CIN.
+    let (pres_continue, hght_continue, mut tmpc_continue, mut dwpc_continue) = unstable_profile();
+    dwpc_continue[1] = -95.0;
+    for idx in 3..pres_continue.len().saturating_sub(1) {
+        tmpc_continue[idx] = -25.0;
+        dwpc_continue[idx] = -35.0;
+    }
+
+    // Also verify the case where the row immediately after the above-top-LCL
+    // candidate fails the threshold: `previous_valid_pressure` must advance to
+    // row 1's pressure just as in `origin/main`.
+    let mut tmpc_advance = tmpc_continue.clone();
+    let mut dwpc_advance = dwpc_continue.clone();
+    tmpc_advance[2] = -20.0;
+    dwpc_advance[2] = -30.0;
+
+    for (name, tmpc, dwpc, expected_top_index) in [
+        (
+            "continues_to_higher_qualifying_row",
+            &tmpc_continue,
+            &dwpc_continue,
+            2usize,
+        ),
+        (
+            "advances_previous_valid_pressure",
+            &tmpc_advance,
+            &dwpc_advance,
+            1usize,
+        ),
+    ] {
+        let profile =
+            ParcelProfile::new(&pres_continue, &hght_continue, tmpc, dwpc, 0, Some(-9999.0))
+                .unwrap()
+                .unwrap();
+        let dry_candidate = super::lift_parcel::<false, false, false>(
+            &profile,
+            super::ParcelStart {
+                pressure: pres_continue[1],
+                temperature: tmpc[1],
+                dewpoint: dwpc[1],
+            },
+        );
+        assert!(
+            dry_candidate.diagnostics[10].is_nan() && dry_candidate.diagnostics[11].is_nan(),
+            "{name}: expected above-top LCL candidate to produce (NaN, NaN)"
+        );
+
+        let workspace = profile_convective_parcels(
+            &pres_continue,
+            &hght_continue,
+            tmpc,
+            dwpc,
+            0,
+            Some(-9999.0),
+        )
+        .unwrap();
+        let (expected_bot, expected_top) =
+            reference_ungated_effective_layer(&profile, 0, &workspace.parcels[2]);
+        assert_eq!(expected_bot, pres_continue[0], "{name} bottom");
+        assert_eq!(
+            expected_top, pres_continue[expected_top_index],
+            "{name} expected top"
+        );
+        assert!(
+            same(workspace.effective_bottom_pressure, expected_bot)
+                && same(workspace.effective_top_pressure, expected_top),
+            "{name}: got ({}, {}), expected ({expected_bot}, {expected_top})",
+            workspace.effective_bottom_pressure,
+            workspace.effective_top_pressure
+        );
+    }
+}
+
 fn reference_full_theta_e_dcape(
     pres: &[f64],
     hght: &[f64],
@@ -750,6 +829,65 @@ fn dcape_theta_e_pruning_matches_full_profile_reference_bit_for_bit() {
             actual.source_pressure.to_bits(),
             expected.source_pressure.to_bits(),
             "{name} source_pressure"
+        );
+        assert_eq!(
+            actual.downrush_temperature.to_bits(),
+            expected.downrush_temperature.to_bits(),
+            "{name} downrush_temperature"
+        );
+        assert_eq!(
+            actual.pressure_trace, expected.pressure_trace,
+            "{name} p trace"
+        );
+        for (a, b) in actual
+            .temperature_trace
+            .iter()
+            .zip(&expected.temperature_trace)
+        {
+            assert_eq!(a.to_bits(), b.to_bits(), "{name} t trace");
+        }
+    }
+}
+
+#[test]
+fn dcape_pruning_skips_bracket_theta_e_matching_missing_sentinel() {
+    let pres_ordered = [1000.0, 600.0, 490.0, 450.0];
+    let hght_ordered = [100.0, 4200.0, 5750.0, 6350.0];
+    let tmpc_ordered = [30.0, -2.0, -14.0, -19.0];
+    let dwpc_ordered = [20.0, -16.0, -28.0, -34.0];
+
+    let pres_shuffled = [1000.0, 600.0, 450.0, 490.0];
+    let hght_shuffled = [100.0, 4200.0, 6350.0, 5750.0];
+    let tmpc_shuffled = [30.0, -2.0, -19.0, -14.0];
+    let dwpc_shuffled = [20.0, -16.0, -34.0, -28.0];
+
+    let sentinel = super::theta_e(490.0, -14.0, -28.0);
+    assert!(sentinel.is_finite());
+
+    for (name, pres, hght, tmpc, dwpc) in [
+        (
+            "ordered",
+            &pres_ordered,
+            &hght_ordered,
+            &tmpc_ordered,
+            &dwpc_ordered,
+        ),
+        (
+            "shuffled",
+            &pres_shuffled,
+            &hght_shuffled,
+            &tmpc_shuffled,
+            &dwpc_shuffled,
+        ),
+    ] {
+        let actual = profile_dcape(pres, hght, tmpc, dwpc, 0, Some(sentinel)).unwrap();
+        let expected = reference_full_theta_e_dcape(pres, hght, tmpc, dwpc, 0, Some(sentinel));
+        assert!(actual.cape.is_finite(), "{name} cape should be finite");
+        assert_eq!(actual.source_pressure, 550.0, "{name} source_pressure");
+        assert_eq!(
+            actual.cape.to_bits(),
+            expected.cape.to_bits(),
+            "{name} cape"
         );
         assert_eq!(
             actual.downrush_temperature.to_bits(),

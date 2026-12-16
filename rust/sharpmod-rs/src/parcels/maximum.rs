@@ -66,11 +66,14 @@ pub fn maximum_parcel_level(
     let mut el_found = false;
     for index in 0..pressure.len() {
         let next_pressure = pressure[index];
-        if !log10_pressure[index].is_finite()
+        if is_missing(next_pressure, missing)
             || next_pressure > bottom
             || is_missing(temperature[index], missing)
         {
             continue;
+        }
+        if next_pressure <= 0. {
+            return Ok(absent);
         }
         let next_height = height[index];
         let next_environment = environment[index];

@@ -11,6 +11,7 @@ pub struct TemperatureSearch<'a> {
     temperature: &'a [f64],
     levels: Vec<Level>,
     surface: usize,
+    missing: Option<f64>,
     fields: [PreparedInterpolation; 4],
 }
 
@@ -67,6 +68,7 @@ impl<'a> TemperatureSearch<'a> {
             temperature,
             levels,
             surface,
+            missing,
             fields: [heights?, temperatures?, dewpoints?, virtuals?],
         })
     }
@@ -85,8 +87,11 @@ impl<'a> TemperatureSearch<'a> {
     pub fn cape(&self, start: (f64, f64, f64)) -> Option<(f64, f64)> {
         let (p, t, td) = start;
         let top = *self.pressure.last()?;
-        let mut bottom = self.pressure[self.surface].min(p);
+        let surface_pressure = self.pressure[self.surface];
+        let mut bottom = surface_pressure.min(p);
         if [p, t, td, top, bottom].iter().any(|v| !v.is_finite())
+            || is_missing(top, self.missing)
+            || is_missing(surface_pressure, self.missing)
             || p <= 0.
             || bottom - top > MAX_PRESSURE_SPAN
         {
@@ -136,8 +141,14 @@ impl<'a> TemperatureSearch<'a> {
             }
         }
         bottom = bottom.min(lcl_p);
-        let first = self.pressure.iter().position(|&p| bottom > p)?;
-        let last = self.pressure.iter().rposition(|&p| top < p)?;
+        let first = self
+            .pressure
+            .iter()
+            .position(|&p| !is_missing(p, self.missing) && bottom > p)?;
+        let last = self
+            .pressure
+            .iter()
+            .rposition(|&p| !is_missing(p, self.missing) && top < p)?;
         let deficit = |p, t, env| (virtual_temperature(p, t, t) - env) / (env + 273.15);
         let moist_bottom_logp = bottom.log10();
         let mut h1 = self.at_log(0, moist_bottom_logp);
@@ -147,11 +158,11 @@ impl<'a> TemperatureSearch<'a> {
         let mut def1 = deficit(bottom, t1, env1);
         let mut positive = 0.;
         for i in first..self.pressure.len() {
-            if !self.temperature[i].is_finite() {
+            let p2 = self.pressure[i];
+            if is_missing(p2, self.missing) || is_missing(self.temperature[i], self.missing) {
                 continue;
             }
             let level2 = self.levels[i];
-            let p2 = self.pressure[i];
             let h2 = level2.height;
             let env2 = level2.env_virtual_temperature;
             let t2 = level1.lift_to(t1, level2);
@@ -189,7 +200,7 @@ impl<'a> TemperatureSearch<'a> {
 
     pub fn mean_mixing_ratio(&self) -> f64 {
         let surface = self.pressure[self.surface];
-        if !self.at(1, surface - 100.).is_finite() {
+        if is_missing(surface, self.missing) || !self.at(1, surface - 100.).is_finite() {
             return f64::NAN;
         }
         let (mut sum, mut count) = (0., 0);
@@ -207,6 +218,9 @@ impl<'a> TemperatureSearch<'a> {
     pub fn convective_temperature(&self, mean_mixing_ratio: f64) -> Option<f64> {
         let pressure = self.pressure[self.surface];
         let mut temperature = self.temperature[self.surface];
+        if is_missing(pressure, self.missing) || is_missing(temperature, self.missing) {
+            return None;
+        }
         let dewpoint = temperature_at_mix_ratio(mean_mixing_ratio, pressure);
         let (cape, cin) = self.cape((pressure, temperature + 25., dewpoint))?;
         if cape == 0. || !cin.is_finite() || cin < 0. {

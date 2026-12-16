@@ -950,14 +950,14 @@ pub fn profile_parcels(
 }
 
 #[inline]
-fn is_effective_parcel(
+fn effective_candidate_cape_cin(
     profile: &ParcelProfile<'_>,
     sfc: usize,
     index: usize,
     start: ParcelStart,
     surface: &ParcelAscent,
-) -> bool {
-    let (cape, cin) = if index == sfc
+) -> (f64, f64) {
+    if index == sfc
         && surface.diagnostics[0].to_bits() == start.pressure.to_bits()
         && surface.diagnostics[2].to_bits() == start.temperature.to_bits()
         && surface.diagnostics[3].to_bits() == start.dewpoint.to_bits()
@@ -966,8 +966,7 @@ fn is_effective_parcel(
     } else {
         let parcel = lift_parcel::<false, false, true>(profile, start);
         (parcel.diagnostics[10], parcel.diagnostics[11])
-    };
-    cape >= 100.0 && cin > -250.0
+    }
 }
 
 fn effective_layer(
@@ -995,7 +994,8 @@ fn effective_layer(
         {
             continue;
         }
-        if is_effective_parcel(profile, sfc, index, start, surface) {
+        let (cape, cin) = effective_candidate_cape_cin(profile, sfc, index, start, surface);
+        if cape >= 100.0 && cin > -250.0 {
             bottom_index = Some(index);
             break;
         }
@@ -1018,7 +1018,8 @@ fn effective_layer(
         {
             continue;
         }
-        if !is_effective_parcel(profile, sfc, index, start, surface) {
+        let (cape, cin) = effective_candidate_cape_cin(profile, sfc, index, start, surface);
+        if cape < 100.0 || cin <= -250.0 {
             return (bottom, previous_valid_pressure.min(bottom));
         }
         previous_valid_pressure = start.pressure;
@@ -1175,7 +1176,7 @@ fn profile_dcape_prepared<const TRACED: bool>(
                     continue;
                 }
                 let val = theta_e(pressure, tmpc[index], dwpc[index]);
-                if val.is_finite() {
+                if !is_missing(val, missing) {
                     bracket_p = pressure;
                     theta_e_values[index] = val;
                 }
@@ -1197,7 +1198,7 @@ fn profile_dcape_prepared<const TRACED: bool>(
                     break;
                 }
                 let val = theta_e(pressure, tmpc[index], dwpc[index]);
-                if val.is_finite() {
+                if !is_missing(val, missing) {
                     bracket_p = pressure;
                     theta_e_values[index] = val;
                 }

@@ -116,8 +116,9 @@ export function buildLut(palette: Palette): Uint8Array {
   const stopB = new Int32Array(stopCount);
   for (let i = 0; i < stopCount; i += 1) {
     const stop = stops[i];
-    positions[i] = stop?.[0] ?? 0;
-    const [r, g, b] = hexChannels(stop?.[1] ?? "#000000");
+    if (stop === undefined) continue;
+    positions[i] = stop[0];
+    const [r, g, b] = hexChannels(stop[1]);
     stopR[i] = r;
     stopG[i] = g;
     stopB[i] = b;
@@ -169,12 +170,24 @@ export function cellColours(frame: Pick<FieldFrame, "scale" | "offset" | "nodata
 
   let startCell = 0;
   let endCell = CELL_VALUES - 1;
-  if (scale > 0) {
-    const minEst = Math.floor((floor - offset) / scale) - 1;
-    if (minEst > startCell) startCell = Math.min(CELL_VALUES, minEst);
-    if (Number.isFinite(ceiling)) {
-      const maxEst = Math.ceil((ceiling - offset) / scale) + 1;
-      if (maxEst < endCell) endCell = Math.max(-1, maxEst);
+  if (Number.isFinite(scale) && scale > 0 && Number.isFinite(offset)) {
+    // Binary-search the exact decoded value to avoid IEEE-754 inverse-bound drift.
+    let lo = 0;
+    let hi = CELL_VALUES;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (mid * scale + offset < floor) lo = mid + 1;
+      else hi = mid;
+    }
+    startCell = lo;
+    if (ceiling < Number.POSITIVE_INFINITY) {
+      hi = CELL_VALUES;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (mid * scale + offset > ceiling) hi = mid;
+        else lo = mid + 1;
+      }
+      endCell = lo - 1;
     }
   }
 
@@ -185,12 +198,14 @@ export function cellColours(frame: Pick<FieldFrame, "scale" | "offset" | "nodata
     const coloursBytes = new Uint8Array(stopCount * 4);
     for (let i = 0; i < stopCount; i += 1) {
       const stop = stops[i];
-      stopVals[i] = stop?.[0] ?? 0;
-      const [r, g, b] = hexChannels(stop?.[1] ?? "#000000");
       const o = i * 4;
-      coloursBytes[o] = r;
-      coloursBytes[o + 1] = g;
-      coloursBytes[o + 2] = b;
+      if (stop !== undefined) {
+        stopVals[i] = stop[0];
+        const [r, g, b] = hexChannels(stop[1]);
+        coloursBytes[o] = r;
+        coloursBytes[o + 1] = g;
+        coloursBytes[o + 2] = b;
+      }
       coloursBytes[o + 3] = 255;
     }
     const colours = new Uint32Array(coloursBytes.buffer);

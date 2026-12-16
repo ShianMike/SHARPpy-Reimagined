@@ -239,4 +239,50 @@ describe("field colouring", () => {
       expect(colours[151]).toBe(0);
     }
   });
+
+  it("matches a full 65,536-cell reference scan under FP-rounding and normal bounds", () => {
+    const reference = (spec: Pick<FieldFrame, "scale" | "offset" | "nodata">, ramp: Palette): Uint32Array => {
+      const lut = ramp.stepped ? null : new Uint32Array(buildLut(ramp).buffer);
+      const colours = new Uint32Array(Uint8Array.from(ramp.stops.flatMap(([, hex]) => [
+        Number.parseInt(hex.slice(1, 3), 16), Number.parseInt(hex.slice(3, 5), 16), Number.parseInt(hex.slice(5, 7), 16), 255,
+      ])).buffer);
+      const low = ramp.stops[0]?.[0] ?? 0, high = ramp.stops[ramp.stops.length - 1]?.[0] ?? 1;
+      const span = high > low ? high - low : 1, floor = ramp.floor ?? low, ceiling = ramp.ceiling ?? Number.POSITIVE_INFINITY;
+      const table = new Uint32Array(65536);
+      let band = 0;
+      for (let cell = 0; cell < 65536; cell += 1) {
+        const value = cell * spec.scale + spec.offset;
+        if (cell === spec.nodata || value < floor || value > ceiling) continue;
+        if (lut === null) {
+          while (band + 1 < ramp.stops.length && (ramp.stops[band + 1]?.[0] ?? Infinity) <= value) band += 1;
+          table[cell] = colours[band] ?? 0;
+        } else {
+          table[cell] = lut[Math.trunc(Math.min(1, Math.max(0, (value - low) / span)) * (LUT_SIZE - 1))] ?? 0;
+        }
+      }
+      return table;
+    };
+    const cases: readonly { spec: Pick<FieldFrame, "scale" | "offset" | "nodata">; floor: number | null; ceiling: number | null }[] = [
+      { spec: { scale: 1e-20, offset: 1, nodata: 65535 }, floor: 0, ceiling: 1 },
+      { spec: { scale: 1e-20, offset: 1, nodata: 65535 }, floor: 1 + Number.EPSILON, ceiling: null },
+      { spec: { scale: 0.1, offset: -5, nodata: 100 }, floor: 0, ceiling: 15 },
+      { spec: { scale: 0.5, offset: 4, nodata: 65535 }, floor: 7.5, ceiling: null },
+      { spec: { scale: 0, offset: 1, nodata: 65535 }, floor: 0, ceiling: 2 },
+    ];
+    for (const stepped of [false, true]) {
+      for (const { spec, floor, ceiling } of cases) {
+        const ramp: Palette = { display: "auto", stops: [[0, "#102030"], [1, "#4080c0"], [20, "#f0e0d0"]], units: "", stepped, floor, ceiling, ticks: [] };
+        const actual = cellColours(spec, ramp);
+        expect(actual).toEqual(reference(spec, ramp));
+        if (spec.scale === 1e-20 && ceiling === 1) {
+          expect(actual[2]).not.toBe(0);
+          expect(actual[11102]).not.toBe(0);
+          expect(actual[11103]).toBe(0);
+        } else if (spec.scale === 1e-20 && floor === 1 + Number.EPSILON) {
+          expect(actual[11102]).toBe(0);
+          expect(actual[11103]).not.toBe(0);
+        }
+      }
+    }
+  });
 });

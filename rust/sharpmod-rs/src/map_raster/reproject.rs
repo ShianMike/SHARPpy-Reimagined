@@ -27,8 +27,13 @@ impl PtypeScale {
     }
 }
 
-/// Cap per-worker vertical collapse scratch (`col_y`) to 512 KiB.
-const MAX_SEPARABLE_COLUMNS: usize = 65_536;
+/// Cap precomputed global column stencils (`4_096 * 80 B = 320 KiB`).
+/// Single-row, ultra-wide, or memory-constrained calls fall back to
+/// zero-allocation per-column evaluation without failing the call.
+const MAX_PRECOMPUTED_GLOBAL_COLUMNS: usize = 4_096;
+
+/// Cap per-worker vertical collapse scratch (`col_y`) to 128 KiB (`16_384 * 8 B`).
+const MAX_SEPARABLE_COLUMNS: usize = 16_384;
 
 #[derive(Clone, Copy)]
 struct GlobalColumn {
@@ -38,18 +43,82 @@ struct GlobalColumn {
     near_x: usize,
 }
 
-fn touched_column_runs(
-    columns_map: &[GlobalColumn],
+enum GlobalColumns {
+    Cached(Vec<GlobalColumn>),
+    OnTheFly {
+        width: usize,
+        west: f64,
+        span: f64,
+        columns: usize,
+    },
+}
+
+impl GlobalColumns {
+    fn new(width: usize, height: usize, west: f64, span: f64, columns: usize) -> Self {
+        if height >= 4 && width <= MAX_PRECOMPUTED_GLOBAL_COLUMNS {
+            let mut cached = Vec::new();
+            if cached.try_reserve_exact(width).is_ok() {
+                for x in 0..width {
+                    cached.push(global_column(x, width, west, span, columns));
+                }
+                return Self::Cached(cached);
+            }
+        }
+        Self::OnTheFly {
+            width,
+            west,
+            span,
+            columns,
+        }
+    }
+
+    fn cached(&self) -> Option<&[GlobalColumn]> {
+        match self {
+            Self::Cached(cols) => Some(cols),
+            Self::OnTheFly { .. } => None,
+        }
+    }
+}
+
+fn try_separable_runs(
+    columns_map: &GlobalColumns,
+    width: usize,
+    cells: usize,
     columns: usize,
-) -> (Vec<(usize, usize)>, usize) {
-    let mut used = vec![false; columns];
-    for col in columns_map {
+) -> Option<Vec<(usize, usize)>> {
+    let cols = columns_map.cached()?;
+    if columns > MAX_SEPARABLE_COLUMNS || columns > cells {
+        return None;
+    }
+    let mut used = Vec::new();
+    used.try_reserve_exact(columns).ok()?;
+    used.resize(columns, false);
+    for col in cols {
         for &x in &col.xs {
             used[x] = true;
         }
     }
+    let max_touched = width.saturating_mul(3);
+    let mut touched_count = 0usize;
+    let mut run_count = 0usize;
+    let mut i = 0usize;
+    while i < columns {
+        if !used[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < columns && used[i] {
+            i += 1;
+        }
+        touched_count += i - start;
+        if touched_count >= max_touched {
+            return None;
+        }
+        run_count += 1;
+    }
     let mut runs = Vec::new();
-    let mut count = 0usize;
+    runs.try_reserve_exact(run_count).ok()?;
     let mut i = 0usize;
     while i < columns {
         if !used[i] {
@@ -61,9 +130,8 @@ fn touched_column_runs(
             i += 1;
         }
         runs.push((start, i));
-        count += i - start;
     }
-    (runs, count)
+    Some(runs)
 }
 
 #[inline]
@@ -148,6 +216,114 @@ fn constant_ptype_cell(value: f32, scale: PtypeScale) -> f32 {
     f32::NAN
 }
 
+fn sample_global_scalar_row_direct(
+    flat: &[f32],
+    rows: usize,
+    columns: usize,
+    (top, ty): (usize, f64),
+    cols: impl Iterator<Item = GlobalColumn>,
+    row: &mut [f32],
+) {
+    let bottom = (top + 1).min(rows - 1);
+    let near_y = usize::from(ty >= 0.5);
+    let wy = catmull_rom_weights(ty);
+    let r1 = &flat[top * columns..(top + 1) * columns];
+    let r2 = &flat[bottom * columns..(bottom + 1) * columns];
+    if top > 0 && top + 2 < rows {
+        let r0 = &flat[(top - 1) * columns..top * columns];
+        let r3 = &flat[(top + 2) * columns..(top + 3) * columns];
+        let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
+        for (cell, col) in row.iter_mut().zip(cols) {
+            let [x0, left, right, x3] = col.xs;
+            let inner = [r1[left], r1[right], r2[left], r2[right]];
+            if !inner[2 * near_y + col.near_x].is_finite() {
+                *cell = f32::NAN;
+                continue;
+            }
+            let c0 = f64::from(r0[x0]) * wy0
+                + f64::from(r1[x0]) * wy1
+                + f64::from(r2[x0]) * wy2
+                + f64::from(r3[x0]) * wy3;
+            let c1 = f64::from(r0[left]) * wy0
+                + f64::from(inner[0]) * wy1
+                + f64::from(inner[2]) * wy2
+                + f64::from(r3[left]) * wy3;
+            let c2 = f64::from(r0[right]) * wy0
+                + f64::from(inner[1]) * wy1
+                + f64::from(inner[3]) * wy2
+                + f64::from(r3[right]) * wy3;
+            let c3 = f64::from(r0[x3]) * wy0
+                + f64::from(r1[x3]) * wy1
+                + f64::from(r2[x3]) * wy2
+                + f64::from(r3[x3]) * wy3;
+            let [wx0, wx1, wx2, wx3] = col.wx;
+            let cubic = c0 * wx0 + c1 * wx1 + c2 * wx2 + c3 * wx3;
+            *cell = finish_bicubic_scalar(inner, col.tx, ty, cubic);
+        }
+    } else {
+        for (cell, col) in row.iter_mut().zip(cols) {
+            let [_, left, right, _] = col.xs;
+            let inner = [r1[left], r1[right], r2[left], r2[right]];
+            *cell = bicubic_scalar_weights(
+                inner,
+                (col.tx, ty),
+                col.wx,
+                wy,
+                (col.near_x, near_y),
+                |sx, oy| {
+                    let iy = top as isize + oy;
+                    let c = col.xs[sx];
+                    extrap_axis(iy, rows, |ry| f64::from(flat[ry * columns + c]))
+                },
+            );
+        }
+    }
+}
+
+fn sample_global_scalar_row_strided(
+    field: ArrayView2<'_, f32>,
+    rows: usize,
+    (top, ty): (usize, f64),
+    cols: impl Iterator<Item = GlobalColumn>,
+    row: &mut [f32],
+) {
+    let bottom = (top + 1).min(rows - 1);
+    let near_y = usize::from(ty >= 0.5);
+    let wy = catmull_rom_weights(ty);
+    for (cell, col) in row.iter_mut().zip(cols) {
+        let [_, left, right, _] = col.xs;
+        let inner = [
+            field[[top, left]],
+            field[[top, right]],
+            field[[bottom, left]],
+            field[[bottom, right]],
+        ];
+        if top > 0 && top + 2 < rows {
+            *cell = bicubic_scalar_weights(
+                inner,
+                (col.tx, ty),
+                col.wx,
+                wy,
+                (col.near_x, near_y),
+                |sx, oy| f64::from(field[[(top as isize + oy) as usize, col.xs[sx]]]),
+            );
+            continue;
+        }
+        *cell = bicubic_scalar_weights(
+            inner,
+            (col.tx, ty),
+            col.wx,
+            wy,
+            (col.near_x, near_y),
+            |sx, oy| {
+                let iy = top as isize + oy;
+                let c = col.xs[sx];
+                extrap_axis(iy, rows, |ry| f64::from(field[[ry, c]]))
+            },
+        );
+    }
+}
+
 pub(crate) fn regular_global(
     field: ArrayView2<'_, f32>,
     (width, height): (usize, usize),
@@ -163,18 +339,34 @@ pub(crate) fn regular_global(
         return Err("invalid map frame bounds");
     }
 
-    let columns_map = global_columns(width, west, span, columns);
     let mut values = vec![0.0_f32; cells];
+    let columns_map = GlobalColumns::new(width, height, west, span, columns);
     if let Some(flat) = field.as_slice() {
-        let separable_runs = (columns <= MAX_SEPARABLE_COLUMNS)
-            .then(|| touched_column_runs(&columns_map, columns))
-            .filter(|&(_, touched_count)| touched_count < width.saturating_mul(3))
-            .map(|(runs, _)| runs);
-        if let Some(runs) = separable_runs {
+        if let (Some(runs), Some(cols)) = (
+            try_separable_runs(&columns_map, width, cells, columns),
+            columns_map.cached(),
+        ) {
             values.par_chunks_mut(width).enumerate().for_each_init(
-                || vec![0.0_f64; columns],
+                || {
+                    let mut buf = Vec::new();
+                    buf.try_reserve_exact(columns).ok().map(|()| {
+                        buf.resize(columns, 0.0_f64);
+                        buf
+                    })
+                },
                 |col_y, (y, row)| {
                     let (top, ty) = global_row(y, height, south, north, rows);
+                    let Some(col_y) = col_y.as_mut() else {
+                        sample_global_scalar_row_direct(
+                            flat,
+                            rows,
+                            columns,
+                            (top, ty),
+                            cols.iter().copied(),
+                            row,
+                        );
+                        return;
+                    };
                     let bottom = (top + 1).min(rows - 1);
                     let near_y = usize::from(ty >= 0.5);
                     let wy = catmull_rom_weights(ty);
@@ -218,15 +410,16 @@ pub(crate) fn regular_global(
                             }
                         };
                         for &(lo, hi) in &runs {
-                            for c in lo..hi {
-                                col_y[c] = sample_row(iys[0], c) * wy0
+                            for (offset, dst) in col_y[lo..hi].iter_mut().enumerate() {
+                                let c = lo + offset;
+                                *dst = sample_row(iys[0], c) * wy0
                                     + sample_row(iys[1], c) * wy1
                                     + sample_row(iys[2], c) * wy2
                                     + sample_row(iys[3], c) * wy3;
                             }
                         }
                     }
-                    for (cell, col) in row.iter_mut().zip(&columns_map) {
+                    for (cell, col) in row.iter_mut().zip(cols) {
                         let [x0, left, right, x3] = col.xs;
                         let inner = [r1[left], r1[right], r2[left], r2[right]];
                         if !inner[2 * near_y + col.near_x].is_finite() {
@@ -247,60 +440,29 @@ pub(crate) fn regular_global(
                 .par_chunks_mut(width)
                 .enumerate()
                 .for_each(|(y, row)| {
-                    let (top, ty) = global_row(y, height, south, north, rows);
-                    let bottom = (top + 1).min(rows - 1);
-                    let near_y = usize::from(ty >= 0.5);
-                    let wy = catmull_rom_weights(ty);
-                    let r1 = &flat[top * columns..(top + 1) * columns];
-                    let r2 = &flat[bottom * columns..(bottom + 1) * columns];
-                    if top > 0 && top + 2 < rows {
-                        let r0 = &flat[(top - 1) * columns..top * columns];
-                        let r3 = &flat[(top + 2) * columns..(top + 3) * columns];
-                        let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
-                        for (cell, col) in row.iter_mut().zip(&columns_map) {
-                            let [x0, left, right, x3] = col.xs;
-                            let inner = [r1[left], r1[right], r2[left], r2[right]];
-                            if !inner[2 * near_y + col.near_x].is_finite() {
-                                *cell = f32::NAN;
-                                continue;
-                            }
-                            let c0 = f64::from(r0[x0]) * wy0
-                                + f64::from(r1[x0]) * wy1
-                                + f64::from(r2[x0]) * wy2
-                                + f64::from(r3[x0]) * wy3;
-                            let c1 = f64::from(r0[left]) * wy0
-                                + f64::from(inner[0]) * wy1
-                                + f64::from(inner[2]) * wy2
-                                + f64::from(r3[left]) * wy3;
-                            let c2 = f64::from(r0[right]) * wy0
-                                + f64::from(inner[1]) * wy1
-                                + f64::from(inner[3]) * wy2
-                                + f64::from(r3[right]) * wy3;
-                            let c3 = f64::from(r0[x3]) * wy0
-                                + f64::from(r1[x3]) * wy1
-                                + f64::from(r2[x3]) * wy2
-                                + f64::from(r3[x3]) * wy3;
-                            let [wx0, wx1, wx2, wx3] = col.wx;
-                            let cubic = c0 * wx0 + c1 * wx1 + c2 * wx2 + c3 * wx3;
-                            *cell = finish_bicubic_scalar(inner, col.tx, ty, cubic);
-                        }
-                    } else {
-                        for (cell, col) in row.iter_mut().zip(&columns_map) {
-                            let [_, left, right, _] = col.xs;
-                            let inner = [r1[left], r1[right], r2[left], r2[right]];
-                            *cell = bicubic_scalar_weights(
-                                inner,
-                                (col.tx, ty),
-                                col.wx,
-                                wy,
-                                (col.near_x, near_y),
-                                |sx, oy| {
-                                    let iy = top as isize + oy;
-                                    let c = col.xs[sx];
-                                    extrap_axis(iy, rows, |ry| f64::from(flat[ry * columns + c]))
-                                },
-                            );
-                        }
+                    let row_pos = global_row(y, height, south, north, rows);
+                    match &columns_map {
+                        GlobalColumns::Cached(cols) => sample_global_scalar_row_direct(
+                            flat,
+                            rows,
+                            columns,
+                            row_pos,
+                            cols.iter().copied(),
+                            row,
+                        ),
+                        &GlobalColumns::OnTheFly {
+                            width,
+                            west,
+                            span,
+                            columns: src_cols,
+                        } => sample_global_scalar_row_direct(
+                            flat,
+                            rows,
+                            columns,
+                            row_pos,
+                            (0..width).map(|x| global_column(x, width, west, span, src_cols)),
+                            row,
+                        ),
                     }
                 });
         }
@@ -309,41 +471,27 @@ pub(crate) fn regular_global(
             .par_chunks_mut(width)
             .enumerate()
             .for_each(|(y, row)| {
-                let (top, ty) = global_row(y, height, south, north, rows);
-                let bottom = (top + 1).min(rows - 1);
-                let near_y = usize::from(ty >= 0.5);
-                let wy = catmull_rom_weights(ty);
-                for (cell, col) in row.iter_mut().zip(&columns_map) {
-                    let [_, left, right, _] = col.xs;
-                    let inner = [
-                        field[[top, left]],
-                        field[[top, right]],
-                        field[[bottom, left]],
-                        field[[bottom, right]],
-                    ];
-                    if top > 0 && top + 2 < rows {
-                        *cell = bicubic_scalar_weights(
-                            inner,
-                            (col.tx, ty),
-                            col.wx,
-                            wy,
-                            (col.near_x, near_y),
-                            |sx, oy| f64::from(field[[(top as isize + oy) as usize, col.xs[sx]]]),
-                        );
-                        continue;
-                    }
-                    *cell = bicubic_scalar_weights(
-                        inner,
-                        (col.tx, ty),
-                        col.wx,
-                        wy,
-                        (col.near_x, near_y),
-                        |sx, oy| {
-                            let iy = top as isize + oy;
-                            let c = col.xs[sx];
-                            extrap_axis(iy, rows, |ry| f64::from(field[[ry, c]]))
-                        },
-                    );
+                let row_pos = global_row(y, height, south, north, rows);
+                match &columns_map {
+                    GlobalColumns::Cached(cols) => sample_global_scalar_row_strided(
+                        field,
+                        rows,
+                        row_pos,
+                        cols.iter().copied(),
+                        row,
+                    ),
+                    &GlobalColumns::OnTheFly {
+                        width,
+                        west,
+                        span,
+                        columns: src_cols,
+                    } => sample_global_scalar_row_strided(
+                        field,
+                        rows,
+                        row_pos,
+                        (0..width).map(|x| global_column(x, width, west, span, src_cols)),
+                        row,
+                    ),
                 }
             });
     }
@@ -476,6 +624,159 @@ pub(crate) fn regional(
     Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
 }
 
+fn sample_global_ptype_row_contiguous(
+    flat: &[f32],
+    rows: usize,
+    columns: usize,
+    (top, ty): (usize, f64),
+    scale: PtypeScale,
+    cols: impl Iterator<Item = GlobalColumn>,
+    row: &mut [f32],
+) {
+    let bottom = (top + 1).min(rows - 1);
+    let wy = catmull_rom_weights(ty);
+    let r1 = &flat[top * columns..(top + 1) * columns];
+    let r2 = &flat[bottom * columns..(bottom + 1) * columns];
+    let interior = top > 0 && top + 2 < rows;
+    let (r0, r3) = if interior {
+        (
+            &flat[(top - 1) * columns..top * columns],
+            &flat[(top + 2) * columns..(top + 3) * columns],
+        )
+    } else {
+        (r1, r2)
+    };
+    let col_rates = |c: usize| -> [f64; 4] {
+        if interior {
+            [
+                decode_ptype(r0[c], scale.stride).1,
+                decode_ptype(r1[c], scale.stride).1,
+                decode_ptype(r2[c], scale.stride).1,
+                decode_ptype(r3[c], scale.stride).1,
+            ]
+        } else {
+            [-1, 0, 1, 2].map(|oy| {
+                extrap_axis(top as isize + oy, rows, |ry| {
+                    decode_ptype(flat[ry * columns + c], scale.stride).1
+                })
+                .max(0.0)
+            })
+        }
+    };
+    // Each wet non-constant pixel reuses the decoded 4x4 rate stencil, advances
+    // it one column across adjacent pixels, or reloads after a dry/constant gap,
+    // while accumulating in exact row-outer order to preserve floor decisions.
+    let mut previous = None;
+    let mut stencil = [[0.0_f64; 4]; 4];
+    for (cell, col) in row.iter_mut().zip(cols) {
+        let [x0, left, right, x3] = col.xs;
+        let inner = [r1[left], r1[right], r2[left], r2[right]];
+        if inner.iter().all(|v| !v.is_finite()) {
+            *cell = f32::NAN;
+            continue;
+        }
+        // A constant inner square fixes both the clamped rate
+        // and the winning category regardless of the outer ring.
+        if inner[1..].iter().all(|&v| v == inner[0]) {
+            *cell = constant_ptype_cell(inner[0], scale);
+            continue;
+        }
+        let decoded = inner.map(|value| decode_ptype(value, scale.stride));
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for (_, rate) in decoded {
+            low = low.min(rate);
+            high = high.max(rate);
+        }
+        if high < scale.floor {
+            *cell = f32::NAN;
+            continue;
+        }
+        if previous != Some(left) {
+            if previous == Some(x0) {
+                stencil.rotate_left(1);
+                stencil[3] = col_rates(x3);
+            } else if interior {
+                stencil = [
+                    col_rates(x0),
+                    [
+                        decode_ptype(r0[left], scale.stride).1,
+                        decoded[0].1,
+                        decoded[2].1,
+                        decode_ptype(r3[left], scale.stride).1,
+                    ],
+                    [
+                        decode_ptype(r0[right], scale.stride).1,
+                        decoded[1].1,
+                        decoded[3].1,
+                        decode_ptype(r3[right], scale.stride).1,
+                    ],
+                    col_rates(x3),
+                ];
+            } else {
+                stencil = [
+                    col_rates(x0),
+                    col_rates(left),
+                    col_rates(right),
+                    col_rates(x3),
+                ];
+            }
+            previous = Some(left);
+        }
+        let mut cubic = 0.0;
+        for (uy, &wy_val) in wy.iter().enumerate() {
+            for (ux, &wx_val) in col.wx.iter().enumerate() {
+                cubic += stencil[ux][uy] * wx_val * wy_val;
+            }
+        }
+        *cell = finish_bicubic_ptype(decoded, low, high, col.tx, ty, scale, cubic);
+    }
+}
+
+fn sample_global_ptype_row_strided(
+    field: ArrayView2<'_, f32>,
+    rows: usize,
+    (top, ty): (usize, f64),
+    scale: PtypeScale,
+    cols: impl Iterator<Item = GlobalColumn>,
+    row: &mut [f32],
+) {
+    let bottom = (top + 1).min(rows - 1);
+    let wy = catmull_rom_weights(ty);
+    for (cell, col) in row.iter_mut().zip(cols) {
+        let [_, left, right, _] = col.xs;
+        let inner = [
+            field[[top, left]],
+            field[[top, right]],
+            field[[bottom, left]],
+            field[[bottom, right]],
+        ];
+        if inner.iter().all(|v| !v.is_finite()) {
+            *cell = f32::NAN;
+            continue;
+        }
+        if inner[1..].iter().all(|&v| v == inner[0]) {
+            *cell = constant_ptype_cell(inner[0], scale);
+            continue;
+        }
+        if top > 0 && top + 2 < rows {
+            *cell = bicubic_ptype_weights(inner, (col.tx, ty), col.wx, wy, scale, |sx, oy| {
+                decode_ptype(
+                    field[[(top as isize + oy) as usize, col.xs[sx]]],
+                    scale.stride,
+                )
+                .1
+            });
+            continue;
+        }
+        *cell = bicubic_ptype_weights(inner, (col.tx, ty), col.wx, wy, scale, |sx, oy| {
+            let iy = top as isize + oy;
+            let c = col.xs[sx];
+            extrap_axis(iy, rows, |ry| decode_ptype(field[[ry, c]], scale.stride).1).max(0.0)
+        });
+    }
+}
+
 pub(crate) fn regular_global_ptype(
     field: ArrayView2<'_, f32>,
     (width, height): (usize, usize),
@@ -493,88 +794,38 @@ pub(crate) fn regular_global_ptype(
         return Err("invalid map frame bounds");
     }
 
-    let columns_map = global_columns(width, west, span, columns);
     let mut values = vec![0.0_f32; cells];
+    let columns_map = GlobalColumns::new(width, height, west, span, columns);
     if let Some(flat) = field.as_slice() {
         values
             .par_chunks_mut(width)
             .enumerate()
             .for_each(|(y, row)| {
-                let (top, ty) = global_row(y, height, south, north, rows);
-                let bottom = (top + 1).min(rows - 1);
-                let wy = catmull_rom_weights(ty);
-                let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
-                let r1 = &flat[top * columns..(top + 1) * columns];
-                let r2 = &flat[bottom * columns..(bottom + 1) * columns];
-                let interior = top > 0 && top + 2 < rows;
-                let (r0, r3) = if interior {
-                    (
-                        &flat[(top - 1) * columns..top * columns],
-                        &flat[(top + 2) * columns..(top + 3) * columns],
-                    )
-                } else {
-                    (r1, r2)
-                };
-                let col_rate = |c: usize| -> f64 {
-                    if interior {
-                        decode_ptype(r0[c], scale.stride).1 * wy0
-                            + decode_ptype(r1[c], scale.stride).1 * wy1
-                            + decode_ptype(r2[c], scale.stride).1 * wy2
-                            + decode_ptype(r3[c], scale.stride).1 * wy3
-                    } else {
-                        let sample = |oy: isize| {
-                            extrap_axis(top as isize + oy, rows, |ry| {
-                                decode_ptype(flat[ry * columns + c], scale.stride).1
-                            })
-                            .max(0.0)
-                        };
-                        sample(-1) * wy0 + sample(0) * wy1 + sample(1) * wy2 + sample(2) * wy3
-                    }
-                };
-                // Each wet non-constant pixel reuses the vertically collapsed 4-column
-                // window, advances it one column across adjacent pixels, or reloads.
-                let mut previous = None;
-                let mut col_rates = [0.0_f64; 4];
-                for (cell, col) in row.iter_mut().zip(&columns_map) {
-                    let [x0, left, right, x3] = col.xs;
-                    let inner = [r1[left], r1[right], r2[left], r2[right]];
-                    if inner.iter().all(|v| !v.is_finite()) {
-                        *cell = f32::NAN;
-                        continue;
-                    }
-                    // A constant inner square fixes both the clamped rate
-                    // and the winning category regardless of the outer ring.
-                    if inner[1..].iter().all(|&v| v == inner[0]) {
-                        *cell = constant_ptype_cell(inner[0], scale);
-                        continue;
-                    }
-                    let decoded = inner.map(|value| decode_ptype(value, scale.stride));
-                    let mut low = f64::INFINITY;
-                    let mut high = f64::NEG_INFINITY;
-                    for (_, rate) in decoded {
-                        low = low.min(rate);
-                        high = high.max(rate);
-                    }
-                    if high < scale.floor {
-                        *cell = f32::NAN;
-                        continue;
-                    }
-                    if previous != Some(left) {
-                        if previous == Some(x0) {
-                            col_rates.rotate_left(1);
-                            col_rates[3] = col_rate(x3);
-                        } else {
-                            col_rates =
-                                [col_rate(x0), col_rate(left), col_rate(right), col_rate(x3)];
-                        }
-                        previous = Some(left);
-                    }
-                    let [wx0, wx1, wx2, wx3] = col.wx;
-                    let cubic = col_rates[0] * wx0
-                        + col_rates[1] * wx1
-                        + col_rates[2] * wx2
-                        + col_rates[3] * wx3;
-                    *cell = finish_bicubic_ptype(decoded, low, high, col.tx, ty, scale, cubic);
+                let row_pos = global_row(y, height, south, north, rows);
+                match &columns_map {
+                    GlobalColumns::Cached(cols) => sample_global_ptype_row_contiguous(
+                        flat,
+                        rows,
+                        columns,
+                        row_pos,
+                        scale,
+                        cols.iter().copied(),
+                        row,
+                    ),
+                    &GlobalColumns::OnTheFly {
+                        width,
+                        west,
+                        span,
+                        columns: src_cols,
+                    } => sample_global_ptype_row_contiguous(
+                        flat,
+                        rows,
+                        columns,
+                        row_pos,
+                        scale,
+                        (0..width).map(|x| global_column(x, width, west, span, src_cols)),
+                        row,
+                    ),
                 }
             });
     } else {
@@ -582,49 +833,29 @@ pub(crate) fn regular_global_ptype(
             .par_chunks_mut(width)
             .enumerate()
             .for_each(|(y, row)| {
-                let (top, ty) = global_row(y, height, south, north, rows);
-                let bottom = (top + 1).min(rows - 1);
-                let wy = catmull_rom_weights(ty);
-                for (cell, col) in row.iter_mut().zip(&columns_map) {
-                    let [_, left, right, _] = col.xs;
-                    let inner = [
-                        field[[top, left]],
-                        field[[top, right]],
-                        field[[bottom, left]],
-                        field[[bottom, right]],
-                    ];
-                    if inner.iter().all(|v| !v.is_finite()) {
-                        *cell = f32::NAN;
-                        continue;
-                    }
-                    if inner[1..].iter().all(|&v| v == inner[0]) {
-                        *cell = constant_ptype_cell(inner[0], scale);
-                        continue;
-                    }
-                    if top > 0 && top + 2 < rows {
-                        *cell = bicubic_ptype_weights(
-                            inner,
-                            (col.tx, ty),
-                            col.wx,
-                            wy,
-                            scale,
-                            |sx, oy| {
-                                decode_ptype(
-                                    field[[(top as isize + oy) as usize, col.xs[sx]]],
-                                    scale.stride,
-                                )
-                                .1
-                            },
-                        );
-                        continue;
-                    }
-                    *cell =
-                        bicubic_ptype_weights(inner, (col.tx, ty), col.wx, wy, scale, |sx, oy| {
-                            let iy = top as isize + oy;
-                            let c = col.xs[sx];
-                            extrap_axis(iy, rows, |ry| decode_ptype(field[[ry, c]], scale.stride).1)
-                                .max(0.0)
-                        });
+                let row_pos = global_row(y, height, south, north, rows);
+                match &columns_map {
+                    GlobalColumns::Cached(cols) => sample_global_ptype_row_strided(
+                        field,
+                        rows,
+                        row_pos,
+                        scale,
+                        cols.iter().copied(),
+                        row,
+                    ),
+                    &GlobalColumns::OnTheFly {
+                        width,
+                        west,
+                        span,
+                        columns: src_cols,
+                    } => sample_global_ptype_row_strided(
+                        field,
+                        rows,
+                        row_pos,
+                        scale,
+                        (0..width).map(|x| global_column(x, width, west, span, src_cols)),
+                        row,
+                    ),
                 }
             });
     }
@@ -697,25 +928,40 @@ pub(crate) fn regional_ptype(
                         }
                         let s0 = &flat[base1 - columns..base1 - columns + 4];
                         let s3 = &flat[base2 + columns..base2 + columns + 4];
-                        let [wx0, wx1, wx2, wx3] = catmull_rom_weights(tx);
-                        let [wy0, wy1, wy2, wy3] = catmull_rom_weights(ty);
-                        let c0 = decode_ptype(s0[0], scale.stride).1 * wy0
-                            + decode_ptype(s1[0], scale.stride).1 * wy1
-                            + decode_ptype(s2[0], scale.stride).1 * wy2
-                            + decode_ptype(s3[0], scale.stride).1 * wy3;
-                        let c1 = decode_ptype(s0[1], scale.stride).1 * wy0
-                            + decoded[0].1 * wy1
-                            + decoded[2].1 * wy2
-                            + decode_ptype(s3[1], scale.stride).1 * wy3;
-                        let c2 = decode_ptype(s0[2], scale.stride).1 * wy0
-                            + decoded[1].1 * wy1
-                            + decoded[3].1 * wy2
-                            + decode_ptype(s3[2], scale.stride).1 * wy3;
-                        let c3 = decode_ptype(s0[3], scale.stride).1 * wy0
-                            + decode_ptype(s1[3], scale.stride).1 * wy1
-                            + decode_ptype(s2[3], scale.stride).1 * wy2
-                            + decode_ptype(s3[3], scale.stride).1 * wy3;
-                        let cubic = c0 * wx0 + c1 * wx1 + c2 * wx2 + c3 * wx3;
+                        let wx = catmull_rom_weights(tx);
+                        let wy = catmull_rom_weights(ty);
+                        let rates = [
+                            [
+                                decode_ptype(s0[0], scale.stride).1,
+                                decode_ptype(s0[1], scale.stride).1,
+                                decode_ptype(s0[2], scale.stride).1,
+                                decode_ptype(s0[3], scale.stride).1,
+                            ],
+                            [
+                                decode_ptype(s1[0], scale.stride).1,
+                                decoded[0].1,
+                                decoded[1].1,
+                                decode_ptype(s1[3], scale.stride).1,
+                            ],
+                            [
+                                decode_ptype(s2[0], scale.stride).1,
+                                decoded[2].1,
+                                decoded[3].1,
+                                decode_ptype(s2[3], scale.stride).1,
+                            ],
+                            [
+                                decode_ptype(s3[0], scale.stride).1,
+                                decode_ptype(s3[1], scale.stride).1,
+                                decode_ptype(s3[2], scale.stride).1,
+                                decode_ptype(s3[3], scale.stride).1,
+                            ],
+                        ];
+                        let mut cubic = 0.0;
+                        for (row_rates, &wy_val) in rates.iter().zip(&wy) {
+                            for (&rate, &wx_val) in row_rates.iter().zip(&wx) {
+                                cubic += rate * wx_val * wy_val;
+                            }
+                        }
                         *cell = finish_bicubic_ptype(decoded, low, high, tx, ty, scale, cubic);
                         continue;
                     }
@@ -800,29 +1046,26 @@ pub(crate) fn regional_ptype(
     Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
 }
 
-fn global_columns(width: usize, west: f64, span: f64, columns: usize) -> Vec<GlobalColumn> {
+#[inline]
+fn global_column(x: usize, width: usize, west: f64, span: f64, columns: usize) -> GlobalColumn {
     // The source has a row at each pole and starts at -180° without a duplicate
     // longitude column. The output has half-cell insets at all four edges.
-    (0..width)
-        .map(|x| {
-            let longitude = west + (x as f64 + 0.5) * span / width as f64;
-            let column = (longitude + 180.0).rem_euclid(360.0) * columns as f64 / 360.0;
-            let left = column.floor() as usize % columns;
-            let right = (left + 1) % columns;
-            let tx = column.fract();
-            GlobalColumn {
-                xs: [
-                    (left + columns - 1) % columns,
-                    left,
-                    right,
-                    (left + 2) % columns,
-                ],
-                tx,
-                wx: catmull_rom_weights(tx),
-                near_x: usize::from(tx >= 0.5),
-            }
-        })
-        .collect()
+    let longitude = west + (x as f64 + 0.5) * span / width as f64;
+    let column = (longitude + 180.0).rem_euclid(360.0) * columns as f64 / 360.0;
+    let left = column.floor() as usize % columns;
+    let right = (left + 1) % columns;
+    let tx = column.fract();
+    GlobalColumn {
+        xs: [
+            (left + columns - 1) % columns,
+            left,
+            right,
+            (left + 2) % columns,
+        ],
+        tx,
+        wx: catmull_rom_weights(tx),
+        near_x: usize::from(tx >= 0.5),
+    }
 }
 
 fn global_row(y: usize, height: usize, south: f64, north: f64, rows: usize) -> (usize, f64) {
@@ -946,12 +1189,13 @@ fn bicubic_ptype_weights(
         return f32::NAN;
     }
 
-    let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
-    let [wx0, wx1, wx2, wx3] = wx;
-    let mut col = |ux: usize| {
-        rate_at(ux, -1) * wy0 + rate_at(ux, 0) * wy1 + rate_at(ux, 1) * wy2 + rate_at(ux, 2) * wy3
-    };
-    let cubic = col(0) * wx0 + col(1) * wx1 + col(2) * wx2 + col(3) * wx3;
+    let mut cubic = 0.0;
+    for (uy, &wy_val) in wy.iter().enumerate() {
+        let oy = uy as isize - 1;
+        for (ux, &wx_val) in wx.iter().enumerate() {
+            cubic += rate_at(ux, oy) * wx_val * wy_val;
+        }
+    }
     finish_bicubic_ptype(decoded, low, high, tx, ty, scale, cubic)
 }
 

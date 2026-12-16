@@ -228,7 +228,8 @@ fn magnified_precipitation_matches_individual_pixels_across_gaps_and_wraps() {
     let frame = regular_global_ptype(field.view(), (64, 12), bounds, scale).unwrap();
     for y in 0..12 {
         let (top, ty) = global_row(y, 12, -60., 60., 7);
-        for (x, col) in global_columns(64, 90., 360., 16).into_iter().enumerate() {
+        for x in 0..64 {
+            let col = global_column(x, 64, 90., 360., 16);
             let [_, left, right, _] = col.xs;
             let inner = [
                 field[[top, left]],
@@ -302,6 +303,174 @@ fn ptype_feathers_wet_to_dry_edges_on_global_and_dbz_grids() {
 }
 
 #[test]
+fn precipitation_floor_decision_matches_row_outer_reference_across_all_paths() {
+    let scale = PtypeScale {
+        stride: 100.0,
+        floor: 7.5,
+        clamp: 80.0,
+    };
+    // Interior 4x4 case where column-first binary64 rounding drops to
+    // 7.499999999999999 (< floor) while the base row-outer order stays
+    // 7.500000000000001 (>= floor) and retains the finite 7.5 pixel.
+    let mut field = Array2::from_elem((4, 4), 7.5_f32);
+    field[[1, 2]] = 8.5;
+    field[[2, 2]] = 6.5;
+    let mut field_f = Array2::<f32>::zeros((4, 4).f());
+    field_f.assign(&field);
+    assert!(field.as_slice().is_some());
+    assert!(field_f.as_slice().is_none());
+
+    let x = array![1.2];
+    let y = array![1.5];
+    let reg_contig = regional_ptype(field.view(), x.view(), y.view(), (1, 1), scale).unwrap();
+    let reg_strided = regional_ptype(field_f.view(), x.view(), y.view(), (1, 1), scale).unwrap();
+    assert_eq!(reg_contig[[0, 0]], 7.5);
+    assert_eq!(reg_strided[[0, 0]], 7.5);
+
+    // 1x1 global frame exercises `GlobalColumns::OnTheFly` at the same (1.2, 1.5) sample.
+    let glob_1x1 =
+        regular_global_ptype(field.view(), (1, 1), (-73.0, -71.0, -1.0, 1.0), scale).unwrap();
+    let glob_1x1_f =
+        regular_global_ptype(field_f.view(), (1, 1), (-73.0, -71.0, -1.0, 1.0), scale).unwrap();
+    assert_eq!(glob_1x1[[0, 0]], 7.5);
+    assert_eq!(glob_1x1_f[[0, 0]], 7.5);
+
+    // 4x4 global frame exercises `GlobalColumns::Cached` at pixel (row = 2, col = 1).
+    let glob_4x4 =
+        regular_global_ptype(field.view(), (4, 4), (-75.0, -67.0, -3.0, 5.0), scale).unwrap();
+    let glob_4x4_f =
+        regular_global_ptype(field_f.view(), (4, 4), (-75.0, -67.0, -3.0, 5.0), scale).unwrap();
+    assert_eq!(glob_4x4[[2, 1]], 7.5);
+    assert_eq!(glob_4x4_f[[2, 1]], 7.5);
+
+    // Boundary-extrapolated 3x4 grid (`top = 1`, `top + 2 == rows`) at `(1.2, 1.5)` / `-45°`:
+    // row 2 extrap gives `2 * 6.5 - 8.5 = 4.5`, paired with `10.5` at row 0 so the
+    // vertical average is again 7.5 right on the floor boundary.
+    let mut edge = Array2::from_elem((3, 4), 7.5_f32);
+    edge[[0, 2]] = 10.5;
+    edge[[1, 2]] = 8.5;
+    edge[[2, 2]] = 6.5;
+    let mut edge_f = Array2::<f32>::zeros((3, 4).f());
+    edge_f.assign(&edge);
+
+    let ref_edge = {
+        let wx = catmull_rom_weights(1.2_f64 - 1.0);
+        let wy = catmull_rom_weights(0.5);
+        let inner = [edge[[1, 1]], edge[[1, 2]], edge[[2, 1]], edge[[2, 2]]];
+        let decoded = inner.map(|v| decode_ptype(v, scale.stride));
+        let mut cubic = 0.0;
+        for (uy, &wy_val) in wy.iter().enumerate() {
+            let oy = uy as isize - 1;
+            for (ux, &wx_val) in wx.iter().enumerate() {
+                let rate =
+                    extrap_axis(1 + oy, 3, |ry| decode_ptype(edge[[ry, ux]], scale.stride).1)
+                        .max(0.0);
+                cubic += rate * wx_val * wy_val;
+            }
+        }
+        finish_bicubic_ptype(decoded, 6.5, 8.5, 1.2_f64 - 1.0, 0.5, scale, cubic)
+    };
+    assert_eq!(ref_edge, 7.5);
+
+    let edge_reg = regional_ptype(edge.view(), x.view(), y.view(), (1, 1), scale).unwrap();
+    let edge_reg_f = regional_ptype(edge_f.view(), x.view(), y.view(), (1, 1), scale).unwrap();
+    let edge_glob =
+        regular_global_ptype(edge.view(), (1, 1), (-73.0, -71.0, -46.0, -44.0), scale).unwrap();
+    let edge_glob_f =
+        regular_global_ptype(edge_f.view(), (1, 1), (-73.0, -71.0, -46.0, -44.0), scale).unwrap();
+    assert_eq!(edge_reg[[0, 0]], 7.5);
+    assert_eq!(edge_reg_f[[0, 0]], 7.5);
+    assert_eq!(edge_glob[[0, 0]], 7.5);
+    assert_eq!(edge_glob_f[[0, 0]], 7.5);
+}
+
+#[test]
+fn bounded_global_column_stencils_and_scratch_fallbacks_preserve_exact_outputs() {
+    assert!(GlobalColumns::new(64, 4, -180.0, 360.0, 36)
+        .cached()
+        .is_some());
+    assert!(GlobalColumns::new(64, 3, -180.0, 360.0, 36)
+        .cached()
+        .is_none());
+    assert!(
+        GlobalColumns::new(MAX_PRECOMPUTED_GLOBAL_COLUMNS + 1, 8, -180.0, 360.0, 36)
+            .cached()
+            .is_none()
+    );
+
+    let on_the_fly = GlobalColumns::new(64, 2, -180.0, 360.0, 36);
+    assert!(try_separable_runs(&on_the_fly, 64, 128, 36).is_none());
+    let cached = GlobalColumns::new(8, 4, -180.0, 360.0, 72);
+    // `columns (72) > cells (32)` skips per-worker separable scratch for tiny frames.
+    assert!(try_separable_runs(&cached, 8, 32, 72).is_none());
+    let too_many_cols = GlobalColumns::new(64, 512, -10.0, 20.0, MAX_SEPARABLE_COLUMNS + 1);
+    assert!(try_separable_runs(&too_many_cols, 64, 64 * 512, MAX_SEPARABLE_COLUMNS + 1).is_none());
+
+    let field = Array2::from_shape_fn((8, 20), |(r, c)| {
+        if r == 2 && c == 5 {
+            f32::NAN
+        } else {
+            250.0 + (r as f32 * 0.31).sin() * 15.0 + (c as f32 * 0.23).cos() * 9.0
+        }
+    });
+    let mut field_f = Array2::<f32>::zeros((8, 20).f());
+    field_f.assign(&field);
+
+    // Exercise `OnTheFly` (> MAX_PRECOMPUTED_GLOBAL_COLUMNS) across antimeridian wrap & pole rows.
+    let wide = (MAX_PRECOMPUTED_GLOBAL_COLUMNS + 19, 5);
+    let bounds = (120.0, 480.0, -90.0, 90.0);
+    let scalar_wide = regular_global(field.view(), wide, bounds).unwrap();
+    let scalar_wide_f = regular_global(field_f.view(), wide, bounds).unwrap();
+    assert_eq!(
+        scalar_wide.mapv(f32::to_bits),
+        scalar_wide_f.mapv(f32::to_bits)
+    );
+
+    // Verify direct non-separable row evaluation (the OOM fallback when `col_y` is `None`)
+    // matches the separable `regular_global` path bit-for-bit across all rows.
+    let (sep_w, sep_h) = (48usize, 12usize);
+    let sep_bounds = (140.0, 230.0, -90.0, 90.0);
+    let sep_cols = GlobalColumns::new(sep_w, sep_h, 140.0, 90.0, 20);
+    assert!(try_separable_runs(&sep_cols, sep_w, sep_w * sep_h, 20).is_some());
+    let sep_out = regular_global(field.view(), (sep_w, sep_h), sep_bounds).unwrap();
+    let flat = field.as_slice().unwrap();
+    for y in 0..sep_h {
+        let mut direct_row = vec![0.0_f32; sep_w];
+        sample_global_scalar_row_direct(
+            flat,
+            8,
+            20,
+            global_row(y, sep_h, -90.0, 90.0, 8),
+            (0..sep_w).map(|x| global_column(x, sep_w, 140.0, 90.0, 20)),
+            &mut direct_row,
+        );
+        for x in 0..sep_w {
+            assert_eq!(sep_out[[y, x]].to_bits(), direct_row[x].to_bits());
+        }
+    }
+
+    // Exercise `OnTheFly` (> MAX_PRECOMPUTED_GLOBAL_COLUMNS) for `regular_global_ptype`.
+    let scale = PtypeScale {
+        stride: 10.0,
+        floor: 0.01,
+        clamp: 9.9,
+    };
+    let ptype = Array2::from_shape_fn((8, 20), |(r, c)| match (r % 4, c % 5) {
+        (0, 0..=1) => f32::NAN,
+        (1..=2, 2..=3) => 21.5,
+        _ => ((r + c) % 4) as f32 * 10.0 + ((r * 2 + c) % 7) as f32 * 0.2,
+    });
+    let mut ptype_f = Array2::<f32>::zeros((8, 20).f());
+    ptype_f.assign(&ptype);
+    let ptype_wide = regular_global_ptype(ptype.view(), wide, bounds, scale).unwrap();
+    let ptype_wide_f = regular_global_ptype(ptype_f.view(), wide, bounds, scale).unwrap();
+    assert_eq!(
+        ptype_wide.mapv(f32::to_bits),
+        ptype_wide_f.mapv(f32::to_bits)
+    );
+}
+
+#[test]
 fn contiguous_and_strided_fast_paths_match_bit_for_bit_across_all_modes() {
     let field = Array2::from_shape_fn((24, 36), |(r, c)| {
         if (r == 5 && c == 7) || (r == 0 && c == 0) || (r == 23 && c == 35) {
@@ -329,13 +498,18 @@ fn contiguous_and_strided_fast_paths_match_bit_for_bit_across_all_modes() {
         assert_eq!(a.mapv(f32::to_bits), b.mapv(f32::to_bits));
     }
 
-    // 2. regional: interior, edges, out-of-domain, and NaN/Inf footprints
-    let (w, h) = (40usize, 30usize);
-    let x = Array1::from_shape_fn(w * h, |i| -0.75 + (i % w) as f64 * (37.5 / w as f64));
-    let y = Array1::from_shape_fn(w * h, |i| -0.75 + (i / w) as f64 * (25.5 / h as f64));
+    // 2. regional: > 4,096 cells to cover a full 4,096-cell chunk and a partial second chunk
+    // across interior stencils, boundary extrapolation, out-of-domain edges, and NaN/Inf footprints.
+    let (w, h) = (73usize, 64usize);
+    assert!(w * h > 4096);
+    let x = Array1::from_shape_fn(w * h, |i| -0.75 + (i % w) as f64 * (37.5 / (w - 1) as f64));
+    let y = Array1::from_shape_fn(w * h, |i| -0.75 + (i / w) as f64 * (24.5 / (h - 1) as f64));
     let ra = regional(field.view(), x.view(), y.view(), (w, h)).unwrap();
     let rb = regional(fortran.view(), x.view(), y.view(), (w, h)).unwrap();
     assert_eq!(ra.mapv(f32::to_bits), rb.mapv(f32::to_bits));
+    let ra_tail = &ra.as_slice().unwrap()[4096..];
+    assert!(ra_tail.iter().any(|v| v.is_finite()));
+    assert!(ra_tail.iter().any(|v| v.is_nan()));
 
     // 3. regular_global_ptype and regional_ptype: dry, constant wet, mixed categories, boundary rows
     let scale = PtypeScale {
@@ -362,6 +536,9 @@ fn contiguous_and_strided_fast_paths_match_bit_for_bit_across_all_modes() {
     let pa = regional_ptype(ptype.view(), x.view(), y.view(), (w, h), scale).unwrap();
     let pb = regional_ptype(ptype_f.view(), x.view(), y.view(), (w, h), scale).unwrap();
     assert_eq!(pa.mapv(f32::to_bits), pb.mapv(f32::to_bits));
+    let pa_tail = &pa.as_slice().unwrap()[4096..];
+    assert!(pa_tail.iter().any(|v| v.is_finite()));
+    assert!(pa_tail.iter().any(|v| v.is_nan()));
 
     // Verify zero/negative-zero constant squares with zero floor match strided path bit-for-bit.
     let zero_scale = PtypeScale {
@@ -414,12 +591,12 @@ fn contiguous_and_strided_fast_paths_match_bit_for_bit_across_all_modes() {
         finish_bicubic_scalar(inner, tx, ty, cubic)
     };
     let global_out = regular_global(field.view(), (48, 32), (140.0, 230.0, -90.0, 90.0)).unwrap();
-    let cols_ref = global_columns(48, 140.0, 90.0, 36);
     for row_idx in 0..32 {
         let (top, ty) = global_row(row_idx, 32, -90.0, 90.0, 24);
         let bottom = (top + 1).min(23);
         let near_y = usize::from(ty >= 0.5);
-        for (col_idx, col) in cols_ref.iter().enumerate() {
+        for col_idx in 0..48 {
+            let col = global_column(col_idx, 48, 140.0, 90.0, 36);
             let [_, left, right, _] = col.xs;
             let inner = [
                 field[[top, left]],

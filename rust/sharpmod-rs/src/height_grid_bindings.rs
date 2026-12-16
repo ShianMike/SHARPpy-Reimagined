@@ -5,8 +5,19 @@ use numpy::{
     AllowTypeChange, IntoPyArray, PyArrayDyn, PyArrayLikeDyn, PyReadonlyArrayDyn,
     PyUntypedArrayMethods,
 };
-use pyo3::{exceptions::PyValueError, prelude::*};
+use pyo3::{
+    exceptions::{PyMemoryError, PyValueError},
+    prelude::*,
+};
 use std::borrow::Cow;
+
+fn try_vec_with_capacity<T>(cap: usize) -> PyResult<Vec<T>> {
+    let mut vec = Vec::new();
+    vec.try_reserve_exact(cap).map_err(|err| {
+        PyMemoryError::new_err(format!("height-grid buffer allocation failed: {err}"))
+    })?;
+    Ok(vec)
+}
 
 #[derive(FromPyObject)]
 enum Grid<'py> {
@@ -45,7 +56,14 @@ impl<'py> Grid<'py> {
 }
 
 impl Buffer<'_> {
-    fn append(&self, first: usize, end: usize, output: &mut Vec<f64>) {
+    fn append_f32(&self, first: usize, end: usize, output: &mut Vec<f32>) {
+        match self {
+            Self::Single(values) => output.extend_from_slice(&values[first..end]),
+            Self::Double(_) => unreachable!("append_f32 only called on Single buffers"),
+        }
+    }
+
+    fn append_f64(&self, first: usize, end: usize, output: &mut Vec<f64>) {
         match self {
             Self::Single(values) => {
                 output.extend(values[first..end].iter().map(|&value| value as f64))
@@ -54,6 +72,8 @@ impl Buffer<'_> {
         }
     }
 }
+
+const BATCH_CELLS: usize = 131_072;
 
 #[pyfunction(signature=(heights, values, target, missing=f64::NAN))]
 fn interpolate_height_grid<'py>(
@@ -75,6 +95,18 @@ fn interpolate_height_grid<'py>(
         ));
     }
     let levels = heights.len();
+    let cells = output_shape
+        .iter()
+        .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+        .ok_or_else(|| PyValueError::new_err("height-grid output shape overflows"))?;
+    let mut output = try_vec_with_capacity::<f64>(cells)?;
+    if levels < 2 || cells == 0 {
+        output.resize(cells, (missing as f32) as f64);
+        let output = ArrayD::from_shape_vec(IxDyn(&output_shape), output)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        return Ok(output.into_pyarray(py));
+    }
+    output.resize(cells, 0.0_f64);
     let heights: Vec<_> = heights.iter().map(Grid::buffer).collect();
     let values: Vec<_> = values.iter().map(Grid::buffer).collect();
     let target = target.buffer();
@@ -83,28 +115,82 @@ fn interpolate_height_grid<'py>(
         values_f32: values.iter().all(|grid| matches!(grid, Buffer::Single(_))),
         target_f32: matches!(target, Buffer::Single(_)),
     };
-    let cells = output_shape.iter().product::<usize>();
-    let mut output = Vec::with_capacity(cells);
-    for first in (0..cells).step_by(131072) {
-        let end = (first + 131072).min(cells);
-        let mut height_batch = Vec::with_capacity((end - first) * levels);
-        let mut value_batch = Vec::with_capacity((end - first) * levels);
-        let mut target_batch = Vec::with_capacity(end - first);
-        for (height, value) in heights.iter().zip(&values) {
-            height.append(first, end, &mut height_batch);
-            value.append(first, end, &mut value_batch);
+    let batch_cap = cells.min(BATCH_CELLS);
+    let batch_elems = batch_cap
+        .checked_mul(levels)
+        .ok_or_else(|| PyValueError::new_err("height-grid batch size overflows"))?;
+    if precision.heights_f32 && precision.values_f32 {
+        let mut height_batch = try_vec_with_capacity::<f32>(batch_elems)?;
+        let mut value_batch = try_vec_with_capacity::<f32>(batch_elems)?;
+        let mut target_f32 =
+            try_vec_with_capacity::<f32>(if precision.target_f32 { batch_cap } else { 0 })?;
+        let mut target_f64 =
+            try_vec_with_capacity::<f64>(if precision.target_f32 { 0 } else { batch_cap })?;
+        for (first, out_chunk) in (0..cells)
+            .step_by(BATCH_CELLS)
+            .zip(output.chunks_mut(BATCH_CELLS))
+        {
+            let end = first + out_chunk.len();
+            height_batch.clear();
+            value_batch.clear();
+            for (height, value) in heights.iter().zip(&values) {
+                height.append_f32(first, end, &mut height_batch);
+                value.append_f32(first, end, &mut value_batch);
+            }
+            if precision.target_f32 {
+                target_f32.clear();
+                target.append_f32(first, end, &mut target_f32);
+                let (hb, vb, tb) = (&height_batch, &value_batch, &target_f32);
+                py.detach(move || {
+                    crate::height_grid::interpolate_f32_into(
+                        hb,
+                        vb,
+                        crate::height_grid::TargetSlice::Single(tb),
+                        levels,
+                        missing,
+                        out_chunk,
+                    );
+                });
+            } else {
+                target_f64.clear();
+                target.append_f64(first, end, &mut target_f64);
+                let (hb, vb, tb) = (&height_batch, &value_batch, &target_f64);
+                py.detach(move || {
+                    crate::height_grid::interpolate_f32_into(
+                        hb,
+                        vb,
+                        crate::height_grid::TargetSlice::Double(tb),
+                        levels,
+                        missing,
+                        out_chunk,
+                    );
+                });
+            }
         }
-        target.append(first, end, &mut target_batch);
-        output.extend(py.detach(move || {
-            crate::height_grid::interpolate(
-                &height_batch,
-                &value_batch,
-                &target_batch,
-                levels,
-                precision,
-                missing,
-            )
-        }));
+    } else {
+        let mut height_batch = try_vec_with_capacity::<f64>(batch_elems)?;
+        let mut value_batch = try_vec_with_capacity::<f64>(batch_elems)?;
+        let mut target_batch = try_vec_with_capacity::<f64>(batch_cap)?;
+        for (first, out_chunk) in (0..cells)
+            .step_by(BATCH_CELLS)
+            .zip(output.chunks_mut(BATCH_CELLS))
+        {
+            let end = first + out_chunk.len();
+            height_batch.clear();
+            value_batch.clear();
+            target_batch.clear();
+            for (height, value) in heights.iter().zip(&values) {
+                height.append_f64(first, end, &mut height_batch);
+                value.append_f64(first, end, &mut value_batch);
+            }
+            target.append_f64(first, end, &mut target_batch);
+            let (hb, vb, tb) = (&height_batch, &value_batch, &target_batch);
+            py.detach(move || {
+                crate::height_grid::interpolate_into(
+                    hb, vb, tb, levels, precision, missing, out_chunk,
+                );
+            });
+        }
     }
     let output = ArrayD::from_shape_vec(IxDyn(&output_shape), output)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
@@ -146,5 +232,78 @@ mod tests {
             logical_values(double.view().into_dyn()).as_ref(),
             &[1., 2., 3., 4., 5., 6.]
         );
+    }
+
+    #[test]
+    fn bindings_cover_native_f32_mixed_precision_short_levels_and_chunk_reuse() {
+        use numpy::PyArrayMethods;
+        Python::initialize();
+        Python::attach(|py| {
+            let cells = BATCH_CELLS + 7;
+            let h0_f32 = ArrayD::from_elem(IxDyn(&[cells]), 0.0_f32);
+            let h1_f32 = ArrayD::from_elem(IxDyn(&[cells]), 3.0_f32);
+            let v0_f32 = ArrayD::from_elem(IxDyn(&[cells]), 20.0_f32);
+            let v1_f32 = ArrayD::from_elem(IxDyn(&[cells]), 10.0_f32);
+            let t_f32 = ArrayD::from_elem(IxDyn(&[cells]), 1.0_f32);
+            let t_f64 = ArrayD::from_elem(IxDyn(&[cells]), 1.0_f64);
+
+            // Native f32 + f32 target across 2 chunks
+            let out_f32 = interpolate_height_grid(
+                py,
+                vec![
+                    Grid::Single(h0_f32.clone().into_pyarray(py).readonly()),
+                    Grid::Single(h1_f32.clone().into_pyarray(py).readonly()),
+                ],
+                vec![
+                    Grid::Single(v0_f32.clone().into_pyarray(py).readonly()),
+                    Grid::Single(v1_f32.clone().into_pyarray(py).readonly()),
+                ],
+                Grid::Single(t_f32.clone().into_pyarray(py).readonly()),
+                -9999.0,
+            )
+            .unwrap();
+            let want_f32 = 20.0 + f64::from(-10.0_f32) * f64::from(1.0_f32 / 3.0_f32);
+            let out_f32_slice = out_f32.readonly();
+            let out_f32_slice = out_f32_slice.as_slice().unwrap();
+            assert_eq!(out_f32_slice[0].to_bits(), want_f32.to_bits());
+            assert_eq!(out_f32_slice[cells - 1].to_bits(), want_f32.to_bits());
+
+            // Native f32 + f64 target across 2 chunks
+            let out_mixed = interpolate_height_grid(
+                py,
+                vec![
+                    Grid::Single(h0_f32.clone().into_pyarray(py).readonly()),
+                    Grid::Single(h1_f32.clone().into_pyarray(py).readonly()),
+                ],
+                vec![
+                    Grid::Single(v0_f32.clone().into_pyarray(py).readonly()),
+                    Grid::Single(v1_f32.clone().into_pyarray(py).readonly()),
+                ],
+                Grid::Double(t_f64.clone().into_pyarray(py).extract().unwrap()),
+                -9999.0,
+            )
+            .unwrap();
+            let want_mixed: f64 = 20.0 - 10.0 / 3.0;
+            let out_mixed_slice = out_mixed.readonly();
+            let out_mixed_slice = out_mixed_slice.as_slice().unwrap();
+            assert_eq!(out_mixed_slice[0].to_bits(), want_mixed.to_bits());
+            assert_eq!(out_mixed_slice[cells - 1].to_bits(), want_mixed.to_bits());
+
+            // levels < 2 fast path
+            let out_short = interpolate_height_grid(
+                py,
+                vec![Grid::Single(h0_f32.into_pyarray(py).readonly())],
+                vec![Grid::Single(v0_f32.into_pyarray(py).readonly())],
+                Grid::Single(t_f32.into_pyarray(py).readonly()),
+                -9999.0,
+            )
+            .unwrap();
+            assert!(out_short
+                .readonly()
+                .as_slice()
+                .unwrap()
+                .iter()
+                .all(|&v| v == -9999.0));
+        });
     }
 }

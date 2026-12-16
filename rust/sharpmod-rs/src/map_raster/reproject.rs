@@ -27,353 +27,47 @@ impl PtypeScale {
     }
 }
 
-pub(crate) fn regular_global(
-    field: ArrayView2<'_, f32>,
-    (width, height): (usize, usize),
-    (west, east, south, north): (f64, f64, f64, f64),
-) -> Result<Array2<f32>, &'static str> {
-    let (rows, columns) = field.dim();
-    let cells = frame_cells(width, height)?;
-    if rows < 2 || columns < 2 {
-        return Err("expected a regular global grid with at least two rows and columns");
-    }
-    let span = east - west;
-    if !(span > 0.0 && span <= 360.0 && south >= -90.0 && north <= 90.0 && north > south) {
-        return Err("invalid map frame bounds");
-    }
+/// Cap per-worker vertical collapse scratch (`col_y`) to 512 KiB.
+const MAX_SEPARABLE_COLUMNS: usize = 65_536;
 
-    let columns_map = global_columns(width, west, span, columns);
-    let mut values = vec![0.0; cells];
-    values
-        .par_chunks_mut(width)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let (top, ty) = global_row(y, height, south, north, rows);
-            let bottom = (top + 1).min(rows - 1);
-            let near_y = usize::from(ty >= 0.5);
-            for (cell, &(left, right, tx)) in row.iter_mut().zip(&columns_map) {
-                let near_x = usize::from(tx >= 0.5);
-                let inner = [
-                    field[[top, left]],
-                    field[[top, right]],
-                    field[[bottom, left]],
-                    field[[bottom, right]],
-                ];
-                let xs = [
-                    (left + columns - 1) % columns,
-                    left,
-                    right,
-                    (left + 2) % columns,
-                ];
-                if top > 0 && top + 2 < rows {
-                    *cell = bicubic_scalar(inner, (tx, ty), (near_x, near_y), |sx, oy| {
-                        f64::from(field[[(top as isize + oy) as usize, xs[sx]]])
-                    });
-                    continue;
-                }
-                *cell = bicubic_scalar(inner, (tx, ty), (near_x, near_y), |sx, oy| {
-                    let iy = top as isize + oy;
-                    let col = xs[sx];
-                    extrap_axis(iy, rows, |ry| f64::from(field[[ry, col]]))
-                });
-            }
-        });
-    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
+#[derive(Clone, Copy)]
+struct GlobalColumn {
+    xs: [usize; 4],
+    tx: f64,
+    wx: [f64; 4],
+    near_x: usize,
 }
 
-pub(crate) fn regional(
-    field: ArrayView2<'_, f32>,
-    x: ArrayView1<'_, f64>,
-    y: ArrayView1<'_, f64>,
-    (width, height): (usize, usize),
-) -> Result<Array2<f32>, &'static str> {
-    let cells = frame_cells(width, height)?;
-    let (rows, columns) = field.dim();
-    if rows == 0 || columns == 0 || x.len() != cells || y.len() != cells {
-        return Err("projected cell coordinates do not match the map frame");
-    }
-    let mut values = vec![f32::NAN; cells];
-    values.par_iter_mut().enumerate().for_each(|(index, cell)| {
-        let (x, y) = (x[index], y[index]);
-        // Match the original projected domain, including the outer half cells.
-        let (nearest_x, nearest_y) = (x.round_ties_even(), y.round_ties_even());
-        if !(0.0 <= nearest_x
-            && nearest_x < columns as f64
-            && 0.0 <= nearest_y
-            && nearest_y < rows as f64)
-        {
-            return;
-        }
-        let x = x.clamp(0.0, (columns - 1) as f64);
-        let y = y.clamp(0.0, (rows - 1) as f64);
-        let (left, top) = (x as usize, y as usize);
-        let (right, bottom) = ((left + 1).min(columns - 1), (top + 1).min(rows - 1));
-        let (tx, ty) = (x - left as f64, y - top as f64);
-        let inner = [
-            field[[top, left]],
-            field[[top, right]],
-            field[[bottom, left]],
-            field[[bottom, right]],
-        ];
-        let nearest = (nearest_x as usize - left, nearest_y as usize - top);
-        if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
-            *cell = bicubic_scalar(inner, (tx, ty), nearest, |sx, oy| {
-                f64::from(field[[(top as isize + oy) as usize, left - 1 + sx]])
-            });
-            return;
-        }
-        *cell = bicubic_scalar(inner, (tx, ty), nearest, |sx, oy| {
-            let ix = left as isize + (sx as isize - 1);
-            let iy = top as isize + oy;
-            extrap_axis(ix, columns, |rx| {
-                extrap_axis(iy, rows, |ry| f64::from(field[[ry, rx]]))
-            })
-        });
-    });
-    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
-}
-
-pub(crate) fn regular_global_ptype(
-    field: ArrayView2<'_, f32>,
-    (width, height): (usize, usize),
-    (west, east, south, north): (f64, f64, f64, f64),
-    scale: PtypeScale,
-) -> Result<Array2<f32>, &'static str> {
-    scale.validate()?;
-    let (rows, columns) = field.dim();
-    let cells = frame_cells(width, height)?;
-    if rows < 2 || columns < 2 {
-        return Err("expected a regular global grid with at least two rows and columns");
-    }
-    let span = east - west;
-    if !(span > 0.0 && span <= 360.0 && south >= -90.0 && north <= 90.0 && north > south) {
-        return Err("invalid map frame bounds");
-    }
-
-    let columns_map = global_columns(width, west, span, columns);
-    let mut values = vec![f32::NAN; cells];
-    values
-        .par_chunks_mut(width)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let (top, ty) = global_row(y, height, south, north, rows);
-            let bottom = (top + 1).min(rows - 1);
-            if top > 0 && top + 2 < rows && span * columns as f64 <= 360.0 * width as f64 {
-                // Each wet pixel reuses the previous 4x4 stencil, advances it
-                // one column (including across the seam), or reloads after a
-                // gap. Keep this inside the sampler so dry cells skip the work.
-                let rates = |x: usize| -> [f64; 4] {
-                    std::array::from_fn(|i| decode_ptype(field[[top - 1 + i, x]], scale.stride).1)
-                };
-                let mut previous = None;
-                let mut stencil = [[0.0; 4]; 4];
-                for (cell, &(left, right, tx)) in row.iter_mut().zip(&columns_map) {
-                    let inner = [
-                        field[[top, left]],
-                        field[[top, right]],
-                        field[[bottom, left]],
-                        field[[bottom, right]],
-                    ];
-                    if inner.iter().all(|v| !v.is_finite()) {
-                        continue;
-                    }
-                    // A constant inner square fixes both the clamped rate
-                    // and the winning category regardless of the outer ring.
-                    if inner[1..].iter().all(|&v| v == inner[0]) {
-                        if let (Some(cat), rate) = decode_ptype(inner[0], scale.stride) {
-                            if rate >= scale.floor {
-                                *cell = (cat as f64 * scale.stride + rate.min(scale.clamp)) as f32;
-                            }
-                        }
-                        continue;
-                    }
-                    *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
-                        if previous != Some(left) {
-                            let start = if left == 0 { columns - 1 } else { left - 1 };
-                            let end = if right + 1 == columns { 0 } else { right + 1 };
-                            if previous == Some(start) {
-                                stencil.rotate_left(1);
-                                stencil[3] = rates(end);
-                            } else {
-                                stencil = [start, left, right, end].map(rates);
-                            }
-                            previous = Some(left);
-                        }
-                        stencil[sx][(oy + 1) as usize]
-                    });
-                }
-                return;
-            }
-            for (cell, &(left, right, tx)) in row.iter_mut().zip(&columns_map) {
-                let inner = [
-                    field[[top, left]],
-                    field[[top, right]],
-                    field[[bottom, left]],
-                    field[[bottom, right]],
-                ];
-                if inner.iter().all(|v| !v.is_finite()) {
-                    continue;
-                }
-                let xs = [
-                    (left + columns - 1) % columns,
-                    left,
-                    right,
-                    (left + 2) % columns,
-                ];
-                if top > 0 && top + 2 < rows {
-                    *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
-                        decode_ptype(field[[(top as isize + oy) as usize, xs[sx]]], scale.stride).1
-                    });
-                    continue;
-                }
-                *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
-                    let iy = top as isize + oy;
-                    let col = xs[sx];
-                    extrap_axis(iy, rows, |ry| {
-                        decode_ptype(field[[ry, col]], scale.stride).1
-                    })
-                    .max(0.0)
-                });
-            }
-        });
-    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
-}
-
-pub(crate) fn regional_ptype(
-    field: ArrayView2<'_, f32>,
-    x: ArrayView1<'_, f64>,
-    y: ArrayView1<'_, f64>,
-    (width, height): (usize, usize),
-    scale: PtypeScale,
-) -> Result<Array2<f32>, &'static str> {
-    scale.validate()?;
-    let cells = frame_cells(width, height)?;
-    let (rows, columns) = field.dim();
-    if rows == 0 || columns == 0 || x.len() != cells || y.len() != cells {
-        return Err("projected cell coordinates do not match the map frame");
-    }
-    let mut values = vec![f32::NAN; cells];
-    values.par_iter_mut().enumerate().for_each(|(index, cell)| {
-        let (x, y) = (x[index], y[index]);
-        let (nearest_x, nearest_y) = (x.round_ties_even(), y.round_ties_even());
-        if !(0.0 <= nearest_x
-            && nearest_x < columns as f64
-            && 0.0 <= nearest_y
-            && nearest_y < rows as f64)
-        {
-            return;
-        }
-        let x = x.clamp(0.0, (columns - 1) as f64);
-        let y = y.clamp(0.0, (rows - 1) as f64);
-        let (left, top) = (x as usize, y as usize);
-        let (right, bottom) = ((left + 1).min(columns - 1), (top + 1).min(rows - 1));
-        let (tx, ty) = (x - left as f64, y - top as f64);
-        let inner = [
-            field[[top, left]],
-            field[[top, right]],
-            field[[bottom, left]],
-            field[[bottom, right]],
-        ];
-        if inner.iter().all(|v| !v.is_finite()) {
-            return;
-        }
-        if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
-            *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
-                decode_ptype(
-                    field[[(top as isize + oy) as usize, left - 1 + sx]],
-                    scale.stride,
-                )
-                .1
-            });
-            return;
-        }
-        *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
-            let ix = left as isize + (sx as isize - 1);
-            let iy = top as isize + oy;
-            extrap_axis(ix, columns, |rx| {
-                extrap_axis(iy, rows, |ry| decode_ptype(field[[ry, rx]], scale.stride).1)
-            })
-            .max(0.0)
-        });
-    });
-    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
-}
-
-fn global_columns(width: usize, west: f64, span: f64, columns: usize) -> Vec<(usize, usize, f64)> {
-    // The source has a row at each pole and starts at -180° without a duplicate
-    // longitude column. The output has half-cell insets at all four edges.
-    (0..width)
-        .map(|x| {
-            let longitude = west + (x as f64 + 0.5) * span / width as f64;
-            let column = (longitude + 180.0).rem_euclid(360.0) * columns as f64 / 360.0;
-            let left = column.floor() as usize % columns;
-            (left, (left + 1) % columns, column.fract())
-        })
-        .collect()
-}
-
-fn global_row(y: usize, height: usize, south: f64, north: f64, rows: usize) -> (usize, f64) {
-    let latitude = north - (y as f64 + 0.5) * (north - south) / height as f64;
-    let source_y = (90.0 - latitude) * (rows - 1) as f64 / 180.0;
-    (source_y.floor() as usize, source_y.fract())
-}
-
-fn frame_cells(width: usize, height: usize) -> Result<usize, &'static str> {
-    width
-        .checked_mul(height)
-        .filter(|&cells| cells > 0 && cells <= isize::MAX as usize / size_of::<f32>())
-        .ok_or("invalid map frame dimensions")
-}
-
-fn extrap_axis(i: isize, len: usize, read: impl Fn(usize) -> f64) -> f64 {
-    if len == 1 {
-        read(0)
-    } else if i < 0 {
-        2.0 * read(0) - read(1)
-    } else if i >= len as isize {
-        2.0 * read(len - 1) - read(len - 2)
-    } else {
-        read(i as usize)
-    }
-}
-
-fn catmull_rom_weights(t: f64) -> [f64; 4] {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    [
-        -0.5 * t + t2 - 0.5 * t3,
-        1.0 - 2.5 * t2 + 1.5 * t3,
-        0.5 * t + 2.0 * t2 - 1.5 * t3,
-        -0.5 * t2 + 0.5 * t3,
-    ]
-}
-
-fn bicubic_scalar(
-    inner: [f32; 4],
-    (tx, ty): (f64, f64),
-    (near_x, near_y): (usize, usize),
-    sample: impl Fn(usize, isize) -> f64,
-) -> f32 {
-    if !inner[2 * near_y + near_x].is_finite() {
-        // Keep the missing footprint of the source cell.
-        return f32::NAN;
-    }
-    let wx = catmull_rom_weights(tx);
-    let wy = catmull_rom_weights(ty);
-    let mut cubic = 0.0;
-    for (uy, &wy_val) in wy.iter().enumerate() {
-        let oy = uy as isize - 1;
-        for (ux, &wx_val) in wx.iter().enumerate() {
-            cubic += sample(ux, oy) * wx_val * wy_val;
+fn touched_column_runs(
+    columns_map: &[GlobalColumn],
+    columns: usize,
+) -> (Vec<(usize, usize)>, usize) {
+    let mut used = vec![false; columns];
+    for col in columns_map {
+        for &x in &col.xs {
+            used[x] = true;
         }
     }
-    // Even extrapolated f32 values cannot overflow this f64 sum. Any
-    // non-finite sample propagates to it, including at zero weight.
-    if cubic.is_finite() {
-        let [a, b, c, d] = inner.map(f64::from);
-        return cubic.clamp(a.min(b).min(c).min(d), a.max(b).max(c).max(d)) as f32;
+    let mut runs = Vec::new();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < columns {
+        if !used[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < columns && used[i] {
+            i += 1;
+        }
+        runs.push((start, i));
+        count += i - start;
     }
+    (runs, count)
+}
 
+#[inline]
+fn bilinear_scalar_fallback(inner: [f32; 4], tx: f64, ty: f64) -> f32 {
     let weights = [
         (1.0 - tx) * (1.0 - ty),
         tx * (1.0 - ty),
@@ -392,56 +86,27 @@ fn bicubic_scalar(
     (value / weight) as f32
 }
 
-fn decode_ptype(value: f32, stride: f64) -> (Option<usize>, f64) {
-    if !value.is_finite() {
-        return (None, 0.0);
+#[inline]
+fn finish_bicubic_scalar(inner: [f32; 4], tx: f64, ty: f64, cubic: f64) -> f32 {
+    // Even extrapolated f32 values cannot overflow this f64 sum. Any
+    // non-finite sample propagates to it, including at zero weight.
+    if cubic.is_finite() {
+        let [a, b, c, d] = inner.map(f64::from);
+        return cubic.clamp(a.min(b).min(c).min(d), a.max(b).max(c).max(d)) as f32;
     }
-    let v = f64::from(value);
-    // The two product encodings have exact integer band edges. Every
-    // neighboring f32 is far enough away to stay on its side after division.
-    if stride == 10.0 || stride == 100.0 {
-        return if v >= 3.0 * stride {
-            (Some(3), v - 3.0 * stride)
-        } else if v >= 2.0 * stride {
-            (Some(2), v - 2.0 * stride)
-        } else if v >= stride {
-            (Some(1), v - stride)
-        } else {
-            (Some(0), v.max(0.0))
-        };
-    }
-    let cat = ((v / stride).floor() as i32).clamp(0, 3) as usize;
-    (Some(cat), (v - cat as f64 * stride).max(0.0))
+    bilinear_scalar_fallback(inner, tx, ty)
 }
 
-fn bicubic_ptype(
-    inner: [f32; 4],
-    (tx, ty): (f64, f64),
+#[inline]
+fn finish_bicubic_ptype(
+    decoded: [(Option<usize>, f64); 4],
+    low: f64,
+    high: f64,
+    tx: f64,
+    ty: f64,
     scale: PtypeScale,
-    mut rate_at: impl FnMut(usize, isize) -> f64,
+    cubic: f64,
 ) -> f32 {
-    let decoded = inner.map(|value| decode_ptype(value, scale.stride));
-    let mut low = f64::INFINITY;
-    let mut high = f64::NEG_INFINITY;
-    for (_, rate) in decoded {
-        low = low.min(rate);
-        high = high.max(rate);
-    }
-    // The interpolated rate is clamped to these corners, so even a wet outer
-    // sample cannot make this cell visible when all four rates are below the floor.
-    if high < scale.floor {
-        return f32::NAN;
-    }
-
-    let wx = catmull_rom_weights(tx);
-    let wy = catmull_rom_weights(ty);
-    let mut cubic = 0.0;
-    for (uy, &wy_val) in wy.iter().enumerate() {
-        let oy = uy as isize - 1;
-        for (ux, &wx_val) in wx.iter().enumerate() {
-            cubic += rate_at(ux, oy) * wx_val * wy_val;
-        }
-    }
     let rate = cubic.clamp(low, high);
     if rate < scale.floor {
         return f32::NAN;
@@ -473,314 +138,838 @@ fn bicubic_ptype(
     (cat as f64 * scale.stride + rate.min(scale.clamp)) as f32
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use numpy::ndarray::{array, Array1};
-
-    #[test]
-    fn product_band_edges_and_neighbors_match_the_division_rule() {
-        for stride in [10.0_f64, 100.0, 1.1] {
-            for band in 0..=4 {
-                let edge = (f64::from(band) * stride) as f32;
-                for value in [edge.next_down(), edge, edge.next_up(), -0.0, f32::MAX] {
-                    let v = f64::from(value);
-                    let cat = ((v / stride).floor() as i32).clamp(0, 3) as usize;
-                    let (actual, rate) = decode_ptype(value, stride);
-                    assert_eq!(actual, Some(cat));
-                    assert_eq!(rate.to_bits(), (v - cat as f64 * stride).max(0.0).to_bits());
-                }
-            }
-            for missing in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
-                assert_eq!(decode_ptype(missing, stride), (None, 0.0));
-            }
+#[inline]
+fn constant_ptype_cell(value: f32, scale: PtypeScale) -> f32 {
+    if let (Some(cat), rate) = decode_ptype(value, scale.stride) {
+        if rate >= scale.floor {
+            return (cat as f64 * scale.stride + rate.min(scale.clamp)) as f32;
         }
     }
+    f32::NAN
+}
 
-    #[test]
-    fn interior_ptype_sampling_matches_the_same_stencil_at_a_wrapped_seam() {
-        let scale = PtypeScale {
-            stride: 10.0,
-            floor: 0.01,
-            clamp: 9.9,
-        };
-        let field = Array2::from_shape_fn((5, 6), |(y, x)| {
-            if x == 1 && y == 1 {
-                f32::NAN
-            } else {
-                ((x + y) % 4) as f32 * 10.0 + 0.25 * x as f32
-            }
-        });
-        let global =
-            regular_global_ptype(field.view(), (6, 4), (-180., 180., -90., 90.), scale).unwrap();
-        let padded = Array2::from_shape_fn((5, 9), |(y, x)| field[[y, (x + 5) % 6]]);
-        let x = Array1::from_shape_fn(24, |i| (i % 6) as f64 + 1.5);
-        let y = Array1::from_shape_fn(24, |i| (i / 6) as f64 + 0.5);
-        let regional = regional_ptype(padded.view(), x.view(), y.view(), (6, 4), scale).unwrap();
-        assert_eq!(regional.mapv(f32::to_bits), global.mapv(f32::to_bits));
+pub(crate) fn regular_global(
+    field: ArrayView2<'_, f32>,
+    (width, height): (usize, usize),
+    (west, east, south, north): (f64, f64, f64, f64),
+) -> Result<Array2<f32>, &'static str> {
+    let (rows, columns) = field.dim();
+    let cells = frame_cells(width, height)?;
+    if rows < 2 || columns < 2 {
+        return Err("expected a regular global grid with at least two rows and columns");
+    }
+    let span = east - west;
+    if !(span > 0.0 && span <= 360.0 && south >= -90.0 && north <= 90.0 && north > south) {
+        return Err("invalid map frame bounds");
     }
 
-    #[test]
-    fn missing_corners_have_no_category_even_with_a_zero_rate_floor() {
-        let scale = PtypeScale {
-            stride: 100.0,
-            floor: 0.0,
-            clamp: 80.0,
-        };
-        let mut field = Array2::from_elem((5, 6), 70.0);
-        field[[1, 1]] = f32::NAN;
-        field[[1, 2]] = f32::INFINITY;
-        field[[2, 1]] = f32::NEG_INFINITY;
-        field[[2, 2]] = f32::NAN;
-        let global =
-            regular_global_ptype(field.view(), (6, 4), (-180., 180., -90., 90.), scale).unwrap();
-        assert!(global[[1, 1]].is_nan());
-        let x = array![1.5, 2.5, -0.5];
-        let y = array![1.5, 1.5, 0.0];
-        let regional = regional_ptype(field.view(), x.view(), y.view(), (3, 1), scale).unwrap();
-        assert!(regional[[0, 0]].is_nan());
-        assert!(regional[[0, 1]].is_finite());
-        assert_eq!(regional[[0, 2]], 70.0);
-    }
-
-    #[test]
-    fn invisible_ptype_cells_skip_the_outer_stencil() {
-        let scale = PtypeScale {
-            stride: 10.0,
-            floor: 0.01,
-            clamp: 9.9,
-        };
-        let invisible = bicubic_ptype(
-            [f32::NAN, 0.004, 20.002, 0.0],
-            (0.25, 0.75),
-            scale,
-            |_, _| panic!("invisible cell should skip cubic sampling"),
-        );
-        assert!(invisible.is_nan());
-    }
-
-    #[test]
-    fn upsampling_reconstructs_the_gradient_without_repeating_cells() {
-        let source = array![[0.0, 90.0, 180.0, 270.0], [180.0, 270.0, 360.0, 450.0]];
-        let projected = regular_global(source.view(), (4, 2), (-180.0, 0.0, -90.0, 90.0)).unwrap();
-        // Interior columns [2, 3] reconstruct the linear ramp identically;
-        // column [0, 1] smooth across the 270 -> 0 wrap seam without overshooting.
-        assert_eq!(projected[[0, 2]], 157.5);
-        assert_eq!(projected[[0, 3]], 202.5);
-        assert_eq!(projected[[1, 2]], 247.5);
-        assert_eq!(projected[[1, 3]], 292.5);
-        assert!((0.0..=270.0).contains(&projected[[0, 0]]));
-        assert!((0.0..=270.0).contains(&projected[[0, 1]]));
-        assert!((0.0..=270.0).contains(&projected[[1, 0]]));
-        assert!((0.0..=270.0).contains(&projected[[1, 1]]));
-        assert!(projected[[0, 0]] < projected[[0, 1]] && projected[[0, 1]] < projected[[0, 2]]);
-        assert!(projected[[1, 0]] < projected[[1, 1]] && projected[[1, 1]] < projected[[1, 2]]);
-    }
-
-    #[test]
-    fn full_stencil_falls_back_on_missing_outer_or_inner_samples() {
-        let mut field = array![
-            [0., 0., 0., 0.],
-            [0., 4., 8., 0.],
-            [0., 12., 16., 0.],
-            [0., 0., 0., 0.],
-        ];
-        let sample = |f: &Array2<f32>| {
-            regional(f.view(), array![1.25].view(), array![1.25].view(), (1, 1)).unwrap()[[0, 0]]
-        };
-        assert_ne!(sample(&field), 7.0);
-        for missing in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            field[[0, 0]] = missing;
-            assert_eq!(sample(&field), 7.0);
-        }
-        field[[0, 0]] = 0.0;
-        field[[2, 2]] = f32::NAN;
-        assert_eq!(sample(&field), 6.4);
-        field[[1, 1]] = f32::NAN;
-        assert!(sample(&field).is_nan());
-    }
-
-    #[test]
-    fn bicubic_preserves_native_nodes_and_clamps_overshoot() {
-        // Step jump across column 1->2: Catmull-Rom would ring without inner 2x2 clamping.
-        let source = array![[0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0],];
-        // Native grid nodes at tx = 0 stay exact; points in each interval stay inside [low, high].
-        let x = array![0.0, 0.25, 1.0, 1.25, 1.75, 2.0, 2.75, 3.0];
-        let y = Array1::from_elem(8, 0.0);
-        let out = regional(source.view(), x.view(), y.view(), (8, 1)).unwrap();
-        assert_eq!(out[[0, 0]], 0.0);
-        assert_eq!(out[[0, 1]], 0.0);
-        assert_eq!(out[[0, 2]], 0.0);
-        assert!((0.0..=100.0).contains(&out[[0, 3]]));
-        assert!((0.0..=100.0).contains(&out[[0, 4]]));
-        assert_eq!(out[[0, 5]], 100.0);
-        assert_eq!(out[[0, 6]], 100.0);
-        assert_eq!(out[[0, 7]], 100.0);
-    }
-
-    #[test]
-    fn bilinear_neighborhood_wraps_across_the_antimeridian() {
-        let source = array![[20.0, 40.0, 60.0, 100.0], [20.0, 40.0, 60.0, 100.0]];
-        let left = regular_global(source.view(), (2, 1), (90.0, 180.0, -1.0, 1.0)).unwrap();
-        let right = regular_global(source.view(), (2, 1), (-180.0, -90.0, -1.0, 1.0)).unwrap();
-        let seam = regular_global(source.view(), (1, 1), (179.5, 180.5, -1.0, 1.0)).unwrap();
-        assert!((left[[0, 0]] - 86.09375).abs() < 1e-4);
-        assert!((left[[0, 1]] - 35.78125).abs() < 1e-4);
-        assert_eq!(seam, array![[20.0]]);
-        assert_eq!(right[[0, 0]], 20.0);
-        assert!((right[[0, 1]] - 32.65625).abs() < 1e-4);
-    }
-
-    #[test]
-    fn missing_samples_keep_their_footprint_and_never_bleed_into_valid_pixels() {
-        let source = array![[10.0, f32::NAN, 30.0, 40.0], [90.0, 70.0, 60.0, 50.0]];
-        let projected =
-            regular_global(source.view(), (2, 2), (-180.0, -90.0, -90.0, 90.0)).unwrap();
-        assert!(projected[[0, 1]].is_nan());
-        assert!((projected[[0, 0]] - 430.0 / 13.0).abs() < 1e-5);
-        assert!((10.0..=90.0).contains(&projected[[1, 0]]));
-        assert!((10.0..=90.0).contains(&projected[[1, 1]]));
-    }
-
-    #[test]
-    fn regional_sampling_keeps_domain_edges_and_projected_cell_positions() {
-        let source = array![[10.0, 40.0], [90.0, 120.0]];
-        let x = array![-0.51, -0.50, 0.25, 1.49, 1.50, f64::INFINITY];
-        let y = array![0.25, 0.25, 0.25, 0.75, 0.75, 0.25];
-        let values = regional(source.view(), x.view(), y.view(), (3, 2)).unwrap();
-        assert!(values[[0, 0]].is_nan());
-        assert_eq!(values[[0, 1]], 30.0);
-        assert_eq!(values[[0, 2]], 37.5);
-        assert_eq!(values[[1, 0]], 100.0);
-        assert!(values[[1, 1]].is_nan());
-        assert!(values[[1, 2]].is_nan());
-    }
-
-    #[test]
-    fn ptype_reprojection_never_invents_categories_or_lets_heavy_rain_swallow_frzr() {
-        let scale = PtypeScale {
-            stride: 10.0,
-            floor: 0.01,
-            clamp: 9.9,
-        };
-        // Col 0: Sleet (30.3), Col 1: Rain (0.3) -> never produces Snow (10..) or Frzr (20..).
-        let mix_and_rain = array![[30.3, 0.3], [30.3, 0.3]];
-        let x = array![0.0, 0.25, 0.75, 1.0];
-        let y = Array1::from_elem(4, 0.5);
-        let out = regional_ptype(mix_and_rain.view(), x.view(), y.view(), (4, 1), scale).unwrap();
-        for &v in out.iter() {
-            assert!(v.is_finite());
-            let cat = (v / 10.0).floor() as i32;
-            assert!(cat == 0 || cat == 3, "unexpected category {cat} in {v}");
-        }
-        assert_eq!((out[[0, 1]] / 10.0).floor() as i32, 3);
-        assert_eq!((out[[0, 2]] / 10.0).floor() as i32, 0);
-
-        // Thin light freezing rain (20.04) next to heavy rain (0.40) stays Frzr until midpoint.
-        let frzr_and_rain = array![[20.04, 0.40], [20.04, 0.40]];
-        let x2 = array![0.0, 0.4, 0.5, 0.6, 1.0];
-        let y2 = Array1::from_elem(5, 0.5);
-        let band =
-            regional_ptype(frzr_and_rain.view(), x2.view(), y2.view(), (5, 1), scale).unwrap();
-        assert_eq!((band[[0, 0]] / 10.0).floor() as i32, 2);
-        assert_eq!((band[[0, 1]] / 10.0).floor() as i32, 2);
-        // Tie at x=0.5 resolves to Frzr (2) by hazard precedence.
-        assert_eq!((band[[0, 2]] / 10.0).floor() as i32, 2);
-        assert_eq!((band[[0, 3]] / 10.0).floor() as i32, 0);
-        assert_eq!((band[[0, 4]] / 10.0).floor() as i32, 0);
-    }
-
-    #[test]
-    fn magnified_precipitation_matches_individual_pixels_across_gaps_and_wraps() {
-        let scale = PtypeScale {
-            stride: 10.,
-            floor: 0.01,
-            clamp: 9.9,
-        };
-        let field = Array2::from_shape_fn((7, 16), |(y, x)| match x {
-            0..=1 => 12.5,
-            4..=7 => f32::NAN,
-            9..=12 => 0.0,
-            _ => ((x + y) % 4) as f32 * 10. + (x + y) as f32 / 4.,
-        });
-        let bounds = (90., 450., -60., 60.);
-        let frame = regular_global_ptype(field.view(), (64, 12), bounds, scale).unwrap();
-        for y in 0..12 {
-            let (top, ty) = global_row(y, 12, -60., 60., 7);
-            for (x, (left, right, tx)) in global_columns(64, 90., 360., 16).into_iter().enumerate()
-            {
-                let xs = [(left + 15) % 16, left, right, (right + 1) % 16];
-                let inner = [
-                    field[[top, left]],
-                    field[[top, right]],
-                    field[[top + 1, left]],
-                    field[[top + 1, right]],
-                ];
-                let expected = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
-                    extrap_axis(top as isize + oy, 7, |row| {
-                        decode_ptype(field[[row, xs[sx]]], scale.stride).1
-                    })
-                    .max(0.)
+    let columns_map = global_columns(width, west, span, columns);
+    let mut values = vec![0.0_f32; cells];
+    if let Some(flat) = field.as_slice() {
+        let separable_runs = (columns <= MAX_SEPARABLE_COLUMNS)
+            .then(|| touched_column_runs(&columns_map, columns))
+            .filter(|&(_, touched_count)| touched_count < width.saturating_mul(3))
+            .map(|(runs, _)| runs);
+        if let Some(runs) = separable_runs {
+            values.par_chunks_mut(width).enumerate().for_each_init(
+                || vec![0.0_f64; columns],
+                |col_y, (y, row)| {
+                    let (top, ty) = global_row(y, height, south, north, rows);
+                    let bottom = (top + 1).min(rows - 1);
+                    let near_y = usize::from(ty >= 0.5);
+                    let wy = catmull_rom_weights(ty);
+                    let r1 = &flat[top * columns..(top + 1) * columns];
+                    let r2 = &flat[bottom * columns..(bottom + 1) * columns];
+                    if top > 0 && top + 2 < rows {
+                        let r0 = &flat[(top - 1) * columns..top * columns];
+                        let r3 = &flat[(top + 2) * columns..(top + 3) * columns];
+                        let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
+                        for &(lo, hi) in &runs {
+                            let dst = &mut col_y[lo..hi];
+                            let (s0, s1, s2, s3) =
+                                (&r0[lo..hi], &r1[lo..hi], &r2[lo..hi], &r3[lo..hi]);
+                            for i in 0..dst.len() {
+                                dst[i] = f64::from(s0[i]) * wy0
+                                    + f64::from(s1[i]) * wy1
+                                    + f64::from(s2[i]) * wy2
+                                    + f64::from(s3[i]) * wy3;
+                            }
+                        }
+                    } else {
+                        let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
+                        let row_slice = |ry: usize| &flat[ry * columns..(ry + 1) * columns];
+                        let r_first = row_slice(0);
+                        let r_second = row_slice(1);
+                        let r_prev = row_slice(rows - 2);
+                        let r_last = row_slice(rows - 1);
+                        let iys = [
+                            top as isize - 1,
+                            top as isize,
+                            top as isize + 1,
+                            top as isize + 2,
+                        ];
+                        let sample_row = |iy: isize, c: usize| -> f64 {
+                            if iy < 0 {
+                                2.0 * f64::from(r_first[c]) - f64::from(r_second[c])
+                            } else if iy >= rows as isize {
+                                2.0 * f64::from(r_last[c]) - f64::from(r_prev[c])
+                            } else {
+                                f64::from(flat[iy as usize * columns + c])
+                            }
+                        };
+                        for &(lo, hi) in &runs {
+                            for c in lo..hi {
+                                col_y[c] = sample_row(iys[0], c) * wy0
+                                    + sample_row(iys[1], c) * wy1
+                                    + sample_row(iys[2], c) * wy2
+                                    + sample_row(iys[3], c) * wy3;
+                            }
+                        }
+                    }
+                    for (cell, col) in row.iter_mut().zip(&columns_map) {
+                        let [x0, left, right, x3] = col.xs;
+                        let inner = [r1[left], r1[right], r2[left], r2[right]];
+                        if !inner[2 * near_y + col.near_x].is_finite() {
+                            *cell = f32::NAN;
+                            continue;
+                        }
+                        let [wx0, wx1, wx2, wx3] = col.wx;
+                        let cubic = col_y[x0] * wx0
+                            + col_y[left] * wx1
+                            + col_y[right] * wx2
+                            + col_y[x3] * wx3;
+                        *cell = finish_bicubic_scalar(inner, col.tx, ty, cubic);
+                    }
+                },
+            );
+        } else {
+            values
+                .par_chunks_mut(width)
+                .enumerate()
+                .for_each(|(y, row)| {
+                    let (top, ty) = global_row(y, height, south, north, rows);
+                    let bottom = (top + 1).min(rows - 1);
+                    let near_y = usize::from(ty >= 0.5);
+                    let wy = catmull_rom_weights(ty);
+                    let r1 = &flat[top * columns..(top + 1) * columns];
+                    let r2 = &flat[bottom * columns..(bottom + 1) * columns];
+                    if top > 0 && top + 2 < rows {
+                        let r0 = &flat[(top - 1) * columns..top * columns];
+                        let r3 = &flat[(top + 2) * columns..(top + 3) * columns];
+                        let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
+                        for (cell, col) in row.iter_mut().zip(&columns_map) {
+                            let [x0, left, right, x3] = col.xs;
+                            let inner = [r1[left], r1[right], r2[left], r2[right]];
+                            if !inner[2 * near_y + col.near_x].is_finite() {
+                                *cell = f32::NAN;
+                                continue;
+                            }
+                            let c0 = f64::from(r0[x0]) * wy0
+                                + f64::from(r1[x0]) * wy1
+                                + f64::from(r2[x0]) * wy2
+                                + f64::from(r3[x0]) * wy3;
+                            let c1 = f64::from(r0[left]) * wy0
+                                + f64::from(inner[0]) * wy1
+                                + f64::from(inner[2]) * wy2
+                                + f64::from(r3[left]) * wy3;
+                            let c2 = f64::from(r0[right]) * wy0
+                                + f64::from(inner[1]) * wy1
+                                + f64::from(inner[3]) * wy2
+                                + f64::from(r3[right]) * wy3;
+                            let c3 = f64::from(r0[x3]) * wy0
+                                + f64::from(r1[x3]) * wy1
+                                + f64::from(r2[x3]) * wy2
+                                + f64::from(r3[x3]) * wy3;
+                            let [wx0, wx1, wx2, wx3] = col.wx;
+                            let cubic = c0 * wx0 + c1 * wx1 + c2 * wx2 + c3 * wx3;
+                            *cell = finish_bicubic_scalar(inner, col.tx, ty, cubic);
+                        }
+                    } else {
+                        for (cell, col) in row.iter_mut().zip(&columns_map) {
+                            let [_, left, right, _] = col.xs;
+                            let inner = [r1[left], r1[right], r2[left], r2[right]];
+                            *cell = bicubic_scalar_weights(
+                                inner,
+                                (col.tx, ty),
+                                col.wx,
+                                wy,
+                                (col.near_x, near_y),
+                                |sx, oy| {
+                                    let iy = top as isize + oy;
+                                    let c = col.xs[sx];
+                                    extrap_axis(iy, rows, |ry| f64::from(flat[ry * columns + c]))
+                                },
+                            );
+                        }
+                    }
                 });
-                assert_eq!(
-                    frame[[y, x]].to_bits(),
-                    expected.to_bits(),
-                    "pixel ({x}, {y})"
-                );
-            }
         }
+    } else {
+        values
+            .par_chunks_mut(width)
+            .enumerate()
+            .for_each(|(y, row)| {
+                let (top, ty) = global_row(y, height, south, north, rows);
+                let bottom = (top + 1).min(rows - 1);
+                let near_y = usize::from(ty >= 0.5);
+                let wy = catmull_rom_weights(ty);
+                for (cell, col) in row.iter_mut().zip(&columns_map) {
+                    let [_, left, right, _] = col.xs;
+                    let inner = [
+                        field[[top, left]],
+                        field[[top, right]],
+                        field[[bottom, left]],
+                        field[[bottom, right]],
+                    ];
+                    if top > 0 && top + 2 < rows {
+                        *cell = bicubic_scalar_weights(
+                            inner,
+                            (col.tx, ty),
+                            col.wx,
+                            wy,
+                            (col.near_x, near_y),
+                            |sx, oy| f64::from(field[[(top as isize + oy) as usize, col.xs[sx]]]),
+                        );
+                        continue;
+                    }
+                    *cell = bicubic_scalar_weights(
+                        inner,
+                        (col.tx, ty),
+                        col.wx,
+                        wy,
+                        (col.near_x, near_y),
+                        |sx, oy| {
+                            let iy = top as isize + oy;
+                            let c = col.xs[sx];
+                            extrap_axis(iy, rows, |ry| f64::from(field[[ry, c]]))
+                        },
+                    );
+                }
+            });
+    }
+    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
+}
+
+pub(crate) fn regional(
+    field: ArrayView2<'_, f32>,
+    x: ArrayView1<'_, f64>,
+    y: ArrayView1<'_, f64>,
+    (width, height): (usize, usize),
+) -> Result<Array2<f32>, &'static str> {
+    let cells = frame_cells(width, height)?;
+    let (rows, columns) = field.dim();
+    if rows == 0 || columns == 0 || x.len() != cells || y.len() != cells {
+        return Err("projected cell coordinates do not match the map frame");
+    }
+    let mut values = vec![0.0_f32; cells];
+    let max_col = (columns - 1) as f64;
+    let max_row = (rows - 1) as f64;
+    let cols_f64 = columns as f64;
+    let rows_f64 = rows as f64;
+    if let (Some(flat), Some(xs), Some(ys)) = (field.as_slice(), x.as_slice(), y.as_slice()) {
+        const CHUNK: usize = 4096;
+        values
+            .par_chunks_mut(CHUNK)
+            .zip(xs.par_chunks(CHUNK))
+            .zip(ys.par_chunks(CHUNK))
+            .for_each(|((out_chunk, x_chunk), y_chunk)| {
+                for ((cell, &px), &py) in out_chunk.iter_mut().zip(x_chunk).zip(y_chunk) {
+                    // Match the original projected domain, including the outer half cells.
+                    let (nearest_x, nearest_y) = (px.round_ties_even(), py.round_ties_even());
+                    if !(0.0 <= nearest_x
+                        && nearest_x < cols_f64
+                        && 0.0 <= nearest_y
+                        && nearest_y < rows_f64)
+                    {
+                        *cell = f32::NAN;
+                        continue;
+                    }
+                    let px = px.clamp(0.0, max_col);
+                    let py = py.clamp(0.0, max_row);
+                    let (left, top) = (px as usize, py as usize);
+                    let (tx, ty) = (px - left as f64, py - top as f64);
+                    let nearest = (nearest_x as usize - left, nearest_y as usize - top);
+                    if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
+                        let base1 = top * columns + (left - 1);
+                        let base2 = base1 + columns;
+                        let s1 = &flat[base1..base1 + 4];
+                        let s2 = &flat[base2..base2 + 4];
+                        let inner = [s1[1], s1[2], s2[1], s2[2]];
+                        if !inner[2 * nearest.1 + nearest.0].is_finite() {
+                            *cell = f32::NAN;
+                            continue;
+                        }
+                        let s0 = &flat[base1 - columns..base1 - columns + 4];
+                        let s3 = &flat[base2 + columns..base2 + columns + 4];
+                        let [wx0, wx1, wx2, wx3] = catmull_rom_weights(tx);
+                        let [wy0, wy1, wy2, wy3] = catmull_rom_weights(ty);
+                        let mut col_sums = [0.0_f64; 4];
+                        for ux in 0..4 {
+                            col_sums[ux] = f64::from(s0[ux]) * wy0
+                                + f64::from(s1[ux]) * wy1
+                                + f64::from(s2[ux]) * wy2
+                                + f64::from(s3[ux]) * wy3;
+                        }
+                        let cubic = col_sums[0] * wx0
+                            + col_sums[1] * wx1
+                            + col_sums[2] * wx2
+                            + col_sums[3] * wx3;
+                        *cell = finish_bicubic_scalar(inner, tx, ty, cubic);
+                        continue;
+                    }
+                    let (right, bottom) = ((left + 1).min(columns - 1), (top + 1).min(rows - 1));
+                    let inner = [
+                        flat[top * columns + left],
+                        flat[top * columns + right],
+                        flat[bottom * columns + left],
+                        flat[bottom * columns + right],
+                    ];
+                    *cell = bicubic_scalar(inner, (tx, ty), nearest, |sx, oy| {
+                        let ix = left as isize + (sx as isize - 1);
+                        let iy = top as isize + oy;
+                        extrap_axis(ix, columns, |rx| {
+                            extrap_axis(iy, rows, |ry| f64::from(flat[ry * columns + rx]))
+                        })
+                    });
+                }
+            });
+    } else {
+        values.par_iter_mut().enumerate().for_each(|(index, cell)| {
+            let (px, py) = (x[index], y[index]);
+            // Match the original projected domain, including the outer half cells.
+            let (nearest_x, nearest_y) = (px.round_ties_even(), py.round_ties_even());
+            if !(0.0 <= nearest_x
+                && nearest_x < cols_f64
+                && 0.0 <= nearest_y
+                && nearest_y < rows_f64)
+            {
+                *cell = f32::NAN;
+                return;
+            }
+            let px = px.clamp(0.0, max_col);
+            let py = py.clamp(0.0, max_row);
+            let (left, top) = (px as usize, py as usize);
+            let (right, bottom) = ((left + 1).min(columns - 1), (top + 1).min(rows - 1));
+            let (tx, ty) = (px - left as f64, py - top as f64);
+            let inner = [
+                field[[top, left]],
+                field[[top, right]],
+                field[[bottom, left]],
+                field[[bottom, right]],
+            ];
+            let nearest = (nearest_x as usize - left, nearest_y as usize - top);
+            if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
+                *cell = bicubic_scalar(inner, (tx, ty), nearest, |sx, oy| {
+                    f64::from(field[[(top as isize + oy) as usize, left - 1 + sx]])
+                });
+                return;
+            }
+            *cell = bicubic_scalar(inner, (tx, ty), nearest, |sx, oy| {
+                let ix = left as isize + (sx as isize - 1);
+                let iy = top as isize + oy;
+                extrap_axis(ix, columns, |rx| {
+                    extrap_axis(iy, rows, |ry| f64::from(field[[ry, rx]]))
+                })
+            });
+        });
+    }
+    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
+}
+
+pub(crate) fn regular_global_ptype(
+    field: ArrayView2<'_, f32>,
+    (width, height): (usize, usize),
+    (west, east, south, north): (f64, f64, f64, f64),
+    scale: PtypeScale,
+) -> Result<Array2<f32>, &'static str> {
+    scale.validate()?;
+    let (rows, columns) = field.dim();
+    let cells = frame_cells(width, height)?;
+    if rows < 2 || columns < 2 {
+        return Err("expected a regular global grid with at least two rows and columns");
+    }
+    let span = east - west;
+    if !(span > 0.0 && span <= 360.0 && south >= -90.0 && north <= 90.0 && north > south) {
+        return Err("invalid map frame bounds");
     }
 
-    #[test]
-    fn ptype_feathers_wet_to_dry_edges_on_global_and_dbz_grids() {
-        let rate_scale = PtypeScale {
-            stride: 10.0,
-            floor: 0.01,
-            clamp: 9.9,
-        };
-        let dry_edge = array![
-            [0.25, f32::NAN, f32::NAN, f32::NAN],
-            [0.25, f32::NAN, f32::NAN, f32::NAN],
-        ];
-        // Native node at x=0 stays 0.25; x=0.25 decays smoothly rather than hard-chopping; x=0.99 drops below floor -> NaN.
-        let x = array![0.0, 0.25, 0.99];
-        let y = Array1::from_elem(3, 0.5);
-        let feathered =
-            regional_ptype(dry_edge.view(), x.view(), y.view(), (3, 1), rate_scale).unwrap();
-        assert!((feathered[[0, 0]] - 0.25).abs() < 1e-5);
-        assert!(
-            feathered[[0, 1]].is_finite() && feathered[[0, 1]] > 0.01 && feathered[[0, 1]] < 0.25
-        );
-        assert!(feathered[[0, 2]].is_nan());
+    let columns_map = global_columns(width, west, span, columns);
+    let mut values = vec![0.0_f32; cells];
+    if let Some(flat) = field.as_slice() {
+        values
+            .par_chunks_mut(width)
+            .enumerate()
+            .for_each(|(y, row)| {
+                let (top, ty) = global_row(y, height, south, north, rows);
+                let bottom = (top + 1).min(rows - 1);
+                let wy = catmull_rom_weights(ty);
+                let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
+                let r1 = &flat[top * columns..(top + 1) * columns];
+                let r2 = &flat[bottom * columns..(bottom + 1) * columns];
+                let interior = top > 0 && top + 2 < rows;
+                let (r0, r3) = if interior {
+                    (
+                        &flat[(top - 1) * columns..top * columns],
+                        &flat[(top + 2) * columns..(top + 3) * columns],
+                    )
+                } else {
+                    (r1, r2)
+                };
+                let col_rate = |c: usize| -> f64 {
+                    if interior {
+                        decode_ptype(r0[c], scale.stride).1 * wy0
+                            + decode_ptype(r1[c], scale.stride).1 * wy1
+                            + decode_ptype(r2[c], scale.stride).1 * wy2
+                            + decode_ptype(r3[c], scale.stride).1 * wy3
+                    } else {
+                        let sample = |oy: isize| {
+                            extrap_axis(top as isize + oy, rows, |ry| {
+                                decode_ptype(flat[ry * columns + c], scale.stride).1
+                            })
+                            .max(0.0)
+                        };
+                        sample(-1) * wy0 + sample(0) * wy1 + sample(1) * wy2 + sample(2) * wy3
+                    }
+                };
+                // Each wet non-constant pixel reuses the vertically collapsed 4-column
+                // window, advances it one column across adjacent pixels, or reloads.
+                let mut previous = None;
+                let mut col_rates = [0.0_f64; 4];
+                for (cell, col) in row.iter_mut().zip(&columns_map) {
+                    let [x0, left, right, x3] = col.xs;
+                    let inner = [r1[left], r1[right], r2[left], r2[right]];
+                    if inner.iter().all(|v| !v.is_finite()) {
+                        *cell = f32::NAN;
+                        continue;
+                    }
+                    // A constant inner square fixes both the clamped rate
+                    // and the winning category regardless of the outer ring.
+                    if inner[1..].iter().all(|&v| v == inner[0]) {
+                        *cell = constant_ptype_cell(inner[0], scale);
+                        continue;
+                    }
+                    let decoded = inner.map(|value| decode_ptype(value, scale.stride));
+                    let mut low = f64::INFINITY;
+                    let mut high = f64::NEG_INFINITY;
+                    for (_, rate) in decoded {
+                        low = low.min(rate);
+                        high = high.max(rate);
+                    }
+                    if high < scale.floor {
+                        *cell = f32::NAN;
+                        continue;
+                    }
+                    if previous != Some(left) {
+                        if previous == Some(x0) {
+                            col_rates.rotate_left(1);
+                            col_rates[3] = col_rate(x3);
+                        } else {
+                            col_rates =
+                                [col_rate(x0), col_rate(left), col_rate(right), col_rate(x3)];
+                        }
+                        previous = Some(left);
+                    }
+                    let [wx0, wx1, wx2, wx3] = col.wx;
+                    let cubic = col_rates[0] * wx0
+                        + col_rates[1] * wx1
+                        + col_rates[2] * wx2
+                        + col_rates[3] * wx3;
+                    *cell = finish_bicubic_ptype(decoded, low, high, col.tx, ty, scale, cubic);
+                }
+            });
+    } else {
+        values
+            .par_chunks_mut(width)
+            .enumerate()
+            .for_each(|(y, row)| {
+                let (top, ty) = global_row(y, height, south, north, rows);
+                let bottom = (top + 1).min(rows - 1);
+                let wy = catmull_rom_weights(ty);
+                for (cell, col) in row.iter_mut().zip(&columns_map) {
+                    let [_, left, right, _] = col.xs;
+                    let inner = [
+                        field[[top, left]],
+                        field[[top, right]],
+                        field[[bottom, left]],
+                        field[[bottom, right]],
+                    ];
+                    if inner.iter().all(|v| !v.is_finite()) {
+                        *cell = f32::NAN;
+                        continue;
+                    }
+                    if inner[1..].iter().all(|&v| v == inner[0]) {
+                        *cell = constant_ptype_cell(inner[0], scale);
+                        continue;
+                    }
+                    if top > 0 && top + 2 < rows {
+                        *cell = bicubic_ptype_weights(
+                            inner,
+                            (col.tx, ty),
+                            col.wx,
+                            wy,
+                            scale,
+                            |sx, oy| {
+                                decode_ptype(
+                                    field[[(top as isize + oy) as usize, col.xs[sx]]],
+                                    scale.stride,
+                                )
+                                .1
+                            },
+                        );
+                        continue;
+                    }
+                    *cell =
+                        bicubic_ptype_weights(inner, (col.tx, ty), col.wx, wy, scale, |sx, oy| {
+                            let iy = top as isize + oy;
+                            let c = col.xs[sx];
+                            extrap_axis(iy, rows, |ry| decode_ptype(field[[ry, c]], scale.stride).1)
+                                .max(0.0)
+                        });
+                }
+            });
+    }
+    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
+}
 
-        // Global rate & HRRR 100-stride dBZ test.
-        let global_ptype = array![
-            [10.20, 10.20, 0.40, 0.40],
-            [10.20, f32::NAN, 0.40, f32::NAN],
-        ];
-        let global_out = regular_global_ptype(
-            global_ptype.view(),
-            (8, 4),
-            (-180.0, 180.0, -90.0, 90.0),
-            rate_scale,
-        )
-        .unwrap();
-        assert_eq!(global_out.dim(), (4, 8));
-        assert!(global_out.iter().any(|v| v.is_finite()));
+pub(crate) fn regional_ptype(
+    field: ArrayView2<'_, f32>,
+    x: ArrayView1<'_, f64>,
+    y: ArrayView1<'_, f64>,
+    (width, height): (usize, usize),
+    scale: PtypeScale,
+) -> Result<Array2<f32>, &'static str> {
+    scale.validate()?;
+    let cells = frame_cells(width, height)?;
+    let (rows, columns) = field.dim();
+    if rows == 0 || columns == 0 || x.len() != cells || y.len() != cells {
+        return Err("projected cell coordinates do not match the map frame");
+    }
+    let mut values = vec![0.0_f32; cells];
+    let max_col = (columns - 1) as f64;
+    let max_row = (rows - 1) as f64;
+    let cols_f64 = columns as f64;
+    let rows_f64 = rows as f64;
+    if let (Some(flat), Some(xs), Some(ys)) = (field.as_slice(), x.as_slice(), y.as_slice()) {
+        const CHUNK: usize = 4096;
+        values
+            .par_chunks_mut(CHUNK)
+            .zip(xs.par_chunks(CHUNK))
+            .zip(ys.par_chunks(CHUNK))
+            .for_each(|((out_chunk, x_chunk), y_chunk)| {
+                for ((cell, &px), &py) in out_chunk.iter_mut().zip(x_chunk).zip(y_chunk) {
+                    let (nearest_x, nearest_y) = (px.round_ties_even(), py.round_ties_even());
+                    if !(0.0 <= nearest_x
+                        && nearest_x < cols_f64
+                        && 0.0 <= nearest_y
+                        && nearest_y < rows_f64)
+                    {
+                        *cell = f32::NAN;
+                        continue;
+                    }
+                    let px = px.clamp(0.0, max_col);
+                    let py = py.clamp(0.0, max_row);
+                    let (left, top) = (px as usize, py as usize);
+                    let (tx, ty) = (px - left as f64, py - top as f64);
+                    if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
+                        let base1 = top * columns + (left - 1);
+                        let base2 = base1 + columns;
+                        let s1 = &flat[base1..base1 + 4];
+                        let s2 = &flat[base2..base2 + 4];
+                        let inner = [s1[1], s1[2], s2[1], s2[2]];
+                        if inner.iter().all(|v| !v.is_finite()) {
+                            *cell = f32::NAN;
+                            continue;
+                        }
+                        if inner[1..].iter().all(|&v| v == inner[0]) {
+                            *cell = constant_ptype_cell(inner[0], scale);
+                            continue;
+                        }
+                        let decoded = inner.map(|value| decode_ptype(value, scale.stride));
+                        let mut low = f64::INFINITY;
+                        let mut high = f64::NEG_INFINITY;
+                        for (_, rate) in decoded {
+                            low = low.min(rate);
+                            high = high.max(rate);
+                        }
+                        if high < scale.floor {
+                            *cell = f32::NAN;
+                            continue;
+                        }
+                        let s0 = &flat[base1 - columns..base1 - columns + 4];
+                        let s3 = &flat[base2 + columns..base2 + columns + 4];
+                        let [wx0, wx1, wx2, wx3] = catmull_rom_weights(tx);
+                        let [wy0, wy1, wy2, wy3] = catmull_rom_weights(ty);
+                        let c0 = decode_ptype(s0[0], scale.stride).1 * wy0
+                            + decode_ptype(s1[0], scale.stride).1 * wy1
+                            + decode_ptype(s2[0], scale.stride).1 * wy2
+                            + decode_ptype(s3[0], scale.stride).1 * wy3;
+                        let c1 = decode_ptype(s0[1], scale.stride).1 * wy0
+                            + decoded[0].1 * wy1
+                            + decoded[2].1 * wy2
+                            + decode_ptype(s3[1], scale.stride).1 * wy3;
+                        let c2 = decode_ptype(s0[2], scale.stride).1 * wy0
+                            + decoded[1].1 * wy1
+                            + decoded[3].1 * wy2
+                            + decode_ptype(s3[2], scale.stride).1 * wy3;
+                        let c3 = decode_ptype(s0[3], scale.stride).1 * wy0
+                            + decode_ptype(s1[3], scale.stride).1 * wy1
+                            + decode_ptype(s2[3], scale.stride).1 * wy2
+                            + decode_ptype(s3[3], scale.stride).1 * wy3;
+                        let cubic = c0 * wx0 + c1 * wx1 + c2 * wx2 + c3 * wx3;
+                        *cell = finish_bicubic_ptype(decoded, low, high, tx, ty, scale, cubic);
+                        continue;
+                    }
+                    let (right, bottom) = ((left + 1).min(columns - 1), (top + 1).min(rows - 1));
+                    let inner = [
+                        flat[top * columns + left],
+                        flat[top * columns + right],
+                        flat[bottom * columns + left],
+                        flat[bottom * columns + right],
+                    ];
+                    if inner.iter().all(|v| !v.is_finite()) {
+                        *cell = f32::NAN;
+                        continue;
+                    }
+                    if inner[1..].iter().all(|&v| v == inner[0]) {
+                        *cell = constant_ptype_cell(inner[0], scale);
+                        continue;
+                    }
+                    *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
+                        let ix = left as isize + (sx as isize - 1);
+                        let iy = top as isize + oy;
+                        extrap_axis(ix, columns, |rx| {
+                            extrap_axis(iy, rows, |ry| {
+                                decode_ptype(flat[ry * columns + rx], scale.stride).1
+                            })
+                        })
+                        .max(0.0)
+                    });
+                }
+            });
+    } else {
+        values.par_iter_mut().enumerate().for_each(|(index, cell)| {
+            let (px, py) = (x[index], y[index]);
+            let (nearest_x, nearest_y) = (px.round_ties_even(), py.round_ties_even());
+            if !(0.0 <= nearest_x
+                && nearest_x < cols_f64
+                && 0.0 <= nearest_y
+                && nearest_y < rows_f64)
+            {
+                *cell = f32::NAN;
+                return;
+            }
+            let px = px.clamp(0.0, max_col);
+            let py = py.clamp(0.0, max_row);
+            let (left, top) = (px as usize, py as usize);
+            let (right, bottom) = ((left + 1).min(columns - 1), (top + 1).min(rows - 1));
+            let (tx, ty) = (px - left as f64, py - top as f64);
+            let inner = [
+                field[[top, left]],
+                field[[top, right]],
+                field[[bottom, left]],
+                field[[bottom, right]],
+            ];
+            if inner.iter().all(|v| !v.is_finite()) {
+                *cell = f32::NAN;
+                return;
+            }
+            if inner[1..].iter().all(|&v| v == inner[0]) {
+                *cell = constant_ptype_cell(inner[0], scale);
+                return;
+            }
+            if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
+                *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
+                    decode_ptype(
+                        field[[(top as isize + oy) as usize, left - 1 + sx]],
+                        scale.stride,
+                    )
+                    .1
+                });
+                return;
+            }
+            *cell = bicubic_ptype(inner, (tx, ty), scale, |sx, oy| {
+                let ix = left as isize + (sx as isize - 1);
+                let iy = top as isize + oy;
+                extrap_axis(ix, columns, |rx| {
+                    extrap_axis(iy, rows, |ry| decode_ptype(field[[ry, rx]], scale.stride).1)
+                })
+                .max(0.0)
+            });
+        });
+    }
+    Array2::from_shape_vec((height, width), values).map_err(|_| "invalid map frame dimensions")
+}
 
-        let dbz_scale = PtypeScale {
-            stride: 100.0,
-            floor: 5.0,
-            clamp: 80.0,
-        };
-        let dbz_grid = array![[135.0, f32::NAN], [135.0, 325.0]];
-        let dx = array![0.0, 0.3, 1.0, 1.4];
-        let dy = array![0.0, 0.0, 1.0, 0.5];
-        let dbz_out =
-            regional_ptype(dbz_grid.view(), dx.view(), dy.view(), (4, 1), dbz_scale).unwrap();
-        assert!((dbz_out[[0, 0]] - 135.0).abs() < 1e-4);
-        assert!(dbz_out[[0, 1]] > 105.0 && dbz_out[[0, 1]] < 135.0);
-        assert!((dbz_out[[0, 2]] - 325.0).abs() < 1e-4);
-        assert!(!dbz_out[[0, 3]].is_finite() || (dbz_out[[0, 3]] as i32) / 100 != 2);
+fn global_columns(width: usize, west: f64, span: f64, columns: usize) -> Vec<GlobalColumn> {
+    // The source has a row at each pole and starts at -180° without a duplicate
+    // longitude column. The output has half-cell insets at all four edges.
+    (0..width)
+        .map(|x| {
+            let longitude = west + (x as f64 + 0.5) * span / width as f64;
+            let column = (longitude + 180.0).rem_euclid(360.0) * columns as f64 / 360.0;
+            let left = column.floor() as usize % columns;
+            let right = (left + 1) % columns;
+            let tx = column.fract();
+            GlobalColumn {
+                xs: [
+                    (left + columns - 1) % columns,
+                    left,
+                    right,
+                    (left + 2) % columns,
+                ],
+                tx,
+                wx: catmull_rom_weights(tx),
+                near_x: usize::from(tx >= 0.5),
+            }
+        })
+        .collect()
+}
+
+fn global_row(y: usize, height: usize, south: f64, north: f64, rows: usize) -> (usize, f64) {
+    let latitude = north - (y as f64 + 0.5) * (north - south) / height as f64;
+    let source_y = (90.0 - latitude) * (rows - 1) as f64 / 180.0;
+    (source_y.floor() as usize, source_y.fract())
+}
+
+fn frame_cells(width: usize, height: usize) -> Result<usize, &'static str> {
+    width
+        .checked_mul(height)
+        .filter(|&cells| cells > 0 && cells <= isize::MAX as usize / size_of::<f32>())
+        .ok_or("invalid map frame dimensions")
+}
+
+fn extrap_axis(i: isize, len: usize, read: impl Fn(usize) -> f64) -> f64 {
+    if len == 1 {
+        read(0)
+    } else if i < 0 {
+        2.0 * read(0) - read(1)
+    } else if i >= len as isize {
+        2.0 * read(len - 1) - read(len - 2)
+    } else {
+        read(i as usize)
     }
 }
+
+#[inline]
+fn catmull_rom_weights(t: f64) -> [f64; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        -0.5 * t + t2 - 0.5 * t3,
+        1.0 - 2.5 * t2 + 1.5 * t3,
+        0.5 * t + 2.0 * t2 - 1.5 * t3,
+        -0.5 * t2 + 0.5 * t3,
+    ]
+}
+
+fn bicubic_scalar_weights(
+    inner: [f32; 4],
+    (tx, ty): (f64, f64),
+    wx: [f64; 4],
+    wy: [f64; 4],
+    (near_x, near_y): (usize, usize),
+    sample: impl Fn(usize, isize) -> f64,
+) -> f32 {
+    if !inner[2 * near_y + near_x].is_finite() {
+        // Keep the missing footprint of the source cell.
+        return f32::NAN;
+    }
+    let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
+    let [wx0, wx1, wx2, wx3] = wx;
+    let col = |ux: usize| {
+        sample(ux, -1) * wy0 + sample(ux, 0) * wy1 + sample(ux, 1) * wy2 + sample(ux, 2) * wy3
+    };
+    let cubic = col(0) * wx0 + col(1) * wx1 + col(2) * wx2 + col(3) * wx3;
+    finish_bicubic_scalar(inner, tx, ty, cubic)
+}
+
+fn bicubic_scalar(
+    inner: [f32; 4],
+    (tx, ty): (f64, f64),
+    (near_x, near_y): (usize, usize),
+    sample: impl Fn(usize, isize) -> f64,
+) -> f32 {
+    if !inner[2 * near_y + near_x].is_finite() {
+        // Keep the missing footprint of the source cell.
+        return f32::NAN;
+    }
+    bicubic_scalar_weights(
+        inner,
+        (tx, ty),
+        catmull_rom_weights(tx),
+        catmull_rom_weights(ty),
+        (near_x, near_y),
+        sample,
+    )
+}
+
+fn decode_ptype(value: f32, stride: f64) -> (Option<usize>, f64) {
+    if !value.is_finite() {
+        return (None, 0.0);
+    }
+    let v = f64::from(value);
+    // The two product encodings have exact integer band edges. Every
+    // neighboring f32 is far enough away to stay on its side after division.
+    if stride == 10.0 || stride == 100.0 {
+        return if v >= 3.0 * stride {
+            (Some(3), v - 3.0 * stride)
+        } else if v >= 2.0 * stride {
+            (Some(2), v - 2.0 * stride)
+        } else if v >= stride {
+            (Some(1), v - stride)
+        } else {
+            (Some(0), v.max(0.0))
+        };
+    }
+    let cat = ((v / stride).floor() as i32).clamp(0, 3) as usize;
+    (Some(cat), (v - cat as f64 * stride).max(0.0))
+}
+
+fn bicubic_ptype_weights(
+    inner: [f32; 4],
+    (tx, ty): (f64, f64),
+    wx: [f64; 4],
+    wy: [f64; 4],
+    scale: PtypeScale,
+    mut rate_at: impl FnMut(usize, isize) -> f64,
+) -> f32 {
+    let decoded = inner.map(|value| decode_ptype(value, scale.stride));
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for (_, rate) in decoded {
+        low = low.min(rate);
+        high = high.max(rate);
+    }
+    // The interpolated rate is clamped to these corners, so even a wet outer
+    // sample cannot make this cell visible when all four rates are below the floor.
+    if high < scale.floor {
+        return f32::NAN;
+    }
+
+    let (wy0, wy1, wy2, wy3) = (wy[0], wy[1], wy[2], wy[3]);
+    let [wx0, wx1, wx2, wx3] = wx;
+    let mut col = |ux: usize| {
+        rate_at(ux, -1) * wy0 + rate_at(ux, 0) * wy1 + rate_at(ux, 1) * wy2 + rate_at(ux, 2) * wy3
+    };
+    let cubic = col(0) * wx0 + col(1) * wx1 + col(2) * wx2 + col(3) * wx3;
+    finish_bicubic_ptype(decoded, low, high, tx, ty, scale, cubic)
+}
+
+fn bicubic_ptype(
+    inner: [f32; 4],
+    (tx, ty): (f64, f64),
+    scale: PtypeScale,
+    rate_at: impl FnMut(usize, isize) -> f64,
+) -> f32 {
+    bicubic_ptype_weights(
+        inner,
+        (tx, ty),
+        catmull_rom_weights(tx),
+        catmull_rom_weights(ty),
+        scale,
+        rate_at,
+    )
+}
+
+#[cfg(test)]
+mod tests;

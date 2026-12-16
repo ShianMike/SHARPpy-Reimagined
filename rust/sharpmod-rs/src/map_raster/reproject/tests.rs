@@ -1,0 +1,442 @@
+use super::*;
+use numpy::ndarray::{array, Array1, ShapeBuilder};
+
+#[test]
+fn product_band_edges_and_neighbors_match_the_division_rule() {
+    for stride in [10.0_f64, 100.0, 1.1] {
+        for band in 0..=4 {
+            let edge = (f64::from(band) * stride) as f32;
+            for value in [edge.next_down(), edge, edge.next_up(), -0.0, f32::MAX] {
+                let v = f64::from(value);
+                let cat = ((v / stride).floor() as i32).clamp(0, 3) as usize;
+                let (actual, rate) = decode_ptype(value, stride);
+                assert_eq!(actual, Some(cat));
+                assert_eq!(rate.to_bits(), (v - cat as f64 * stride).max(0.0).to_bits());
+            }
+        }
+        for missing in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+            assert_eq!(decode_ptype(missing, stride), (None, 0.0));
+        }
+    }
+}
+
+#[test]
+fn interior_ptype_sampling_matches_the_same_stencil_at_a_wrapped_seam() {
+    let scale = PtypeScale {
+        stride: 10.0,
+        floor: 0.01,
+        clamp: 9.9,
+    };
+    let field = Array2::from_shape_fn((5, 6), |(y, x)| {
+        if x == 1 && y == 1 {
+            f32::NAN
+        } else {
+            ((x + y) % 4) as f32 * 10.0 + 0.25 * x as f32
+        }
+    });
+    let global =
+        regular_global_ptype(field.view(), (6, 4), (-180., 180., -90., 90.), scale).unwrap();
+    let padded = Array2::from_shape_fn((5, 9), |(y, x)| field[[y, (x + 5) % 6]]);
+    let x = Array1::from_shape_fn(24, |i| (i % 6) as f64 + 1.5);
+    let y = Array1::from_shape_fn(24, |i| (i / 6) as f64 + 0.5);
+    let regional = regional_ptype(padded.view(), x.view(), y.view(), (6, 4), scale).unwrap();
+    assert_eq!(regional.mapv(f32::to_bits), global.mapv(f32::to_bits));
+}
+
+#[test]
+fn missing_corners_have_no_category_even_with_a_zero_rate_floor() {
+    let scale = PtypeScale {
+        stride: 100.0,
+        floor: 0.0,
+        clamp: 80.0,
+    };
+    let mut field = Array2::from_elem((5, 6), 70.0);
+    field[[1, 1]] = f32::NAN;
+    field[[1, 2]] = f32::INFINITY;
+    field[[2, 1]] = f32::NEG_INFINITY;
+    field[[2, 2]] = f32::NAN;
+    let global =
+        regular_global_ptype(field.view(), (6, 4), (-180., 180., -90., 90.), scale).unwrap();
+    assert!(global[[1, 1]].is_nan());
+    let x = array![1.5, 2.5, -0.5];
+    let y = array![1.5, 1.5, 0.0];
+    let regional = regional_ptype(field.view(), x.view(), y.view(), (3, 1), scale).unwrap();
+    assert!(regional[[0, 0]].is_nan());
+    assert!(regional[[0, 1]].is_finite());
+    assert_eq!(regional[[0, 2]], 70.0);
+}
+
+#[test]
+fn invisible_ptype_cells_skip_the_outer_stencil() {
+    let scale = PtypeScale {
+        stride: 10.0,
+        floor: 0.01,
+        clamp: 9.9,
+    };
+    let invisible = bicubic_ptype(
+        [f32::NAN, 0.004, 20.002, 0.0],
+        (0.25, 0.75),
+        scale,
+        |_, _| panic!("invisible cell should skip cubic sampling"),
+    );
+    assert!(invisible.is_nan());
+}
+
+#[test]
+fn upsampling_reconstructs_the_gradient_without_repeating_cells() {
+    let source = array![[0.0, 90.0, 180.0, 270.0], [180.0, 270.0, 360.0, 450.0]];
+    let projected = regular_global(source.view(), (4, 2), (-180.0, 0.0, -90.0, 90.0)).unwrap();
+    // Interior columns [2, 3] reconstruct the linear ramp identically;
+    // column [0, 1] smooth across the 270 -> 0 wrap seam without overshooting.
+    assert_eq!(projected[[0, 2]], 157.5);
+    assert_eq!(projected[[0, 3]], 202.5);
+    assert_eq!(projected[[1, 2]], 247.5);
+    assert_eq!(projected[[1, 3]], 292.5);
+    assert!((0.0..=270.0).contains(&projected[[0, 0]]));
+    assert!((0.0..=270.0).contains(&projected[[0, 1]]));
+    assert!((0.0..=270.0).contains(&projected[[1, 0]]));
+    assert!((0.0..=270.0).contains(&projected[[1, 1]]));
+    assert!(projected[[0, 0]] < projected[[0, 1]] && projected[[0, 1]] < projected[[0, 2]]);
+    assert!(projected[[1, 0]] < projected[[1, 1]] && projected[[1, 1]] < projected[[1, 2]]);
+}
+
+#[test]
+fn full_stencil_falls_back_on_missing_outer_or_inner_samples() {
+    let mut field = array![
+        [0., 0., 0., 0.],
+        [0., 4., 8., 0.],
+        [0., 12., 16., 0.],
+        [0., 0., 0., 0.],
+    ];
+    let sample = |f: &Array2<f32>| {
+        regional(f.view(), array![1.25].view(), array![1.25].view(), (1, 1)).unwrap()[[0, 0]]
+    };
+    assert_ne!(sample(&field), 7.0);
+    for missing in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        field[[0, 0]] = missing;
+        assert_eq!(sample(&field), 7.0);
+    }
+    field[[0, 0]] = 0.0;
+    field[[2, 2]] = f32::NAN;
+    assert_eq!(sample(&field), 6.4);
+    field[[1, 1]] = f32::NAN;
+    assert!(sample(&field).is_nan());
+}
+
+#[test]
+fn bicubic_preserves_native_nodes_and_clamps_overshoot() {
+    // Step jump across column 1->2: Catmull-Rom would ring without inner 2x2 clamping.
+    let source = array![[0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0],];
+    // Native grid nodes at tx = 0 stay exact; points in each interval stay inside [low, high].
+    let x = array![0.0, 0.25, 1.0, 1.25, 1.75, 2.0, 2.75, 3.0];
+    let y = Array1::from_elem(8, 0.0);
+    let out = regional(source.view(), x.view(), y.view(), (8, 1)).unwrap();
+    assert_eq!(out[[0, 0]], 0.0);
+    assert_eq!(out[[0, 1]], 0.0);
+    assert_eq!(out[[0, 2]], 0.0);
+    assert!((0.0..=100.0).contains(&out[[0, 3]]));
+    assert!((0.0..=100.0).contains(&out[[0, 4]]));
+    assert_eq!(out[[0, 5]], 100.0);
+    assert_eq!(out[[0, 6]], 100.0);
+    assert_eq!(out[[0, 7]], 100.0);
+}
+
+#[test]
+fn bilinear_neighborhood_wraps_across_the_antimeridian() {
+    let source = array![[20.0, 40.0, 60.0, 100.0], [20.0, 40.0, 60.0, 100.0]];
+    let left = regular_global(source.view(), (2, 1), (90.0, 180.0, -1.0, 1.0)).unwrap();
+    let right = regular_global(source.view(), (2, 1), (-180.0, -90.0, -1.0, 1.0)).unwrap();
+    let seam = regular_global(source.view(), (1, 1), (179.5, 180.5, -1.0, 1.0)).unwrap();
+    assert!((left[[0, 0]] - 86.09375).abs() < 1e-4);
+    assert!((left[[0, 1]] - 35.78125).abs() < 1e-4);
+    assert_eq!(seam, array![[20.0]]);
+    assert_eq!(right[[0, 0]], 20.0);
+    assert!((right[[0, 1]] - 32.65625).abs() < 1e-4);
+}
+
+#[test]
+fn missing_samples_keep_their_footprint_and_never_bleed_into_valid_pixels() {
+    let source = array![[10.0, f32::NAN, 30.0, 40.0], [90.0, 70.0, 60.0, 50.0]];
+    let projected = regular_global(source.view(), (2, 2), (-180.0, -90.0, -90.0, 90.0)).unwrap();
+    assert!(projected[[0, 1]].is_nan());
+    assert!((projected[[0, 0]] - 430.0 / 13.0).abs() < 1e-5);
+    assert!((10.0..=90.0).contains(&projected[[1, 0]]));
+    assert!((10.0..=90.0).contains(&projected[[1, 1]]));
+}
+
+#[test]
+fn regional_sampling_keeps_domain_edges_and_projected_cell_positions() {
+    let source = array![[10.0, 40.0], [90.0, 120.0]];
+    let x = array![-0.51, -0.50, 0.25, 1.49, 1.50, f64::INFINITY];
+    let y = array![0.25, 0.25, 0.25, 0.75, 0.75, 0.25];
+    let values = regional(source.view(), x.view(), y.view(), (3, 2)).unwrap();
+    assert!(values[[0, 0]].is_nan());
+    assert_eq!(values[[0, 1]], 30.0);
+    assert_eq!(values[[0, 2]], 37.5);
+    assert_eq!(values[[1, 0]], 100.0);
+    assert!(values[[1, 1]].is_nan());
+    assert!(values[[1, 2]].is_nan());
+}
+
+#[test]
+fn ptype_reprojection_never_invents_categories_or_lets_heavy_rain_swallow_frzr() {
+    let scale = PtypeScale {
+        stride: 10.0,
+        floor: 0.01,
+        clamp: 9.9,
+    };
+    // Col 0: Sleet (30.3), Col 1: Rain (0.3) -> never produces Snow (10..) or Frzr (20..).
+    let mix_and_rain = array![[30.3, 0.3], [30.3, 0.3]];
+    let x = array![0.0, 0.25, 0.75, 1.0];
+    let y = Array1::from_elem(4, 0.5);
+    let out = regional_ptype(mix_and_rain.view(), x.view(), y.view(), (4, 1), scale).unwrap();
+    for &v in out.iter() {
+        assert!(v.is_finite());
+        let cat = (v / 10.0).floor() as i32;
+        assert!(cat == 0 || cat == 3, "unexpected category {cat} in {v}");
+    }
+    assert_eq!((out[[0, 1]] / 10.0).floor() as i32, 3);
+    assert_eq!((out[[0, 2]] / 10.0).floor() as i32, 0);
+
+    // Thin light freezing rain (20.04) next to heavy rain (0.40) stays Frzr until midpoint.
+    let frzr_and_rain = array![[20.04, 0.40], [20.04, 0.40]];
+    let x2 = array![0.0, 0.4, 0.5, 0.6, 1.0];
+    let y2 = Array1::from_elem(5, 0.5);
+    let band = regional_ptype(frzr_and_rain.view(), x2.view(), y2.view(), (5, 1), scale).unwrap();
+    assert_eq!((band[[0, 0]] / 10.0).floor() as i32, 2);
+    assert_eq!((band[[0, 1]] / 10.0).floor() as i32, 2);
+    // Tie at x=0.5 resolves to Frzr (2) by hazard precedence.
+    assert_eq!((band[[0, 2]] / 10.0).floor() as i32, 2);
+    assert_eq!((band[[0, 3]] / 10.0).floor() as i32, 0);
+    assert_eq!((band[[0, 4]] / 10.0).floor() as i32, 0);
+}
+
+#[test]
+fn magnified_precipitation_matches_individual_pixels_across_gaps_and_wraps() {
+    let scale = PtypeScale {
+        stride: 10.,
+        floor: 0.01,
+        clamp: 9.9,
+    };
+    let field = Array2::from_shape_fn((7, 16), |(y, x)| match x {
+        0..=1 => 12.5,
+        4..=7 => f32::NAN,
+        9..=12 => 0.0,
+        _ => ((x + y) % 4) as f32 * 10. + (x + y) as f32 / 4.,
+    });
+    let bounds = (90., 450., -60., 60.);
+    let frame = regular_global_ptype(field.view(), (64, 12), bounds, scale).unwrap();
+    for y in 0..12 {
+        let (top, ty) = global_row(y, 12, -60., 60., 7);
+        for (x, col) in global_columns(64, 90., 360., 16).into_iter().enumerate() {
+            let [_, left, right, _] = col.xs;
+            let inner = [
+                field[[top, left]],
+                field[[top, right]],
+                field[[top + 1, left]],
+                field[[top + 1, right]],
+            ];
+            let expected = bicubic_ptype(inner, (col.tx, ty), scale, |sx, oy| {
+                extrap_axis(top as isize + oy, 7, |row| {
+                    decode_ptype(field[[row, col.xs[sx]]], scale.stride).1
+                })
+                .max(0.)
+            });
+            assert_eq!(
+                frame[[y, x]].to_bits(),
+                expected.to_bits(),
+                "pixel ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn ptype_feathers_wet_to_dry_edges_on_global_and_dbz_grids() {
+    let rate_scale = PtypeScale {
+        stride: 10.0,
+        floor: 0.01,
+        clamp: 9.9,
+    };
+    let dry_edge = array![
+        [0.25, f32::NAN, f32::NAN, f32::NAN],
+        [0.25, f32::NAN, f32::NAN, f32::NAN],
+    ];
+    // Native node at x=0 stays 0.25; x=0.25 decays smoothly rather than hard-chopping; x=0.99 drops below floor -> NaN.
+    let x = array![0.0, 0.25, 0.99];
+    let y = Array1::from_elem(3, 0.5);
+    let feathered =
+        regional_ptype(dry_edge.view(), x.view(), y.view(), (3, 1), rate_scale).unwrap();
+    assert!((feathered[[0, 0]] - 0.25).abs() < 1e-5);
+    assert!(feathered[[0, 1]].is_finite() && feathered[[0, 1]] > 0.01 && feathered[[0, 1]] < 0.25);
+    assert!(feathered[[0, 2]].is_nan());
+
+    // Global rate & HRRR 100-stride dBZ test.
+    let global_ptype = array![
+        [10.20, 10.20, 0.40, 0.40],
+        [10.20, f32::NAN, 0.40, f32::NAN],
+    ];
+    let global_out = regular_global_ptype(
+        global_ptype.view(),
+        (8, 4),
+        (-180.0, 180.0, -90.0, 90.0),
+        rate_scale,
+    )
+    .unwrap();
+    assert_eq!(global_out.dim(), (4, 8));
+    assert!(global_out.iter().any(|v| v.is_finite()));
+
+    let dbz_scale = PtypeScale {
+        stride: 100.0,
+        floor: 5.0,
+        clamp: 80.0,
+    };
+    let dbz_grid = array![[135.0, f32::NAN], [135.0, 325.0]];
+    let dx = array![0.0, 0.3, 1.0, 1.4];
+    let dy = array![0.0, 0.0, 1.0, 0.5];
+    let dbz_out = regional_ptype(dbz_grid.view(), dx.view(), dy.view(), (4, 1), dbz_scale).unwrap();
+    assert!((dbz_out[[0, 0]] - 135.0).abs() < 1e-4);
+    assert!(dbz_out[[0, 1]] > 105.0 && dbz_out[[0, 1]] < 135.0);
+    assert!((dbz_out[[0, 2]] - 325.0).abs() < 1e-4);
+    assert!(!dbz_out[[0, 3]].is_finite() || (dbz_out[[0, 3]] as i32) / 100 != 2);
+}
+
+#[test]
+fn contiguous_and_strided_fast_paths_match_bit_for_bit_across_all_modes() {
+    let field = Array2::from_shape_fn((24, 36), |(r, c)| {
+        if (r == 5 && c == 7) || (r == 0 && c == 0) || (r == 23 && c == 35) {
+            f32::NAN
+        } else if r == 11 && c == 18 {
+            f32::INFINITY
+        } else {
+            280.0 + 18.0 * (r as f32 * 0.21).sin() * (c as f32 * 0.17).cos()
+        }
+    });
+    // Fortran-ordered copy forces `as_slice() == None` (the strided fallback path).
+    let mut fortran = Array2::<f32>::zeros((24, 36).f());
+    fortran.assign(&field);
+    assert!(field.as_slice().is_some());
+    assert!(fortran.as_slice().is_none());
+
+    // 1. regular_global: separable global, separable zoomed, and direct downsampled (`touched >= 3*width`)
+    for (size, bounds) in [
+        ((72, 48), (-180.0, 180.0, -90.0, 90.0)),
+        ((48, 32), (140.0, 230.0, -85.0, 85.0)),
+        ((6, 12), (-180.0, 180.0, -90.0, 90.0)),
+    ] {
+        let a = regular_global(field.view(), size, bounds).unwrap();
+        let b = regular_global(fortran.view(), size, bounds).unwrap();
+        assert_eq!(a.mapv(f32::to_bits), b.mapv(f32::to_bits));
+    }
+
+    // 2. regional: interior, edges, out-of-domain, and NaN/Inf footprints
+    let (w, h) = (40usize, 30usize);
+    let x = Array1::from_shape_fn(w * h, |i| -0.75 + (i % w) as f64 * (37.5 / w as f64));
+    let y = Array1::from_shape_fn(w * h, |i| -0.75 + (i / w) as f64 * (25.5 / h as f64));
+    let ra = regional(field.view(), x.view(), y.view(), (w, h)).unwrap();
+    let rb = regional(fortran.view(), x.view(), y.view(), (w, h)).unwrap();
+    assert_eq!(ra.mapv(f32::to_bits), rb.mapv(f32::to_bits));
+
+    // 3. regular_global_ptype and regional_ptype: dry, constant wet, mixed categories, boundary rows
+    let scale = PtypeScale {
+        stride: 10.0,
+        floor: 0.01,
+        clamp: 9.9,
+    };
+    let ptype = Array2::from_shape_fn((24, 36), |(r, c)| match (r % 6, c % 7) {
+        (0..=1, 0..=2) => f32::NAN,
+        (2..=3, 3..=5) => 12.5, // constant wet interior blocks
+        _ => ((r + c) % 4) as f32 * 10.0 + ((r * 3 + c) % 9) as f32 * 0.25,
+    });
+    let mut ptype_f = Array2::<f32>::zeros((24, 36).f());
+    ptype_f.assign(&ptype);
+    for (size, bounds) in [
+        ((72, 48), (-180.0, 180.0, -90.0, 90.0)),
+        ((48, 32), (140.0, 230.0, -90.0, 90.0)),
+        ((8, 16), (-180.0, 180.0, -90.0, 90.0)),
+    ] {
+        let a = regular_global_ptype(ptype.view(), size, bounds, scale).unwrap();
+        let b = regular_global_ptype(ptype_f.view(), size, bounds, scale).unwrap();
+        assert_eq!(a.mapv(f32::to_bits), b.mapv(f32::to_bits));
+    }
+    let pa = regional_ptype(ptype.view(), x.view(), y.view(), (w, h), scale).unwrap();
+    let pb = regional_ptype(ptype_f.view(), x.view(), y.view(), (w, h), scale).unwrap();
+    assert_eq!(pa.mapv(f32::to_bits), pb.mapv(f32::to_bits));
+
+    // Verify zero/negative-zero constant squares with zero floor match strided path bit-for-bit.
+    let zero_scale = PtypeScale {
+        stride: 10.0,
+        floor: 0.0,
+        clamp: 9.9,
+    };
+    let signed_zeros = array![[0.0, -0.0, 0.0, -0.0], [-0.0, 0.0, -0.0, 0.0]];
+    let mut signed_zeros_f = Array2::<f32>::zeros((2, 4).f());
+    signed_zeros_f.assign(&signed_zeros);
+    let zx = array![0.25, 1.5, 2.75];
+    let zy = array![0.5, 0.5, 0.5];
+    let za = regional_ptype(
+        signed_zeros.view(),
+        zx.view(),
+        zy.view(),
+        (3, 1),
+        zero_scale,
+    )
+    .unwrap();
+    let zb = regional_ptype(
+        signed_zeros_f.view(),
+        zx.view(),
+        zy.view(),
+        (3, 1),
+        zero_scale,
+    )
+    .unwrap();
+    assert_eq!(za.mapv(f32::to_bits), zb.mapv(f32::to_bits));
+
+    // Verify separable vs non-separable 16-term scalar sum stays within <= 1 ULP in f32
+    // with identical NaN footprints across interior, boundary, and wrapped pixels.
+    let ref_bicubic = |inner: [f32; 4],
+                       (tx, ty): (f64, f64),
+                       (nx, ny): (usize, usize),
+                       sample: &dyn Fn(usize, isize) -> f64|
+     -> f32 {
+        if !inner[2 * ny + nx].is_finite() {
+            return f32::NAN;
+        }
+        let wx = catmull_rom_weights(tx);
+        let wy = catmull_rom_weights(ty);
+        let mut cubic = 0.0;
+        for (uy, &wy_val) in wy.iter().enumerate() {
+            let oy = uy as isize - 1;
+            for (ux, &wx_val) in wx.iter().enumerate() {
+                cubic += sample(ux, oy) * wx_val * wy_val;
+            }
+        }
+        finish_bicubic_scalar(inner, tx, ty, cubic)
+    };
+    let global_out = regular_global(field.view(), (48, 32), (140.0, 230.0, -90.0, 90.0)).unwrap();
+    let cols_ref = global_columns(48, 140.0, 90.0, 36);
+    for row_idx in 0..32 {
+        let (top, ty) = global_row(row_idx, 32, -90.0, 90.0, 24);
+        let bottom = (top + 1).min(23);
+        let near_y = usize::from(ty >= 0.5);
+        for (col_idx, col) in cols_ref.iter().enumerate() {
+            let [_, left, right, _] = col.xs;
+            let inner = [
+                field[[top, left]],
+                field[[top, right]],
+                field[[bottom, left]],
+                field[[bottom, right]],
+            ];
+            let expected = ref_bicubic(inner, (col.tx, ty), (col.near_x, near_y), &|sx, oy| {
+                extrap_axis(top as isize + oy, 24, |ry| {
+                    f64::from(field[[ry, col.xs[sx]]])
+                })
+            });
+            let actual = global_out[[row_idx, col_idx]];
+            assert_eq!(actual.is_nan(), expected.is_nan());
+            if !actual.is_nan() {
+                assert!(actual.to_bits().abs_diff(expected.to_bits()) <= 1);
+            }
+        }
+    }
+}

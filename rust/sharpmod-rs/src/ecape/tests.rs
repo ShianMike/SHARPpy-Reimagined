@@ -332,3 +332,165 @@ fn zero_cape_and_duplicate_wind_pressure_profiles_preserve_exact_ecape_semantics
     );
     assert_eq!(base_vals, deep_vals);
 }
+
+#[test]
+fn nonmonotonic_heights_preserve_scalar_inflow_membership_and_table_rejection() {
+    fn reference_interpolate(x: &[f64], y: &[f64], target: f64) -> f64 {
+        let upper = x.partition_point(|&v| v < target);
+        if upper == 0 {
+            return y[0];
+        }
+        if upper == x.len() {
+            return y[y.len() - 1];
+        }
+        let lo = upper - 1;
+        y[lo] + (y[upper] - y[lo]) * (target - x[lo]) / (x[upper] - x[lo])
+    }
+
+    fn reference_mean(
+        p: &[f64],
+        z: &[f64],
+        u: &[f64],
+        v: &[f64],
+        bottom: f64,
+        top: f64,
+    ) -> Option<[f64; 2]> {
+        if bottom < z[0] || top > z[z.len() - 1] && !thermodynamics::close(top, z[z.len() - 1]) {
+            return None;
+        }
+        let pb = reference_interpolate(z, p, bottom);
+        let pt = reference_interpolate(z, p, top);
+        let mut pressures: Vec<_> = p
+            .iter()
+            .copied()
+            .filter(|&pres| {
+                (pres < pb || thermodynamics::close(pres, pb))
+                    && (pres > pt || thermodynamics::close(pres, pt))
+            })
+            .collect();
+        for bound in [pb, pt] {
+            if !pressures
+                .iter()
+                .any(|&pres| thermodynamics::close(bound, pres))
+            {
+                pressures.push(bound);
+            }
+        }
+        pressures.sort_by(|a, b| a.total_cmp(b));
+        let logp: Vec<_> = p.iter().rev().map(|pres| pres.ln()).collect();
+        let columns = [u, v].map(|data| data.iter().rev().copied().collect::<Vec<_>>());
+        Some(columns.map(|data| {
+            let values: Vec<_> = pressures
+                .iter()
+                .map(|pres| reference_interpolate(&logp, &data, pres.ln()))
+                .collect();
+            pressures
+                .windows(2)
+                .zip(values.windows(2))
+                .map(|(pr, w)| (w[0] + w[1]) * 0.5 * (pr[1] - pr[0]))
+                .sum::<f64>()
+                / (pressures[pressures.len() - 1] - pressures[0])
+        }))
+    }
+
+    fn reference_storm_relative(
+        p: &[f64],
+        z: &[f64],
+        u: &[f64],
+        v: &[f64],
+    ) -> Option<(f64, [f64; 2])> {
+        let base = z[0];
+        let motion = reference_mean(p, z, u, v, base, base + 6000.)?;
+        let lower = reference_mean(p, z, u, v, base, base + 500.)?;
+        let upper = reference_mean(p, z, u, v, base + 5500., base + 6000.)?;
+        let shear = [upper[0] - lower[0], upper[1] - lower[1]];
+        let magnitude = shear[0].hypot(shear[1]);
+        let storm = [
+            motion[0] + 7.5 * shear[1] / magnitude,
+            motion[1] - 7.5 * shear[0] / magnitude,
+        ];
+        let mut sum = 0.;
+        let mut count = 0;
+        for i in 0..z.len() {
+            if z[i] >= base && z[i] <= base + 1000. {
+                sum += (u[i] - storm[0]).hypot(v[i] - storm[1]);
+                count += 1;
+            }
+        }
+        let mean = sum / f64::from(count);
+        mean.is_finite().then_some((mean, storm))
+    }
+
+    let fixture = fixtures();
+    let case = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "unstable")
+        .unwrap();
+    let mut nonmonotonic = columns(case);
+    // Level 1 jumps above 1 km AGL (1250 m) before level 2 dips back inside
+    // the 0-1 km inflow layer (850 m) with a distinct wind vector.
+    nonmonotonic[1][1] = 1250.0;
+    nonmonotonic[1][2] = 850.0;
+    nonmonotonic[4][2] = -35.0;
+    nonmonotonic[5][2] = 42.0;
+
+    let u_mps: Vec<f64> = nonmonotonic[4]
+        .iter()
+        .map(|&val| val / KNOTS_PER_MPS)
+        .collect();
+    let v_mps: Vec<f64> = nonmonotonic[5]
+        .iter()
+        .map(|&val| val / KNOTS_PER_MPS)
+        .collect();
+    let (expected_sr, storm) =
+        reference_storm_relative(&nonmonotonic[0], &nonmonotonic[1], &u_mps, &v_mps).unwrap();
+    let truncated_first_only = (u_mps[0] - storm[0]).hypot(v_mps[0] - storm[1]);
+    assert!(
+        (expected_sr - truncated_first_only).abs() > 5.0,
+        "post-excursion 0-1 km wind must materially alter storm-relative inflow"
+    );
+
+    let blocks = building_blocks(nonmonotonic.clone()).unwrap().unwrap();
+    assert!(blocks.cape > 0.0);
+    assert_eq!(
+        blocks.sr_wind.unwrap().to_bits(),
+        expected_sr.to_bits(),
+        "building_blocks must preserve full 0-1 km layer membership on non-monotonic heights"
+    );
+
+    // The parcel-table path validates monotonic heights for positive-CAPE rows
+    // while preserving zero ECAPE on zero-CAPE rows.
+    let table_parcels = [
+        ParcelBounds {
+            cape: 2000.,
+            lfc_agl: 900.,
+            el_agl: 9000.,
+        },
+        ParcelBounds {
+            cape: 0.,
+            lfc_agl: f64::NAN,
+            el_agl: f64::NAN,
+        },
+    ];
+    assert_eq!(
+        parcel_values(
+            nonmonotonic.each_ref().map(Vec::as_slice),
+            0,
+            -9999.,
+            &table_parcels
+        ),
+        vec![None, Some(0.)]
+    );
+
+    // Also verify bit-exact parity with the un-truncated reference when heights
+    // reverse across the 5.5-6 km bound with a near-6 km top level.
+    let p_edge = [1000.0, 900.0, 800.0, 700.0, 600.0, 500.0];
+    let z_edge = [0.0, 1400.0, 700.0, 6400.0, 5600.0, 5999.99];
+    let u_edge = [-4.0, 8.0, -12.0, 22.0, 18.0, 27.0];
+    let v_edge = [6.0, 14.0, 19.0, 9.0, 4.0, -3.0];
+    let (expected_edge, _) = reference_storm_relative(&p_edge, &z_edge, &u_edge, &v_edge).unwrap();
+    let actual_edge = inflow::storm_relative(&p_edge, &z_edge, &u_edge, &v_edge).unwrap();
+    assert_eq!(actual_edge.to_bits(), expected_edge.to_bits());
+}

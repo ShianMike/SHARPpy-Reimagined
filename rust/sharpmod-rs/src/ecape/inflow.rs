@@ -54,7 +54,8 @@ fn mean_prepared(
     let pt = interpolate(z, p, top);
     pressures.clear();
     pressures.extend(
-        p.iter()
+        p[..logp.len()]
+            .iter()
             .copied()
             .filter(|&pres| (pres < pb || close(pres, pb)) && (pres > pt || close(pres, pt))),
     );
@@ -96,24 +97,14 @@ pub(super) fn storm_relative(p: &[f64], z: &[f64], u: &[f64], v: &[f64]) -> Opti
         .min(p.len())
         .max(1);
     let logp: Vec<f64> = p[..active_len].iter().map(|&pres| pres.ln()).collect();
-    let p_sub = &p[..active_len];
     let u_sub = &u[..active_len];
     let v_sub = &v[..active_len];
     let mut pressures = Vec::with_capacity(active_len + 2);
 
-    let motion = mean_prepared(p_sub, z, &logp, u_sub, v_sub, base, top_6km, &mut pressures)?;
-    let lower = mean_prepared(
-        p_sub,
-        z,
-        &logp,
-        u_sub,
-        v_sub,
-        base,
-        base + 500.,
-        &mut pressures,
-    )?;
+    let motion = mean_prepared(p, z, &logp, u_sub, v_sub, base, top_6km, &mut pressures)?;
+    let lower = mean_prepared(p, z, &logp, u_sub, v_sub, base, base + 500., &mut pressures)?;
     let upper = mean_prepared(
-        p_sub,
+        p,
         z,
         &logp,
         u_sub,
@@ -128,14 +119,13 @@ pub(super) fn storm_relative(p: &[f64], z: &[f64], u: &[f64], v: &[f64]) -> Opti
         motion[0] + 7.5 * shear[1] / magnitude,
         motion[1] - 7.5 * shear[0] / magnitude,
     ];
+    // Reported heights are not guaranteed monotonic on the scalar building-blocks
+    // path, so scan the full column to preserve MetPy's 0-1 km layer membership.
     let mut sum = 0.;
     let mut count = 0;
     let top_1km = base + 1000.;
     for i in 0..z.len() {
-        if z[i] > top_1km {
-            break;
-        }
-        if z[i] >= base {
+        if z[i] >= base && z[i] <= top_1km {
             sum += (u[i] - storm[0]).hypot(v[i] - storm[1]);
             count += 1;
         }

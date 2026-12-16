@@ -91,12 +91,43 @@ impl<'a> OwnedOrBorrowed<'a> {
             Self::Owned(buffer) => buffer.as_view(),
         }
     }
+
+    #[inline]
+    pub fn into_owned(self) -> Buffer {
+        match self {
+            Self::Borrowed(BufferView::Single(values)) => Buffer::Single(values.to_vec()),
+            Self::Borrowed(BufferView::Double(values)) => Buffer::Double(values.to_vec()),
+            Self::Owned(buffer) => buffer,
+        }
+    }
 }
 
 pub(crate) struct GridViews<'a> {
     pub shape: Vec<usize>,
     pub buffers: Vec<OwnedOrBorrowed<'a>>,
     pub cells: usize,
+}
+
+impl<'a> GridViews<'a> {
+    #[inline]
+    pub fn all_owned(&self) -> bool {
+        self.buffers
+            .iter()
+            .all(|entry| matches!(entry, OwnedOrBorrowed::Owned(_)))
+    }
+
+    /// Move already-materialized buffers without copying, snapshotting only borrowed slices.
+    pub fn into_owned(self) -> Grids {
+        Grids {
+            shape: self.shape,
+            buffers: self
+                .buffers
+                .into_iter()
+                .map(OwnedOrBorrowed::into_owned)
+                .collect(),
+            cells: self.cells,
+        }
+    }
 }
 
 pub(crate) enum OutputBuffer {
@@ -421,6 +452,27 @@ mod tests {
                 assert_eq!(views.buffers[1].as_view().value(idx), expected);
                 assert_eq!(views.buffers[2].as_view().value(idx), expected);
                 assert_eq!(views.buffers[3].as_view().value(idx), 10.0);
+            }
+
+            let owned_f32_ptr = match &views.buffers[1] {
+                OwnedOrBorrowed::Owned(Buffer::Single(values)) => values.as_ptr(),
+                _ => panic!("expected materialized Single buffer"),
+            };
+            let owned = views.into_owned();
+            assert!(matches!(
+                &owned.buffers[1],
+                Buffer::Single(values) if values.as_ptr() == owned_f32_ptr
+            ));
+            assert!(matches!(
+                &owned.buffers[3],
+                Buffer::Single(values) if values.len() == 1 && values[0] == 10.0
+            ));
+            for idx in 0..6 {
+                let expected = (idx + 1) as f64;
+                assert_eq!(owned.buffers[0].value(idx), expected);
+                assert_eq!(owned.buffers[1].value(idx), expected);
+                assert_eq!(owned.buffers[2].value(idx), expected);
+                assert_eq!(owned.buffers[3].value(idx), 10.0);
             }
         });
     }

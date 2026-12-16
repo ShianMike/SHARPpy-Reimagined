@@ -187,6 +187,7 @@ fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
     let p_pa: Vec<f32> = (0..n)
         .map(|i| 70_000.0 + (i % 350) as f32 * 100.0)
         .collect();
+    let p_pa_f64: Vec<f64> = p_pa.iter().map(|&v| f64::from(v) + 1e-4).collect();
 
     for kind in [
         Diagnostic::Ehi,
@@ -217,7 +218,7 @@ fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
         let OutputBuffer::Single(got_f32) = evaluate_views(kind, &views_f32, n, true) else {
             panic!("expected Single output");
         };
-        for i in 0..n {
+        for (i, &actual) in got_f32.iter().enumerate() {
             let expected = if matches!(kind, Diagnostic::PrecipitationType) {
                 precipitation_type(views_f32[0].value(i) as f32, views_f32[1].value(i))
             } else {
@@ -227,11 +228,12 @@ fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
                 }
                 evaluate(kind, &v)
             };
-            assert_eq!(got_f32[i].is_nan(), expected.is_nan());
+            assert_eq!(actual.is_nan(), expected.is_nan());
             if !expected.is_nan() {
-                assert_eq!(got_f32[i].to_bits(), expected.to_bits());
+                assert_eq!(actual.to_bits(), expected.to_bits());
             }
         }
+        assert!(got_f32.iter().any(|v| v.is_finite()));
 
         // 2. Scalar-broadcast f32 (or mixed single rate + f64 flag for PrecipitationType)
         let scalar_flag = [1.0_f64];
@@ -245,7 +247,7 @@ fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
         let OutputBuffer::Single(got_mixed) = evaluate_views(kind, &mixed_views, n, true) else {
             panic!("expected Single output");
         };
-        for i in 0..n {
+        for (i, &actual) in got_mixed.iter().enumerate() {
             let expected = if matches!(kind, Diagnostic::PrecipitationType) {
                 precipitation_type(mixed_views[0].value(i) as f32, mixed_views[1].value(i))
             } else {
@@ -255,11 +257,12 @@ fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
                 }
                 evaluate(kind, &v)
             };
-            assert_eq!(got_mixed[i].is_nan(), expected.is_nan());
+            assert_eq!(actual.is_nan(), expected.is_nan());
             if !expected.is_nan() {
-                assert_eq!(got_mixed[i].to_bits(), expected.to_bits());
+                assert_eq!(actual.to_bits(), expected.to_bits());
             }
         }
+        assert!(got_mixed.iter().any(|v| v.is_finite()));
 
         // 3. Double precision path
         let views_f64: Vec<BufferView<'_>> = match kind {
@@ -268,7 +271,7 @@ fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
                 BufferView::Double(&flags_f64),
             ],
             Diagnostic::ThetaE => vec![
-                BufferView::Double(&f64_cols[1]),
+                BufferView::Double(&p_pa_f64),
                 BufferView::Double(&f64_cols[1]),
                 BufferView::Double(&f64_cols[2]),
             ],
@@ -279,7 +282,7 @@ fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
         let OutputBuffer::Double(got_f64) = evaluate_views(kind, &views_f64, n, false) else {
             panic!("expected Double output");
         };
-        for i in 0..n {
+        for (i, &actual) in got_f64.iter().enumerate() {
             let expected = if matches!(kind, Diagnostic::PrecipitationType) {
                 precipitation_type(views_f64[0].value(i), views_f64[1].value(i))
             } else {
@@ -289,10 +292,11 @@ fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
                 }
                 evaluate(kind, &v)
             };
-            assert_eq!(got_f64[i].is_nan(), expected.is_nan());
+            assert_eq!(actual.is_nan(), expected.is_nan());
             if !expected.is_nan() {
-                assert_eq!(got_f64[i].to_bits(), expected.to_bits());
+                assert_eq!(actual.to_bits(), expected.to_bits());
             }
         }
+        assert!(got_f64.iter().any(|v| v.is_finite()));
     }
 }

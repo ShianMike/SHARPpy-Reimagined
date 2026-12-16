@@ -7,7 +7,8 @@ Optimized the native map-overlay raster, browser field quantization, and derived
 1. **Zero-copy C-contiguous NumPy view borrowing (`numeric_grid.rs`, `map_raster_bindings.rs`, `map_diagnostic_bindings.rs`)**:
    - Added `BufferView<'a>`, `broadcast_views`, and `OutputBuffer` / `output_buffer`.
    - C-contiguous matching-shape and 1-element scalar NumPy arrays are borrowed directly under the GIL instead of being copied into owned `Vec`s (`~53 MiB` saved on 7-input `stp-surface-lcl`), while Fortran-ordered, strided, and non-scalar broadcast views continue to materialize in logical row-major order.
-   - `draw_map_contours` modifies C-contiguous non-overlapping RGBA buffers in-place instead of round-tripping `read_rgba` + `write_rgba` (`~16 MiB` saved on `1059 × 1799`).
+   - `draw_map_contours` modifies C-contiguous non-overlapping RGBA buffers in-place instead of round-tripping `read_rgba` + `write_rgba` (`~16 MiB` saved on `1059 × 1799`), and reuses already-materialized `GridViews::into_owned` field buffers on its detached strided/aliased fallback path.
+   - Heavy transcendental `ThetaE` and already-materialized views execute inside `py.detach`, while 1.6–6.7 ms zero-copy kernels keep borrowed NumPy slices sound under the GIL and yield via `py.detach` once borrows are dropped so pending bridge control/cancellation requests run before post-call cancellation checks.
    - Single-precision diagnostics emit `Vec<f32>` directly (`OutputBuffer::Single`) instead of building a `Vec<f64>` and copying/truncating to `Vec<f32>` (`~15 MiB` saved).
 
 2. **Monotonic LUT construction, slice-specialized colorization, and compact contour scanning (`map_raster.rs`)**:

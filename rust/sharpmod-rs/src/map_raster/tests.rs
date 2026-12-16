@@ -134,9 +134,11 @@ fn thick_contours_cross_row_bands_once_without_wrapping_or_filling_diagonals() {
         let mut rgba = vec![33; 4 * 3 * 65];
         draw_contours(&mut rgba, &field, 65, 3, 4., [1, 2, 3], thickness);
         let marked: Vec<_> = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
-            .filter_map(|(i, pixel)| (pixel == [1, 2, 3, 255]).then_some(i))
+            .filter_map(|(i, &pixel)| (pixel == [1, 2, 3, 255]).then_some(i))
             .collect();
         assert_eq!(marked, expected);
     }
@@ -231,16 +233,55 @@ fn optimized_lut_colorize_and_contours_match_reference_bit_for_bit() {
                 ref_lut(&parsed_stops, stepped, size)
             );
         }
+        // Extreme finite bounds overflow `high - low` to infinity, making sample 0 `0.0 * inf + low = NaN`.
+        let extreme_stops: Vec<(f64, String)> = vec![
+            (-f64::MAX, "#123456".into()),
+            (0.0, "#654321".into()),
+            (f64::MAX, "#abcdef".into()),
+        ];
+        let parsed_extreme: Vec<(f64, [u8; 3])> = extreme_stops
+            .iter()
+            .map(|(v, s)| (*v, rgb(s).unwrap()))
+            .collect();
+        let extreme_pal = Palette::new(extreme_stops, stepped, None, None).unwrap();
+        for size in [2, 3, 256] {
+            let table = extreme_pal.lut(size).unwrap();
+            assert_eq!(table, ref_lut(&parsed_extreme, stepped, size));
+            if stepped {
+                assert_eq!(&table[..4], &[0xab, 0xcd, 0xef, 255]);
+            } else {
+                assert_eq!(&table[..4], &[0x12, 0x34, 0x56, 255]);
+            }
+        }
+        if !stepped {
+            let pixels = extreme_pal
+                .colorize(&Buffer::Double(vec![f64::NAN, 0.0, f64::MAX]), 3, 2)
+                .unwrap();
+            assert_eq!(
+                pixels,
+                [
+                    0x12, 0x34, 0x56, 0, // NaN keeps slot 0's first-stop RGB with alpha 0
+                    0x12, 0x34, 0x56, 255, // finite sample with infinite span uses LUT slot 0
+                    0x12, 0x34, 0x56,
+                    255, // inf / inf -> NaN -> LUT slot 0 (first-stop RGB, not black)
+                ]
+            );
+        }
     }
 
-    // Verify draw_contours on multi-band f32 & f64 grids with NaNs, thin & thick, and subnormal fallback.
+    // Verify draw_contours on multi-band f32 & f64 grids with NaNs, 0.0, sign crossings, thin & thick,
+    // and positive f64 intervals below f32 subnormal precision that narrow to 0.0_f32 and hit the fallback.
     let (h, w) = (80, 96);
     let data_f32: Vec<f32> = (0..h * w)
         .map(|i| {
             if i % 41 == 0 {
                 f32::NAN
+            } else if i % 53 == 0 {
+                0.0
+            } else if i % 67 == 0 {
+                -12.5
             } else {
-                1000.0 + 18.0 * ((i / w) as f32 * 0.08).sin() * ((i % w) as f32 * 0.07).cos()
+                18.0 * ((i / w) as f32 * 0.08).sin() * ((i % w) as f32 * 0.07).cos()
             }
         })
         .collect();
@@ -290,10 +331,15 @@ fn optimized_lut_colorize_and_contours_match_reference_bit_for_bit() {
     };
     for buf in [Buffer::Single(data_f32), Buffer::Double(data_f64)] {
         for thickness in [1.2, 2.0] {
-            for interval in [4.0, 1e-45] {
+            for interval in [4.0, 1e-45, 1e-46, 1e-100] {
                 let mut got = vec![17u8; h * w * 4];
                 draw_contours(&mut got, &buf, h, w, interval, [10, 20, 30], thickness);
                 let want = ref_contours(&buf, interval, thickness);
+                assert!(
+                    want.as_chunks::<4>().0.contains(&[10, 20, 30, 255]),
+                    "expected reference contours for single={} interval={interval:e}",
+                    buf.single(),
+                );
                 assert_eq!(got, want);
             }
         }

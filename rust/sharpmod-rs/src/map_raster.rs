@@ -90,10 +90,14 @@ impl Palette {
                 } else {
                     index as f64 * step + low
                 };
-                while seg < last_seg && self.edges[seg + 1] <= value {
-                    seg += 1;
-                }
-                let color = self.colors[seg];
+                let color = if value.is_nan() {
+                    self.colors[last_seg]
+                } else {
+                    while seg < last_seg && self.edges[seg + 1] <= value {
+                        seg += 1;
+                    }
+                    self.colors[seg]
+                };
                 *pixel = [color[0], color[1], color[2], 255];
             }
             return Ok(output);
@@ -129,7 +133,7 @@ impl Palette {
             } else {
                 index as f64 * step + low
             };
-            let color = if value < self.edges[0] {
+            let color = if value.is_nan() || value < self.edges[0] {
                 self.colors[0]
             } else if value >= self.edges[last_idx] {
                 self.colors[last_idx]
@@ -321,69 +325,67 @@ pub(crate) fn draw_contours(
     );
 }
 
-#[inline]
-fn mark_contour_row(
-    pixels: &mut [[u8; 4]],
-    curr: &[f64],
-    below: &[f64],
+#[derive(Clone, Copy)]
+struct ContourRow {
     width: usize,
     y: usize,
     start: usize,
     end: usize,
     ink: [u8; 4],
     thick: bool,
-) {
-    for x in 0..width {
+}
+
+#[inline]
+fn mark_contour_row(pixels: &mut [[u8; 4]], curr: &[f64], below: &[f64], row: ContourRow) {
+    for x in 0..row.width {
         let current = curr[x];
         if current.is_nan() {
             continue;
         }
-        let right = if x + 1 < width { curr[x + 1] } else { f64::NAN };
+        let right = if x + 1 < row.width {
+            curr[x + 1]
+        } else {
+            f64::NAN
+        };
         let down = below[x];
         if (!right.is_nan() && right != current) || (!down.is_nan() && down != current) {
-            if y >= start {
-                let local = (y - start) * width + x;
-                pixels[local] = ink;
-                if thick && x + 1 < width {
-                    pixels[local + 1] = ink;
+            if row.y >= row.start {
+                let local = (row.y - row.start) * row.width + x;
+                pixels[local] = row.ink;
+                if row.thick && x + 1 < row.width {
+                    pixels[local + 1] = row.ink;
                 }
             }
-            if thick && y + 1 < end {
-                pixels[(y + 1 - start) * width + x] = ink;
+            if row.thick && row.y + 1 < row.end {
+                pixels[(row.y + 1 - row.start) * row.width + x] = row.ink;
             }
         }
     }
 }
 
 #[inline]
-fn mark_contour_row_f32(
-    pixels: &mut [[u8; 4]],
-    curr: &[f32],
-    below: &[f32],
-    width: usize,
-    y: usize,
-    start: usize,
-    end: usize,
-    ink: [u8; 4],
-    thick: bool,
-) {
-    for x in 0..width {
+fn mark_contour_row_f32(pixels: &mut [[u8; 4]], curr: &[f32], below: &[f32], row: ContourRow) {
+    for x in 0..row.width {
         let current = curr[x];
         if current.is_nan() {
             continue;
         }
-        let right = if x + 1 < width { curr[x + 1] } else { f32::NAN };
+        let right = if x + 1 < row.width {
+            curr[x + 1]
+        } else {
+            f32::NAN
+        };
         let down = below[x];
         if (!right.is_nan() && right != current) || (!down.is_nan() && down != current) {
-            if y >= start {
-                let local = (y - start) * width + x;
-                pixels[local] = ink;
-                if thick && x + 1 < width {
-                    pixels[local + 1] = ink;
+            if row.y >= row.start {
+                let local = (row.y - row.start) * row.width + x;
+                pixels[local] = row.ink;
+                if row.thick && x + 1 < row.width {
+                    pixels[local + 1] = row.ink;
                 }
             }
-            if thick && y + 1 < end {
-                pixels[(y + 1 - start) * width + x] = ink;
+            if row.thick && row.y + 1 < row.end {
+                pixels[(row.y + 1 - row.start) * row.width + x] = row.ink;
             }
         }
     }
@@ -436,7 +438,17 @@ pub(crate) fn draw_contours_view(
                     for y in (start.saturating_sub(usize::from(thick))..end).rev() {
                         fill_levels(&mut curr, &slice[y * width..(y + 1) * width]);
                         mark_contour_row_f32(
-                            pixels, &curr, &below, width, y, start, end, ink, thick,
+                            pixels,
+                            &curr,
+                            &below,
+                            ContourRow {
+                                width,
+                                y,
+                                start,
+                                end,
+                                ink,
+                                thick,
+                            },
                         );
                         std::mem::swap(&mut below, &mut curr);
                     }
@@ -470,7 +482,19 @@ pub(crate) fn draw_contours_view(
                     }
                     for y in (start.saturating_sub(usize::from(thick))..end).rev() {
                         fill_levels(&mut curr, &slice[y * width..(y + 1) * width]);
-                        mark_contour_row(pixels, &curr, &below, width, y, start, end, ink, thick);
+                        mark_contour_row(
+                            pixels,
+                            &curr,
+                            &below,
+                            ContourRow {
+                                width,
+                                y,
+                                start,
+                                end,
+                                ink,
+                                thick,
+                            },
+                        );
                         std::mem::swap(&mut below, &mut curr);
                     }
                 });

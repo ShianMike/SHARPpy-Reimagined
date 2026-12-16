@@ -55,14 +55,31 @@ fn colorize_map_field<'py>(
 ) -> PyResult<Bound<'py, PyArrayDyn<u8>>> {
     let palette = palette.palette()?;
     let inputs = [field];
-    let mut grids = numeric_grid::broadcast_views(&inputs)?;
+    let grids = numeric_grid::broadcast_views(&inputs)?;
+    if grids.all_owned() {
+        let mut owned = grids.into_owned();
+        drop(inputs);
+        let pixels = py
+            .detach(|| palette.colorize_view(owned.buffers[0].as_view(), owned.cells, size))
+            .map_err(PyValueError::new_err)?;
+        owned.shape.push(4);
+        return Ok(ArrayD::from_shape_vec(IxDyn(&owned.shape), pixels)
+            .expect("preserved raster dimensions")
+            .into_pyarray(py));
+    }
     let pixels = palette
         .colorize_view(grids.buffers[0].as_view(), grids.cells, size)
         .map_err(PyValueError::new_err)?;
-    grids.shape.push(4);
-    Ok(ArrayD::from_shape_vec(IxDyn(&grids.shape), pixels)
-        .expect("preserved raster dimensions")
-        .into_pyarray(py))
+    let mut shape = grids.shape;
+    drop(grids.buffers);
+    drop(inputs);
+    // Yield the GIL once borrowed NumPy slices are dropped so pending bridge
+    // control or cancellation requests run before returning to Python.
+    let array = py.detach(|| {
+        shape.push(4);
+        ArrayD::from_shape_vec(IxDyn(&shape), pixels).expect("preserved raster dimensions")
+    });
+    Ok(array.into_pyarray(py))
 }
 
 fn read_rgba(rgba: ArrayViewD<'_, u8>) -> Vec<u8> {
@@ -137,13 +154,17 @@ fn draw_map_contours(
             map_raster::draw_contours_view(
                 rgba_slice, field_view, height, grid_width, interval, color, width,
             );
+            drop(rgba_view);
+            drop(grids);
+            drop(inputs);
+            drop(rgba);
+            py.detach(|| {});
             return Ok(());
         }
     }
     drop(rgba_view);
-    drop(grids);
-    let [field] = inputs;
-    let owned = numeric_grid::broadcast(vec![field])?;
+    let owned = grids.into_owned();
+    drop(inputs);
     let mut pixels = read_rgba(rgba.as_array());
     py.detach(|| {
         map_raster::draw_contours(
@@ -242,8 +263,21 @@ fn quantize_map_field<'py>(
 ) -> PyResult<(Bound<'py, PyBytes>, f64, f64, f64)> {
     let inputs = [values];
     let grids = numeric_grid::broadcast_views(&inputs)?;
-    let (bytes, scale, low, high) =
-        crate::map_quantization::quantize_view(grids.buffers[0].as_view(), grids.cells);
+    let (bytes, scale, low, high) = if grids.all_owned() {
+        let owned = grids.into_owned();
+        drop(inputs);
+        py.detach(|| {
+            crate::map_quantization::quantize_view(owned.buffers[0].as_view(), owned.cells)
+        })
+    } else {
+        let out = crate::map_quantization::quantize_view(grids.buffers[0].as_view(), grids.cells);
+        drop(grids);
+        drop(inputs);
+        // Yield the GIL before returning so any waiting bridge cancellation or
+        // liveness request runs prior to the caller's post-quantize check.
+        py.detach(|| {});
+        out
+    };
     Ok((PyBytes::new(py, &bytes), scale, low, high))
 }
 
@@ -318,5 +352,125 @@ mod tests {
             }
             assert_eq!(image, expected);
         }
+    }
+
+    #[test]
+    fn bindings_preserve_contiguous_and_strided_field_and_rgba_views() {
+        use numpy::{
+            ndarray::{Array2, ShapeBuilder},
+            PyArrayMethods,
+        };
+
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|py| {
+            let c_field = Array2::from_shape_vec((2, 3), vec![0.0f32, 0.0, 2.0, 0.0, 1.0, 2.0])
+                .unwrap()
+                .into_dyn()
+                .into_pyarray(py);
+            let f_field = Array2::from_shape_vec((2, 3).f(), vec![0.0f32, 0.0, 0.0, 1.0, 2.0, 2.0])
+                .unwrap()
+                .into_dyn()
+                .into_pyarray(py);
+
+            let make_params = || PaletteParameters {
+                stops: vec![(0.0, "#102030".into()), (2.0, "#f0e0d0".into())],
+                stepped: false,
+                floor: None,
+                ceiling: None,
+            };
+            let rgba_c = colorize_map_field(
+                py,
+                c_field.extract::<NumericGrid<'_>>().unwrap(),
+                make_params(),
+                16,
+            )
+            .unwrap();
+            let rgba_f = colorize_map_field(
+                py,
+                f_field.extract::<NumericGrid<'_>>().unwrap(),
+                make_params(),
+                16,
+            )
+            .unwrap();
+            assert_eq!(rgba_c.readonly().as_array(), rgba_f.readonly().as_array());
+
+            let (q_c, scale_c, low_c, high_c) =
+                quantize_map_field(py, c_field.extract::<NumericGrid<'_>>().unwrap()).unwrap();
+            let (q_f, scale_f, low_f, high_f) =
+                quantize_map_field(py, f_field.extract::<NumericGrid<'_>>().unwrap()).unwrap();
+            assert_eq!(q_c.as_bytes(), q_f.as_bytes());
+            assert_eq!((scale_c, low_c, high_c), (scale_f, low_f, high_f));
+
+            // 1. C-contiguous in-place contour path.
+            let canvas_c = Array3::<u8>::from_elem((2, 3, 4), 42)
+                .into_dyn()
+                .into_pyarray(py);
+            draw_map_contours(
+                py,
+                canvas_c.readwrite(),
+                c_field.extract::<NumericGrid<'_>>().unwrap(),
+                1.0,
+                "#010203",
+                1.2,
+            )
+            .unwrap();
+
+            // 2. Strided RGBA + Fortran field (reuses already-materialized owned field on detached fallback).
+            let mut padded = Array3::<u8>::from_elem((4, 6, 4), 99);
+            padded.slice_mut(s![1..3, 1..4, ..]).fill(42);
+            let padded_py = padded.into_pyarray(py);
+            let subview = padded_py
+                .as_any()
+                .get_item((
+                    pyo3::types::PySlice::new(py, 1, 3, 1),
+                    pyo3::types::PySlice::new(py, 1, 4, 1),
+                    pyo3::types::PySlice::full(py),
+                ))
+                .unwrap()
+                .cast_into::<PyArrayDyn<u8>>()
+                .unwrap();
+            draw_map_contours(
+                py,
+                subview.readwrite(),
+                f_field.extract::<NumericGrid<'_>>().unwrap(),
+                1.0,
+                "#010203",
+                1.2,
+            )
+            .unwrap();
+            assert_eq!(
+                canvas_c.readonly().as_array(),
+                subview.readonly().as_array()
+            );
+
+            // 3. Strided RGBA + C-contiguous field (snapshots still-borrowed field on detached fallback).
+            let mut padded2 = Array3::<u8>::from_elem((4, 6, 4), 99);
+            padded2.slice_mut(s![1..3, 1..4, ..]).fill(42);
+            let padded2_py = padded2.into_pyarray(py);
+            let subview2 = padded2_py
+                .as_any()
+                .get_item((
+                    pyo3::types::PySlice::new(py, 1, 3, 1),
+                    pyo3::types::PySlice::new(py, 1, 4, 1),
+                    pyo3::types::PySlice::full(py),
+                ))
+                .unwrap()
+                .cast_into::<PyArrayDyn<u8>>()
+                .unwrap();
+            draw_map_contours(
+                py,
+                subview2.readwrite(),
+                c_field.extract::<NumericGrid<'_>>().unwrap(),
+                1.0,
+                "#010203",
+                1.2,
+            )
+            .unwrap();
+            assert_eq!(
+                canvas_c.readonly().as_array(),
+                subview2.readonly().as_array()
+            );
+        });
     }
 }

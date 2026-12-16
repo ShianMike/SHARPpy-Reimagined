@@ -149,3 +149,150 @@ fn thetae_reuses_bolton_liquid_water_physics_and_requires_actual_surface_pressur
     }
     assert!(evaluate(Diagnostic::ThetaE, &[100000.0f64, 0.0, 288.15]).is_nan());
 }
+
+#[test]
+fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
+    use crate::numeric_grid::{BufferView, OutputBuffer};
+
+    let n = 5_000usize;
+    let f32_cols: Vec<Vec<f32>> = (0..7)
+        .map(|k| {
+            (0..n)
+                .map(|i| {
+                    if i % 37 == k {
+                        f32::NAN
+                    } else if i % 71 == k {
+                        f32::INFINITY
+                    } else {
+                        match k {
+                            0 => (i as f32 * 0.7) - 50.0,   // cape / rate / p
+                            1 => 275.0 + (i % 40) as f32,   // tmp2m / lcl / srh / flag
+                            2 => 268.0 + (i % 35) as f32,   // dpt2m / u / z700
+                            3 => 15.0 + (i % 50) as f32,    // srh / v / z500
+                            4 => -10.0 + (i % 40) as f32,   // shr_u
+                            5 => -220.0 + (i % 250) as f32, // cin / shr_v
+                            _ => -180.0 + (i % 200) as f32, // cin for stp_surface_lcl
+                        }
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let f64_cols: Vec<Vec<f64>> = f32_cols
+        .iter()
+        .map(|col| col.iter().map(|&v| f64::from(v) + 1e-7).collect())
+        .collect();
+    let flags_f32: Vec<f32> = (0..n).map(|i| (i % 3) as f32).collect();
+    let flags_f64: Vec<f64> = (0..n).map(|i| (i % 3) as f64).collect();
+    let p_pa: Vec<f32> = (0..n)
+        .map(|i| 70_000.0 + (i % 350) as f32 * 100.0)
+        .collect();
+
+    for kind in [
+        Diagnostic::Ehi,
+        Diagnostic::Scp,
+        Diagnostic::Stp,
+        Diagnostic::StpSurfaceLcl,
+        Diagnostic::SurfaceLcl,
+        Diagnostic::Lapse,
+        Diagnostic::PrecipitationType,
+        Diagnostic::ThetaE,
+    ] {
+        let arity = kind.arity();
+        // 1. Full f32 slice fast path
+        let views_f32: Vec<BufferView<'_>> = match kind {
+            Diagnostic::PrecipitationType => vec![
+                BufferView::Single(&f32_cols[0]),
+                BufferView::Single(&flags_f32),
+            ],
+            Diagnostic::ThetaE => vec![
+                BufferView::Single(&p_pa),
+                BufferView::Single(&f32_cols[1]),
+                BufferView::Single(&f32_cols[2]),
+            ],
+            _ => (0..arity)
+                .map(|k| BufferView::Single(&f32_cols[k]))
+                .collect(),
+        };
+        let OutputBuffer::Single(got_f32) = evaluate_views(kind, &views_f32, n, true) else {
+            panic!("expected Single output");
+        };
+        for i in 0..n {
+            let expected = if matches!(kind, Diagnostic::PrecipitationType) {
+                precipitation_type(views_f32[0].value(i) as f32, views_f32[1].value(i))
+            } else {
+                let mut v = [0.0f32; 7];
+                for (slot, view) in v.iter_mut().zip(&views_f32) {
+                    *slot = view.value(i) as f32;
+                }
+                evaluate(kind, &v)
+            };
+            assert_eq!(got_f32[i].is_nan(), expected.is_nan());
+            if !expected.is_nan() {
+                assert_eq!(got_f32[i].to_bits(), expected.to_bits());
+            }
+        }
+
+        // 2. Scalar-broadcast f32 (or mixed single rate + f64 flag for PrecipitationType)
+        let scalar_flag = [1.0_f64];
+        let scalar_val = [285.0_f32];
+        let mut mixed_views = views_f32.clone();
+        mixed_views[1] = if matches!(kind, Diagnostic::PrecipitationType) {
+            BufferView::Double(&scalar_flag)
+        } else {
+            BufferView::Single(&scalar_val)
+        };
+        let OutputBuffer::Single(got_mixed) = evaluate_views(kind, &mixed_views, n, true) else {
+            panic!("expected Single output");
+        };
+        for i in 0..n {
+            let expected = if matches!(kind, Diagnostic::PrecipitationType) {
+                precipitation_type(mixed_views[0].value(i) as f32, mixed_views[1].value(i))
+            } else {
+                let mut v = [0.0f32; 7];
+                for (slot, view) in v.iter_mut().zip(&mixed_views) {
+                    *slot = view.value(i) as f32;
+                }
+                evaluate(kind, &v)
+            };
+            assert_eq!(got_mixed[i].is_nan(), expected.is_nan());
+            if !expected.is_nan() {
+                assert_eq!(got_mixed[i].to_bits(), expected.to_bits());
+            }
+        }
+
+        // 3. Double precision path
+        let views_f64: Vec<BufferView<'_>> = match kind {
+            Diagnostic::PrecipitationType => vec![
+                BufferView::Double(&f64_cols[0]),
+                BufferView::Double(&flags_f64),
+            ],
+            Diagnostic::ThetaE => vec![
+                BufferView::Double(&f64_cols[1]),
+                BufferView::Double(&f64_cols[1]),
+                BufferView::Double(&f64_cols[2]),
+            ],
+            _ => (0..arity)
+                .map(|k| BufferView::Double(&f64_cols[k]))
+                .collect(),
+        };
+        let OutputBuffer::Double(got_f64) = evaluate_views(kind, &views_f64, n, false) else {
+            panic!("expected Double output");
+        };
+        for i in 0..n {
+            let expected = if matches!(kind, Diagnostic::PrecipitationType) {
+                precipitation_type(views_f64[0].value(i), views_f64[1].value(i))
+            } else {
+                let mut v = [0.0f64; 7];
+                for (slot, view) in v.iter_mut().zip(&views_f64) {
+                    *slot = view.value(i);
+                }
+                evaluate(kind, &v)
+            };
+            assert_eq!(got_f64[i].is_nan(), expected.is_nan());
+            if !expected.is_nan() {
+                assert_eq!(got_f64[i].to_bits(), expected.to_bits());
+            }
+        }
+    }
+}

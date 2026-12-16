@@ -54,9 +54,10 @@ fn colorize_map_field<'py>(
     size: usize,
 ) -> PyResult<Bound<'py, PyArrayDyn<u8>>> {
     let palette = palette.palette()?;
-    let mut grids = numeric_grid::broadcast(vec![field])?;
-    let pixels = py
-        .detach(|| palette.colorize(&grids.buffers[0], grids.cells, size))
+    let inputs = [field];
+    let mut grids = numeric_grid::broadcast_views(&inputs)?;
+    let pixels = palette
+        .colorize_view(grids.buffers[0].as_view(), grids.cells, size)
         .map_err(PyValueError::new_err)?;
     grids.shape.push(4);
     Ok(ArrayD::from_shape_vec(IxDyn(&grids.shape), pixels)
@@ -92,6 +93,14 @@ fn write_rgba(mut rgba: ArrayViewMutD<'_, u8>, pixels: Vec<u8>) {
     }
 }
 
+fn ranges_overlap(a: (*const u8, usize), b: (*const u8, usize)) -> bool {
+    let a_start = a.0 as usize;
+    let a_end = a_start.saturating_add(a.1);
+    let b_start = b.0 as usize;
+    let b_end = b_start.saturating_add(b.1);
+    a_start < b_end && b_start < a_end
+}
+
 #[pyfunction(signature=(rgba,field,interval,colour,width=1.2))]
 fn draw_map_contours(
     py: Python<'_>,
@@ -104,7 +113,8 @@ fn draw_map_contours(
     if !interval.is_finite() || interval <= 0.0 {
         return Ok(());
     }
-    let grids = numeric_grid::broadcast(vec![field])?;
+    let inputs = [field];
+    let grids = numeric_grid::broadcast_views(&inputs)?;
     if grids.shape.len() != 2
         || rgba.ndim() != 3
         || rgba.shape()[2] != 4
@@ -115,13 +125,32 @@ fn draw_map_contours(
         ));
     }
     let color = map_raster::rgb(colour).map_err(PyValueError::new_err)?;
+    let (height, grid_width) = (grids.shape[0], grids.shape[1]);
+    let field_view = grids.buffers[0].as_view();
+    let field_range = field_view.byte_range();
+    let mut rgba_view = rgba.as_array_mut();
+    let can_in_place = rgba_view
+        .as_slice()
+        .is_some_and(|slice| !ranges_overlap((slice.as_ptr(), slice.len()), field_range));
+    if can_in_place {
+        if let Some(rgba_slice) = rgba_view.as_slice_mut() {
+            map_raster::draw_contours_view(
+                rgba_slice, field_view, height, grid_width, interval, color, width,
+            );
+            return Ok(());
+        }
+    }
+    drop(rgba_view);
+    drop(grids);
+    let [field] = inputs;
+    let owned = numeric_grid::broadcast(vec![field])?;
     let mut pixels = read_rgba(rgba.as_array());
     py.detach(|| {
         map_raster::draw_contours(
             &mut pixels,
-            &grids.buffers[0],
-            grids.shape[0],
-            grids.shape[1],
+            &owned.buffers[0],
+            height,
+            grid_width,
             interval,
             color,
             width,
@@ -211,9 +240,10 @@ fn quantize_map_field<'py>(
     py: Python<'py>,
     values: NumericGrid<'py>,
 ) -> PyResult<(Bound<'py, PyBytes>, f64, f64, f64)> {
-    let grids = numeric_grid::broadcast(vec![values])?;
+    let inputs = [values];
+    let grids = numeric_grid::broadcast_views(&inputs)?;
     let (bytes, scale, low, high) =
-        py.detach(|| crate::map_quantization::quantize(&grids.buffers[0], grids.cells));
+        crate::map_quantization::quantize_view(grids.buffers[0].as_view(), grids.cells);
     Ok((PyBytes::new(py, &bytes), scale, low, high))
 }
 

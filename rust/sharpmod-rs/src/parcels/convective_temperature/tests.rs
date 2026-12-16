@@ -231,11 +231,30 @@ fn missing_surface_pressure_allows_usable_elevated_start_and_rejects_surface_sta
         );
         assert_eq!(actual_cin.to_bits(), expected_cin.to_bits(), "{name} cin");
 
-        // Starts relying on the missing surface pressure or lying in the missing gap return None.
-        assert!(
-            profile.cape((surface_pressure, 21.0, 18.0)).is_none(),
-            "{name}: surface start must return None"
-        );
+        // Non-finite, nonpositive, or below-usable-range starts return None, while a positive
+        // finite start within the usable [200.0, 925.0] range still interpolates normally even
+        // if its numeric value matches the profile columns' missing-value sentinel.
+        if surface_pressure.is_finite() && (200.0..=925.0).contains(&surface_pressure) {
+            let (cape, cin) = profile
+                .cape((surface_pressure, 21.0, 18.0))
+                .unwrap_or_else(|| panic!("{name}: usable explicit start should succeed"));
+            let (exp_cape, exp_cin) = clean_elevated.cape((surface_pressure, 21.0, 18.0)).unwrap();
+            assert_eq!(
+                cape.to_bits(),
+                exp_cape.to_bits(),
+                "{name} sentinel-start cape"
+            );
+            assert_eq!(
+                cin.to_bits(),
+                exp_cin.to_bits(),
+                "{name} sentinel-start cin"
+            );
+        } else {
+            assert!(
+                profile.cape((surface_pressure, 21.0, 18.0)).is_none(),
+                "{name}: invalid or below-usable-range start must return None"
+            );
+        }
         assert!(
             profile.cape((950.0, 21.0, 18.0)).is_none(),
             "{name}: start below lowest usable level must return None"
@@ -262,4 +281,70 @@ fn missing_surface_pressure_allows_usable_elevated_start_and_rejects_surface_sta
     )
     .unwrap();
     assert!(unmasked_zero_surface.cape(elevated_start).is_none());
+}
+
+#[test]
+fn explicit_parcel_start_ignores_profile_missing_sentinel() {
+    let start = (900.0, 21.0, 18.0);
+
+    // Intact surface with `p = 900.0` between usable `925.0` and `850.0` levels and no
+    // profile cell equal to the configured sentinel.
+    let pres = [1000.0, 925.0, 850.0, 700.0, 500.0, 200.0];
+    let hght = [0.0, 750.0, 1450.0, 3000.0, 5600.0, 11800.0];
+    let tmpc = [30.0, 24.0, 20.0, 4.0, -14.0, -55.0];
+    let dwpc = [22.0, 16.0, 10.0, -6.0, -26.0, -68.0];
+    let vtmp = [33.5, 26.2, 21.4, 4.4, -13.9, -55.0];
+    let clean = TemperatureSearch::new([&pres, &hght, &tmpc, &dwpc, &vtmp], 0, None).unwrap();
+    let (expected_cape, expected_cin) = clean.cape(start).unwrap();
+    assert!(expected_cape.is_finite() && expected_cape > 0.0);
+    assert!(expected_cin.is_finite() && expected_cin < 0.0);
+
+    for (name, sentinel) in [
+        ("pressure_matches_sentinel", 900.0),
+        ("temperature_matches_sentinel", 21.0),
+        ("dewpoint_matches_sentinel", 18.0),
+    ] {
+        let with_sentinel =
+            TemperatureSearch::new([&pres, &hght, &tmpc, &dwpc, &vtmp], 0, Some(sentinel)).unwrap();
+        let (actual_cape, actual_cin) = with_sentinel
+            .cape(start)
+            .unwrap_or_else(|| panic!("{name}: explicit start should not be masked"));
+        assert_eq!(
+            actual_cape.to_bits(),
+            expected_cape.to_bits(),
+            "{name} cape"
+        );
+        assert_eq!(actual_cin.to_bits(), expected_cin.to_bits(), "{name} cin");
+    }
+
+    // Missing surface cell `pres[sfc] == 900.0` with `missing = Some(900.0)` and explicit
+    // `p = 900.0` between usable `925.0` and `850.0` levels.
+    let clean_elevated = TemperatureSearch::new(
+        [&pres[1..], &hght[1..], &tmpc[1..], &dwpc[1..], &vtmp[1..]],
+        0,
+        None,
+    )
+    .unwrap();
+    let (expected_elevated_cape, expected_elevated_cin) = clean_elevated.cape(start).unwrap();
+    assert!(expected_elevated_cape.is_finite() && expected_elevated_cape > 0.0);
+    assert!(expected_elevated_cin.is_finite() && expected_elevated_cin < 0.0);
+
+    let pres_masked_surface = [900.0, 925.0, 850.0, 700.0, 500.0, 200.0];
+    let masked_surface = TemperatureSearch::new(
+        [&pres_masked_surface, &hght, &tmpc, &dwpc, &vtmp],
+        0,
+        Some(900.0),
+    )
+    .unwrap();
+    let (actual_elevated_cape, actual_elevated_cin) = masked_surface.cape(start).unwrap();
+    assert_eq!(
+        actual_elevated_cape.to_bits(),
+        expected_elevated_cape.to_bits()
+    );
+    assert_eq!(
+        actual_elevated_cin.to_bits(),
+        expected_elevated_cin.to_bits()
+    );
+    assert!(masked_surface.mean_mixing_ratio().is_nan());
+    assert!(masked_surface.convective_temperature(14.0).is_none());
 }

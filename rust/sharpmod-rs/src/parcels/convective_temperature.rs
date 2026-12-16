@@ -93,12 +93,14 @@ impl<'a> TemperatureSearch<'a> {
         } else {
             surface_pressure.min(p)
         };
-        if [p, t, td, top, bottom]
-            .iter()
-            .any(|&v| is_missing(v, self.missing))
+        if !p.is_finite()
             || p <= 0.
-            || bottom <= 0.
+            || !t.is_finite()
+            || !td.is_finite()
+            || is_missing(top, self.missing)
             || top <= 0.
+            || !bottom.is_finite()
+            || bottom <= 0.
             || bottom - top > MAX_PRESSURE_SPAN
         {
             return None;

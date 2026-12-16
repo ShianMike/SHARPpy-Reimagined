@@ -867,16 +867,37 @@ fn scalar_cancellation_and_rounding_midpoint_stencils_match_row_outer_reference(
     );
     assert_forced_scratch_rows(&midpoint, midpoint_bounds, &mid_glob_4x4_f);
 
-    // 6. All-`-0.0_f32` stencil (`row_max_abs == 0.0`, `bound == 0.0`): verify `-0.0` in
-    // separable collapse still triggers row-outer recomputation to `+0.0_f32` (`0x0000_0000`).
+    // 6. All-`-0.0_f32` stencil (`row_max_abs == 0.0`, `bound == 0.0`) at `tx = ty = 0.0`
+    // (pixel `[1, 1]` on `(-93, -85, 25, 33)`): unguarded separable collapse evaluates to
+    // `-0.0_f32` (`0x8000_0000`), verifying the zero-bound guard still triggers row-outer
+    // recomputation to `+0.0_f32` (`0x0000_0000`).
     let neg_zeros = Array2::from_elem((4, 4), -0.0_f32);
     let mut neg_zeros_f = Array2::<f32>::zeros((4, 4).f());
     neg_zeros_f.assign(&neg_zeros);
-    let nz_glob = regular_global(neg_zeros.view(), (4, 4), midpoint_bounds).unwrap();
-    let nz_glob_f = regular_global(neg_zeros_f.view(), (4, 4), midpoint_bounds).unwrap();
-    assert_eq!(nz_glob[[2, 1]].to_bits(), 0x0000_0000);
+    let w_zero = catmull_rom_weights(0.0);
+    let unguarded_nz_sep = {
+        let cy: [f64; 4] = std::array::from_fn(|ux| {
+            f64::from(neg_zeros[[0, ux]]) * w_zero[0]
+                + f64::from(neg_zeros[[1, ux]]) * w_zero[1]
+                + f64::from(neg_zeros[[2, ux]]) * w_zero[2]
+                + f64::from(neg_zeros[[3, ux]]) * w_zero[3]
+        });
+        cy[0] * w_zero[0] + cy[1] * w_zero[1] + cy[2] * w_zero[2] + cy[3] * w_zero[3]
+    };
+    assert_eq!((unguarded_nz_sep as f32).to_bits(), 0x8000_0000);
+
+    let nz_bounds = (-93.0, -85.0, 25.0, 33.0);
+    assert_eq!(
+        global_column(1, 4, nz_bounds.0, nz_bounds.1 - nz_bounds.0, 4).tx,
+        0.0
+    );
+    assert_eq!(global_row(1, 4, nz_bounds.2, nz_bounds.3, 4), (1, 0.0));
+    let nz_glob = regular_global(neg_zeros.view(), (4, 4), nz_bounds).unwrap();
+    let nz_glob_f = regular_global(neg_zeros_f.view(), (4, 4), nz_bounds).unwrap();
+    assert_eq!(nz_glob[[1, 1]].to_bits(), 0x0000_0000);
+    assert_eq!(nz_glob_f[[1, 1]].to_bits(), 0x0000_0000);
     assert_eq!(nz_glob.mapv(f32::to_bits), nz_glob_f.mapv(f32::to_bits));
-    assert_forced_scratch_rows(&neg_zeros, midpoint_bounds, &nz_glob_f);
+    assert_forced_scratch_rows(&neg_zeros, nz_bounds, &nz_glob_f);
 }
 
 #[test]

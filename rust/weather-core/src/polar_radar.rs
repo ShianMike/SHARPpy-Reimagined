@@ -1,7 +1,6 @@
 //! WGS84 sampling keeps the source gates and missing azimuths intact.
 
 use crate::radar_sites::RadarSite;
-use base64::{engine::general_purpose::STANDARD, Engine};
 use geographiclib_rs::{DirectGeodesic, Geodesic, InverseGeodesic};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -95,24 +94,187 @@ impl AzimuthIndex {
         Self { starts, offsets }
     }
 
-    // Return offset from the selected start and the original ray index.
-    fn lookup(&self, bearing: f64) -> (f64, usize) {
+    // Return offset from the selected start and the sorted-slot index.
+    #[inline]
+    fn lookup_sorted(&self, bearing: f64) -> (f64, usize) {
         let bucket = (bearing * f64::from(Self::PER_DEGREE)) as usize;
         let first = self.offsets[bucket];
         let end = self.offsets[bucket + 1];
-        let index = first + self.starts[first..end].partition_point(|&(start, _)| start <= bearing);
-        let (start, radial) = self.starts[if index == 0 {
+        let mut pos = first;
+        while pos < end && self.starts[pos].0 <= bearing {
+            pos += 1;
+        }
+        let slot = if pos == 0 {
             self.starts.len() - 1
         } else {
-            index - 1
-        }];
+            pos - 1
+        };
+        let start = self.starts[slot].0;
         let delta = bearing - start;
         let offset = if (0.0..360.0).contains(&delta) {
             delta
         } else {
             delta.rem_euclid(360.0)
         };
-        (offset, radial)
+        (offset, slot)
+    }
+
+    // Return offset from the selected start and the original ray index.
+    #[cfg(test)]
+    fn lookup(&self, bearing: f64) -> (f64, usize) {
+        let (offset, slot) = self.lookup_sorted(bearing);
+        (offset, self.starts[slot].1)
+    }
+}
+
+struct SlantGateTable {
+    elevation_rad: f64,
+    first_gate_m: f64,
+    gate_spacing_m: f64,
+    len: usize,
+    edges: Vec<f64>,
+    d_min: f64,
+    d_origin: f64,
+    d_max: f64,
+    inv_step: f64,
+}
+
+impl SlantGateTable {
+    const EARTH_RADIUS: f64 = 6_371_000.0 * 4.0 / 3.0;
+    const MARGIN_M: f64 = 1e-3;
+
+    fn new(elevation_deg: f64, first_gate_m: f64, gate_spacing_m: f64, len: usize) -> Self {
+        let elevation_rad = elevation_deg.to_radians();
+        let (edges, d_min, d_origin, d_max, inv_step) = if len > 0
+            && gate_spacing_m > 0.0
+            && gate_spacing_m.is_finite()
+            && first_gate_m.is_finite()
+            && elevation_deg.is_finite()
+            && (-15.0..85.0).contains(&elevation_deg)
+        {
+            let (sin_e, cos_e) = elevation_rad.sin_cos();
+            let mut edges = Vec::with_capacity(len + 1);
+            let mut valid = true;
+            for g in 0..=len {
+                let slant = first_gate_m + (g as f64 - 0.5) * gate_spacing_m;
+                let edge = if slant < -Self::MARGIN_M {
+                    -1.0
+                } else if slant <= 0.0 {
+                    0.0
+                } else {
+                    let denom = Self::EARTH_RADIUS + slant * sin_e;
+                    if denom <= 0.0 {
+                        valid = false;
+                        break;
+                    }
+                    Self::EARTH_RADIUS * (slant * cos_e / denom).atan()
+                };
+                if !edge.is_finite() {
+                    valid = false;
+                    break;
+                }
+                if let Some(&prev) = edges.last() {
+                    if edge < prev {
+                        valid = false;
+                        break;
+                    }
+                }
+                edges.push(edge);
+            }
+            if valid && edges[len] > edges[0].max(0.0) {
+                let d_min = edges[0];
+                let d_origin = d_min.max(0.0);
+                let d_max = edges[len];
+                let span = d_max - d_origin;
+                (edges, d_min, d_origin, d_max, (len as f64) / span)
+            } else {
+                (Vec::new(), 0.0, 0.0, f64::INFINITY, 0.0)
+            }
+        } else {
+            (Vec::new(), 0.0, 0.0, f64::INFINITY, 0.0)
+        };
+        Self {
+            elevation_rad,
+            first_gate_m,
+            gate_spacing_m,
+            len,
+            edges,
+            d_min,
+            d_origin,
+            d_max,
+            inv_step,
+        }
+    }
+
+    #[inline]
+    fn lookup_gate(&self, distance: f64) -> Option<usize> {
+        let len = self.len;
+        if len == 0 {
+            return None;
+        }
+        let edges = &self.edges;
+        if !edges.is_empty() {
+            if distance < self.d_min - Self::MARGIN_M || distance > self.d_max + Self::MARGIN_M {
+                return None;
+            }
+            let g = (((distance - self.d_origin) * self.inv_step) as isize)
+                .clamp(0, (len - 1) as isize) as usize;
+            if distance > edges[g] + Self::MARGIN_M && distance < edges[g + 1] - Self::MARGIN_M {
+                return Some(g);
+            }
+            if g + 1 < len
+                && distance > edges[g + 1] + Self::MARGIN_M
+                && distance < edges[g + 2] - Self::MARGIN_M
+            {
+                return Some(g + 1);
+            }
+            if g > 0
+                && distance > edges[g - 1] + Self::MARGIN_M
+                && distance < edges[g] - Self::MARGIN_M
+            {
+                return Some(g - 1);
+            }
+        }
+        let arc = distance / Self::EARTH_RADIUS;
+        let range = Self::EARTH_RADIUS * arc.sin() / (self.elevation_rad + arc).cos();
+        let gate = ((range - self.first_gate_m) / self.gate_spacing_m + 0.5).floor();
+        if gate >= 0.0 && (gate as usize) < len {
+            Some(gate as usize)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RadialMeta {
+    start: f64,
+    next_start: f64,
+    width: f64,
+    first_gate_m: f64,
+    gate_spacing_m: f64,
+    min_range_m: f64,
+    max_range_m: f64,
+    base: usize,
+    len: usize,
+    slant_idx: usize,
+}
+
+impl RadialMeta {
+    const NO_SLANT: usize = usize::MAX;
+
+    #[inline]
+    fn range_bounds(first_gate_m: f64, gate_spacing_m: f64, len: usize) -> (f64, f64) {
+        if len == 0 {
+            (f64::INFINITY, f64::NEG_INFINITY)
+        } else if gate_spacing_m > 0.0 && gate_spacing_m.is_finite() && first_gate_m.is_finite() {
+            (
+                first_gate_m - 0.500_001 * gate_spacing_m,
+                first_gate_m + (len as f64 - 0.499_999) * gate_spacing_m,
+            )
+        } else {
+            (f64::NEG_INFINITY, f64::INFINITY)
+        }
     }
 }
 
@@ -314,8 +476,9 @@ fn build_projection(
     let mut bearings = vec![0_f32; total];
     let mut ranges = vec![0_f32; total];
     let workers = if total >= 65_536 {
+        let cap = if total >= 262_144 { 12 } else { 8 };
         std::thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 4))
+            .map(|n| n.get().clamp(1, cap))
             .unwrap_or(1)
     } else {
         1
@@ -470,36 +633,106 @@ pub(crate) fn render_with_options(
             alpha[slot + 3] = 255;
         }
     }
-    let codes = sweep
-        .radials
-        .iter()
-        .map(|radial| {
-            radial
-                .values
-                .iter()
-                .map(|value| {
-                    if *value == f32::INFINITY && folded.is_some() {
-                        (1_u8, 1_u16)
-                    } else if !value.is_finite() {
-                        (0_u8, 0_u16)
-                    } else {
-                        let index = levels.index(*value);
-                        let code = (index + 2) as u16;
-                        let visual = if !wide {
-                            code as u8
-                        } else if index < opaque_start {
-                            2
-                        } else {
-                            let opaque = values.len() - opaque_start;
-                            let slots = opaque.min(253);
-                            (3 + (index - opaque_start) * (slots - 1) / (opaque - 1).max(1)) as u8
-                        };
-                        (visual, code)
-                    }
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
+    let visual_lut: Vec<u8> = if !wide {
+        (0..values.len()).map(|index| (index + 2) as u8).collect()
+    } else {
+        let opaque = values.len() - opaque_start;
+        let slots = opaque.min(253);
+        let denom = (opaque - 1).max(1);
+        (0..values.len())
+            .map(|index| {
+                if index < opaque_start {
+                    2
+                } else {
+                    (3 + (index - opaque_start) * (slots - 1) / denom) as u8
+                }
+            })
+            .collect()
+    };
+    let azimuths = AzimuthIndex::new(sweep.radials.iter().map(|r| (r.azimuth, r.width)));
+    let total_gates: usize = sweep.radials.iter().map(|r| r.values.len()).sum();
+    let mut flat_visual = Vec::with_capacity(total_gates);
+    let mut flat_code = Vec::with_capacity(if wide { total_gates } else { 0 });
+    let mut metas = Vec::with_capacity(azimuths.starts.len());
+    let mut slant_tables: Vec<SlantGateTable> = Vec::new();
+    let mut slant_keys: Vec<(u64, u64, u64, usize)> = Vec::new();
+    let mut has_slant = false;
+    let has_folded = folded.is_some();
+    let num_radials = azimuths.starts.len();
+    for (slot, &(start, radial_index)) in azimuths.starts.iter().enumerate() {
+        let radial = &sweep.radials[radial_index];
+        let next_start = if slot + 1 < num_radials {
+            azimuths.starts[slot + 1].0
+        } else {
+            360.0
+        };
+        let base = flat_visual.len();
+        let len = radial.values.len();
+        if !wide {
+            for &value in &radial.values {
+                let visual = if value == f32::INFINITY && has_folded {
+                    1_u8
+                } else if !value.is_finite() {
+                    0_u8
+                } else {
+                    visual_lut[levels.index(value)]
+                };
+                flat_visual.push(visual);
+            }
+        } else {
+            for &value in &radial.values {
+                if value == f32::INFINITY && has_folded {
+                    flat_visual.push(1_u8);
+                    flat_code.push(1_u16);
+                } else if !value.is_finite() {
+                    flat_visual.push(0_u8);
+                    flat_code.push(0_u16);
+                } else {
+                    let index = levels.index(value);
+                    flat_visual.push(visual_lut[index]);
+                    flat_code.push((index + 2) as u16);
+                }
+            }
+        }
+        let slant_idx = if let Some(el) = radial.elevation_angle {
+            has_slant = true;
+            let key = (
+                el.to_bits(),
+                radial.first_gate_m.to_bits(),
+                radial.gate_spacing_m.to_bits(),
+                len,
+            );
+            if let Some(pos) = slant_keys.iter().position(|&k| k == key) {
+                pos
+            } else {
+                let pos = slant_tables.len();
+                slant_keys.push(key);
+                slant_tables.push(SlantGateTable::new(
+                    el,
+                    radial.first_gate_m,
+                    radial.gate_spacing_m,
+                    len,
+                ));
+                pos
+            }
+        } else {
+            RadialMeta::NO_SLANT
+        };
+        let (min_range_m, max_range_m) =
+            RadialMeta::range_bounds(radial.first_gate_m, radial.gate_spacing_m, len);
+        metas.push(RadialMeta {
+            start,
+            next_start,
+            width: radial.width,
+            first_gate_m: radial.first_gate_m,
+            gate_spacing_m: radial.gate_spacing_m,
+            min_range_m,
+            max_range_m,
+            base,
+            len,
+            slant_idx,
+        });
+    }
     let (bounds, width, height) = if let Some(bounds) = options.bounds {
         if !bounds.west.is_finite()
             || !bounds.east.is_finite()
@@ -557,83 +790,166 @@ pub(crate) fn render_with_options(
         }
         (bounds, options.pixels, options.pixels)
     };
-    let azimuths = AzimuthIndex::new(sweep.radials.iter().map(|r| (r.azimuth, r.width)));
     let proj = projection(site, bounds, width, height);
     let total = width * height;
     let mut pixels = vec![0_u8; total];
     let mut grid = vec![[0_u8; 2]; if wide { total } else { 0 }];
     let workers = if total >= 262_144 {
         std::thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 4))
+            .map(|n| n.get().clamp(1, 8))
             .unwrap_or(1)
     } else {
         1
     };
     let chunk_len = total.div_ceil(workers).max(1);
-    let radials = &sweep.radials;
     let azimuths_ref = &azimuths;
-    let codes_ref = &codes;
-    std::thread::scope(|scope| {
-        let mut pixel_chunks = pixels.chunks_mut(chunk_len);
-        let mut bearing_chunks = proj.bearings.chunks(chunk_len);
-        let mut range_chunks = proj.ranges.chunks(chunk_len);
-        let mut grid_chunks = if wide {
-            Some(grid.chunks_mut(chunk_len))
-        } else {
-            None
-        };
-        while let (Some(p_chunk), Some(b_chunk), Some(d_chunk)) = (
-            pixel_chunks.next(),
-            bearing_chunks.next(),
-            range_chunks.next(),
-        ) {
-            let mut g_chunk = grid_chunks.as_mut().and_then(|iter| iter.next());
-            scope.spawn(move || {
-                for (idx, ((&bearing, &distance), output)) in b_chunk
-                    .iter()
-                    .zip(d_chunk.iter())
-                    .zip(p_chunk.iter_mut())
-                    .enumerate()
-                {
-                    let bearing = f64::from(bearing);
-                    let distance = f64::from(distance);
-                    let (offset, radial_index) = azimuths_ref.lookup(bearing);
-                    let radial = &radials[radial_index];
-                    // Convert ground distance back to slant range for a 4/3-Earth beam.
-                    // The inverse geodesic above supplies the ground azimuth and distance.
-                    let range = if let Some(elevation) = radial.elevation_angle {
-                        let earth_radius = 6_371_000.0 * 4.0 / 3.0;
-                        let arc = distance / earth_radius;
-                        earth_radius * arc.sin() / (elevation.to_radians() + arc).cos()
+    let metas_ref = metas.as_slice();
+    let flat_visual_ref = flat_visual.as_slice();
+    let flat_code_ref = flat_code.as_slice();
+    let slant_ref = slant_tables.as_slice();
+    if !metas_ref.is_empty() {
+        std::thread::scope(|scope| {
+            let mut pixel_chunks = pixels.chunks_mut(chunk_len);
+            let mut bearing_chunks = proj.bearings.chunks(chunk_len);
+            let mut range_chunks = proj.ranges.chunks(chunk_len);
+            let mut grid_chunks = if wide {
+                Some(grid.chunks_mut(chunk_len))
+            } else {
+                None
+            };
+            while let (Some(p_chunk), Some(b_chunk), Some(d_chunk)) = (
+                pixel_chunks.next(),
+                bearing_chunks.next(),
+                range_chunks.next(),
+            ) {
+                let mut g_chunk = grid_chunks.as_mut().and_then(|iter| iter.next());
+                scope.spawn(move || {
+                    let mut cur = metas_ref[0];
+                    if !wide && !has_slant {
+                        for ((&bearing, &distance), output) in
+                            b_chunk.iter().zip(d_chunk.iter()).zip(p_chunk.iter_mut())
+                        {
+                            let bearing = f64::from(bearing);
+                            let offset = if bearing >= cur.start && bearing < cur.next_start {
+                                bearing - cur.start
+                            } else {
+                                let (off, slot) = azimuths_ref.lookup_sorted(bearing);
+                                cur = metas_ref[slot];
+                                off
+                            };
+                            if offset < cur.width {
+                                let distance = f64::from(distance);
+                                if distance >= cur.min_range_m && distance <= cur.max_range_m {
+                                    let gate = ((distance - cur.first_gate_m) / cur.gate_spacing_m
+                                        + 0.5)
+                                        .floor();
+                                    if gate >= 0.0 {
+                                        let gi = gate as usize;
+                                        if gi < cur.len {
+                                            *output = flat_visual_ref[cur.base + gi];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if !wide {
+                        let mut cur_slant = (cur.slant_idx != RadialMeta::NO_SLANT)
+                            .then(|| &slant_ref[cur.slant_idx]);
+                        for ((&bearing, &distance), output) in
+                            b_chunk.iter().zip(d_chunk.iter()).zip(p_chunk.iter_mut())
+                        {
+                            let bearing = f64::from(bearing);
+                            let offset = if bearing >= cur.start && bearing < cur.next_start {
+                                bearing - cur.start
+                            } else {
+                                let (off, slot) = azimuths_ref.lookup_sorted(bearing);
+                                cur = metas_ref[slot];
+                                cur_slant = (cur.slant_idx != RadialMeta::NO_SLANT)
+                                    .then(|| &slant_ref[cur.slant_idx]);
+                                off
+                            };
+                            if offset < cur.width {
+                                let distance = f64::from(distance);
+                                let gi = if let Some(table) = cur_slant {
+                                    table.lookup_gate(distance)
+                                } else if distance >= cur.min_range_m && distance <= cur.max_range_m
+                                {
+                                    let gate = ((distance - cur.first_gate_m) / cur.gate_spacing_m
+                                        + 0.5)
+                                        .floor();
+                                    if gate >= 0.0 && (gate as usize) < cur.len {
+                                        Some(gate as usize)
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                if let Some(gi) = gi {
+                                    *output = flat_visual_ref[cur.base + gi];
+                                }
+                            }
+                        }
                     } else {
-                        distance
-                    };
-                    let gate =
-                        ((range - radial.first_gate_m) / radial.gate_spacing_m + 0.5).floor();
-                    if offset < radial.width && gate >= 0.0 {
-                        let (visual, code) = codes_ref[radial_index]
-                            .get(gate as usize)
-                            .copied()
-                            .unwrap_or((0, 0));
-                        *output = visual;
-                        if let Some(ref mut g) = g_chunk {
-                            g[idx] = code.to_le_bytes();
+                        let g_slice = g_chunk.as_mut().expect("wide grid chunk");
+                        let mut cur_slant = (cur.slant_idx != RadialMeta::NO_SLANT)
+                            .then(|| &slant_ref[cur.slant_idx]);
+                        for (idx, ((&bearing, &distance), output)) in b_chunk
+                            .iter()
+                            .zip(d_chunk.iter())
+                            .zip(p_chunk.iter_mut())
+                            .enumerate()
+                        {
+                            let bearing = f64::from(bearing);
+                            let offset = if bearing >= cur.start && bearing < cur.next_start {
+                                bearing - cur.start
+                            } else {
+                                let (off, slot) = azimuths_ref.lookup_sorted(bearing);
+                                cur = metas_ref[slot];
+                                cur_slant = (cur.slant_idx != RadialMeta::NO_SLANT)
+                                    .then(|| &slant_ref[cur.slant_idx]);
+                                off
+                            };
+                            if offset < cur.width {
+                                let distance = f64::from(distance);
+                                let gi = if let Some(table) = cur_slant {
+                                    table.lookup_gate(distance)
+                                } else if distance >= cur.min_range_m && distance <= cur.max_range_m
+                                {
+                                    let gate = ((distance - cur.first_gate_m) / cur.gate_spacing_m
+                                        + 0.5)
+                                        .floor();
+                                    if gate >= 0.0 && (gate as usize) < cur.len {
+                                        Some(gate as usize)
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                if let Some(gi) = gi {
+                                    let flat_idx = cur.base + gi;
+                                    *output = flat_visual_ref[flat_idx];
+                                    g_slice[idx] = flat_code_ref[flat_idx].to_le_bytes();
+                                }
+                            }
                         }
                     }
-                }
-            });
-        }
-    });
-    let mut png = Vec::new();
+                });
+            }
+        });
+    }
+    let mut png = Vec::with_capacity((total / 32).max(4096));
     let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
     encoder.set_color(png::ColorType::Indexed);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_palette(rgb);
     encoder.set_trns(alpha);
     encoder.set_compression(png::Compression::Fast);
-    let mut calibration =
-        serde_json::json!({ "values": lookup, "folded": folded, "lowerBounds": [] });
+    encoder.set_filter(png::Filter::Up);
     if !wide {
+        let calibration =
+            serde_json::json!({ "values": lookup, "folded": folded, "lowerBounds": [] });
         encoder
             .add_text_chunk("sharppy-radar".into(), calibration.to_string())
             .map_err(|error| error.to_string())?;
@@ -642,8 +958,17 @@ pub(crate) fn render_with_options(
     if wide {
         use std::io::Write;
 
-        calibration["codes"] = serde_json::Value::String(STANDARD.encode(grid.as_flattened()));
+        let raw = grid.as_flattened();
+        let b64_len = base64_simd::STANDARD.encoded_length(raw.len());
+        let mut text = Vec::with_capacity(b64_len + 64 + lookup.len() * 12);
+        text.extend_from_slice(br#"{"codes":""#);
+        base64_simd::STANDARD.encode_append(raw, &mut text);
         drop(grid);
+        text.extend_from_slice(br#"","folded":"#);
+        serde_json::to_writer(&mut text, &folded).map_err(|error| error.to_string())?;
+        text.extend_from_slice(br#","lowerBounds":[],"values":"#);
+        serde_json::to_writer(&mut text, &lookup).map_err(|error| error.to_string())?;
+        text.push(b'}');
         // The numeric fields and standard base64 are ASCII, already valid Latin-1.
         // Prefix the zlib stream with the zTXt keyword, separator and method.
         let mut chunk = flate2::write::ZlibEncoder::new(
@@ -651,14 +976,12 @@ pub(crate) fn render_with_options(
             flate2::Compression::fast(),
         );
         // Keep the original single write, since zlib block boundaries affect the PNG bytes.
-        let text = serde_json::to_vec(&calibration).map_err(|error| error.to_string())?;
         chunk.write_all(&text).map_err(|error| error.to_string())?;
         let data = chunk.finish().map_err(|error| error.to_string())?;
         writer
             .write_chunk(png::chunk::zTXt, &data)
             .map_err(|error| error.to_string())?;
     }
-    drop(calibration);
     writer
         .write_image_data(&pixels)
         .map_err(|error| error.to_string())?;
@@ -704,51 +1027,108 @@ pub(crate) fn render_indexed_256(
         )
     };
     let azimuths = AzimuthIndex::new(radials.iter().map(|r| (r.azimuth, r.width)));
+    let num_radials = azimuths.starts.len();
+    struct IndexedMeta<'a> {
+        start: f64,
+        next_start: f64,
+        width: f64,
+        first_gate_m: f64,
+        gate_spacing_m: f64,
+        min_range_m: f64,
+        max_range_m: f64,
+        codes: &'a [u8],
+    }
+    let metas: Vec<IndexedMeta<'_>> = azimuths
+        .starts
+        .iter()
+        .enumerate()
+        .map(|(slot, &(start, radial_index))| {
+            let radial = &radials[radial_index];
+            let next_start = if slot + 1 < num_radials {
+                azimuths.starts[slot + 1].0
+            } else {
+                360.0
+            };
+            let (min_range_m, max_range_m) = RadialMeta::range_bounds(
+                radial.first_gate_m,
+                radial.gate_spacing_m,
+                radial.codes.len(),
+            );
+            IndexedMeta {
+                start,
+                next_start,
+                width: radial.width,
+                first_gate_m: radial.first_gate_m,
+                gate_spacing_m: radial.gate_spacing_m,
+                min_range_m,
+                max_range_m,
+                codes: radial.codes.as_slice(),
+            }
+        })
+        .collect();
     let proj = projection(site, bounds, width, height);
     let total = width * height;
     let mut out_pixels = vec![0_u8; total];
     let workers = if total >= 262_144 {
         std::thread::available_parallelism()
-            .map(|n| n.get().clamp(1, 4))
+            .map(|n| n.get().clamp(1, 8))
             .unwrap_or(1)
     } else {
         1
     };
     let chunk_len = total.div_ceil(workers).max(1);
     let azimuths_ref = &azimuths;
-    std::thread::scope(|scope| {
-        let mut pixel_chunks = out_pixels.chunks_mut(chunk_len);
-        let mut bearing_chunks = proj.bearings.chunks(chunk_len);
-        let mut range_chunks = proj.ranges.chunks(chunk_len);
-        while let (Some(p_chunk), Some(b_chunk), Some(d_chunk)) = (
-            pixel_chunks.next(),
-            bearing_chunks.next(),
-            range_chunks.next(),
-        ) {
-            scope.spawn(move || {
-                for ((&bearing, &distance), output) in
-                    b_chunk.iter().zip(d_chunk.iter()).zip(p_chunk.iter_mut())
-                {
-                    let bearing = f64::from(bearing);
-                    let distance = f64::from(distance);
-                    let (offset, radial_index) = azimuths_ref.lookup(bearing);
-                    let radial = &radials[radial_index];
-                    let gate =
-                        ((distance - radial.first_gate_m) / radial.gate_spacing_m + 0.5).floor();
-                    if offset < radial.width && gate >= 0.0 {
-                        *output = radial.codes.get(gate as usize).copied().unwrap_or(0);
+    let metas_ref = metas.as_slice();
+    if !metas_ref.is_empty() {
+        std::thread::scope(|scope| {
+            let mut pixel_chunks = out_pixels.chunks_mut(chunk_len);
+            let mut bearing_chunks = proj.bearings.chunks(chunk_len);
+            let mut range_chunks = proj.ranges.chunks(chunk_len);
+            while let (Some(p_chunk), Some(b_chunk), Some(d_chunk)) = (
+                pixel_chunks.next(),
+                bearing_chunks.next(),
+                range_chunks.next(),
+            ) {
+                scope.spawn(move || {
+                    let mut cur = &metas_ref[0];
+                    for ((&bearing, &distance), output) in
+                        b_chunk.iter().zip(d_chunk.iter()).zip(p_chunk.iter_mut())
+                    {
+                        let bearing = f64::from(bearing);
+                        let offset = if bearing >= cur.start && bearing < cur.next_start {
+                            bearing - cur.start
+                        } else {
+                            let (off, slot) = azimuths_ref.lookup_sorted(bearing);
+                            cur = &metas_ref[slot];
+                            off
+                        };
+                        if offset < cur.width {
+                            let distance = f64::from(distance);
+                            if distance >= cur.min_range_m && distance <= cur.max_range_m {
+                                let gate = ((distance - cur.first_gate_m) / cur.gate_spacing_m
+                                    + 0.5)
+                                    .floor();
+                                if gate >= 0.0 {
+                                    let gi = gate as usize;
+                                    if gi < cur.codes.len() {
+                                        *output = cur.codes[gi];
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
-            });
-        }
-    });
-    let mut png = Vec::new();
+                });
+            }
+        });
+    }
+    let mut png = Vec::with_capacity((total / 32).max(4096));
     let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
     encoder.set_color(png::ColorType::Indexed);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_palette(palette.rgb.as_slice());
     encoder.set_trns(palette.alpha.as_slice());
     encoder.set_compression(png::Compression::Fast);
+    encoder.set_filter(png::Filter::Up);
     encoder
         .add_text_chunk(
             "sharppy-radar".into(),
@@ -1062,5 +1442,116 @@ mod azimuth_tests {
                 assert_eq!(offset, (bearing - start).rem_euclid(360.));
             }
         }
+    }
+
+    #[test]
+    fn slant_gate_table_matches_exact_trig_across_boundaries_and_elevations() {
+        for &(el_deg, first_m, step_m, len) in &[
+            (0.5_f64, 125.0_f64, 250.0_f64, 1000_usize),
+            (4.3, 500.0, 250.0, 600),
+            (19.5, 250.0, 500.0, 400),
+            (-0.5, 0.0, 250.0, 300),
+            (0.0, 125.0, 250.0, 500),
+        ] {
+            let table = SlantGateTable::new(el_deg, first_m, step_m, len);
+            let el_rad = el_deg.to_radians();
+            let exact = |d: f64| -> Option<usize> {
+                let r = SlantGateTable::EARTH_RADIUS;
+                let arc = d / r;
+                let slant = r * arc.sin() / (el_rad + arc).cos();
+                let gate = ((slant - first_m) / step_m + 0.5).floor();
+                if gate >= 0.0 && (gate as usize) < len {
+                    Some(gate as usize)
+                } else {
+                    None
+                }
+            };
+            let mut probes = vec![0.0_f64, 0.0001, 1.0, 100.0, 300_000.0, 500_000.0];
+            for &edge in &table.edges {
+                if edge >= 0.0 {
+                    probes.extend([
+                        (edge - 0.01).max(0.0),
+                        edge.next_down().max(0.0),
+                        edge,
+                        edge.next_up(),
+                        edge + 0.01,
+                    ]);
+                }
+            }
+            for step in 0..500 {
+                probes.push(f64::from(step) * 600.0);
+            }
+            for d in probes {
+                assert_eq!(
+                    table.lookup_gate(d),
+                    exact(d),
+                    "el={el_deg} first={first_m} step={step_m} d={d}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wide_render_produces_valid_ztxt_json_and_matches_indexed_values() {
+        let site = crate::radar_sites::sites()[0].clone();
+        let radials: Vec<Radial> = (0..36)
+            .map(|ri| Radial {
+                azimuth: f64::from(ri) * 10.0,
+                width: 10.0,
+                elevation_angle: Some(1.5),
+                first_gate_m: 1_000.0,
+                gate_spacing_m: 1_000.0,
+                values: (0..32)
+                    .map(|gi| (ri * 32 + gi) as f32 * 0.25 - 20.0)
+                    .collect(),
+            })
+            .collect();
+        let sweep = Sweep {
+            site_id: site.id.clone(),
+            valid_time: "2026-12-16T00:00:00Z".into(),
+            elevation_angle: 1.5,
+            radials,
+        };
+        let palette = Palette {
+            stops: vec![
+                (-20.0, "#0000ff".into()),
+                (50.0, "#00ff00".into()),
+                (300.0, "#ff0000".into()),
+            ],
+            units: "dBZ".into(),
+            display: "Reflectivity".into(),
+            stepped: false,
+            floor: Some(-10.0),
+            ceiling: None,
+            ticks: vec![0.0, 50.0],
+        };
+        let (_, png) = render_with_options(
+            &sweep,
+            &site,
+            &palette,
+            RenderOptions {
+                pixels: 64,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut dec = png::Decoder::new(std::io::Cursor::new(&png));
+        dec.set_transformations(png::Transformations::IDENTITY);
+        let reader = dec.read_info().unwrap();
+        let text = reader
+            .info()
+            .compressed_latin1_text
+            .iter()
+            .find(|t| t.keyword == "sharppy-radar")
+            .unwrap()
+            .get_text()
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let codes_b64 = parsed["codes"].as_str().unwrap();
+        let decoded = base64_simd::STANDARD
+            .decode_to_vec(codes_b64.as_bytes())
+            .unwrap();
+        assert_eq!(decoded.len(), 64 * 64 * 2);
+        assert!(parsed["values"].as_array().unwrap().len() > 256);
     }
 }

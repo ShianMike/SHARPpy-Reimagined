@@ -124,7 +124,9 @@ impl Store {
         let manifest_path = directory.join("manifest.json");
         let mut manifest = fs::read(&manifest_path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|bytes| {
+                sharpmod_weather::bridge_cache::deserialize_literal_json_slice(&bytes).ok()
+            })
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
         let ranges: Vec<_> = plan.iter().map(|r| [r.start, r.end]).collect();

@@ -40,7 +40,8 @@ pub fn parse_inventory(text: &str) -> Result<Vec<InventoryRow>, ()> {
         if line.trim().is_empty() {
             continue;
         }
-        let item: Value = serde_json::from_str(line).map_err(|_| ())?;
+        let item: Value =
+            sharpmod_weather::bridge_cache::deserialize_literal_json_str(line).map_err(|_| ())?;
         let param = item.get("param").ok_or(())?;
         let level_type = item.get("levtype").ok_or(())?;
         if !matches!(level_type.as_str(), Some("sfc" | "pl")) {

@@ -148,7 +148,11 @@ pub struct ErrorPayload {
     pub code: BridgeErrorCode,
     pub message: String,
     pub retryable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "sharpmod_weather::bridge_cache::deserialize_literal_opt_json_map"
+    )]
     pub details: Option<Map<String, Value>>,
 }
 
@@ -192,8 +196,9 @@ pub fn decode_envelope(line: &[u8]) -> Result<Envelope, CorruptFrame> {
             line.len()
         )));
     }
-    let mut map: Map<String, Value> = serde_json::from_slice(line)
-        .map_err(|e| CorruptFrame(format!("not a JSON object: {e}")))?;
+    let mut map: Map<String, Value> =
+        sharpmod_weather::bridge_cache::deserialize_literal_json_map(line)
+            .map_err(|e| CorruptFrame(format!("not a JSON object: {e}")))?;
     if map.len() != 2 || !map.contains_key("id") {
         return Err(CorruptFrame(format!(
             "envelope keys are {:?}",
@@ -295,6 +300,7 @@ mod tests {
             br#"{"id":1}"#,
             br#"{"id":1,"value":{}}"#,
             br#"[1]"#,
+            br#"{"$serde_json::private::RawValue":"{\"id\":7,\"result\":{}}"}"#,
             b"\xff\xfe",
         ] {
             assert!(
@@ -303,6 +309,16 @@ mod tests {
                 String::from_utf8_lossy(bad)
             );
         }
+        let literal =
+            decode_envelope(br#"{"id":7,"result":{"$serde_json::private::RawValue":"not-json"}}"#)
+                .unwrap();
+        assert_eq!(
+            literal,
+            Envelope::Result {
+                id: 7,
+                result: serde_json::json!({"$serde_json::private::RawValue": "not-json"})
+            }
+        );
     }
 
     #[test]

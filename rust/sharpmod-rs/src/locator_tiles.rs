@@ -297,7 +297,8 @@ pub(crate) fn decode_county_tile_core(
         return Err(TileDecodeError::NonAscii);
     }
     let raw: serde_json::Value =
-        serde_json::from_slice(payload).map_err(|_| TileDecodeError::MalformedJson)?;
+        sharpmod_weather::bridge_cache::deserialize_literal_json_slice(payload)
+            .map_err(|_| TileDecodeError::MalformedJson)?;
     let serde_json::Value::Array(raw_lines) = raw else {
         return Ok(Vec::new());
     };

@@ -245,7 +245,10 @@ fn validate_portable_pair<'py>(
                 )));
             }
         }
-        let metadata: serde_json::Value = serde_json::from_slice(&std::fs::read(sidecar)?)
+        let metadata: serde_json::Value =
+            sharpmod_weather::bridge_cache::deserialize_literal_json_slice(&std::fs::read(
+                sidecar,
+            )?)
             .map_err(|e| invalid(format!("invalid portable sounding pair: {e}")))?;
         let object = metadata
             .as_object()

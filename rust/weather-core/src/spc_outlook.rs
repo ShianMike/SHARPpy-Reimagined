@@ -120,7 +120,7 @@ impl OutlookLayer {
     /// Whether this layer can be cached and selected by an outlook client without silently
     /// promoting geometry-truncated or empty-polygon layers whose valid window came only from
     /// features excluded by the shape or point budget.
-    pub(crate) fn qualifies_for_client(&self) -> bool {
+    pub fn qualifies_for_client(&self) -> bool {
         matches!((self.valid_from_dt, self.valid_to_dt), (Some(from), Some(to)) if from < to)
             && (self.prefix_window_valid || (!self.geometry_truncated && !self.areas.is_empty()))
     }
@@ -1184,6 +1184,7 @@ mod tests {
             Some("2026-05-15T12:00:00Z")
         );
         assert_eq!(capped_layer.issued.as_deref(), Some("2026-05-14T11:30:00Z"));
+        assert!(!capped_layer.qualifies_for_client());
 
         // Even when admitted as feature #1, extreme DN saturates cleanly without overflow.
         let admitted_payload =
@@ -1193,6 +1194,7 @@ mod tests {
             parse_outlook(admitted_payload.as_bytes(), "u", 1, "Day 1", "cat").unwrap();
         assert_eq!(admitted_layer.areas.len(), 1);
         assert_eq!(admitted_layer.areas[0].rank, i64::MAX);
+        assert!(admitted_layer.qualifies_for_client());
     }
 
     #[tokio::test]

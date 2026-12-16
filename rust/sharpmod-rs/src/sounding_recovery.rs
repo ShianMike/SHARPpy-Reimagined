@@ -36,7 +36,8 @@ fn sounding_snapshot<'py>(
     let text: String = PyModule::import(py, "json")?
         .call_method1("dumps", (entry.getattr("summary")?,))?
         .extract()?;
-    let summary = serde_json::from_str(&text).map_err(|error| failure(py, error.to_string()))?;
+    let summary = sharpmod_weather::bridge_cache::deserialize_literal_json_str(&text)
+        .map_err(|error| failure(py, error.to_string()))?;
     let payload = py
         .detach(move || pack(&path, summary))
         .map_err(|error| failure(py, error))?;

@@ -127,7 +127,11 @@ pub struct BackendError {
     pub retryable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Box<ErrorContext>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "sharpmod_weather::bridge_cache::deserialize_literal_opt_json_map"
+    )]
     pub details: Option<Map<String, Value>>,
 }
 

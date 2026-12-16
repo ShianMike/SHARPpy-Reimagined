@@ -531,6 +531,7 @@ def parse_outlook(
         day: int = 1,
         label: str = "",
         product: str = DEFAULT_PRODUCT,
+        require_qualified: bool = False,
 ) -> OverlayLayer:
     """Decode one outlook GeoJSON into an overlay layer.
 
@@ -550,6 +551,7 @@ def parse_outlook(
                 day=int(day),
                 label=label,
                 product=product,
+                require_qualified=bool(require_qualified),
             )
         )
     except (ValueError, TypeError) as exc:

@@ -303,8 +303,8 @@ impl Router {
             ));
         }
         let measure_wind = view.get("measureWind").and_then(Value::as_bool) == Some(true);
-        let result: Value = self
-            .call(
+        let result = self
+            .call::<sharpmod_weather::bridge_cache::LiteralValue>(
                 &context,
                 "soundings.view",
                 json!({
@@ -313,7 +313,8 @@ impl Router {
                 }),
                 RENDER_TIMEOUT,
             )
-            .await?;
+            .await?
+            .0;
         if measure_wind {
             return Ok(result);
         }

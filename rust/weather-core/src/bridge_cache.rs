@@ -76,7 +76,7 @@ pub fn compress_gzip_level1(data: &[u8]) -> io::Result<Vec<u8>> {
     encoder.finish()
 }
 
-struct LiteralValue(Value);
+pub struct LiteralValue(pub Value);
 
 impl<'de> Deserialize<'de> for LiteralValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -144,32 +144,51 @@ impl<'de> Deserialize<'de> for LiteralValue {
     }
 }
 
-pub(crate) fn deserialize_literal_json_str(text: &str) -> Result<Value, serde_json::Error> {
+pub fn deserialize_literal_json_str(text: &str) -> Result<Value, serde_json::Error> {
     serde_json::from_str::<LiteralValue>(text).map(|v| v.0)
 }
 
-pub(crate) fn deserialize_literal_json_slice(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+pub fn deserialize_literal_json_slice(bytes: &[u8]) -> Result<Value, serde_json::Error> {
     serde_json::from_slice::<LiteralValue>(bytes).map(|v| v.0)
 }
 
-pub(crate) fn deserialize_literal_value<'de, D: Deserializer<'de>>(
+pub fn deserialize_literal_json_map(
+    bytes: &[u8],
+) -> Result<serde_json::Map<String, Value>, serde_json::Error> {
+    match deserialize_literal_json_slice(bytes)? {
+        Value::Object(map) => Ok(map),
+        _ => Err(de::Error::custom("expected a JSON object")),
+    }
+}
+
+pub fn deserialize_literal_value<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Value, D::Error> {
     LiteralValue::deserialize(deserializer).map(|v| v.0)
 }
 
-pub(crate) fn deserialize_literal_value_vec<'de, D: Deserializer<'de>>(
+pub fn deserialize_literal_value_vec<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<Value>, D::Error> {
     Vec::<LiteralValue>::deserialize(deserializer)
         .map(|items| items.into_iter().map(|v| v.0).collect())
 }
 
-pub(crate) fn deserialize_literal_value_map<'de, D: Deserializer<'de>>(
+pub fn deserialize_literal_value_map<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<std::collections::HashMap<String, Value>, D::Error> {
     std::collections::HashMap::<String, LiteralValue>::deserialize(deserializer)
         .map(|items| items.into_iter().map(|(k, v)| (k, v.0)).collect())
+}
+
+pub fn deserialize_literal_opt_json_map<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Map<String, Value>>, D::Error> {
+    match Option::<LiteralValue>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(LiteralValue(Value::Object(map))) => Ok(Some(map)),
+        Some(_) => Err(de::Error::custom("expected a JSON object or null")),
+    }
 }
 
 fn parse_literal_json_object(decoded: &[u8]) -> Option<serde_json::Map<String, Value>> {

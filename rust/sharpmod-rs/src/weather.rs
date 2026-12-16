@@ -319,7 +319,7 @@ fn spc_outlook_candidates(valid_time: &str, now: Option<&str>, product: &str) ->
     serde_json::to_string(&items).map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
-#[pyfunction(signature = (payload, source_url="", day=1, label="", product="cat"))]
+#[pyfunction(signature = (payload, source_url="", day=1, label="", product="cat", require_qualified=false))]
 fn spc_outlook_parse(
     py: Python<'_>,
     payload: &[u8],
@@ -327,6 +327,7 @@ fn spc_outlook_parse(
     day: u8,
     label: &str,
     product: &str,
+    require_qualified: bool,
 ) -> PyResult<String> {
     let payload = payload.to_vec();
     let source_url = source_url.to_owned();
@@ -334,13 +335,17 @@ fn spc_outlook_parse(
     let product = product.to_owned();
     let layer = py
         .detach(move || {
-            sharpmod_weather::spc_outlook::parse_outlook(
+            let parsed = sharpmod_weather::spc_outlook::parse_outlook(
                 &payload,
                 &source_url,
                 day,
                 &label,
                 &product,
-            )
+            )?;
+            if require_qualified && !parsed.qualifies_for_client() {
+                return Err("the outlook has no valid issuance window".to_owned());
+            }
+            Ok(parsed)
         })
         .map_err(PyValueError::new_err)?;
     serde_json::to_string(&layer).map_err(|error| PyRuntimeError::new_err(error.to_string()))
@@ -423,7 +428,8 @@ fn wpc_outlook_bridge<'py>(
     let json_mod = PyModule::import(py, "json")?;
     let raw: String = json_mod.call_method1("dumps", (params,))?.extract()?;
     let args: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&raw).map_err(|error| bridge_invalid(py, &error.to_string()))?;
+        sharpmod_weather::bridge_cache::deserialize_literal_json_map(raw.as_bytes())
+            .map_err(|error| bridge_invalid(py, &error.to_string()))?;
     for key in args.keys() {
         if key != "valid_time" && key != "day" && key != "product" {
             return Err(bridge_invalid(py, &format!("unexpected parameter {key}")));
@@ -831,5 +837,71 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn spc_outlook_parse_honours_require_qualified_flag() {
+        let poly = serde_json::json!({
+            "type": "Polygon",
+            "coordinates": [[[-98.0, 35.0], [-95.0, 35.0], [-95.0, 37.0], [-98.0, 37.0], [-98.0, 35.0]]]
+        });
+        let mut features: Vec<serde_json::Value> = (0..256)
+            .map(|_| {
+                serde_json::json!({
+                    "type": "Feature",
+                    "properties": { "DN": 3, "LABEL": "MRGL" },
+                    "geometry": poly
+                })
+            })
+            .collect();
+        features.push(serde_json::json!({
+            "type": "Feature",
+            "properties": {
+                "DN": 8,
+                "LABEL": "HIGH",
+                "VALID": "202303311630",
+                "EXPIRE": "202304011200",
+                "ISSUE": "202303311619"
+            },
+            "geometry": poly
+        }));
+        let late_only = serde_json::json!({
+            "type": "FeatureCollection",
+            "features": features
+        })
+        .to_string()
+        .into_bytes();
+        let intact = serde_json::json!({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {
+                    "DN": 4,
+                    "LABEL": "SLGT",
+                    "VALID": "202303311300",
+                    "EXPIRE": "202304011200",
+                    "ISSUE": "202303311245"
+                },
+                "geometry": poly
+            }]
+        })
+        .to_string()
+        .into_bytes();
+
+        Python::initialize();
+        Python::attach(|py| {
+            let direct = spc_outlook_parse(py, &late_only, "u", 1, "Day 1", "cat", false).unwrap();
+            let parsed =
+                sharpmod_weather::bridge_cache::deserialize_literal_json_str(&direct).unwrap();
+            assert_eq!(parsed["valid_from"].as_str(), Some("2023-03-31T16:30:00Z"));
+            assert_eq!(parsed["valid_to"].as_str(), Some("2023-04-01T12:00:00Z"));
+
+            let err = spc_outlook_parse(py, &late_only, "u", 1, "Day 1", "cat", true).unwrap_err();
+            assert!(err.is_instance_of::<PyValueError>(py));
+
+            let ok = spc_outlook_parse(py, &intact, "u", 1, "Day 1", "cat", true).unwrap();
+            let ok_val = sharpmod_weather::bridge_cache::deserialize_literal_json_str(&ok).unwrap();
+            assert_eq!(ok_val["areas"].as_array().unwrap().len(), 1);
+        });
     }
 }

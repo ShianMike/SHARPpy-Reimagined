@@ -9,7 +9,11 @@ use numpy::{
     IntoPyArray, PyArray2, PyArrayDyn, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArrayDyn,
     PyReadwriteArrayDyn, PyUntypedArrayMethods,
 };
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyBytes};
+use pyo3::{
+    exceptions::{PyMemoryError, PyValueError},
+    prelude::*,
+    types::PyBytes,
+};
 
 #[derive(FromPyObject)]
 struct PaletteParameters {
@@ -137,6 +141,17 @@ fn draw_map_contours(
     Ok(())
 }
 
+fn reproject_py_err(error: map_raster::reproject::ReprojectError) -> PyErr {
+    match error {
+        map_raster::reproject::ReprojectError::InvalidInput(message) => {
+            PyValueError::new_err(message)
+        }
+        map_raster::reproject::ReprojectError::OutOfMemory => {
+            PyMemoryError::new_err(error.to_string())
+        }
+    }
+}
+
 #[pyfunction]
 fn reproject_global_map_field<'py>(
     py: Python<'py>,
@@ -147,7 +162,7 @@ fn reproject_global_map_field<'py>(
     let field = field.as_array();
     let values = py
         .detach(|| map_raster::reproject::regular_global(field, size, bounds))
-        .map_err(PyValueError::new_err)?;
+        .map_err(reproject_py_err)?;
     Ok(values.into_pyarray(py))
 }
 
@@ -162,7 +177,7 @@ fn reproject_regional_map_field<'py>(
     let (field, x, y) = (field.as_array(), x.as_array(), y.as_array());
     let values = py
         .detach(|| map_raster::reproject::regional(field, x, y, size))
-        .map_err(PyValueError::new_err)?;
+        .map_err(reproject_py_err)?;
     Ok(values.into_pyarray(py))
 }
 
@@ -184,7 +199,7 @@ fn reproject_global_ptype_map_field<'py>(
     };
     let values = py
         .detach(|| map_raster::reproject::regular_global_ptype(field, size, bounds, scale))
-        .map_err(PyValueError::new_err)?;
+        .map_err(reproject_py_err)?;
     Ok(values.into_pyarray(py))
 }
 
@@ -208,7 +223,7 @@ fn reproject_regional_ptype_map_field<'py>(
     };
     let values = py
         .detach(|| map_raster::reproject::regional_ptype(field, x, y, size, scale))
-        .map_err(PyValueError::new_err)?;
+        .map_err(reproject_py_err)?;
     Ok(values.into_pyarray(py))
 }
 
@@ -271,7 +286,91 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use numpy::ndarray::{s, Array3};
+    use numpy::{
+        ndarray::{array, s, Array3},
+        PyArray1, PyArray2, PyArrayMethods,
+    };
+
+    #[test]
+    fn reproject_bindings_preserve_value_error_contract_and_map_oom_to_memory_error() {
+        Python::initialize();
+        Python::attach(|py| {
+            let field = PyArray2::from_owned_array(py, array![[1.0_f32, 2.0], [3.0, 4.0]]);
+            let coords = PyArray1::from_owned_array(py, array![0.5_f64]);
+
+            let bad_bounds = reproject_global_map_field(
+                py,
+                field.readonly(),
+                (4, 4),
+                (10.0, -10.0, -90.0, 90.0),
+            )
+            .unwrap_err();
+            assert!(bad_bounds.is_instance_of::<PyValueError>(py));
+
+            let bad_coords = reproject_regional_map_field(
+                py,
+                field.readonly(),
+                coords.readonly(),
+                coords.readonly(),
+                (2, 2),
+            )
+            .unwrap_err();
+            assert!(bad_coords.is_instance_of::<PyValueError>(py));
+
+            let bad_scale = reproject_global_ptype_map_field(
+                py,
+                field.readonly(),
+                (4, 4),
+                (-180.0, 180.0, -90.0, 90.0),
+                10.0,
+                5.0,
+                4.0,
+            )
+            .unwrap_err();
+            assert!(bad_scale.is_instance_of::<PyValueError>(py));
+
+            let bad_reg_ptype = reproject_regional_ptype_map_field(
+                py,
+                field.readonly(),
+                coords.readonly(),
+                coords.readonly(),
+                (2, 2),
+                10.0,
+                0.1,
+                9.9,
+            )
+            .unwrap_err();
+            assert!(bad_reg_ptype.is_instance_of::<PyValueError>(py));
+
+            let oom_err = reproject_py_err(map_raster::reproject::ReprojectError::OutOfMemory);
+            assert!(oom_err.is_instance_of::<PyMemoryError>(py));
+
+            #[cfg(target_pointer_width = "64")]
+            {
+                let huge = (64usize, 1usize << 52);
+                let global_oom = reproject_global_map_field(
+                    py,
+                    field.readonly(),
+                    huge,
+                    (-180.0, 180.0, -90.0, 90.0),
+                )
+                .unwrap_err();
+                assert!(global_oom.is_instance_of::<PyMemoryError>(py));
+
+                let ptype_oom = reproject_global_ptype_map_field(
+                    py,
+                    field.readonly(),
+                    huge,
+                    (-180.0, 180.0, -90.0, 90.0),
+                    10.0,
+                    0.01,
+                    9.9,
+                )
+                .unwrap_err();
+                assert!(ptype_oom.is_instance_of::<PyMemoryError>(py));
+            }
+        });
+    }
 
     #[test]
     fn rgba_copies_preserve_strided_order_and_leave_padding_untouched() {

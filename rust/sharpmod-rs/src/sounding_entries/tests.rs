@@ -660,7 +660,7 @@ class CommitThenRaiseEntry:
         assert!(!outer_err_npz.exists());
         assert!(!outer_err_png.exists());
 
-        // Case 6: dual in-flight rejection preserves _cache_files during inner reject and detaches once all in-flight callers fail.
+        // Case 6: dual in-flight Lock-2 rejection exercises try_adopt() (in_flight: 1 -> 2 -> 1 -> 0).
         let dual_id = "dual_reject";
         let dual_npz = root.join(format!("{dual_id}.npz"));
         fs::write(&dual_npz, b"dual").unwrap();
@@ -668,16 +668,56 @@ class CommitThenRaiseEntry:
         let cap_b = Py::new(py, SoundingEntries::new(root.clone(), renders.clone(), 1)?)?;
         let pin_a = simple.call1(("pin_a_2",))?.unbind();
         let pin_b = simple.call1(("pin_b_2",))?.unbind();
-        cap_b.borrow(py).add(py, pin_b.bind(py))?;
-        cap_b.borrow(py).retain(vec!["pin_b_2".to_string()])?;
         let dual_entry_cell = std::sync::Arc::new(std::sync::Mutex::new(None::<Py<PyAny>>));
         let attached_after_inner = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cap_a_c = cap_a.clone_ref(py);
-        let cap_b_c = cap_b.clone_ref(py);
+        let cap_b_setattr = cap_b.clone_ref(py);
+        let cap_b_getattr = cap_b.clone_ref(py);
         let pin_a_c = pin_a.clone_ref(py);
+        let pin_b_c = pin_b.clone_ref(py);
         let dual_cell_c = std::sync::Arc::clone(&dual_entry_cell);
         let attached_c = std::sync::Arc::clone(&attached_after_inner);
-        let dual_hook = Py::new(
+        let dual_mod = PyModule::from_code(
+            py,
+            c"
+class DualReentrantEntry:
+    def __init__(self, sounding_id, setattr_hook, getattr_hook):
+        self.sounding_id = sounding_id
+        self._setattr_hook = setattr_hook
+        self._getattr_hook = getattr_hook
+    def __getattribute__(self, name):
+        if name == '_cache_files':
+            d = object.__getattribute__(self, '__dict__')
+            if '_cache_files' in d:
+                gh = d.get('_getattr_hook')
+                if gh is not None:
+                    d['_getattr_hook'] = None
+                    gh()
+                return d['_cache_files']
+            raise AttributeError(name)
+        return object.__getattribute__(self, name)
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == '_cache_files' and self._setattr_hook is not None:
+            hook = self._setattr_hook
+            self._setattr_hook = None
+            hook()
+",
+            c"dual_reentrant.py",
+            c"dual_reentrant",
+        )?;
+        let dual_cls = dual_mod.getattr("DualReentrantEntry")?;
+        let dual_getattr_hook = Py::new(
+            py,
+            FnHook(Box::new(move || {
+                Python::attach(|py| {
+                    let cb = cap_b_getattr.borrow(py);
+                    cb.add(py, pin_b_c.bind(py)).unwrap();
+                    cb.retain(vec!["pin_b_2".to_string()]).unwrap();
+                });
+            })),
+        )?;
+        let dual_setattr_hook = Py::new(
             py,
             FnHook(Box::new(move || {
                 Python::attach(|py| {
@@ -685,8 +725,14 @@ class CommitThenRaiseEntry:
                         let guard = dual_cell_c.lock().unwrap();
                         guard.as_ref().unwrap().clone_ref(py)
                     };
-                    let inner_res = cap_b_c.borrow(py).add(py, entry_ref.bind(py));
-                    assert!(inner_res.is_err());
+                    let inner_err = cap_b_setattr
+                        .borrow(py)
+                        .add(py, entry_ref.bind(py))
+                        .unwrap_err();
+                    assert_eq!(
+                        inner_err.value(py).to_string(),
+                        "sounding cache is full of retained profiles"
+                    );
                     attached_c.store(
                         entry_ref.bind(py).hasattr("_cache_files").unwrap(),
                         Ordering::Relaxed,
@@ -697,10 +743,14 @@ class CommitThenRaiseEntry:
                 });
             })),
         )?;
-        let dual_entry = reentrant.call1((dual_id, dual_hook))?;
+        let dual_entry = dual_cls.call1((dual_id, dual_setattr_hook, dual_getattr_hook))?;
         *dual_entry_cell.lock().unwrap() = Some(dual_entry.clone().unbind());
-        assert!(cap_a.borrow(py).add(py, &dual_entry).is_err());
+        let outer_err = cap_a.borrow(py).add(py, &dual_entry).unwrap_err();
         *dual_entry_cell.lock().unwrap() = None;
+        assert_eq!(
+            outer_err.value(py).to_string(),
+            "sounding cache is full of retained profiles"
+        );
         assert!(attached_after_inner.load(Ordering::Relaxed));
         assert!(!dual_entry.hasattr("_cache_files")?);
         drop(dual_entry);
@@ -710,12 +760,14 @@ class CommitThenRaiseEntry:
         drop(cap_a);
         drop(cap_b);
 
-        // Case 7: StickyDelattrEntry leaves abandoned owner on _cache_files; retry on a different cache replaces and arms.
+        // Case 7: StickyDelattrEntry leaves abandoned owner on _cache_files; retry on a different cache replaces and arms without touching root files.
         let root2 = root.join("other");
         let renders2 = root2.join("renders");
         fs::create_dir_all(&renders2).unwrap();
         let sticky_id = "sticky_abandoned";
+        let sticky_first_npz = root.join(format!("{sticky_id}.npz"));
         let sticky_npz = root2.join(format!("{sticky_id}.npz"));
+        fs::write(&sticky_first_npz, b"first").unwrap();
         fs::write(&sticky_npz, b"sticky").unwrap();
         let cache_first = SoundingEntries::new(root.clone(), renders.clone(), 1)?;
         let cache_second = SoundingEntries::new(root2.clone(), renders2.clone(), 1)?;
@@ -727,9 +779,96 @@ class CommitThenRaiseEntry:
         let evictor2 = simple.call1(("sticky_evictor",))?;
         cache_second.add(py, &evictor2)?;
         assert!(!sticky_npz.exists());
+        assert!(sticky_first_npz.is_file());
         drop(evictor2);
         drop(cache_first);
         drop(cache_second);
+        assert!(sticky_first_npz.is_file());
+
+        // Case 8: cross-cache !same_dirs and ID mismatch rollback_owner behavior for committed and in-flight owners.
+        let mm_id = "mismatch_committed";
+        let mm_npz = root.join(format!("{mm_id}.npz"));
+        fs::write(&mm_npz, b"mm").unwrap();
+        let mm_cache1 = SoundingEntries::new(root.clone(), renders.clone(), 2)?;
+        let mm_cache2 = SoundingEntries::new(root2.clone(), renders2.clone(), 2)?;
+        let mm_entry = simple.call1((mm_id,))?;
+        mm_cache1.add(py, &mm_entry)?;
+        let dir_err = mm_cache2.add(py, &mm_entry).unwrap_err();
+        assert_eq!(
+            dir_err.value(py).to_string(),
+            "sounding already belongs to another cache"
+        );
+        assert!(mm_entry.hasattr("_cache_files")?);
+        mm_entry.setattr("sounding_id", "mismatch_other_id")?;
+        let id_err = mm_cache1.add(py, &mm_entry).unwrap_err();
+        assert_eq!(
+            id_err.value(py).to_string(),
+            "sounding already belongs to another cache"
+        );
+        assert!(mm_entry.hasattr("_cache_files")?);
+        drop(mm_entry);
+        drop(mm_cache2);
+        assert!(mm_npz.is_file());
+        drop(mm_cache1);
+        assert!(!mm_npz.exists());
+
+        let mm_inf_id = "mismatch_inflight";
+        let mm_inf_npz = root.join(format!("{mm_inf_id}.npz"));
+        fs::write(&mm_inf_npz, b"mm_inf").unwrap();
+        let mm_full1 = Py::new(py, SoundingEntries::new(root.clone(), renders.clone(), 1)?)?;
+        let mm_other2 = Py::new(
+            py,
+            SoundingEntries::new(root2.clone(), renders2.clone(), 1)?,
+        )?;
+        let mm_pin = simple.call1(("mm_pin",))?.unbind();
+        let mm_cell = std::sync::Arc::new(std::sync::Mutex::new(None::<Py<PyAny>>));
+        let mm_attached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mm_full1_c = mm_full1.clone_ref(py);
+        let mm_other2_c = mm_other2.clone_ref(py);
+        let mm_pin_c = mm_pin.clone_ref(py);
+        let mm_cell_c = std::sync::Arc::clone(&mm_cell);
+        let mm_attached_c = std::sync::Arc::clone(&mm_attached);
+        let mm_hook = Py::new(
+            py,
+            FnHook(Box::new(move || {
+                Python::attach(|py| {
+                    let entry_ref = {
+                        let guard = mm_cell_c.lock().unwrap();
+                        guard.as_ref().unwrap().clone_ref(py)
+                    };
+                    let inner_err = mm_other2_c
+                        .borrow(py)
+                        .add(py, entry_ref.bind(py))
+                        .unwrap_err();
+                    assert_eq!(
+                        inner_err.value(py).to_string(),
+                        "sounding already belongs to another cache"
+                    );
+                    mm_attached_c.store(
+                        entry_ref.bind(py).hasattr("_cache_files").unwrap(),
+                        Ordering::Relaxed,
+                    );
+                    let m1 = mm_full1_c.borrow(py);
+                    m1.add(py, mm_pin_c.bind(py)).unwrap();
+                    m1.retain(vec!["mm_pin".to_string()]).unwrap();
+                });
+            })),
+        )?;
+        let mm_inflight = reentrant.call1((mm_inf_id, mm_hook))?;
+        *mm_cell.lock().unwrap() = Some(mm_inflight.clone().unbind());
+        let mm_outer_err = mm_full1.borrow(py).add(py, &mm_inflight).unwrap_err();
+        *mm_cell.lock().unwrap() = None;
+        assert_eq!(
+            mm_outer_err.value(py).to_string(),
+            "sounding cache is full of retained profiles"
+        );
+        assert!(mm_attached.load(Ordering::Relaxed));
+        assert!(!mm_inflight.hasattr("_cache_files")?);
+        drop(mm_inflight);
+        assert!(mm_inf_npz.is_file());
+        drop(mm_pin);
+        drop(mm_full1);
+        drop(mm_other2);
         Ok(())
     })
     .unwrap();

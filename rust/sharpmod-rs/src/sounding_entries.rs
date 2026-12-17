@@ -97,7 +97,6 @@ struct CacheDirs {
     renders: PathBuf,
 }
 
-#[derive(Default)]
 struct OwnerState {
     in_flight: usize,
     committed: bool,

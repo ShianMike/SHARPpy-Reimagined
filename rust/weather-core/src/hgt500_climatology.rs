@@ -12,13 +12,18 @@ use time::{OffsetDateTime, UtcOffset};
 
 pub const LAT_COUNT: usize = 121;
 pub const LON_COUNT: usize = 240;
+const GRID_LEN: usize = LAT_COUNT * LON_COUNT;
 const PLANE_COUNT: usize = 16;
 const HEADER_LEN: usize = 16;
 const MAGIC: &[u8; 4] = b"H5CL";
 const FORMAT_VERSION: u8 = 1;
+const PARALLEL_MIN_CELLS: usize = 131_072;
+const MAX_WORKERS: usize = 8;
 
 const CLIMO_GZ: &[u8] = include_bytes!("hgt500_climo_era5_1990_2019.bin.gz");
 
+/// Plane-major `[PLANE_COUNT][LAT_COUNT * LON_COUNT]` harmonic coefficients for
+/// SIMD-friendly `evaluate_grid` accumulation and direct 4-corner `sample_gpm`.
 struct Climatology {
     planes: Vec<f32>,
 }
@@ -31,7 +36,8 @@ pub struct LonWeight {
 
 fn decode_climatology() -> Climatology {
     let mut decoder = GzDecoder::new(CLIMO_GZ);
-    let mut raw = Vec::new();
+    let expected_len = HEADER_LEN + PLANE_COUNT * GRID_LEN * 2;
+    let mut raw = Vec::with_capacity(expected_len);
     decoder
         .read_to_end(&mut raw)
         .expect("bundled 500 hPa climatology gzip payload must decompress");
@@ -53,14 +59,13 @@ fn decode_climatology() -> Climatology {
 
     let a0_offset_m = f32::from(i16::from_le_bytes([raw[10], raw[11]]));
     let scale_m = f32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]);
-    let cells = PLANE_COUNT * LAT_COUNT * LON_COUNT;
     assert_eq!(
         raw.len(),
-        HEADER_LEN + cells * 2,
+        expected_len,
         "climatology payload byte count mismatch"
     );
 
-    let mut planes = Vec::with_capacity(cells);
+    let mut planes = Vec::with_capacity(PLANE_COUNT * GRID_LEN);
     let mut pos = HEADER_LEN;
     for plane in 0..PLANE_COUNT {
         let offset = if plane == 0 { a0_offset_m } else { 0.0 };
@@ -108,17 +113,48 @@ fn basis_weights(valid_time: OffsetDateTime) -> [f32; PLANE_COUNT] {
     weights
 }
 
+#[inline]
+fn eval_cell(planes: &[f32], weights: &[f32; PLANE_COUNT], cell: usize) -> f32 {
+    let mut acc = 0.0_f32;
+    for (plane, &weight) in weights.iter().enumerate() {
+        acc += weight * planes[plane * GRID_LEN + cell];
+    }
+    acc
+}
+
 /// Evaluate the ERA5 1990-2019 500 hPa geopotential height climatology (gpm)
 /// on its native `121 x 240` north-to-south (`+90..-90`), `-180..+178.5` grid.
 pub fn evaluate_grid(valid_time: OffsetDateTime) -> Vec<f32> {
     let climo = climatology();
     let weights = basis_weights(valid_time);
-    let grid_len = LAT_COUNT * LON_COUNT;
-    let mut grid = vec![0.0_f32; grid_len];
-    for (plane, &weight) in weights.iter().enumerate() {
-        let coeffs = &climo.planes[plane * grid_len..(plane + 1) * grid_len];
-        for (dst, &coeff) in grid.iter_mut().zip(coeffs) {
-            *dst += weight * coeff;
+    let plane_slice = |plane: usize| &climo.planes[plane * GRID_LEN..(plane + 1) * GRID_LEN];
+    // Plane 0 always has weight 1.0 and strictly positive finite values (~4600..6100 gpm),
+    // so starting from plane 0 matches `0.0 + 1.0 * coeff` bit-for-bit.
+    let mut grid = plane_slice(0).to_vec();
+    // Fuse 5 planes per pass in exact ascending plane order: preserves IEEE-754
+    // bit-exactness while enabling full SIMD vectorization and cutting grid
+    // read/write passes from 16 to 3.
+    for base in [1usize, 6, 11] {
+        let (w0, w1, w2, w3, w4) = (
+            weights[base],
+            weights[base + 1],
+            weights[base + 2],
+            weights[base + 3],
+            weights[base + 4],
+        );
+        let p0 = plane_slice(base);
+        let p1 = plane_slice(base + 1);
+        let p2 = plane_slice(base + 2);
+        let p3 = plane_slice(base + 3);
+        let p4 = plane_slice(base + 4);
+        for i in 0..GRID_LEN {
+            let mut v = grid[i];
+            v += w0 * p0[i];
+            v += w1 * p1[i];
+            v += w2 * p2[i];
+            v += w3 * p3[i];
+            v += w4 * p4[i];
+            grid[i] = v;
         }
     }
     grid
@@ -164,14 +200,20 @@ pub fn anomaly_row_dam(
     let row0 = &climo[y0 * LON_COUNT..(y0 + 1) * LON_COUNT];
     let row1 = &climo[y1 * LON_COUNT..(y1 + 1) * LON_COUNT];
 
+    // Interpolate the 240-point latitude slice once on the stack instead of
+    // gathering and interpolating both bracketing rows per output column.
+    let mut climo_row = [0.0_f32; LON_COUNT];
+    for ((dst, &r0), &r1) in climo_row.iter_mut().zip(row0).zip(row1) {
+        *dst = r0 + fy * (r1 - r0);
+    }
+
     for ((dst, &raw), lw) in out.iter_mut().zip(hgt500_m).zip(weights) {
         if !raw.is_finite() {
             *dst = f32::NAN;
             continue;
         }
-        let c0 = row0[lw.x0] + lw.fx * (row0[lw.x1] - row0[lw.x0]);
-        let c1 = row1[lw.x0] + lw.fx * (row1[lw.x1] - row1[lw.x0]);
-        let climo_m = c0 + fy * (c1 - c0);
+        let c0 = climo_row[lw.x0];
+        let climo_m = c0 + lw.fx * (climo_row[lw.x1] - c0);
         *dst = (raw - climo_m) * 0.1_f32;
     }
 }
@@ -186,33 +228,91 @@ pub fn compute_anomaly_dam(
     if rows < 2 || cols == 0 {
         return Err(format!("invalid global grid dimensions ({rows}, {cols})"));
     }
-    if hgt500_m.len() != rows * cols {
+    let total = rows
+        .checked_mul(cols)
+        .ok_or_else(|| format!("grid dimensions overflow ({rows}, {cols})"))?;
+    if hgt500_m.len() != total {
         return Err(format!(
             "expected {} grid values for ({rows}, {cols}), got {}",
-            rows * cols,
+            total,
             hgt500_m.len()
         ));
     }
     let climo = evaluate_grid(valid_time);
     let weights = lon_weights(cols);
-    let mut out = vec![0.0_f32; rows * cols];
-    for row in 0..rows {
-        let start = row * cols;
-        anomaly_row_dam(
-            &climo,
-            &weights,
-            row,
-            rows,
-            &hgt500_m[start..start + cols],
-            &mut out[start..start + cols],
-        );
+    let mut out = vec![0.0_f32; total];
+    let workers = if total >= PARALLEL_MIN_CELLS {
+        std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+            .min(MAX_WORKERS)
+            .min(rows)
+    } else {
+        1
+    };
+    if workers <= 1 {
+        for row in 0..rows {
+            let start = row * cols;
+            anomaly_row_dam(
+                &climo,
+                &weights,
+                row,
+                rows,
+                &hgt500_m[start..start + cols],
+                &mut out[start..start + cols],
+            );
+        }
+        return Ok(out);
     }
+
+    let rows_per_band = rows.div_ceil(workers);
+    let climo_ref = climo.as_slice();
+    let weights_ref = weights.as_slice();
+    let bands: Vec<(usize, &mut [f32])> = out
+        .chunks_mut(rows_per_band * cols)
+        .enumerate()
+        .map(|(band_idx, chunk)| (band_idx * rows_per_band, chunk))
+        .collect();
+    let queue = std::sync::Mutex::new(bands);
+    let drain_bands = || loop {
+        let next = queue.lock().ok().and_then(|mut guard| guard.pop());
+        let Some((row_start, out_chunk)) = next else {
+            break;
+        };
+        let band_rows = out_chunk.len() / cols;
+        let in_chunk = &hgt500_m[row_start * cols..(row_start + band_rows) * cols];
+        for local_row in 0..band_rows {
+            let s = local_row * cols;
+            anomaly_row_dam(
+                climo_ref,
+                weights_ref,
+                row_start + local_row,
+                rows,
+                &in_chunk[s..s + cols],
+                &mut out_chunk[s..s + cols],
+            );
+        }
+    };
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers - 1);
+        for _ in 1..workers {
+            match std::thread::Builder::new().spawn_scoped(scope, drain_bands) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => break,
+            }
+        }
+        drain_bands();
+        for handle in handles {
+            let _ = handle.join();
+        }
+    });
     Ok(out)
 }
 
 /// Bilinearly sample the 500 hPa climatology (gpm) at `(lat_deg, lon_deg)`.
 pub fn sample_gpm(lat_deg: f64, lon_deg: f64, valid_time: OffsetDateTime) -> f32 {
-    let climo = evaluate_grid(valid_time);
+    let climo = climatology();
+    let weights = basis_weights(valid_time);
     let lat = lat_deg.clamp(-90.0, 90.0);
     let y = (90.0 - lat) / 1.5;
     let y0 = (y.floor() as usize).min(LAT_COUNT - 2);
@@ -226,10 +326,10 @@ pub fn sample_gpm(lat_deg: f64, lon_deg: f64, valid_time: OffsetDateTime) -> f32
     let x1 = (x0 + 1) % LON_COUNT;
     let fx = (x - xf) as f32;
 
-    let c00 = climo[y0 * LON_COUNT + x0];
-    let c01 = climo[y0 * LON_COUNT + x1];
-    let c10 = climo[y1 * LON_COUNT + x0];
-    let c11 = climo[y1 * LON_COUNT + x1];
+    let c00 = eval_cell(&climo.planes, &weights, y0 * LON_COUNT + x0);
+    let c01 = eval_cell(&climo.planes, &weights, y0 * LON_COUNT + x1);
+    let c10 = eval_cell(&climo.planes, &weights, y1 * LON_COUNT + x0);
+    let c11 = eval_cell(&climo.planes, &weights, y1 * LON_COUNT + x1);
     let c0 = c00 + fx * (c01 - c00);
     let c1 = c10 + fx * (c11 - c10);
     c0 + fy * (c1 - c0)
@@ -252,6 +352,46 @@ mod tests {
         let min = grid.iter().copied().fold(f32::INFINITY, f32::min);
         let max = grid.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         assert!(min > 4600.0 && max < 6100.0, "range {min}..{max}");
+    }
+
+    #[test]
+    fn sample_gpm_matches_full_grid_bilinear_bit_for_bit() {
+        for ts in [
+            "2025-01-15T00:00:00Z",
+            "2025-07-15T18:30:00Z",
+            "2024-02-29T12:00:00Z",
+        ] {
+            let when = utc(ts);
+            let grid = evaluate_grid(when);
+            for (lat_deg, lon_deg) in [
+                (35.25_f64, -97.5_f64),
+                (0.0, 0.0),
+                (90.0, 0.0),
+                (-90.0, 179.9),
+                (45.123, -180.0),
+                (-33.8, 151.2),
+                (51.5, 359.7),
+            ] {
+                let lat = lat_deg.clamp(-90.0, 90.0);
+                let y = (90.0 - lat) / 1.5;
+                let y0 = (y.floor() as usize).min(LAT_COUNT - 2);
+                let y1 = y0 + 1;
+                let fy = (y - y0 as f64) as f32;
+                let x = (lon_deg + 180.0).rem_euclid(360.0) / 1.5;
+                let xf = x.floor();
+                let x0 = (xf as usize) % LON_COUNT;
+                let x1 = (x0 + 1) % LON_COUNT;
+                let fx = (x - xf) as f32;
+                let c00 = grid[y0 * LON_COUNT + x0];
+                let c01 = grid[y0 * LON_COUNT + x1];
+                let c10 = grid[y1 * LON_COUNT + x0];
+                let c11 = grid[y1 * LON_COUNT + x1];
+                let expected = (c00 + fx * (c01 - c00))
+                    + fy * ((c10 + fx * (c11 - c10)) - (c00 + fx * (c01 - c00)));
+                let got = sample_gpm(lat_deg, lon_deg, when);
+                assert_eq!(got.to_bits(), expected.to_bits());
+            }
+        }
     }
 
     #[test]
@@ -355,5 +495,34 @@ mod tests {
             (left_seam - right_seam).abs() < 0.05,
             "seam mismatch left={left_seam} right={right_seam}"
         );
+    }
+
+    #[test]
+    fn anomaly_row_interpolated_matches_direct_bilinear_within_f32_ulp() {
+        let when = utc("2025-10-04T12:00:00Z");
+        let climo = evaluate_grid(when);
+        let rows = 721usize;
+        let cols = 1440usize;
+        let weights = lon_weights(cols);
+        let hgt: Vec<f32> = (0..cols).map(|c| 5400.0 + (c as f32) * 0.35).collect();
+        let mut out = vec![0.0_f32; cols];
+        for row in [0usize, 1, 137, 360, 599, 720] {
+            anomaly_row_dam(&climo, &weights, row, rows, &hgt, &mut out);
+            let y = (row as f64) * ((LAT_COUNT - 1) as f64) / ((rows - 1) as f64);
+            let y0 = (y.floor() as usize).min(LAT_COUNT - 2);
+            let y1 = y0 + 1;
+            let fy = (y - y0 as f64) as f32;
+            let row0 = &climo[y0 * LON_COUNT..(y0 + 1) * LON_COUNT];
+            let row1 = &climo[y1 * LON_COUNT..(y1 + 1) * LON_COUNT];
+            for (c, (&got, lw)) in out.iter().zip(&weights).enumerate() {
+                let c0 = row0[lw.x0] + lw.fx * (row0[lw.x1] - row0[lw.x0]);
+                let c1 = row1[lw.x0] + lw.fx * (row1[lw.x1] - row1[lw.x0]);
+                let want = (hgt[c] - (c0 + fy * (c1 - c0))) * 0.1_f32;
+                assert!(
+                    (got - want).abs() <= 1e-4,
+                    "row={row} col={c} got={got} want={want}"
+                );
+            }
+        }
     }
 }

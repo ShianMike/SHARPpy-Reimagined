@@ -261,6 +261,12 @@ mod tests {
         assert_eq!(cache.nodes.len(), GRID_POINT_CACHE_MAX);
         assert!(cache.get(grid, 0.0, 1.0).is_none());
         assert!(cache.get(grid, 0.0, 0.0).is_some());
+        let inserted = cache
+            .get(grid, 1.0, 0.0)
+            .expect("newly inserted entry must remain retrievable after eviction");
+        assert_eq!(inserted.index, 500);
+        assert_eq!(inserted.latitude, 1.0);
+        assert_eq!(inserted.longitude, 0.0);
     }
 
     #[test]
@@ -296,9 +302,11 @@ mod tests {
         }
 
         let g1 = GridFingerprint::new(HASH, 500).unwrap();
-        let g2 = GridFingerprint::new(&HASH.to_uppercase(), 500).unwrap();
+        let g2 = GridFingerprint::new(&HASH.to_uppercase(), 501).unwrap();
+        assert_ne!(g1, g2);
         let mut ref_cache = RefCache::default();
         let mut opt_cache = GridPointCache::default();
+        let mut saw_capacity_eviction = false;
 
         for step in 0_u64..1000 {
             let g = if step % 3 == 0 { g1 } else { g2 };
@@ -317,21 +325,34 @@ mod tests {
                     latitude: lat,
                     longitude: lon,
                 };
+                let prev_len = ref_cache.0.len();
+                let is_new_valid = i128::from(idx) < i128::from(g.point_count)
+                    && ref_cache
+                        .0
+                        .iter()
+                        .all(|(k, _)| *k != PointKey::new(g, lat, lon));
                 ref_cache.insert(g, lat, lon, pt);
                 opt_cache.insert(g, lat, lon, pt);
+                if is_new_valid && prev_len == GRID_POINT_CACHE_MAX {
+                    saw_capacity_eviction = true;
+                }
             }
             if step == 700 {
+                assert_eq!(opt_cache.nodes.len(), GRID_POINT_CACHE_MAX);
                 ref_cache.0.clear();
                 opt_cache.clear();
             }
         }
-        for bucket in 0..320 {
-            let lat = 30.0 + (bucket % 20) as f64 * 0.1;
-            let lon = -100.0 + (bucket / 20) as f64 * 0.1;
-            assert_eq!(
-                opt_cache.get(g1, lat, lon).map(|p| p.index),
-                ref_cache.get(g1, lat, lon).map(|p| p.index)
-            );
+        assert!(saw_capacity_eviction);
+        for g in [g1, g2] {
+            for bucket in 0..320 {
+                let lat = 30.0 + (bucket % 20) as f64 * 0.1;
+                let lon = -100.0 + (bucket / 20) as f64 * 0.1;
+                assert_eq!(
+                    opt_cache.get(g, lat, lon).map(|p| p.index),
+                    ref_cache.get(g, lat, lon).map(|p| p.index)
+                );
+            }
         }
     }
 

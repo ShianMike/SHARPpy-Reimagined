@@ -72,10 +72,46 @@ fn complete_grib2_message(slice: &[u8]) -> Option<&[u8]> {
     msg.ends_with(b"7777").then_some(msg)
 }
 
+fn section4_min_len(sec: &[u8], template: u16) -> Option<usize> {
+    let nv_bytes = usize::from(u16::from_be_bytes([sec[5], sec[6]])).saturating_mul(4);
+    let base_len = match template {
+        0 => 34,
+        1 => 37,
+        2 => 36,
+        5 => 47,
+        8 => {
+            if sec.len() < 42 || sec[41] == 0 {
+                return None;
+            }
+            46_usize.saturating_add(usize::from(sec[41]).saturating_mul(12))
+        }
+        9 => {
+            if sec.len() < 55 || sec[54] == 0 {
+                return None;
+            }
+            59_usize.saturating_add(usize::from(sec[54]).saturating_mul(12))
+        }
+        11 => {
+            if sec.len() < 45 || sec[44] == 0 {
+                return None;
+            }
+            49_usize.saturating_add(usize::from(sec[44]).saturating_mul(12))
+        }
+        12 => {
+            if sec.len() < 44 || sec[43] == 0 {
+                return None;
+            }
+            48_usize.saturating_add(usize::from(sec[43]).saturating_mul(12))
+        }
+        _ => return None,
+    };
+    Some(base_len.saturating_add(nv_bytes))
+}
+
 /// Conservative GRIB2 Section 4 `parameterNumber` prefilter: returns `true` only when WMO
-/// GRIB2 section sequencing and minimum section lengths are valid, at least one Section 4
-/// appears with template in `0..=15`, Section 6 bitmap indicator is valid (`0 | 254 | 255`), and
-/// no Section 4 has `parameterNumber == target_number`.
+/// GRIB2 section sequencing and template-specific minimum section lengths are valid, at least
+/// one Section 4 appears with a validated template, Section 6 bitmap indicator is valid
+/// (`0 | 254 | 255`), and no Section 4 has `parameterNumber == target_number`.
 fn grefs_message_lacks_parameter(message: &[u8], target_number: i32) -> bool {
     if !(0..=254).contains(&target_number)
         || message.len() < 20
@@ -116,15 +152,43 @@ fn grefs_message_lacks_parameter(message: &[u8], target_number: i32) -> bool {
         match (prev_sec, sec_num) {
             (0, 1) if sec_len >= 21 => {}
             (1 | 7, 2) if sec_len >= 5 => {}
-            (1 | 2 | 7, 3) if sec_len >= 14 => {}
+            (1 | 2 | 7, 3) if sec_len >= 14 => {
+                let grid_template = u16::from_be_bytes([message[pos + 12], message[pos + 13]]);
+                let min_len = match grid_template {
+                    0 | 10 | 40 => 72,
+                    20 => 65,
+                    30 => 81,
+                    _ => return false,
+                };
+                if sec_len < min_len {
+                    return false;
+                }
+            }
             (3 | 7, 4) if sec_len >= 11 => {
                 let template = u16::from_be_bytes([message[pos + 7], message[pos + 8]]);
-                if template > 15 || i32::from(message[pos + 10]) == target_number {
+                let Some(min_len) = section4_min_len(&message[pos..next], template) else {
+                    return false;
+                };
+                if sec_len < min_len || i32::from(message[pos + 10]) == target_number {
                     return false;
                 }
                 saw_sec4 = true;
             }
-            (4, 5) if sec_len >= 11 => {}
+            (4, 5) if sec_len >= 11 => {
+                let repr_template = u16::from_be_bytes([message[pos + 9], message[pos + 10]]);
+                let min_len = match repr_template {
+                    0 | 41 => 21,
+                    2 => 47,
+                    3 => 49,
+                    40 => 23,
+                    42 => 25,
+                    50 => 24,
+                    _ => return false,
+                };
+                if sec_len < min_len {
+                    return false;
+                }
+            }
             (5, 6) if sec_len >= 6 && matches!(message[pos + 5], 0 | 254 | 255) => {}
             (6, 7) if sec_len >= 5 => {}
             _ => return false,
@@ -343,10 +407,10 @@ mod tests {
     }
 
     fn build_grib2_with_sec4s(sec4s: &[Vec<u8>]) -> Vec<u8> {
-        let mut sections: Vec<(u8, &[u8])> = vec![(1, &[0; 16]), (3, &[0; 9])];
+        let mut sections: Vec<(u8, &[u8])> = vec![(1, &[0; 16]), (3, &[0; 67])];
         for s4 in sec4s {
             sections.push((4, &s4[5..]));
-            sections.push((5, &[0; 6]));
+            sections.push((5, &[0; 16]));
             sections.push((6, &[255]));
             sections.push((7, &[0; 4]));
         }
@@ -355,64 +419,103 @@ mod tests {
 
     #[test]
     fn grefs_prefilter_enforces_strict_wmo_sections_and_multifield_safety() {
-        let sec4 = |template: u16, param: u8| {
-            let mut s = vec![0_u8; 34];
+        let sec4 = |template: u16, param: u8, len: usize, time_ranges: u8| {
+            let mut s = vec![0_u8; len];
             s[4] = 4;
             let t = template.to_be_bytes();
             s[7] = t[0];
             s[8] = t[1];
             s[9] = 19;
             s[10] = param;
+            if template == 9 && len > 54 {
+                s[54] = time_ranges;
+            }
             s
         };
-        let non_match = build_grib2_with_sec4s(&[sec4(9, 2)]);
+        let non_match = build_grib2_with_sec4s(&[sec4(9, 2, 71, 1)]);
         assert!(grefs_message_lacks_parameter(&non_match, 3));
         assert!(!grefs_message_lacks_parameter(&non_match, 2));
 
-        let multi_match = build_grib2_with_sec4s(&[sec4(9, 2), sec4(9, 3)]);
+        let multi_match = build_grib2_with_sec4s(&[sec4(9, 2, 71, 1), sec4(9, 3, 71, 1)]);
         assert!(!grefs_message_lacks_parameter(&multi_match, 3));
         assert!(grefs_message_lacks_parameter(&multi_match, 4));
+
+        // Multi-time-range Section 4 template 9 (n=2 requires 83 bytes).
+        let multi_range = build_grib2_with_sec4s(&[sec4(9, 2, 83, 2)]);
+        assert!(grefs_message_lacks_parameter(&multi_range, 3));
+        let trunc_multi_range = build_grib2_with_sec4s(&[sec4(9, 2, 71, 2)]);
+        assert!(!grefs_message_lacks_parameter(&trunc_multi_range, 3));
 
         // Out-of-range target_number (-1, 255) conservatively bypasses prefilter.
         assert!(!grefs_message_lacks_parameter(&non_match, -1));
         assert!(!grefs_message_lacks_parameter(&non_match, 255));
 
-        let unknown_tpl = build_grib2_with_sec4s(&[sec4(99, 2)]);
+        let unknown_tpl = build_grib2_with_sec4s(&[sec4(99, 2, 71, 1)]);
         assert!(!grefs_message_lacks_parameter(&unknown_tpl, 3));
 
         // Malformed transitions: 1 -> 4 -> 7 (missing Sections 3, 5, 6).
-        let s4 = sec4(9, 2);
+        let s4 = sec4(9, 2, 71, 1);
         let skip_sec = build_grib2_with_sections(&[(1, &[0; 16]), (4, &s4[5..]), (7, &[0; 4])]);
         assert!(!grefs_message_lacks_parameter(&skip_sec, 3));
 
         // Truncated Section 1 (< 21 bytes).
         let trunc_s1 = build_grib2_with_sections(&[
             (1, &[0; 15]),
-            (3, &[0; 9]),
+            (3, &[0; 67]),
             (4, &s4[5..]),
-            (5, &[0; 6]),
+            (5, &[0; 16]),
             (6, &[255]),
             (7, &[0; 4]),
         ]);
         assert!(!grefs_message_lacks_parameter(&trunc_s1, 3));
 
-        // Truncated Section 5 (< 11 bytes).
-        let trunc_s5 = build_grib2_with_sections(&[
+        // Truncated Section 3 template 0 (71 bytes < 72 required).
+        let trunc_s3 = build_grib2_with_sections(&[
             (1, &[0; 16]),
-            (3, &[0; 9]),
+            (3, &[0; 66]),
             (4, &s4[5..]),
-            (5, &[0; 5]),
+            (5, &[0; 16]),
             (6, &[255]),
             (7, &[0; 4]),
         ]);
-        assert!(!grefs_message_lacks_parameter(&trunc_s5, 3));
+        assert!(!grefs_message_lacks_parameter(&trunc_s3, 3));
+
+        // Truncated Section 4 template 9 (e.g. 11, 34, 70 bytes, or n=0).
+        for (len, time_ranges) in [(11, 0), (34, 0), (70, 1), (71, 0)] {
+            let trunc_s4 = build_grib2_with_sec4s(&[sec4(9, 2, len, time_ranges)]);
+            assert!(!grefs_message_lacks_parameter(&trunc_s4, 3));
+        }
+
+        // Truncated Section 5 (< 11 bytes, 20 bytes < 21 for template 0, or template 2 with 21 bytes).
+        for s5_payload in [&[0_u8; 5][..], &[0_u8; 15][..]] {
+            let trunc_s5 = build_grib2_with_sections(&[
+                (1, &[0; 16]),
+                (3, &[0; 67]),
+                (4, &s4[5..]),
+                (5, s5_payload),
+                (6, &[255]),
+                (7, &[0; 4]),
+            ]);
+            assert!(!grefs_message_lacks_parameter(&trunc_s5, 3));
+        }
+        let mut s5_tpl2_short = [0_u8; 16];
+        s5_tpl2_short[5] = 2; // template 2 requires 47 bytes
+        let trunc_s5_tpl2 = build_grib2_with_sections(&[
+            (1, &[0; 16]),
+            (3, &[0; 67]),
+            (4, &s4[5..]),
+            (5, &s5_tpl2_short),
+            (6, &[255]),
+            (7, &[0; 4]),
+        ]);
+        assert!(!grefs_message_lacks_parameter(&trunc_s5_tpl2, 3));
 
         // Reserved Section 6 bitmap indicator (12).
         let bad_s6 = build_grib2_with_sections(&[
             (1, &[0; 16]),
-            (3, &[0; 9]),
+            (3, &[0; 67]),
             (4, &s4[5..]),
-            (5, &[0; 6]),
+            (5, &[0; 16]),
             (6, &[12]),
             (7, &[0; 4]),
         ]);

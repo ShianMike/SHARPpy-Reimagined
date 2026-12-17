@@ -1,7 +1,7 @@
 use super::*;
 use pyo3::{
     exceptions::PyRuntimeError,
-    types::{PyCFunction, PyList},
+    types::{PyCFunction, PyList, PyTuple},
 };
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -540,4 +540,68 @@ fn bounded_image_reads_and_staging_cleanup_preserve_existing_files() {
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     assert_eq!(fs::read(saved).unwrap(), PNG);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn request_validation_preserves_error_precedence_and_choice_messages() {
+    let _backend = crate::lock_python_backend_test();
+    Python::initialize();
+    Python::attach(|py| -> PyResult<()> {
+        let fixture = Fixture::new(py)?;
+
+        // Unexpected / missing keys fail with INVALID_ARGUMENT and exact param_keys_core text.
+        let bad_keys = PyDict::new(py);
+        bad_keys.set_item("extra", 1)?;
+        let err = render_sounding_png(py, &bad_keys, 100).unwrap_err();
+        assert_eq!(
+            err.value(py).getattr("code")?.extract::<String>()?,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            err.value(py).getattr("message")?.extract::<String>()?,
+            "The request was not valid: expected ['sounding_id'] (optional ['parcel', 'image_mode', 'color_style']), missing ['sounding_id'], unexpected ['extra']."
+        );
+
+        // Non-string dict keys fail with object keys must be text.
+        let non_str = PyDict::new(py);
+        non_str.set_item(123, "val")?;
+        let err = render_sounding_png(py, &non_str, 100).unwrap_err();
+        assert_eq!(
+            err.value(py).getattr("message")?.extract::<String>()?,
+            "The request was not valid: object keys must be text."
+        );
+
+        // Missing sounding in cache fails with SOUNDING_NOT_FOUND BEFORE invalid parcel choice.
+        let unknown = PyDict::new(py);
+        unknown.set_item("sounding_id", "does-not-exist")?;
+        unknown.set_item("parcel", "BOGUS")?;
+        let err = render_sounding_png(py, &unknown, 100).unwrap_err();
+        assert_eq!(
+            err.value(py).getattr("code")?.extract::<String>()?,
+            "SOUNDING_NOT_FOUND"
+        );
+
+        // Known sounding with None or invalid choice fails with INVALID_ARGUMENT.
+        let none_parcel = fixture.params.copy()?;
+        none_parcel.set_item("parcel", py.None())?;
+        let err = render_sounding_png(py, &none_parcel, 100).unwrap_err();
+        assert_eq!(
+            err.value(py).getattr("code")?.extract::<String>()?,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            err.value(py).getattr("message")?.extract::<String>()?,
+            "The request was not valid: parcel must be one of SFC, ML, FCST, MU, EFF."
+        );
+
+        let bad_style = fixture.params.copy()?;
+        bad_style.set_item("color_style", "neon")?;
+        let err = render_sounding_png(py, &bad_style, 100).unwrap_err();
+        assert_eq!(
+            err.value(py).getattr("message")?.extract::<String>()?,
+            "The request was not valid: color_style must be one of standard, inverted, protanopia."
+        );
+        Ok(())
+    })
+    .unwrap();
 }

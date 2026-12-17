@@ -15,10 +15,6 @@ pub struct QualityControlResult {
     pub issues: Vec<String>,
 }
 
-fn is_missing(value: f64, missing: Option<f64>) -> bool {
-    !value.is_finite() || missing.is_some_and(|sentinel| value == sentinel)
-}
-
 /// Run basic quality-control checks on the six core sounding columns.
 ///
 /// Every slice must describe the same number of levels.  Non-finite values and
@@ -41,6 +37,116 @@ pub fn basic_sounding_qc(
 
 /// Shared scan; portable archives intentionally retain their existing range
 /// checks rather than inheriting the stricter absolute-zero checks.
+#[inline(always)]
+fn profile_qc_scan<F>(
+    expected: usize,
+    columns: [&[f64]; 6],
+    check_absolute_zero: bool,
+    is_valid: F,
+) -> QualityControlResult
+where
+    F: Fn(f64) -> bool,
+{
+    let pres = &columns[0][..expected];
+    let hght = &columns[1][..expected];
+    let tmpc = &columns[2][..expected];
+    let dwpc = &columns[3][..expected];
+    let wdir = &columns[4][..expected];
+    let wspd = &columns[5][..expected];
+
+    let mut valid_level_count = 0usize;
+    let mut pressure_count = 0usize;
+    let mut height_count = 0usize;
+    // Finite pressures/heights always satisfy !(INFINITY <= p) and !(NEG_INFINITY >= h),
+    // eliminating Option branching on every level while handling f64::MAX / f64::MIN.
+    let mut previous_pressure = f64::INFINITY;
+    let mut previous_height = f64::NEG_INFINITY;
+    let mut nonpositive_pressure = false;
+    let mut unordered_pressure = false;
+    let mut unordered_height = false;
+    let mut absolute_temperature = false;
+    let mut absolute_dewpoint = false;
+    let mut warm_dewpoint = false;
+    let mut invalid_direction = false;
+    let mut negative_speed = false;
+
+    for i in 0..expected {
+        let pressure = pres[i];
+        let height = hght[i];
+        let temp = tmpc[i];
+        let dewp = dwpc[i];
+        let dir = wdir[i];
+        let spd = wspd[i];
+        let pressure_valid = is_valid(pressure);
+        let height_valid = is_valid(height);
+        valid_level_count += usize::from(pressure_valid && height_valid);
+        if pressure_valid {
+            pressure_count += 1;
+            nonpositive_pressure |= pressure <= 0.0;
+            unordered_pressure |= previous_pressure <= pressure;
+            previous_pressure = pressure;
+        }
+        if height_valid {
+            height_count += 1;
+            unordered_height |= previous_height >= height;
+            previous_height = height;
+        }
+        let temperature_valid = is_valid(temp);
+        let dewpoint_valid = is_valid(dewp);
+        absolute_temperature |= temperature_valid && temp <= -273.15;
+        absolute_dewpoint |= dewpoint_valid && dewp <= -273.15;
+        warm_dewpoint |= temperature_valid && dewpoint_valid && dewp > temp;
+        invalid_direction |= is_valid(dir) && !(0.0..=360.0).contains(&dir);
+        negative_speed |= is_valid(spd) && spd < 0.0;
+    }
+
+    let abs_temp_failed = check_absolute_zero && absolute_temperature;
+    let abs_dewp_failed = check_absolute_zero && absolute_dewpoint;
+    if pressure_count >= 2
+        && pressure_count == expected
+        && !nonpositive_pressure
+        && !unordered_pressure
+        && height_count >= 2
+        && !unordered_height
+        && !abs_temp_failed
+        && !abs_dewp_failed
+        && !warm_dewpoint
+        && !invalid_direction
+        && !negative_speed
+    {
+        return QualityControlResult {
+            valid: true,
+            valid_level_count,
+            issues: Vec::new(),
+        };
+    }
+
+    let mut issues = Vec::new();
+    for (failed, code) in [
+        (pressure_count < 2, "too_few_levels"),
+        (pressure_count != expected, "missing_pressure"),
+        (nonpositive_pressure, "nonpositive_pressure"),
+        (unordered_pressure, "pressure_not_strictly_decreasing"),
+        (height_count < 2, "insufficient_height"),
+        (unordered_height, "height_not_strictly_increasing"),
+        (abs_temp_failed, "temperature_below_absolute_zero"),
+        (abs_dewp_failed, "dewpoint_below_absolute_zero"),
+        (warm_dewpoint, "dewpoint_above_temperature"),
+        (invalid_direction, "wind_direction_out_of_range"),
+        (negative_speed, "negative_wind_speed"),
+    ] {
+        if failed {
+            issues.push(code.to_owned());
+        }
+    }
+
+    QualityControlResult {
+        valid: issues.is_empty(),
+        valid_level_count,
+        issues,
+    }
+}
+
 pub(crate) fn profile_qc(
     columns: [&[f64]; 6],
     missing: Option<f64>,
@@ -63,75 +169,15 @@ pub(crate) fn profile_qc(
         ));
     }
 
-    let mut valid_level_count = 0;
-    let mut pressure_count = 0;
-    let mut height_count = 0;
-    let mut previous_pressure = None;
-    let mut previous_height = None;
-    let mut nonpositive_pressure = false;
-    let mut unordered_pressure = false;
-    let mut unordered_height = false;
-    let mut absolute_temperature = false;
-    let mut absolute_dewpoint = false;
-    let mut warm_dewpoint = false;
-    let mut invalid_direction = false;
-    let mut negative_speed = false;
-
-    for i in 0..expected {
-        let pressure = pres[i];
-        let height = hght[i];
-        let pressure_valid = !is_missing(pressure, missing);
-        let height_valid = !is_missing(height, missing);
-        valid_level_count += usize::from(pressure_valid && height_valid);
-        if pressure_valid {
-            pressure_count += 1;
-            nonpositive_pressure |= pressure <= 0.0;
-            unordered_pressure |= previous_pressure.is_some_and(|previous| previous <= pressure);
-            previous_pressure = Some(pressure);
-        }
-        if height_valid {
-            height_count += 1;
-            unordered_height |= previous_height.is_some_and(|previous| previous >= height);
-            previous_height = Some(height);
-        }
-        let temperature_valid = !is_missing(tmpc[i], missing);
-        let dewpoint_valid = !is_missing(dwpc[i], missing);
-        absolute_temperature |= temperature_valid && tmpc[i] <= -273.15;
-        absolute_dewpoint |= dewpoint_valid && dwpc[i] <= -273.15;
-        warm_dewpoint |= temperature_valid && dewpoint_valid && dwpc[i] > tmpc[i];
-        invalid_direction |= !is_missing(wdir[i], missing) && !(0.0..=360.0).contains(&wdir[i]);
-        negative_speed |= !is_missing(wspd[i], missing) && wspd[i] < 0.0;
-    }
-
-    let issues: Vec<String> = [
-        (pressure_count < 2, "too_few_levels"),
-        (pressure_count != expected, "missing_pressure"),
-        (nonpositive_pressure, "nonpositive_pressure"),
-        (unordered_pressure, "pressure_not_strictly_decreasing"),
-        (height_count < 2, "insufficient_height"),
-        (unordered_height, "height_not_strictly_increasing"),
-        (
-            check_absolute_zero && absolute_temperature,
-            "temperature_below_absolute_zero",
-        ),
-        (
-            check_absolute_zero && absolute_dewpoint,
-            "dewpoint_below_absolute_zero",
-        ),
-        (warm_dewpoint, "dewpoint_above_temperature"),
-        (invalid_direction, "wind_direction_out_of_range"),
-        (negative_speed, "negative_wind_speed"),
-    ]
-    .into_iter()
-    .filter(|(failed, _)| *failed)
-    .map(|(_, code)| code.to_owned())
-    .collect();
-
-    Ok(QualityControlResult {
-        valid: issues.is_empty(),
-        valid_level_count,
-        issues,
-    })
+    // Hoist sentinel checking out of the per-level loop; non-finite sentinels
+    // can never match finite values, reducing the check to is_finite().
+    let result = match missing.filter(|sentinel| sentinel.is_finite()) {
+        Some(sentinel) => profile_qc_scan(expected, columns, check_absolute_zero, |value| {
+            value.is_finite() && value != sentinel
+        }),
+        None => profile_qc_scan(expected, columns, check_absolute_zero, f64::is_finite),
+    };
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -278,5 +324,49 @@ mod tests {
 
         assert!(!result.valid);
         assert_eq!(result.issues, vec!["dewpoint_above_temperature"]);
+    }
+
+    #[test]
+    fn optimized_qc_matches_sentinel_and_extreme_boundaries() {
+        // Non-finite sentinels behave identically to None for finite values.
+        let (pres, hght, tmpc, dwpc, wdir, wspd) = valid_columns();
+        for missing in [
+            None,
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+        ] {
+            let res = basic_sounding_qc(&pres, &hght, &tmpc, &dwpc, &wdir, &wspd, missing).unwrap();
+            assert!(res.valid);
+            assert_eq!(res.valid_level_count, 3);
+        }
+
+        // -0.0 sentinel filters both +0.0 and -0.0 via IEEE-754 equality.
+        let res_neg_zero = basic_sounding_qc(
+            &[1000.0, 900.0],
+            &[0.0, 100.0],
+            &[20.0, 10.0],
+            &[15.0, 5.0],
+            &[-0.0, 180.0],
+            &[-0.0, 20.0],
+            Some(-0.0),
+        )
+        .unwrap();
+        assert_eq!(res_neg_zero.issues, vec!["insufficient_height"]);
+        assert_eq!(res_neg_zero.valid_level_count, 1);
+
+        // Extreme finite pressure/height first levels (f64::MAX / f64::MIN).
+        let res_extremes = basic_sounding_qc(
+            &[f64::MAX, 500.0],
+            &[f64::MIN, 500.0],
+            &[-273.149, 10.0],
+            &[-273.149, 5.0],
+            &[0.0, 360.0],
+            &[0.0, 10.0],
+            Some(MISSING),
+        )
+        .unwrap();
+        assert!(res_extremes.valid);
+        assert_eq!(res_extremes.valid_level_count, 2);
     }
 }

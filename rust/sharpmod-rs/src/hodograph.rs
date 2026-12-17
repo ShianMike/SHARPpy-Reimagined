@@ -6,8 +6,9 @@ mod trace;
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
-    types::{PyCFunction, PyDict, PyModule, PySet, PyTuple},
+    types::{PyCFunction, PyDict, PyList, PyModule, PySet, PyString, PyTuple},
 };
+use std::sync::Mutex;
 
 pub(crate) const RING_LIMIT_KNOTS: u16 = 500;
 const RING_LIMIT_METERS_PER_SECOND: u16 = 260;
@@ -270,11 +271,14 @@ fn rings(increment: u16, metric: bool) -> Result<Vec<u16>, &'static str> {
     } else {
         RING_LIMIT_KNOTS
     };
-    Ok((1..=limit / increment)
-        .map(|i| i * increment)
-        .take_while(|&speed| speed <= limit.saturating_sub(increment))
-        .chain(std::iter::once(limit))
-        .collect())
+    let max_before = limit.saturating_sub(increment);
+    let steps = usize::from(max_before / increment);
+    let mut out = Vec::with_capacity(steps + 1);
+    for step in 1..=steps {
+        out.push(step as u16 * increment);
+    }
+    out.push(limit);
+    Ok(out)
 }
 
 fn label_increment_for_scale(increment: u16, scale: f64) -> u16 {
@@ -289,30 +293,61 @@ fn label_increment_for_scale(increment: u16, scale: f64) -> u16 {
 
 #[pyfunction]
 fn configure_hodograph_rings(widget: &Bound<'_, PyAny>) -> PyResult<()> {
-    let increment = widget.getattr("ring_increment")?.extract()?;
-    let metric = widget.getattr("wind_units")?.extract::<String>()? == "m/s";
-    let label_increment = if widget.hasattr("_sharpmod_hodo_style")? {
-        label_increment_for_scale(increment, widget.getattr("scale")?.extract()?)
+    let py = widget.py();
+    let increment = widget
+        .getattr(pyo3::intern!(py, "ring_increment"))?
+        .extract()?;
+    let wind_units = widget.getattr(pyo3::intern!(py, "wind_units"))?;
+    let metric = if let Ok(s) = wind_units.cast::<PyString>() {
+        s.to_str()? == "m/s"
+    } else {
+        wind_units.extract::<String>()? == "m/s"
+    };
+    let label_increment = if widget.hasattr(pyo3::intern!(py, "_sharpmod_hodo_style"))? {
+        label_increment_for_scale(
+            increment,
+            widget.getattr(pyo3::intern!(py, "scale"))?.extract()?,
+        )
     } else {
         increment
     };
     let values = rings(increment, metric).map_err(PyValueError::new_err)?;
-    let labels = rings(label_increment, metric).map_err(PyValueError::new_err)?;
-    widget.setattr("rings", values)?;
-    widget.setattr(
-        "_sharpmod_hodo_ring_labels",
-        PySet::new(widget.py(), labels)?,
-    )
+    let labels = if label_increment == increment {
+        PySet::new(py, &values)?
+    } else {
+        let label_values = rings(label_increment, metric).map_err(PyValueError::new_err)?;
+        PySet::new(py, label_values)?
+    };
+    let rings_list = PyList::new(py, values)?;
+    widget.setattr(pyo3::intern!(py, "rings"), rings_list)?;
+    widget.setattr(pyo3::intern!(py, "_sharpmod_hodo_ring_labels"), labels)
 }
 
-fn grid_pen<'py>(widget: &Bound<'py, PyAny>, opacity: f64) -> PyResult<Bound<'py, PyAny>> {
-    let gui = PyModule::import(widget.py(), "qtpy.QtGui")?;
-    let color = gui
-        .getattr("QColor")?
-        .call1((widget.getattr("fg_color")?,))?;
-    let alpha: f64 = color.call_method0("alphaF")?.extract()?;
-    color.call_method1("setAlphaF", (alpha * opacity,))?;
-    gui.getattr("QPen")?.call1((color,))
+struct CachedLabelPen {
+    qpen_cls: Py<PyAny>,
+    qcolor_cls: Py<PyAny>,
+    fg: String,
+    pen: Py<PyAny>,
+}
+
+// Cached 0.72-alpha speed-label pens; hodograph_speed_label_pen consumers
+// pass them read-only to QPainter.setPen in sharpmod/render_patches/hodograph.py.
+const SPEED_LABEL_PEN_CACHE_CAP: usize = 16;
+static SPEED_LABEL_PEN_CACHE: Mutex<Vec<CachedLabelPen>> = Mutex::new(Vec::new());
+
+fn build_grid_pen<'py>(
+    py: Python<'py>,
+    gui: &Bound<'py, PyModule>,
+    qcolor_cls: &Bound<'py, PyAny>,
+    qpen_cls: &Bound<'py, PyAny>,
+    fg_color: &Bound<'py, PyAny>,
+    opacity: f64,
+) -> PyResult<Bound<'py, PyAny>> {
+    let color = qcolor_cls.call1((fg_color,))?;
+    let alpha: f64 = color.call_method0(pyo3::intern!(py, "alphaF"))?.extract()?;
+    color.call_method1(pyo3::intern!(py, "setAlphaF"), (alpha * opacity,))?;
+    let _ = gui;
+    qpen_cls.call1((color,))
 }
 
 #[pyfunction]
@@ -320,33 +355,91 @@ fn hodograph_speed_label_pen<'py>(
     widget: &Bound<'py, PyAny>,
     speed: u16,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    if widget
-        .getattr("_sharpmod_hodo_ring_labels")?
-        .contains(speed)?
-    {
-        grid_pen(widget, 0.72).map(Some)
+    let py = widget.py();
+    let labels = widget.getattr(pyo3::intern!(py, "_sharpmod_hodo_ring_labels"))?;
+    let contains = if let Ok(set) = labels.cast_exact::<PySet>() {
+        set.contains(speed)?
     } else {
-        Ok(None)
+        labels.contains(speed)?
+    };
+    if !contains {
+        return Ok(None);
     }
+    let fg_color = widget.getattr(pyo3::intern!(py, "fg_color"))?;
+    let gui = PyModule::import(py, pyo3::intern!(py, "qtpy.QtGui"))?;
+    let qpen_cls = gui.getattr(pyo3::intern!(py, "QPen"))?;
+    let qcolor_cls = gui.getattr(pyo3::intern!(py, "QColor"))?;
+    if let Ok(fg_py_str) = fg_color.cast_exact::<PyString>() {
+        if let Ok(fg_str) = fg_py_str.to_str() {
+            let qpen_ptr = qpen_cls.as_ptr();
+            let qcolor_ptr = qcolor_cls.as_ptr();
+            {
+                let cache = SPEED_LABEL_PEN_CACHE
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(entry) = cache.iter().find(|entry| {
+                    entry.qpen_cls.as_ptr() == qpen_ptr
+                        && entry.qcolor_cls.as_ptr() == qcolor_ptr
+                        && entry.fg == fg_str
+                }) {
+                    return Ok(Some(entry.pen.bind(py).clone()));
+                }
+            }
+            let pen = build_grid_pen(py, &gui, &qcolor_cls, &qpen_cls, &fg_color, 0.72)?;
+            let evicted = {
+                let mut cache = SPEED_LABEL_PEN_CACHE
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(entry) = cache.iter().find(|entry| {
+                    entry.qpen_cls.as_ptr() == qpen_ptr
+                        && entry.qcolor_cls.as_ptr() == qcolor_ptr
+                        && entry.fg == fg_str
+                }) {
+                    let _ = entry;
+                    None
+                } else {
+                    let removed = if cache.len() >= SPEED_LABEL_PEN_CACHE_CAP {
+                        Some(cache.remove(0))
+                    } else {
+                        None
+                    };
+                    cache.push(CachedLabelPen {
+                        qpen_cls: qpen_cls.unbind(),
+                        qcolor_cls: qcolor_cls.unbind(),
+                        fg: fg_str.to_owned(),
+                        pen: pen.clone().unbind(),
+                    });
+                    removed
+                }
+            };
+            drop(evicted);
+            return Ok(Some(pen));
+        }
+    }
+    build_grid_pen(py, &gui, &qcolor_cls, &qpen_cls, &fg_color, 0.72).map(Some)
 }
 
 #[pyfunction]
 fn draw_hodograph_axes(widget: &Bound<'_, PyAny>, painter: &Bound<'_, PyAny>) -> PyResult<()> {
-    let coordinate = |name| widget.getattr(name)?.extract::<f64>();
-    let x = coordinate("centerx")?;
-    let y = coordinate("centery")?;
-    let line = PyModule::import(widget.py(), "qtpy.QtCore")?.getattr("QLineF")?;
-    let pen = grid_pen(widget, 0.55)?;
-    pen.call_method1("setWidthF", (1.0,))?;
-    painter.call_method1("setPen", (pen,))?;
-    painter.call_method1(
-        "drawLine",
-        (line.call1((x, coordinate("tly")?, x, coordinate("bry")?))?,),
-    )?;
-    painter.call_method1(
-        "drawLine",
-        (line.call1((coordinate("tlx")?, y, coordinate("brx")?, y))?,),
-    )?;
+    let py = widget.py();
+    let x: f64 = widget.getattr(pyo3::intern!(py, "centerx"))?.extract()?;
+    let y: f64 = widget.getattr(pyo3::intern!(py, "centery"))?.extract()?;
+    let line = PyModule::import(py, pyo3::intern!(py, "qtpy.QtCore"))?
+        .getattr(pyo3::intern!(py, "QLineF"))?;
+    let gui = PyModule::import(py, pyo3::intern!(py, "qtpy.QtGui"))?;
+    let qcolor_cls = gui.getattr(pyo3::intern!(py, "QColor"))?;
+    let qpen_cls = gui.getattr(pyo3::intern!(py, "QPen"))?;
+    let fg_color = widget.getattr(pyo3::intern!(py, "fg_color"))?;
+    let pen = build_grid_pen(py, &gui, &qcolor_cls, &qpen_cls, &fg_color, 0.55)?;
+    pen.call_method1(pyo3::intern!(py, "setWidthF"), (1.0,))?;
+    painter.call_method1(pyo3::intern!(py, "setPen"), (pen,))?;
+    let tly: f64 = widget.getattr(pyo3::intern!(py, "tly"))?.extract()?;
+    let bry: f64 = widget.getattr(pyo3::intern!(py, "bry"))?.extract()?;
+    let tlx: f64 = widget.getattr(pyo3::intern!(py, "tlx"))?.extract()?;
+    let brx: f64 = widget.getattr(pyo3::intern!(py, "brx"))?.extract()?;
+    let draw_line = pyo3::intern!(py, "drawLine");
+    painter.call_method1(draw_line, (line.call1((x, tly, x, bry))?,))?;
+    painter.call_method1(draw_line, (line.call1((tlx, y, brx, y))?,))?;
     Ok(())
 }
 
@@ -627,6 +720,187 @@ mod tests {
             }
             painter.call_method0("end")?;
             widget.call_method0("close")?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn rings_match_reference_across_increments_and_units() {
+        let ref_rings = |increment: u16, metric: bool| -> Result<Vec<u16>, &'static str> {
+            if increment == 0 {
+                return Err("hodograph ring increment must be positive");
+            }
+            let limit = if metric {
+                RING_LIMIT_METERS_PER_SECOND
+            } else {
+                RING_LIMIT_KNOTS
+            };
+            Ok((1..=limit / increment)
+                .map(|i| i * increment)
+                .take_while(|&speed| speed <= limit.saturating_sub(increment))
+                .chain(std::iter::once(limit))
+                .collect())
+        };
+        assert_eq!(rings(0, false), ref_rings(0, false));
+        assert_eq!(rings(0, true), ref_rings(0, true));
+        for metric in [false, true] {
+            for inc in 1..=600 {
+                assert_eq!(
+                    rings(inc, metric),
+                    ref_rings(inc, metric),
+                    "metric={metric} inc={inc}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn speed_label_pen_cache_and_axes_preserve_qt_semantics() {
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let scope = PyDict::new(py);
+            let runner = PyModule::from_code(
+                py,
+                pyo3::ffi::c_str!(
+                    r##"
+import sys
+import types
+
+def with_mock_qt(fn):
+    saved = {k: sys.modules.get(k) for k in ("qtpy", "qtpy.QtGui", "qtpy.QtCore")}
+    try:
+        def make_qt(pen_tag="A"):
+            calls = []
+            class MockColor:
+                def __init__(self, spec):
+                    self.spec = getattr(spec, "spec", spec)
+                    self._alpha = getattr(spec, "_alpha", 1.0)
+                def alphaF(self):
+                    return self._alpha
+                def setAlphaF(self, a):
+                    self._alpha = a
+            class MockPen:
+                def __init__(self, color):
+                    self.color = color
+                    self.width = None
+                    self.tag = pen_tag
+                    calls.append((color.spec, color._alpha))
+                def setWidthF(self, w):
+                    self.width = w
+            class MockLineF:
+                def __init__(self, x1, y1, x2, y2):
+                    self.coords = (x1, y1, x2, y2)
+            qtpy = types.ModuleType("qtpy")
+            gui = types.ModuleType("qtpy.QtGui")
+            core = types.ModuleType("qtpy.QtCore")
+            gui.QColor = MockColor
+            gui.QPen = MockPen
+            core.QLineF = MockLineF
+            qtpy.QtGui = gui
+            qtpy.QtCore = core
+            sys.modules["qtpy"] = qtpy
+            sys.modules["qtpy.QtGui"] = gui
+            sys.modules["qtpy.QtCore"] = core
+            return calls, MockColor
+        return fn(make_qt)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+"##
+                ),
+                pyo3::ffi::c_str!("hodo_qt_mock.py"),
+                pyo3::ffi::c_str!("hodo_qt_mock"),
+            )?;
+
+            let test_fn = PyCFunction::new_closure(
+                py,
+                Some(c"run_test"),
+                None,
+                |args: &Bound<'_, PyTuple>, _| -> PyResult<Py<PyAny>> {
+                    let py = args.py();
+                    let make_qt = args.get_item(0)?;
+                    let pair1 = make_qt.call1(("A",))?;
+                    let calls1 = pair1.get_item(0)?;
+                    let color_cls1 = pair1.get_item(1)?;
+
+                    let ns = PyModule::import(py, "types")?.getattr("SimpleNamespace")?;
+                    let widget = ns.call0()?;
+                    widget.setattr("ring_increment", 10)?;
+                    widget.setattr("wind_units", "knots")?;
+                    widget.setattr("fg_color", "#ffffff")?;
+                    configure_hodograph_rings(&widget)?;
+
+                    // Non-member speed returns None without touching QPen/QColor.
+                    assert!(hodograph_speed_label_pen(&widget, 15)?.is_none());
+                    assert_eq!(calls1.len()?, 0);
+
+                    // Member speed populates cache on first call, hits on second.
+                    let p1 = hodograph_speed_label_pen(&widget, 10)?.unwrap();
+                    let p2 = hodograph_speed_label_pen(&widget, 20)?.unwrap();
+                    assert_eq!(calls1.len()?, 1);
+                    assert!(p1.is(&p2));
+                    assert_eq!(p1.getattr("tag")?.extract::<String>()?, "A");
+
+                    // Non-PyString fg_color bypasses cache cleanly.
+                    let obj_color = color_cls1.call1(("#abcdef",))?;
+                    widget.setattr("fg_color", obj_color)?;
+                    let p3 = hodograph_speed_label_pen(&widget, 10)?.unwrap();
+                    assert_eq!(calls1.len()?, 2);
+                    assert!(!p3.is(&p1));
+
+                    // Swapping QtGui to a new MockPen class B must not collide in cache.
+                    let pair2 = make_qt.call1(("B",))?;
+                    let calls2 = pair2.get_item(0)?;
+                    widget.setattr("fg_color", "#ffffff")?;
+                    let p4 = hodograph_speed_label_pen(&widget, 10)?.unwrap();
+                    assert_eq!(calls2.len()?, 1);
+                    assert_eq!(p4.getattr("tag")?.extract::<String>()?, "B");
+
+                    // draw_hodograph_axes draws two lines with width 1.0 and 0.55 alpha.
+                    let painter_mod = PyModule::from_code(
+                        py,
+                        pyo3::ffi::c_str!(
+                            r#"
+class Painter:
+    def __init__(self):
+        self.pen = None
+        self.lines = []
+    def setPen(self, p): self.pen = p
+    def drawLine(self, line): self.lines.append(line.coords)
+"#
+                        ),
+                        pyo3::ffi::c_str!("painter_mock.py"),
+                        pyo3::ffi::c_str!("painter_mock"),
+                    )?;
+                    let painter = painter_mod.getattr("Painter")?.call0()?;
+                    widget.setattr("centerx", 100.0)?;
+                    widget.setattr("centery", 200.0)?;
+                    widget.setattr("tlx", 10.0)?;
+                    widget.setattr("tly", 20.0)?;
+                    widget.setattr("brx", 310.0)?;
+                    widget.setattr("bry", 420.0)?;
+                    draw_hodograph_axes(&widget, &painter)?;
+                    assert_eq!(
+                        painter.getattr("pen")?.getattr("width")?.extract::<f64>()?,
+                        1.0
+                    );
+                    assert_eq!(calls2.len()?, 2);
+                    assert_eq!(
+                        painter
+                            .getattr("lines")?
+                            .extract::<Vec<(f64, f64, f64, f64)>>()?,
+                        vec![(100.0, 20.0, 100.0, 420.0), (10.0, 200.0, 310.0, 200.0)]
+                    );
+                    Ok(py.None())
+                },
+            )?;
+            let _ = scope;
+            runner.getattr("with_mock_qt")?.call1((test_fn,))?;
             Ok(())
         })
         .unwrap();

@@ -2,8 +2,9 @@
 mod files;
 use files::{Image, ReadError, Staged};
 use pyo3::{
+    intern,
     prelude::*,
-    types::{PyDict, PyTuple},
+    types::{PyDict, PyString},
 };
 use std::{
     collections::HashSet,
@@ -13,15 +14,27 @@ use std::{
 
 const MAX_IMAGE_BYTES: usize = 6 * 1024 * 1024 - 4096;
 
-fn failure(py: Python<'_>, message: impl ToString) -> PyErr {
+fn bridge_error(py: Python<'_>, code: &str, message: impl ToString) -> PyErr {
     let message = message.to_string();
-    match PyModule::import(py, "sharpmod.bridge.errors")
-        .and_then(|module| module.getattr("BridgeError"))
-        .and_then(|class| class.call1(("RENDER_FAILED", &message, false)))
+    match PyModule::import(py, intern!(py, "sharpmod.bridge.errors"))
+        .and_then(|module| module.getattr(intern!(py, "BridgeError")))
+        .and_then(|class| class.call1((code, &message, false)))
     {
         Ok(error) => PyErr::from_value(error),
         Err(_) => pyo3::exceptions::PyValueError::new_err(message),
     }
+}
+
+fn failure(py: Python<'_>, message: impl ToString) -> PyErr {
+    bridge_error(py, "RENDER_FAILED", message)
+}
+
+fn invalid_argument(py: Python<'_>, what: &str) -> PyErr {
+    bridge_error(
+        py,
+        "INVALID_ARGUMENT",
+        format!("The request was not valid: {what}."),
+    )
 }
 
 fn read_error(py: Python<'_>, error: ReadError) -> PyErr {
@@ -60,67 +73,111 @@ fn cached_image(py: Python<'_>, path: &Path, limit: usize) -> PyResult<Option<Im
     }
 }
 
+const RENDER_PARCELS: [&str; 5] = ["SFC", "ML", "FCST", "MU", "EFF"];
+const IMAGE_MODES: [&str; 2] = ["hd", "uhd"];
+const COLOR_STYLES: [&str; 3] = ["standard", "inverted", "protanopia"];
+
+fn validate_choice(
+    py: Python<'_>,
+    value: Option<Bound<'_, PyAny>>,
+    field_name: &str,
+    allowed: &[&'static str],
+    default: &'static str,
+) -> PyResult<&'static str> {
+    let Some(value) = value else {
+        return Ok(default);
+    };
+    let reject = || {
+        invalid_argument(
+            py,
+            &format!("{field_name} must be one of {}", allowed.join(", ")),
+        )
+    };
+    let text = value.cast::<PyString>().map_err(|_| reject())?;
+    let raw = text.to_str().map_err(|_| reject())?;
+    allowed
+        .iter()
+        .copied()
+        .find(|&choice| choice == raw)
+        .ok_or_else(reject)
+}
+
 struct Request<'py> {
     cache: Bound<'py, PyAny>,
     entry: Bound<'py, PyAny>,
     source: PathBuf,
     root: PathBuf,
-    parcel: String,
-    mode: String,
-    style: String,
+    parcel: &'static str,
+    mode: &'static str,
+    style: &'static str,
 }
 
 impl<'py> Request<'py> {
     fn new(py: Python<'py>, params: &Bound<'py, PyDict>, interactive: bool) -> PyResult<Self> {
-        let validators = PyModule::import(py, "sharpmod.bridge.params")?;
         let required: &[&str] = if interactive {
             &["sounding_id", "view"]
         } else {
             &["sounding_id"]
         };
-        validators.call_method1(
-            "keys",
-            (
-                params,
-                PyTuple::new(py, required)?,
-                ("parcel", "image_mode", "color_style"),
-            ),
+        let mut sounding_id_obj: Option<Bound<'py, PyAny>> = None;
+        let mut parcel_obj: Option<Bound<'py, PyAny>> = None;
+        let mut mode_obj: Option<Bound<'py, PyAny>> = None;
+        let mut style_obj: Option<Bound<'py, PyAny>> = None;
+        let mut has_view = false;
+        let mut need_key_error = false;
+        for (key, value) in params.iter() {
+            if let Ok(key_py) = key.cast::<PyString>() {
+                if let Ok(key_str) = key_py.to_str() {
+                    match key_str {
+                        "sounding_id" => sounding_id_obj = Some(value),
+                        "view" if interactive => has_view = true,
+                        "parcel" => parcel_obj = Some(value),
+                        "image_mode" => mode_obj = Some(value),
+                        "color_style" => style_obj = Some(value),
+                        _ => {
+                            need_key_error = true;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            }
+            need_key_error = true;
+            break;
+        }
+        if need_key_error || sounding_id_obj.is_none() || (interactive && !has_view) {
+            let mut present = Vec::with_capacity(params.len());
+            for key in params.keys() {
+                let key = key
+                    .extract::<String>()
+                    .map_err(|_| invalid_argument(py, "object keys must be text"))?;
+                present.push(key);
+            }
+            let req_vec: Vec<String> = required.iter().map(|s| (*s).to_owned()).collect();
+            let opt_vec: Vec<String> = ["parcel", "image_mode", "color_style"]
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect();
+            crate::profile_and_progress_rules::param_keys_core(&present, &req_vec, &opt_vec)
+                .map_err(|message| invalid_argument(py, &message))?;
+        }
+        let sounding_id =
+            sounding_id_obj.ok_or_else(|| invalid_argument(py, "sounding_id must be text"))?;
+        let cache = PyModule::import(py, intern!(py, "sharpmod.bridge.sounding_cache"))?
+            .call_method0(intern!(py, "cache"))?;
+        let entry = cache.call_method1(intern!(py, "get"), (sounding_id,))?;
+        let parcel = validate_choice(py, parcel_obj, "parcel", &RENDER_PARCELS, "MU")?;
+        let mode = validate_choice(
+            py,
+            mode_obj,
+            "image_mode",
+            &IMAGE_MODES,
+            if interactive { "uhd" } else { "hd" },
         )?;
-        let cache =
-            PyModule::import(py, "sharpmod.bridge.sounding_cache")?.call_method0("cache")?;
-        let entry = cache.call_method1("get", (params.get_item("sounding_id")?.unwrap(),))?;
-        let api = PyModule::import(py, "sharpmod.bridge.soundings")?;
-        let parcel = validators
-            .call_method1(
-                "choice",
-                (params, "parcel", api.getattr("RENDER_PARCELS")?, "MU"),
-            )?
-            .extract()?;
-        let mode = validators
-            .call_method1(
-                "choice",
-                (
-                    params,
-                    "image_mode",
-                    api.getattr("IMAGE_MODES")?,
-                    if interactive { "uhd" } else { "hd" },
-                ),
-            )?
-            .extract()?;
-        let style = validators
-            .call_method1(
-                "choice",
-                (
-                    params,
-                    "color_style",
-                    api.getattr("COLOR_STYLES")?,
-                    "standard",
-                ),
-            )?
-            .extract()?;
+        let style = validate_choice(py, style_obj, "color_style", &COLOR_STYLES, "standard")?;
         Ok(Self {
-            source: entry.getattr("path")?.extract()?,
-            root: cache.getattr("renders")?.extract()?,
+            source: entry.getattr(intern!(py, "path"))?.extract()?,
+            root: cache.getattr(intern!(py, "renders"))?.extract()?,
             cache,
             entry,
             parcel,
@@ -137,15 +194,15 @@ impl<'py> Request<'py> {
         mode: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
         let kwargs = PyDict::new(py);
-        kwargs.set_item("color_style", &self.style)?;
+        kwargs.set_item(intern!(py, "color_style"), self.style)?;
         if let Some(view) = view {
-            kwargs.set_item("view", view)?;
+            kwargs.set_item(intern!(py, "view"), view)?;
         }
-        let client =
-            PyModule::import(py, "sharpmod.bridge.render_client")?.call_method0("client")?;
+        let client = PyModule::import(py, intern!(py, "sharpmod.bridge.render_client"))?
+            .call_method0(intern!(py, "client"))?;
         client.call_method(
-            "render",
-            (&self.source, &staged.image, &self.parcel, mode),
+            intern!(py, "render"),
+            (&self.source, &staged.image, self.parcel, mode),
             Some(&kwargs),
         )
     }
@@ -157,7 +214,7 @@ impl<'py> Request<'py> {
         view: Option<&Bound<'py, PyDict>>,
         limit: usize,
     ) -> PyResult<(Image, Bound<'py, PyAny>)> {
-        let metadata = self.render_in_worker(py, staged, view, &self.mode)?;
+        let metadata = self.render_in_worker(py, staged, view, self.mode)?;
         Ok((
             py.detach(|| Image::read(&staged.image, limit))
                 .map_err(|error| read_error(py, error))?,
@@ -166,10 +223,15 @@ impl<'py> Request<'py> {
     }
 
     fn output(&self, parcel: &str) -> PyResult<PathBuf> {
+        let py = self.cache.py();
         self.cache
             .call_method1(
-                "render_path",
-                (self.entry.getattr("sounding_id")?, parcel, &self.mode),
+                intern!(py, "render_path"),
+                (
+                    self.entry.getattr(intern!(py, "sounding_id"))?,
+                    parcel,
+                    self.mode,
+                ),
             )?
             .extract()
     }
@@ -180,10 +242,10 @@ fn locked<'py, T>(
     operation: impl FnOnce() -> PyResult<T>,
 ) -> PyResult<T> {
     let py = entry.py();
-    let lock = entry.getattr("render_lock")?;
-    lock.call_method0("__enter__")?;
+    let lock = entry.getattr(intern!(py, "render_lock"))?;
+    lock.call_method0(intern!(py, "__enter__"))?;
     let result = operation();
-    let released = lock.call_method1("__exit__", (py.None(), py.None(), py.None()));
+    let released = lock.call_method1(intern!(py, "__exit__"), (py.None(), py.None(), py.None()));
     result.and_then(|value| {
         released?;
         Ok(value)
@@ -221,19 +283,23 @@ fn render_sounding_png<'py>(
     })?;
     let (encoded, width, height, length) = py.detach(|| image.encoded());
     let result = PyDict::new(py);
-    result.set_item("sounding_id", request.entry.getattr("sounding_id")?)?;
-    result.set_item("parcel", request.parcel)?;
-    result.set_item("image_mode", request.mode)?;
-    result.set_item("width", width)?;
-    result.set_item("height", height)?;
-    result.set_item("byte_length", length)?;
-    result.set_item("png_base64", encoded)?;
+    result.set_item(
+        intern!(py, "sounding_id"),
+        request.entry.getattr(intern!(py, "sounding_id"))?,
+    )?;
+    result.set_item(intern!(py, "parcel"), request.parcel)?;
+    result.set_item(intern!(py, "image_mode"), request.mode)?;
+    result.set_item(intern!(py, "width"), width)?;
+    result.set_item(intern!(py, "height"), height)?;
+    result.set_item(intern!(py, "byte_length"), length)?;
+    result.set_item(intern!(py, "png_base64"), encoded)?;
     Ok(result)
 }
 
 fn image_keys<'py>(renders: &Bound<'py, PyAny>, path: &Path) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let py = renders.py();
     let mut keys = Vec::new();
-    for item in renders.call_method0("items")?.try_iter()? {
+    for item in renders.call_method0(intern!(py, "items"))?.try_iter()? {
         let item = item?;
         if item.get_item(1)?.get_item(0)?.extract::<PathBuf>()? == path {
             keys.push(item.get_item(0)?);
@@ -242,8 +308,33 @@ fn image_keys<'py>(renders: &Bound<'py, PyAny>, path: &Path) -> PyResult<Vec<Bou
     Ok(keys)
 }
 
+fn newest_image_key<'py>(
+    renders: &Bound<'py, PyAny>,
+    cached_out: &Bound<'py, PyAny>,
+    path: &Path,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let py = renders.py();
+    let items = renders
+        .call_method0(intern!(py, "items"))?
+        .call_method0(intern!(py, "__reversed__"))?;
+    for item in items.try_iter()? {
+        let item = item?;
+        let item_out = item.get_item(1)?.get_item(0)?;
+        if item_out.is(cached_out)
+            || (item_out.get_type().is(cached_out.get_type()) && item_out.eq(cached_out)?)
+            || item_out.extract::<PathBuf>()? == path
+        {
+            return Ok(Some(item.get_item(0)?));
+        }
+    }
+    Ok(None)
+}
+
 fn prune(renders: &Bound<'_, PyAny>, max_images: usize) -> PyResult<()> {
     let py = renders.py();
+    if renders.len()? <= max_images {
+        return Ok(());
+    }
     let mut kept = HashSet::new();
     let mut evicted = HashSet::new();
     let mut expired = Vec::new();
@@ -251,8 +342,8 @@ fn prune(renders: &Bound<'_, PyAny>, max_images: usize) -> PyResult<()> {
     // The newest key for each file is its resolved view. Extra request keys
     // have their own budget so they can never displace a resolved view.
     let items = renders
-        .call_method0("items")?
-        .call_method0("__reversed__")?;
+        .call_method0(intern!(py, "items"))?
+        .call_method0(intern!(py, "__reversed__"))?;
     for item in items.try_iter()? {
         let item = item?;
         let path: PathBuf = item.get_item(1)?.get_item(0)?.extract()?;
@@ -274,10 +365,10 @@ fn prune(renders: &Bound<'_, PyAny>, max_images: usize) -> PyResult<()> {
     }
     for path in evicted {
         if let Err(error) = remove_file(py, &path) {
-            PyModule::import(py, "logging")?
-                .call_method1("getLogger", ("sharpmod.bridge",))?
+            PyModule::import(py, intern!(py, "logging"))?
+                .call_method1(intern!(py, "getLogger"), (intern!(py, "sharpmod.bridge"),))?
                 .call_method1(
-                    "warning",
+                    intern!(py, "warning"),
                     (
                         "could not remove cached sounding image %s",
                         error.to_string(),
@@ -297,49 +388,60 @@ fn render_sounding_view<'py>(
     max_cached: usize,
 ) -> PyResult<Bound<'py, PyDict>> {
     let request = Request::new(py, params, true)?;
-    let view =
-        crate::sounding_view::validate_sounding_view(py, &params.get_item("view")?.unwrap())?;
-    let time: usize = view.get_item("timeIndex")?.unwrap().extract()?;
+    let view = crate::sounding_view::validate_sounding_view(
+        py,
+        &params.get_item(intern!(py, "view"))?.unwrap(),
+    )?;
+    let time: usize = view
+        .get_item(intern!(py, "timeIndex"))?
+        .unwrap()
+        .extract()?;
     let count: usize = request
         .entry
-        .getattr("summary")?
-        .get_item("time_count")?
+        .getattr(intern!(py, "summary"))?
+        .get_item(intern!(py, "time_count"))?
         .extract()?;
     if time >= count.max(1) {
-        return Err(PyErr::from_value(
-            PyModule::import(py, "sharpmod.bridge.params")?
-                .call_method1("invalid", ("timeIndex is outside this sounding's times",))?,
+        return Err(invalid_argument(
+            py,
+            "timeIndex is outside this sounding's times",
         ));
     }
-    if view.contains("measureWind")? {
+    if view.contains(intern!(py, "measureWind"))? {
         return locked(&request.entry, || {
             // Use the same fresh configuration directory as an HD image render.
             let staged = py.detach(|| Staged::new(&request.root))?;
             let metadata = request.render_in_worker(py, &staged, Some(&view), "hd")?;
             let result = PyDict::new(py);
-            result.set_item("maximumWindKt", metadata.get_item("maximumWindKt")?)?;
+            let max_wind = intern!(py, "maximumWindKt");
+            result.set_item(max_wind, metadata.get_item(max_wind)?)?;
             Ok(result)
         });
     }
     let limit = max_bytes.min(MAX_IMAGE_BYTES);
-    let api = PyModule::import(py, "sharpmod.bridge.sounding_view")?;
+    let api = PyModule::import(py, intern!(py, "sharpmod.bridge.sounding_view"))?;
+    let render_key = intern!(py, "_render_key");
     let key: String = api
         .call_method1(
-            "_render_key",
-            (&request.parcel, &request.mode, &view, &request.style),
+            render_key,
+            (request.parcel, request.mode, &view, request.style),
         )?
         .extract()?;
+    let k_view_renders = intern!(py, "view_renders");
+    let k_move_to_end = intern!(py, "move_to_end");
+    let k_edits = intern!(py, "edits");
     let (image, metadata) = locked(&request.entry, || {
-        let renders = request.entry.getattr("view_renders")?;
-        let cached = renders.call_method1("get", (&key,))?;
+        let renders = request.entry.getattr(k_view_renders)?;
+        let cached = renders.call_method1(intern!(py, "get"), (&key,))?;
         if !cached.is_none() {
-            let output: PathBuf = cached.get_item(0)?.extract()?;
+            let cached_out = cached.get_item(0)?;
+            let output: PathBuf = cached_out.extract()?;
             if let Some(image) = cached_image(py, &output, limit)? {
-                let keys = image_keys(&renders, &output)?;
-                let resolved = keys.last().expect("cache hit is indexed");
-                renders.call_method1("move_to_end", (&key,))?;
+                let resolved = newest_image_key(&renders, &cached_out, &output)?
+                    .expect("cache hit is indexed");
+                renders.call_method1(k_move_to_end, (&key,))?;
                 if !resolved.eq(&key)? {
-                    renders.call_method1("move_to_end", (resolved,))?;
+                    renders.call_method1(k_move_to_end, (resolved,))?;
                 }
                 return Ok((image, cached.get_item(1)?));
             }
@@ -350,32 +452,33 @@ fn render_sounding_view<'py>(
         let staged = py.detach(|| Staged::new(&request.root))?;
         let (image, metadata) = request.render(py, &staged, Some(&view), limit)?;
         let resolved = view.copy()?;
-        resolved.set_item("edits", metadata.get_item("edits")?)?;
-        if resolved.contains("drag")? {
-            resolved.del_item("drag")?;
+        resolved.set_item(k_edits, metadata.get_item(k_edits)?)?;
+        let k_drag = intern!(py, "drag");
+        if resolved.contains(k_drag)? {
+            resolved.del_item(k_drag)?;
         }
         let resolved_key: String = api
             .call_method1(
-                "_render_key",
-                (&request.parcel, &request.mode, &resolved, &request.style),
+                render_key,
+                (request.parcel, request.mode, &resolved, request.style),
             )?
             .extract()?;
         let output = request.output(&format!("{}-{resolved_key}", request.parcel))?;
         publish(py, &staged, &output)?;
         if key != resolved_key {
             renders.set_item(&key, (&output, &metadata))?;
-            renders.call_method1("move_to_end", (&key,))?;
+            renders.call_method1(k_move_to_end, (&key,))?;
         }
         renders.set_item(&resolved_key, (&output, &metadata))?;
-        renders.call_method1("move_to_end", (&resolved_key,))?;
+        renders.call_method1(k_move_to_end, (&resolved_key,))?;
         prune(&renders, max_cached.max(1))?;
         Ok((image, metadata))
     })?;
     let (encoded, width, height, _) = py.detach(|| image.encoded());
     let result = PyDict::new(py);
-    result.set_item("image", encoded)?;
-    result.set_item("width", width)?;
-    result.set_item("height", height)?;
+    result.set_item(intern!(py, "image"), encoded)?;
+    result.set_item(intern!(py, "width"), width)?;
+    result.set_item(intern!(py, "height"), height)?;
     result.update(metadata.cast::<PyDict>()?.as_mapping())?;
     Ok(result)
 }

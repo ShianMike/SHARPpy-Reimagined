@@ -29,6 +29,7 @@
 //! here is pure.
 
 use pyo3::prelude::*;
+use std::fmt::Write as _;
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
 // ---------------------------------------------------------------------------
@@ -47,10 +48,6 @@ const DAY_S: i64 = 86_400;
 /// SPC convective days are bounded by 12Z, not local midnight
 /// (``CONVECTIVE_DAY_START_HOUR``).
 const CONVECTIVE_DAY_START_S: i64 = 12 * 3_600;
-
-/// Outlook days this module can resolve (``SUPPORTED_DAYS``).  Days 4-8
-/// publish no ``_cat`` GeoJSON.
-const SUPPORTED_DAYS: [i64; 3] = [1, 2, 3];
 
 /// Upper bound on candidate URLs tried for one valid time
 /// (``MAX_CANDIDATES``).
@@ -195,60 +192,101 @@ fn python_float(text: &str) -> Option<f64> {
 /// Python's ``f"{value:g}"`` (C ``%g``, six significant digits): plain
 /// decimal notation from ``1e-4`` up to ``1e6``, scientific notation with a
 /// two-digit exponent outside that band, and trailing zeros stripped.
-fn format_g(value: f64) -> String {
-    if value == 0.0 {
-        return if value.is_sign_negative() {
-            "-0".to_string()
+fn push_format_g(out: &mut String, value: f64) {
+    if value.is_nan() {
+        out.push_str("nan");
+        return;
+    }
+    if value.is_infinite() {
+        out.push_str(if value.is_sign_negative() {
+            "-inf"
         } else {
-            "0".to_string()
-        };
+            "inf"
+        });
+        return;
+    }
+    if value == 0.0 {
+        if value.is_sign_negative() {
+            out.push_str("-0");
+        } else {
+            out.push('0');
+        }
+        return;
+    }
+    // Exact integers inside |value| <= 99_999 keep 1..5 digits and never round
+    // into 1e+06 under C %.5e.
+    if value.fract() == 0.0 && value.abs() <= 99_999.0 {
+        let _ = write!(out, "{}", value as i64);
+        return;
     }
     let negative = value < 0.0;
     let magnitude = value.abs();
     let scientific = format!("{magnitude:.5e}");
-    let (mantissa, exponent_text) = match scientific.split_once('e') {
-        Some(parts) => parts,
-        None => return scientific,
+    let Some((mantissa, exponent_text)) = scientific.split_once('e') else {
+        out.push_str(&scientific);
+        return;
     };
-    let exponent: i32 = match exponent_text.parse() {
-        Ok(exponent) => exponent,
-        Err(_) => return scientific,
+    let Ok(exponent) = exponent_text.parse::<i32>() else {
+        out.push_str(&scientific);
+        return;
     };
-    let body = if !(-4..6).contains(&exponent) {
+    if negative {
+        out.push('-');
+    }
+    if !(-4..6).contains(&exponent) {
         let trimmed = mantissa.trim_end_matches('0').trim_end_matches('.');
         let sign = if exponent < 0 { '-' } else { '+' };
-        format!("{trimmed}e{sign}{:02}", exponent.abs())
+        let _ = write!(out, "{trimmed}e{sign}{:02}", exponent.abs());
     } else {
         let decimals = (5 - exponent).max(0) as usize;
         let plain = format!("{magnitude:.decimals$}");
         if plain.contains('.') {
-            plain
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_string()
+            out.push_str(plain.trim_end_matches('0').trim_end_matches('.'));
         } else {
             // An integer rendering keeps its trailing zeros: 123450 is
             // already the shortest %g form.
-            plain
+            out.push_str(&plain);
         }
-    };
-    if negative {
-        format!("-{body}")
-    } else {
-        body
     }
+}
+
+#[cfg(test)]
+fn format_g(value: f64) -> String {
+    let mut out = String::new();
+    push_format_g(&mut out, value);
+    out
 }
 
 // ---------------------------------------------------------------------------
 // qualifier labels (cig_level, is_qualifier_label)
 // ---------------------------------------------------------------------------
 
+#[inline]
+fn is_sign_label_trimmed(trimmed: &str) -> bool {
+    if trimmed.is_ascii() {
+        trimmed.eq_ignore_ascii_case(SIGNIFICANT_LABEL)
+    } else {
+        trimmed.to_uppercase() == SIGNIFICANT_LABEL
+    }
+}
+
 /// The pure half of ``cig_level``: the Conditional Intensity Group level
 /// ``label`` names, else ``0``.  ``SIGN`` reports ``0`` deliberately: it is
 /// a hatch qualifier too, but an ungraded one, and reporting it as level 1
 /// would assert an intensity SPC never published for it.
 pub(crate) fn cig_level_core(label: Option<&str>) -> i64 {
-    let text = label.unwrap_or("").trim().to_uppercase();
+    let trimmed = label.unwrap_or("").trim();
+    if trimmed.is_ascii() {
+        let bytes = trimmed.as_bytes();
+        if bytes.len() <= 3 || !bytes[..3].eq_ignore_ascii_case(CIG_LABEL_PREFIX.as_bytes()) {
+            return 0;
+        }
+        return match python_int(&trimmed[3..]) {
+            Some(level) if (1..=CIG_MAX_LEVEL).contains(&level) => level,
+            _ => 0,
+        };
+    }
+    let text = trimmed.to_uppercase();
     let Some(rest) = text.strip_prefix(CIG_LABEL_PREFIX) else {
         return 0;
     };
@@ -262,7 +300,8 @@ pub(crate) fn cig_level_core(label: Option<&str>) -> i64 {
 /// qualifying a band beneath it (``SIGN`` or any Conditional Intensity
 /// Group).
 pub(crate) fn is_qualifier_label_core(label: Option<&str>) -> bool {
-    label.unwrap_or("").trim().to_uppercase() == SIGNIFICANT_LABEL || cig_level_core(label) > 0
+    let trimmed = label.unwrap_or("").trim();
+    is_sign_label_trimmed(trimmed) || cig_level_core(Some(trimmed)) > 0
 }
 
 // ---------------------------------------------------------------------------
@@ -371,21 +410,21 @@ fn next_day_issuance(day: i64, hour: i64) -> bool {
 
 /// ``_live_url``: the always-current endpoint for one outlook day.
 fn live_url(day: i64, product: &str) -> String {
-    format!("{BASE}/day{day}otlk_{product}.nolyr.geojson")
+    let mut url = String::with_capacity(BASE.len() + product.len() + 26);
+    let _ = write!(url, "{BASE}/day{day}otlk_{product}.nolyr.geojson");
+    url
 }
 
 /// ``_archive_url``: the archived GeoJSON for one issuance, stamped
 /// ``%Y``/``%Y%m%d``/``%H%M`` exactly as Python formats it.
 fn archive_url(day: i64, issued: &UtcParts, product: &str) -> String {
-    let year = issued.year;
-    let month = issued.month;
-    let stamp_day = issued.day;
-    let hour = issued.hour;
-    let minute = issued.minute;
-    format!(
-        "{BASE}/archive/{year:04}/day{day}otlk_\
-         {year:04}{month:02}{stamp_day:02}_{hour:02}{minute:02}_{product}.nolyr.geojson"
-    )
+    let mut url = String::with_capacity(BASE.len() + product.len() + 51);
+    let _ = write!(
+        url,
+        "{BASE}/archive/{:04}/day{day}otlk_{:04}{:02}{:02}_{:02}{:02}_{product}.nolyr.geojson",
+        issued.year, issued.year, issued.month, issued.day, issued.hour, issued.minute
+    );
+    url
 }
 
 /// The pure half of ``candidates_for``: every candidate outlook URL for
@@ -418,11 +457,9 @@ pub(crate) fn candidates_for_core(
     let now_hour = now_epoch.rem_euclid(DAY_S) / 3_600;
     let (spec_key, spec_days) = resolve_product(product);
 
-    let mut requests: Vec<OutlookRequestRow> = Vec::new();
-    for day in SUPPORTED_DAYS {
-        if !spec_days.contains(&day) {
-            continue;
-        }
+    let mut requests: Vec<OutlookRequestRow> = Vec::with_capacity(MAX_CANDIDATES);
+    let mut issuances: Vec<(i64, UtcParts)> = Vec::with_capacity(5);
+    'days: for &day in spec_days {
         // Morning outlooks roll forward before 12Z; their payload windows,
         // rather than the clock alone, decide which convective day they
         // cover.
@@ -434,11 +471,14 @@ pub(crate) fn candidates_for_core(
                 format!("Day {day} (current)"),
                 true,
             ));
+            if requests.len() == MAX_CANDIDATES {
+                break 'days;
+            }
         }
         // A Day *N* outlook for the target convective day is issued N-1
         // days earlier, with Day 1's 0100Z update filed a day later still.
         let base = day_start - (day - 1) * DAY_S;
-        let mut issuances: Vec<(i64, UtcParts)> = Vec::new();
+        issuances.clear();
         for &(hour, minute) in issuance_hours(day) {
             let mut stamp = base + (hour - 12) * 3_600 + minute * 60;
             if next_day_issuance(day, hour) {
@@ -460,25 +500,29 @@ pub(crate) fn candidates_for_core(
         // or before that hour, so try those first, newest first; issuances
         // made after the target still follow as a fallback, since their
         // validity window can extend over it.
-        let ordered: Vec<&(i64, UtcParts)> = issuances
+        for &(stamp, ref parts) in issuances
             .iter()
             .filter(|(stamp, _)| *stamp <= valid_epoch)
             .chain(issuances.iter().filter(|(stamp, _)| *stamp > valid_epoch))
-            .collect();
-        for (stamp, parts) in ordered {
+        {
+            let mut label = String::with_capacity(28);
+            let _ = write!(
+                label,
+                "Day {day} \u{00b7} {:02}{:02}Z issuance",
+                parts.hour, parts.minute
+            );
             requests.push((
                 archive_url(day, parts, spec_key),
                 day,
-                Some(*stamp),
-                format!(
-                    "Day {day} \u{00b7} {:02}{:02}Z issuance",
-                    parts.hour, parts.minute
-                ),
+                Some(stamp),
+                label,
                 false,
             ));
+            if requests.len() == MAX_CANDIDATES {
+                break 'days;
+            }
         }
     }
-    requests.truncate(MAX_CANDIDATES);
     requests
 }
 
@@ -641,7 +685,12 @@ fn probability_style(product: &str, dn: Option<i64>, label: &str) -> FeatureStyl
         None => dn.unwrap_or(0),
     };
     let name = match value {
-        Some(number) => format!("{}% probability", format_g(number * 100.0)),
+        Some(number) => {
+            let mut out = String::with_capacity(24);
+            push_format_g(&mut out, number * 100.0);
+            out.push_str("% probability");
+            out
+        }
         None => label.to_string(),
     };
     (name, rank, stroke.to_string(), fill.to_string(), false, 0)
@@ -655,8 +704,9 @@ fn probability_style(product: &str, dn: Option<i64>, label: &str) -> FeatureStyl
 /// ``10_000 + level`` and paint hatched, categorical areas order by
 /// severity, and probability bands rank at their percentage times ten.
 pub(crate) fn feature_style_core(product: &str, dn: Option<i64>, label: &str) -> FeatureStyleRow {
-    let level = cig_level_core(Some(label));
-    if level != 0 || label.trim().to_uppercase() == SIGNIFICANT_LABEL {
+    let trimmed = label.trim();
+    let level = cig_level_core(Some(trimmed));
+    if level != 0 || is_sign_label_trimmed(trimmed) {
         let (stroke, fill) = significant_palette(product);
         let name = if level != 0 {
             format!("Conditional Intensity Group {level}")
@@ -689,7 +739,12 @@ pub(crate) fn display_label_core(product: &str, raw: &str) -> String {
         return raw.to_string();
     }
     match python_float(raw) {
-        Some(value) => format!("{}%", format_g(value * 100.0)),
+        Some(value) => {
+            let mut out = String::with_capacity(12);
+            push_format_g(&mut out, value * 100.0);
+            out.push('%');
+            out
+        }
         None => raw.to_string(),
     }
 }
@@ -1388,5 +1443,35 @@ mod tests {
         assert_eq!(format_g(90.0), "90");
         assert_eq!(format_g(6.25), "6.25");
         assert_eq!(format_g(0.0), "0");
+    }
+
+    #[test]
+    fn format_g_and_unicode_label_boundaries() {
+        assert_eq!(format_g(-0.0), "-0");
+        assert_eq!(format_g(99_999.0), "99999");
+        assert_eq!(format_g(100_000.0), "100000");
+        assert_eq!(format_g(999_996.0), "999996");
+        assert_eq!(format_g(999_999.6), "1e+06");
+        assert_eq!(format_g(1_000_000.0), "1e+06");
+        assert_eq!(format_g(-999_999.6), "-1e+06");
+        assert_eq!(format_g(f64::NAN), "nan");
+        assert_eq!(format_g(f64::INFINITY), "inf");
+        assert_eq!(format_g(f64::NEG_INFINITY), "-inf");
+
+        assert_eq!(cig_level_core(Some("\u{0130}")), 0);
+        assert_eq!(cig_level_core(Some("  cig2  ")), 2);
+
+        // U+017F (Latin small letter long s) uppercases to "S", matching Python's .upper().
+        assert!(is_qualifier_label_core(Some(" \u{017f}ign ")));
+        // U+0130 (Latin capital letter I with dot above) stays U+0130 under .to_uppercase().
+        assert!(!is_qualifier_label_core(Some(" c\u{0130}g2 ")));
+        assert!(is_qualifier_label_core(Some(" sign ")));
+        assert!(is_qualifier_label_core(Some("cig3")));
+
+        let now = utc(2025, 5, 14, 15, 0);
+        let live = utc(2025, 5, 15, 18, 0);
+        let rows = candidates_for_core(live, now, "cat");
+        assert!(!rows.is_empty());
+        assert!(rows.len() <= MAX_CANDIDATES);
     }
 }

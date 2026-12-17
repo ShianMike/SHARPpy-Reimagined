@@ -185,13 +185,22 @@ pub(crate) fn validate_definition_core(name: &str, metrics: &[String]) -> Result
     if metrics.is_empty() {
         return Err("at least one threshold condition is required".to_string());
     }
-    let mut seen: Vec<&str> = Vec::with_capacity(metrics.len());
-    for metric in metrics {
-        let metric = metric.trim();
-        if seen.contains(&metric) {
-            return Err("a metric may appear only once in a joint threshold".to_string());
+    if metrics.len() <= 8 {
+        let mut seen = [""; 8];
+        for (count, metric) in metrics.iter().enumerate() {
+            let trimmed = metric.trim();
+            if seen[..count].contains(&trimmed) {
+                return Err("a metric may appear only once in a joint threshold".to_string());
+            }
+            seen[count] = trimmed;
         }
-        seen.push(metric);
+    } else {
+        let mut seen = std::collections::HashSet::with_capacity(metrics.len());
+        for metric in metrics {
+            if !seen.insert(metric.trim()) {
+                return Err("a metric may appear only once in a joint threshold".to_string());
+            }
+        }
     }
     Ok(name.to_string())
 }
@@ -303,38 +312,39 @@ pub(crate) fn evaluate_member_conditions_core(
     conditions: &[ConditionTuple],
     candidate_values: &[Option<f64>],
 ) -> MemberEvaluationRow {
-    let mut outcomes: Vec<Option<bool>> = Vec::with_capacity(conditions.len());
-    for (index, (_, operator, value, upper)) in conditions.iter().enumerate() {
+    let mut all_satisfied = true;
+    let mut missing_reason: Option<String> = None;
+    for (index, (metric, operator, value, upper)) in conditions.iter().enumerate() {
         // A missing candidate row counts as a missing value, exactly like
         // an absent key in Python's values mapping.
-        let candidate = finite_core(candidate_values.get(index).copied().flatten());
-        outcomes.push(match candidate {
-            Some(number) => evaluate_operator(operator, *value, *upper, number),
-            None => None,
-        });
+        let passed = finite_core(candidate_values.get(index).copied().flatten())
+            .and_then(|number| evaluate_operator(operator, *value, *upper, number));
+        match passed {
+            Some(flag) => all_satisfied &= flag,
+            None => match &mut missing_reason {
+                Some(reason) => {
+                    reason.push_str(", ");
+                    reason.push_str(metric);
+                }
+                None => {
+                    let mut reason = String::with_capacity(metric.len() + 24);
+                    reason.push_str("no value for ");
+                    reason.push_str(metric);
+                    missing_reason = Some(reason);
+                }
+            },
+        }
     }
-    let usable = outcomes.iter().all(|outcome| outcome.is_some());
-    if usable {
-        let satisfied = outcomes.iter().all(|outcome| outcome == &Some(true));
-        let state = if satisfied {
-            MEMBER_QUALIFYING
-        } else {
-            MEMBER_NONQUALIFYING
-        };
-        (true, Some(satisfied), state.to_string(), None)
-    } else {
-        let absent: Vec<&str> = conditions
-            .iter()
-            .zip(outcomes.iter())
-            .filter(|(_, outcome)| outcome.is_none())
-            .map(|(condition, _)| condition.0.as_str())
-            .collect();
-        (
-            false,
-            None,
-            MEMBER_UNUSABLE.to_string(),
-            Some(format!("no value for {}", absent.join(", "))),
-        )
+    match missing_reason {
+        Some(reason) => (false, None, MEMBER_UNUSABLE.to_string(), Some(reason)),
+        None => {
+            let state = if all_satisfied {
+                MEMBER_QUALIFYING
+            } else {
+                MEMBER_NONQUALIFYING
+            };
+            (true, Some(all_satisfied), state.to_string(), None)
+        }
     }
 }
 
@@ -375,25 +385,30 @@ pub(crate) fn result_counts_reconcile_core(
     let nonqualifying = usable - qualifying;
     let loaded_unusable = loaded - usable;
     let not_loaded = requested - loaded;
-    let not_evaluated = member_states
-        .iter()
-        .filter(|state| state.as_str() == MEMBER_NOT_EVALUATED)
-        .count() as i64;
+    let mut counts = [0i64; 7];
+    for state in member_states {
+        let slot = match state.as_str() {
+            MEMBER_QUALIFYING => 0,
+            MEMBER_NONQUALIFYING => 1,
+            MEMBER_UNUSABLE => 2,
+            MEMBER_NO_PROFILE => 3,
+            MEMBER_FAILED => 4,
+            MEMBER_NOT_LOADED => 5,
+            MEMBER_NOT_EVALUATED => 6,
+            _ => continue,
+        };
+        counts[slot] += 1;
+    }
+    let not_evaluated = counts[6];
     let resolved = requested - not_evaluated;
     // Python's chained comparison: the four terminal groups add up to the
     // requested ensemble, which is also exactly the member count.
     let reconciles = qualifying + nonqualifying + loaded_unusable + not_loaded == requested
         && requested == member_states.len() as i64;
-    let state_counts = MEMBER_STATES
-        .iter()
-        .map(|state| {
-            let count = member_states
-                .iter()
-                .filter(|member| member.as_str() == *state)
-                .count() as i64;
-            ((*state).to_string(), count)
-        })
-        .collect();
+    let mut state_counts = Vec::with_capacity(MEMBER_STATES.len());
+    for (&state, count) in MEMBER_STATES.iter().zip(counts) {
+        state_counts.push((state.to_string(), count));
+    }
     (
         reconciles,
         nonqualifying,
@@ -954,5 +969,81 @@ mod tests {
         assert_eq!(py_str_repr("plain"), "'plain'");
         assert_eq!(py_str_repr("it's"), "\"it's\"");
         assert_eq!(py_str_repr("bo'th\""), "'bo\\'th\"'");
+    }
+
+    #[test]
+    fn threshold_definition_and_reconcile_edge_cases() {
+        let unique_eight: Vec<String> = (0..8).map(|i| format!("m{i}")).collect();
+        assert_eq!(
+            validate_definition_core("eight-unique", &unique_eight),
+            Ok("eight-unique".to_string())
+        );
+        let mut dup_eight = unique_eight.clone();
+        dup_eight[7] = " m0 ".to_string();
+        assert!(validate_definition_core("eight-dup", &dup_eight).is_err());
+
+        let unique_nine: Vec<String> = (0..9).map(|i| format!("m{i}")).collect();
+        assert_eq!(
+            validate_definition_core("nine-unique", &unique_nine),
+            Ok("nine-unique".to_string())
+        );
+        let mut dup_nine = unique_nine.clone();
+        dup_nine[8] = " m7 ".to_string();
+        assert!(validate_definition_core("nine-dup", &dup_nine).is_err());
+
+        let unique_ten: Vec<String> = (0..10).map(|i| format!("m{i}")).collect();
+        assert_eq!(
+            validate_definition_core(" many-unique ", &unique_ten),
+            Ok("many-unique".to_string())
+        );
+
+        let mut dup_ten = unique_ten;
+        dup_ten[9] = " m2 ".to_string();
+        assert!(validate_definition_core("many-dup", &dup_ten).is_err());
+
+        assert_eq!(
+            evaluate_member_conditions_core(&[], &[]),
+            (true, Some(true), MEMBER_QUALIFYING.to_string(), None)
+        );
+
+        let mixed = [
+            condition("mlcape", "~=", 1500.0, None),
+            condition("esrh", ">=", 200.0, None),
+            condition("shear_6km", ">=", 35.0, None),
+        ];
+        assert_eq!(
+            evaluate_member_conditions_core(&mixed, &[Some(2000.0), None, Some(40.0)]),
+            (
+                false,
+                None,
+                MEMBER_UNUSABLE.to_string(),
+                Some("no value for mlcape, esrh".to_string()),
+            )
+        );
+
+        let states: Vec<String> = MEMBER_STATES
+            .iter()
+            .map(|s| (*s).to_string())
+            .chain(std::iter::once("unknown_state".to_string()))
+            .collect();
+        let (
+            reconciles,
+            nonqualifying,
+            loaded_unusable,
+            not_loaded,
+            not_evaluated,
+            resolved,
+            counts,
+        ) = result_counts_reconcile_core(7, 5, 3, 1, &states);
+        assert!(!reconciles);
+        assert_eq!(nonqualifying, 2);
+        assert_eq!(loaded_unusable, 2);
+        assert_eq!(not_loaded, 2);
+        assert_eq!(not_evaluated, 1);
+        assert_eq!(resolved, 6);
+        assert_eq!(counts.len(), MEMBER_STATES.len());
+        for (_, count) in counts {
+            assert_eq!(count, 1);
+        }
     }
 }

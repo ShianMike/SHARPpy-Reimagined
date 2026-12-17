@@ -24,18 +24,28 @@ fn object<'py>(value: &Bound<'py, PyAny>, name: &str) -> PyResult<Bound<'py, PyD
         .map_err(|_| invalid(value.py(), &format!("{name} must be an object")))
 }
 
-fn keys(params: &Bound<'_, PyDict>, required: &[&str], optional: &[&str]) -> PyResult<()> {
-    for key in required {
+fn keys(
+    params: &Bound<'_, PyDict>,
+    required: &[&Bound<'_, PyString>],
+    optional: &[&str],
+) -> PyResult<()> {
+    let py = params.py();
+    for &key in required {
         if !params.contains(key)? {
-            return Err(invalid(params.py(), &format!("missing {key}")));
+            return Err(invalid(py, &format!("missing {}", key.to_str()?)));
         }
     }
-    for key in params.keys() {
-        let key = key
-            .extract::<String>()
-            .map_err(|_| invalid(params.py(), "object keys must be text"))?;
-        if !required.contains(&key.as_str()) && !optional.contains(&key.as_str()) {
-            return Err(invalid(params.py(), &format!("unexpected {key}")));
+    for (key, _) in params.iter() {
+        let key_str = key
+            .cast::<PyString>()
+            .map_err(|_| invalid(py, "object keys must be text"))?
+            .to_str()
+            .map_err(|_| invalid(py, "object keys must be text"))?;
+        let is_required = required
+            .iter()
+            .any(|&req| req.is(&key) || req.to_str().ok() == Some(key_str));
+        if !is_required && !optional.contains(&key_str) {
+            return Err(invalid(py, &format!("unexpected {key_str}")));
         }
     }
     Ok(())
@@ -77,23 +87,43 @@ fn number(value: &Bound<'_, PyAny>, name: &str, low: f64, high: f64) -> PyResult
     Ok(())
 }
 
-fn choice(params: &Bound<'_, PyDict>, key: &str, choices: &[&str]) -> PyResult<String> {
+fn choice<'a>(
+    params: &Bound<'_, PyDict>,
+    key: &Bound<'_, PyString>,
+    choices: &[&'a str],
+) -> PyResult<&'a str> {
+    let py = params.py();
     let Some(value) = params.get_item(key)? else {
-        return Ok(choices[0].to_string());
+        return Ok(choices[0]);
     };
-    let value = value.extract::<String>().map_err(|_| {
-        invalid(
-            params.py(),
-            &format!("{key} must be one of {}", choices.join(", ")),
-        )
-    })?;
-    if !choices.contains(&value.as_str()) {
-        return Err(invalid(
-            params.py(),
-            &format!("{key} must be one of {}", choices.join(", ")),
-        ));
-    }
-    Ok(value)
+    let text = value
+        .cast::<PyString>()
+        .ok()
+        .and_then(|s| s.to_str().ok())
+        .ok_or_else(|| {
+            invalid(
+                py,
+                &format!(
+                    "{} must be one of {}",
+                    key.to_str().unwrap_or(""),
+                    choices.join(", ")
+                ),
+            )
+        })?;
+    choices
+        .iter()
+        .copied()
+        .find(|&candidate| candidate == text)
+        .ok_or_else(|| {
+            invalid(
+                py,
+                &format!(
+                    "{} must be one of {}",
+                    key.to_str().unwrap_or(""),
+                    choices.join(", ")
+                ),
+            )
+        })
 }
 
 #[pyfunction]
@@ -102,9 +132,27 @@ pub(crate) fn validate_sounding_view<'py>(
     value: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let input = object(value, "view")?;
+    let mode_key = pyo3::intern!(py, "mode");
+    let parcel_columns_key = pyo3::intern!(py, "parcelColumns");
+    let reserve_locator_key = pyo3::intern!(py, "reserveLocator");
+    let hodograph_key = pyo3::intern!(py, "hodograph");
+    let top_pressure_key = pyo3::intern!(py, "topPressure");
+    let frame_key = pyo3::intern!(py, "frame");
+    let vectors_key = pyo3::intern!(py, "vectors");
+    let chart_key = pyo3::intern!(py, "chart");
+    let panel_key = pyo3::intern!(py, "panel");
+    let time_index_key = pyo3::intern!(py, "timeIndex");
+    let measure_wind_key = pyo3::intern!(py, "measureWind");
+    let animation_range_key = pyo3::intern!(py, "animationRange");
+    let drag_key = pyo3::intern!(py, "drag");
+    let edits_key = pyo3::intern!(py, "edits");
+    let index_key = pyo3::intern!(py, "index");
+    let values_key = pyo3::intern!(py, "values");
+    let u_key = pyo3::intern!(py, "u");
+    let v_key = pyo3::intern!(py, "v");
     keys(
         &input,
-        &["edits"],
+        &[edits_key],
         &[
             "chart",
             "panel",
@@ -119,50 +167,55 @@ pub(crate) fn validate_sounding_view<'py>(
         ],
     )?;
     let view = PyDict::new(py);
-    let mode = choice(&input, "mode", &["severe", "winter"])?;
-    view.set_item("mode", &mode)?;
-    let parcel_columns = choice(&input, "parcelColumns", &["cape", "levels"])?;
+
+    let mode = choice(&input, mode_key, &["severe", "winter"])?;
+    view.set_item(mode_key, mode)?;
+    let parcel_columns = choice(&input, parcel_columns_key, &["cape", "levels"])?;
     if mode == "severe" && parcel_columns == "levels" {
-        view.set_item("parcelColumns", parcel_columns)?;
+        view.set_item(parcel_columns_key, parcel_columns)?;
     }
-    if let Some(value) = input.get_item("reserveLocator")? {
+    if let Some(value) = input.get_item(reserve_locator_key)? {
         let reserve = value
             .cast::<PyBool>()
             .map_err(|_| invalid(py, "reserveLocator must be a boolean"))?;
         if reserve.is_true() {
-            view.set_item("reserveLocator", true)?;
+            view.set_item(reserve_locator_key, true)?;
         }
     }
-    if let Some(value) = input.get_item("hodograph")? {
+    if let Some(value) = input.get_item(hodograph_key)? {
         let input = object(&value, "hodograph")?;
         keys(&input, &[], &["topPressure", "frame", "vectors"])?;
         let options = PyDict::new(py);
-        let top = match input.get_item("topPressure")? {
+        let top = match input.get_item(top_pressure_key)? {
             Some(value) => integer(&value, "topPressure", 100, 200)? as u16,
             None => DEFAULT_TOP_PRESSURE,
         };
         if !TOP_PRESSURES.contains(&top) {
             return Err(invalid(py, "topPressure must be 100, 150, or 200 mb"));
         }
-        options.set_item("topPressure", top)?;
-        options.set_item("frame", choice(&input, "frame", &FRAMES)?)?;
-        let vectors = if !input.contains("vectors")? && mode == "winter" {
-            "none".to_owned()
+        options.set_item(top_pressure_key, top)?;
+        options.set_item(frame_key, choice(&input, frame_key, &FRAMES)?)?;
+        let vectors = if !input.contains(vectors_key)? && mode == "winter" {
+            "none"
         } else {
-            choice(&input, "vectors", &VECTOR_OPTIONS)?
+            choice(&input, vectors_key, &VECTOR_OPTIONS)?
         };
-        options.set_item("vectors", vectors)?;
-        view.set_item("hodograph", options)?;
+        options.set_item(vectors_key, vectors)?;
+        view.set_item(hodograph_key, options)?;
     }
     view.set_item(
-        "chart",
-        choice(&input, "chart", &["streamwiseness", "srw", "theta", "cape"])?,
-    )?;
-    view.set_item(
-        "panel",
+        chart_key,
         choice(
             &input,
-            "panel",
+            chart_key,
+            &["streamwiseness", "srw", "theta", "cape"],
+        )?,
+    )?;
+    view.set_item(
+        panel_key,
+        choice(
+            &input,
+            panel_key,
             &[
                 "STP STATS",
                 "COND STP",
@@ -175,13 +228,13 @@ pub(crate) fn validate_sounding_view<'py>(
         )?,
     )?;
     view.set_item(
-        "timeIndex",
-        match input.get_item("timeIndex")? {
+        time_index_key,
+        match input.get_item(time_index_key)? {
             Some(value) => integer(&value, "timeIndex", 0, 1_000_000)?,
             None => 0,
         },
     )?;
-    let measure_wind = if let Some(value) = input.get_item("measureWind")? {
+    let measure_wind = if let Some(value) = input.get_item(measure_wind_key)? {
         value
             .cast::<PyBool>()
             .map_err(|_| invalid(py, "measureWind must be a boolean"))?
@@ -190,68 +243,74 @@ pub(crate) fn validate_sounding_view<'py>(
         false
     };
     if measure_wind {
-        if input.contains("animationRange")?
-            || input.get_item("drag")?.is_some_and(|drag| !drag.is_none())
+        if input.contains(animation_range_key)?
+            || input
+                .get_item(drag_key)?
+                .is_some_and(|drag| !drag.is_none())
         {
             return Err(invalid(
                 py,
                 "measureWind cannot be combined with drag or animationRange",
             ));
         }
-        view.set_item("measureWind", true)?;
+        view.set_item(measure_wind_key, true)?;
     }
-    if let Some(value) = input.get_item("animationRange")? {
+    if let Some(value) = input.get_item(animation_range_key)? {
         number(&value, "animationRange", 40.0, 500.0)?;
-        view.set_item("animationRange", value)?;
+        view.set_item(animation_range_key, value)?;
     }
 
     // The schema above guarantees required fields; normalize into new containers
     // so neither rendering nor the caller can change the other's request.
-    let edits = input.get_item("edits")?.unwrap();
+    let edits = input.get_item(edits_key)?.unwrap();
     let edits = edits
         .cast::<PyList>()
         .map_err(|_| invalid(py, "edits must contain at most 2000 levels"))?;
     if edits.len() > 2000 {
         return Err(invalid(py, "edits must contain at most 2000 levels"));
     }
-    let result = PyList::empty(py);
+    let mut normalized_edits = Vec::with_capacity(edits.len());
     let mut seen = HashSet::with_capacity(edits.len());
     for edit in edits {
         let edit = object(&edit, "each edit")?;
-        keys(&edit, &["index", "values"], &[])?;
-        let index = integer(&edit.get_item("index")?.unwrap(), "index", -2, 10000)?;
+        keys(&edit, &[index_key, values_key], &[])?;
+        let index = integer(&edit.get_item(index_key)?.unwrap(), "index", -2, 10000)?;
         if !seen.insert(index) {
             return Err(invalid(py, "each edited level must occur once"));
         }
-        let values = object(&edit.get_item("values")?.unwrap(), "edit values")?;
+        let values = object(&edit.get_item(values_key)?.unwrap(), "edit values")?;
         if values.is_empty() {
             return Err(invalid(py, "edit values must be a nonempty object"));
         }
         if index < 0 {
-            keys(&values, &["u", "v"], &[])?;
+            keys(&values, &[u_key, v_key], &[])?;
         } else {
             keys(&values, &[], &["tmpc", "dwpc", "u", "v"])?;
         }
         for (key, value) in &values {
-            let field: String = key.extract()?;
-            let (low, high) = if matches!(field.as_str(), "tmpc" | "dwpc") {
+            let field_obj = key.cast::<PyString>()?;
+            let field = field_obj.to_str()?;
+            let (low, high) = if matches!(field, "tmpc" | "dwpc") {
                 (-150.0, 65.0)
             } else {
                 (-350.0, 350.0)
             };
-            number(&value, &field, low, high)?;
+            number(&value, field, low, high)?;
         }
         let normalized = PyDict::new(py);
-        normalized.set_item("index", index)?;
-        normalized.set_item("values", values.copy()?)?;
-        result.append(normalized)?;
+        normalized.set_item(index_key, index)?;
+        normalized.set_item(values_key, values.copy()?)?;
+        normalized_edits.push(normalized);
     }
-    view.set_item("edits", result)?;
+    view.set_item(edits_key, PyList::new(py, normalized_edits)?)?;
 
-    if let Some(drag) = input.get_item("drag")?.filter(|value| !value.is_none()) {
+    if let Some(drag) = input.get_item(drag_key)?.filter(|value| !value.is_none()) {
         let drag = object(&drag, "drag")?;
-        keys(&drag, &["target", "x", "y"], &[])?;
-        let target = drag.get_item("target")?.unwrap();
+        let target_key = pyo3::intern!(py, "target");
+        let x_key = pyo3::intern!(py, "x");
+        let y_key = pyo3::intern!(py, "y");
+        keys(&drag, &[target_key, x_key, y_key], &[])?;
+        let target = drag.get_item(target_key)?.unwrap();
         let target = target
             .cast::<PyString>()
             .map_err(|_| invalid(py, "target must be text"))?;
@@ -276,15 +335,15 @@ pub(crate) fn validate_sounding_view<'py>(
         if !range.contains(&index) {
             return Err(invalid(py, "edit target level is invalid"));
         }
-        let x = drag.get_item("x")?.unwrap();
-        let y = drag.get_item("y")?.unwrap();
+        let x = drag.get_item(x_key)?.unwrap();
+        let y = drag.get_item(y_key)?.unwrap();
         number(&x, "x", 0.0, 1.0)?;
         number(&y, "y", 0.0, 1.0)?;
         let normalized = PyDict::new(py);
-        normalized.set_item("target", format!("{kind}:{index}"))?;
-        normalized.set_item("x", x)?;
-        normalized.set_item("y", y)?;
-        view.set_item("drag", normalized)?;
+        normalized.set_item(target_key, format!("{kind}:{index}"))?;
+        normalized.set_item(x_key, x)?;
+        normalized.set_item(y_key, y)?;
+        view.set_item(drag_key, normalized)?;
     }
     Ok(view)
 }

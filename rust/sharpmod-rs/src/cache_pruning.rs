@@ -66,23 +66,28 @@ fn prune_model_cache<'py>(
     cutoff: f64,
 ) -> PyResult<Bound<'py, PyList>> {
     let raw = maintenance_rows(cache)?;
+    let accessed_key = pyo3::intern!(py, "accessed");
+    let size_key = pyo3::intern!(py, "size");
+    let protected_key = pyo3::intern!(py, "protected");
+    let pinned_key = pyo3::intern!(py, "pinned");
+    let path_key = pyo3::intern!(py, "path");
     let mut entries = Vec::with_capacity(raw.len());
     let mut paths = Vec::with_capacity(raw.len());
     for item in raw.iter() {
         let item = item.cast_into::<PyDict>()?;
-        let field = |name| {
-            item.get_item(name)?
-                .ok_or_else(|| PyKeyError::new_err(name))
+        let field = |name_str: &str, name_key: &Bound<'py, pyo3::types::PyString>| {
+            item.get_item(name_key)?
+                .ok_or_else(|| PyKeyError::new_err(name_str.to_owned()))
         };
         entries.push(RetentionEntry {
-            accessed: field("accessed")?.extract()?,
-            size: field("size")?.extract()?,
-            protected: field("protected")?.extract()?,
-            pinned: field("pinned")?.extract()?,
+            accessed: field("accessed", accessed_key)?.extract()?,
+            size: field("size", size_key)?.extract()?,
+            protected: field("protected", protected_key)?.extract()?,
+            pinned: field("pinned", pinned_key)?.extract()?,
         });
-        paths.push(field("path")?);
+        paths.push(field("path", path_key)?);
     }
-    let budget = cache.getattr("max_bytes")?;
+    let budget = cache.getattr(pyo3::intern!(py, "max_bytes"))?;
     // The public cache permits arbitrary Python integers. Any budget beyond
     // u128 already exceeds all bytes representable by this filesystem snapshot.
     let budget = if budget.ge(u128::MAX)? {
@@ -90,11 +95,11 @@ fn prune_model_cache<'py>(
     } else {
         budget.extract()?
     };
-    let remove = cache.getattr("_remove_tree")?;
+    let remove = cache.getattr(pyo3::intern!(py, "_remove_tree"))?;
     let removed = prune(&entries, cutoff, budget, |index| {
         remove.call1((&paths[index],))?.is_truthy()
     })?;
-    PyList::new(py, removed.into_iter().map(|index| paths[index].clone()))
+    PyList::new(py, removed.into_iter().map(|index| &paths[index]))
 }
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {

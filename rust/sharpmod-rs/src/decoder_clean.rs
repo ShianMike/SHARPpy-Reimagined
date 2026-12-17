@@ -14,12 +14,14 @@ pub(crate) fn compute_sanitize_keep_mask(pres: &[f64], hght: &[f64]) -> Option<V
     if pres.is_empty() || pres.len() != hght.len() {
         return None;
     }
-    let keep: Vec<bool> = pres
-        .iter()
-        .zip(hght.iter())
-        .map(|(&p, &h)| p.is_finite() && h.is_finite())
-        .collect();
-    keep.iter().any(|&flag| flag).then_some(keep)
+    let mut any_valid = false;
+    let mut keep = Vec::with_capacity(pres.len());
+    for (&p, &h) in pres.iter().zip(hght.iter()) {
+        let valid = p.is_finite() && h.is_finite();
+        any_valid |= valid;
+        keep.push(valid);
+    }
+    any_valid.then_some(keep)
 }
 
 pub(crate) fn compute_clean_column(
@@ -30,12 +32,14 @@ pub(crate) fn compute_clean_column(
     if values.len() != keep_mask.len() {
         return Err("column and keep_mask lengths differ".to_string());
     }
-    Ok(values
-        .iter()
-        .zip(keep_mask.iter())
-        .filter(|(_, &keep)| keep)
-        .map(|(&val, _)| if val.is_finite() { val } else { missing })
-        .collect())
+    let kept = keep_mask.iter().filter(|&&keep| keep).count();
+    let mut cleaned = Vec::with_capacity(kept);
+    for (&val, &keep) in values.iter().zip(keep_mask.iter()) {
+        if keep {
+            cleaned.push(if val.is_finite() { val } else { missing });
+        }
+    }
+    Ok(cleaned)
 }
 
 pub(crate) fn compute_thin_indices(count: usize, max_levels: usize) -> Vec<usize> {
@@ -118,5 +122,8 @@ mod tests {
         assert_eq!(idx, vec![0, 2, 4, 7, 9]);
         let all_nan = compute_sanitize_keep_mask(&[f64::NAN], &[100.0]);
         assert!(all_nan.is_none());
+        assert!(compute_sanitize_keep_mask(&[], &[]).is_none());
+        assert!(compute_sanitize_keep_mask(&[1000.0], &[100.0, 200.0]).is_none());
+        assert!(compute_clean_column(&[1.0], &[true, false], -9999.0).is_err());
     }
 }

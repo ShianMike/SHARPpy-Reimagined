@@ -17,21 +17,108 @@ pub(crate) enum NumericGrid<'py> {
     Double(PyArrayLikeDyn<'py, f64, AllowTypeChange>),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum BufferView<'a> {
+    Single(&'a [f32]),
+    Double(&'a [f64]),
+}
+
+impl<'a> BufferView<'a> {
+    #[inline]
+    pub fn len(self) -> usize {
+        match self {
+            Self::Single(values) => values.len(),
+            Self::Double(values) => values.len(),
+        }
+    }
+
+    #[inline]
+    pub fn single(self) -> bool {
+        matches!(self, Self::Single(_))
+    }
+
+    #[inline]
+    pub fn value(self, index: usize) -> f64 {
+        match self {
+            Self::Single(values) => f64::from(values[if values.len() == 1 { 0 } else { index }]),
+            Self::Double(values) => values[if values.len() == 1 { 0 } else { index }],
+        }
+    }
+}
+
 pub(crate) enum Buffer {
     Single(Vec<f32>),
     Double(Vec<f64>),
 }
 
 impl Buffer {
-    pub fn value(&self, index: usize) -> f64 {
+    #[inline]
+    pub fn as_view(&self) -> BufferView<'_> {
         match self {
-            Self::Single(values) => f64::from(values[if values.len() == 1 { 0 } else { index }]),
-            Self::Double(values) => values[if values.len() == 1 { 0 } else { index }],
+            Self::Single(values) => BufferView::Single(values),
+            Self::Double(values) => BufferView::Double(values),
         }
     }
+
+    #[inline]
+    pub fn value(&self, index: usize) -> f64 {
+        self.as_view().value(index)
+    }
+
     pub fn single(&self) -> bool {
         matches!(self, Self::Single(_))
     }
+}
+
+pub(crate) enum OwnedOrBorrowed<'a> {
+    Borrowed(BufferView<'a>),
+    Owned(Buffer),
+}
+
+impl<'a> OwnedOrBorrowed<'a> {
+    #[cfg(test)]
+    #[inline]
+    pub fn as_view(&self) -> BufferView<'_> {
+        match self {
+            Self::Borrowed(view) => *view,
+            Self::Owned(buffer) => buffer.as_view(),
+        }
+    }
+
+    #[inline]
+    pub fn into_owned(self) -> Buffer {
+        match self {
+            Self::Borrowed(BufferView::Single(values)) => Buffer::Single(values.to_vec()),
+            Self::Borrowed(BufferView::Double(values)) => Buffer::Double(values.to_vec()),
+            Self::Owned(buffer) => buffer,
+        }
+    }
+}
+
+pub(crate) struct GridViews<'a> {
+    pub shape: Vec<usize>,
+    pub buffers: Vec<OwnedOrBorrowed<'a>>,
+    pub cells: usize,
+}
+
+impl<'a> GridViews<'a> {
+    /// Move already-materialized buffers without copying, snapshotting only borrowed slices.
+    pub fn into_owned(self) -> Grids {
+        Grids {
+            shape: self.shape,
+            buffers: self
+                .buffers
+                .into_iter()
+                .map(OwnedOrBorrowed::into_owned)
+                .collect(),
+            cells: self.cells,
+        }
+    }
+}
+
+pub(crate) enum OutputBuffer {
+    Single(Vec<f32>),
+    Double(Vec<f64>),
 }
 
 pub(crate) struct Grids {
@@ -136,6 +223,91 @@ fn common_shape(left: &[usize], right: &[usize]) -> Result<Vec<usize>, &'static 
     Ok(output)
 }
 
+/// Borrow contiguous matching/scalar NumPy arrays zero-copy while holding the GIL,
+/// falling back to owned materialization only for strided or non-scalar broadcast inputs.
+pub(crate) fn broadcast_views<'a>(inputs: &'a [NumericGrid<'_>]) -> PyResult<GridViews<'a>> {
+    let mut shape = Vec::new();
+    for input in inputs {
+        let dims: &[usize] = match input {
+            NumericGrid::Single(array) => array.shape(),
+            NumericGrid::SingleScalar(_) => &[],
+            NumericGrid::Double(array) => array.shape(),
+        };
+        shape = common_shape(&shape, dims).map_err(PyValueError::new_err)?;
+    }
+    let cells = shape
+        .iter()
+        .try_fold(1usize, |count, &n| count.checked_mul(n))
+        .ok_or_else(|| PyValueError::new_err("broadcast grid dimensions overflow"))?;
+    let mut buffers = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let entry = match input {
+            NumericGrid::Single(array) => {
+                let dims = array.shape();
+                let view = array.as_array();
+                if (dims == shape.as_slice() && view.is_standard_layout()) || view.len() == 1 {
+                    if let Ok(slice) = array.as_slice() {
+                        OwnedOrBorrowed::Borrowed(BufferView::Single(slice))
+                    } else {
+                        OwnedOrBorrowed::Owned(Buffer::Single(expand(
+                            &shape,
+                            dims,
+                            materialize(view),
+                        )))
+                    }
+                } else {
+                    OwnedOrBorrowed::Owned(Buffer::Single(expand(&shape, dims, materialize(view))))
+                }
+            }
+            NumericGrid::SingleScalar(array) => {
+                if let Ok(slice) = array.as_slice() {
+                    OwnedOrBorrowed::Borrowed(BufferView::Single(slice))
+                } else {
+                    OwnedOrBorrowed::Owned(Buffer::Single(materialize(array.as_array().into_dyn())))
+                }
+            }
+            NumericGrid::Double(array) => {
+                let dims = array.shape();
+                let view = array.as_array();
+                if (dims == shape.as_slice() && view.is_standard_layout()) || view.len() == 1 {
+                    if let Ok(slice) = array.as_slice() {
+                        OwnedOrBorrowed::Borrowed(BufferView::Double(slice))
+                    } else {
+                        OwnedOrBorrowed::Owned(Buffer::Double(expand(
+                            &shape,
+                            dims,
+                            materialize(view),
+                        )))
+                    }
+                } else {
+                    OwnedOrBorrowed::Owned(Buffer::Double(expand(&shape, dims, materialize(view))))
+                }
+            }
+        };
+        buffers.push(entry);
+    }
+    Ok(GridViews {
+        shape,
+        buffers,
+        cells,
+    })
+}
+
+pub(crate) fn output_buffer(py: Python<'_>, shape: &[usize], values: OutputBuffer) -> Py<PyAny> {
+    match values {
+        OutputBuffer::Single(values) => ArrayD::from_shape_vec(IxDyn(shape), values)
+            .expect("preserved field dimensions")
+            .into_pyarray(py)
+            .into_any()
+            .unbind(),
+        OutputBuffer::Double(values) => ArrayD::from_shape_vec(IxDyn(shape), values)
+            .expect("preserved field dimensions")
+            .into_pyarray(py)
+            .into_any()
+            .unbind(),
+    }
+}
+
 pub(crate) fn output(py: Python<'_>, shape: &[usize], values: Vec<f64>, single: bool) -> Py<PyAny> {
     if single {
         ArrayD::from_shape_vec(IxDyn(shape), values.into_iter().map(|v| v as f32).collect())
@@ -223,5 +395,71 @@ mod tests {
         assert_eq!(common_shape(&[0, 3], &[1, 3]).unwrap(), [0, 3]);
         assert!(common_shape(&[2, 3], &[4]).is_err());
         assert_eq!(common_shape(&[], &[]).unwrap(), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn broadcast_views_borrows_c_contiguous_and_materializes_fortran_or_transposed() {
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|py| {
+            let c_f32 = array![[1.0f32, 2.0, 3.0], [4.0, 5.0, 6.0]]
+                .into_dyn()
+                .into_pyarray(py);
+            let f_f32 = Array2::from_shape_vec((2, 3).f(), vec![1.0f32, 4.0, 2.0, 5.0, 3.0, 6.0])
+                .unwrap()
+                .into_dyn()
+                .into_pyarray(py);
+            let f_f64 = Array2::from_shape_vec((2, 3).f(), vec![1.0f64, 4.0, 2.0, 5.0, 3.0, 6.0])
+                .unwrap()
+                .into_dyn()
+                .into_pyarray(py);
+            let scalar_f32 = Array2::from_elem((1, 1), 10.0f32)
+                .into_dyn()
+                .into_pyarray(py);
+
+            let inputs = [
+                c_f32.extract::<NumericGrid<'_>>().unwrap(),
+                f_f32.extract::<NumericGrid<'_>>().unwrap(),
+                f_f64.extract::<NumericGrid<'_>>().unwrap(),
+                scalar_f32.extract::<NumericGrid<'_>>().unwrap(),
+            ];
+            let views = broadcast_views(&inputs).unwrap();
+            assert_eq!(views.shape, [2, 3]);
+            assert_eq!(views.cells, 6);
+            // C-contiguous and 1-element scalar are borrowed zero-copy; Fortran views are materialized in row order.
+            assert!(matches!(views.buffers[0], OwnedOrBorrowed::Borrowed(_)));
+            assert!(matches!(views.buffers[1], OwnedOrBorrowed::Owned(_)));
+            assert!(matches!(views.buffers[2], OwnedOrBorrowed::Owned(_)));
+            assert!(matches!(views.buffers[3], OwnedOrBorrowed::Borrowed(_)));
+
+            for idx in 0..6 {
+                let expected = (idx + 1) as f64;
+                assert_eq!(views.buffers[0].as_view().value(idx), expected);
+                assert_eq!(views.buffers[1].as_view().value(idx), expected);
+                assert_eq!(views.buffers[2].as_view().value(idx), expected);
+                assert_eq!(views.buffers[3].as_view().value(idx), 10.0);
+            }
+
+            let owned_f32_ptr = match &views.buffers[1] {
+                OwnedOrBorrowed::Owned(Buffer::Single(values)) => values.as_ptr(),
+                _ => panic!("expected materialized Single buffer"),
+            };
+            let owned = views.into_owned();
+            assert!(matches!(
+                &owned.buffers[1],
+                Buffer::Single(values) if values.as_ptr() == owned_f32_ptr
+            ));
+            assert!(matches!(
+                &owned.buffers[3],
+                Buffer::Single(values) if values.len() == 1 && values[0] == 10.0
+            ));
+            for idx in 0..6 {
+                let expected = (idx + 1) as f64;
+                assert_eq!(owned.buffers[0].value(idx), expected);
+                assert_eq!(owned.buffers[1].value(idx), expected);
+                assert_eq!(owned.buffers[2].value(idx), expected);
+                assert_eq!(owned.buffers[3].value(idx), 10.0);
+            }
+        });
     }
 }

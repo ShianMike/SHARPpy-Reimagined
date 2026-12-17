@@ -847,3 +847,70 @@ fn direct_native_calls_reject_incomplete_hour_windows_without_unsigned_underflow
     })
     .unwrap();
 }
+
+#[test]
+fn grefs_and_nssl_mpas_catalogues_preserve_schedules_and_fields() {
+    let _guard = crate::lock_python_backend_test();
+    Python::initialize();
+    Python::attach(|py| -> PyResult<()> {
+        let cat = grefs::catalogue(py)?;
+        assert_eq!(cat.len(), 6);
+        let keys: Vec<String> = cat
+            .iter()
+            .map(|p| p.bind(py).getattr("key")?.extract())
+            .collect::<PyResult<_>>()?;
+        assert_eq!(
+            keys,
+            [
+                "grefs-tor-4h",
+                "grefs-hail-4h",
+                "grefs-wind-4h",
+                "grefs-tor-24h",
+                "grefs-hail-24h",
+                "grefs-wind-24h"
+            ]
+        );
+        let mpas_cat = nssl_mpas::catalogue(py)?;
+        assert!(!mpas_cat.is_empty());
+        for p in &mpas_cat {
+            let key: String = p.bind(py).getattr("key")?.extract()?;
+            assert!(!matches!(
+                key.as_str(),
+                "uh-0-3km-run" | "uh-2-5km-run" | "uh-2-5km-3h"
+            ));
+        }
+        assert_eq!(nssl_mpas::nssl_mpas_cycle_limits("nssl-mpas-htpo"), {
+            let mut arr = vec![0u32; 24];
+            for h in [0usize, 6, 12, 18] {
+                arr[h] = 48;
+            }
+            arr
+        });
+        assert_eq!(nssl_mpas::nssl_mpas_cycle_limits("nssl-mpas-rn"), {
+            let mut arr = vec![0u32; 24];
+            for h in [0usize, 12] {
+                arr[h] = 84;
+            }
+            arr
+        });
+        assert!(nssl_mpas::nssl_mpas_cycle_limits("unknown").is_empty());
+        let run_dt = run(py)?.extract()?;
+        let hours = grefs::grefs_forecast_hours(py, run_dt)?;
+        assert_eq!(
+            hours
+                .get_item("grefs-tor-4h")?
+                .unwrap()
+                .extract::<Vec<u16>>()?,
+            (4..=60).collect::<Vec<u16>>()
+        );
+        assert_eq!(
+            hours
+                .get_item("grefs-tor-24h")?
+                .unwrap()
+                .extract::<Vec<u16>>()?,
+            vec![36, 60]
+        );
+        Ok(())
+    })
+    .unwrap();
+}

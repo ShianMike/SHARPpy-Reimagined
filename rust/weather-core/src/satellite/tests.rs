@@ -7723,3 +7723,457 @@ fn fetch_selects_in_tolerance_runner_up_on_dqf_admission_refusal_without_mislabe
         "4th scan {key_1145} beyond attempt cap must not be downloaded"
     );
 }
+
+struct EdgeAxisSpec {
+    len: usize,
+    dtype: Vec<u8>,
+    payload: Vec<u8>,
+    filters: Vec<(u16, Vec<u32>)>,
+    unallocated_contiguous: bool,
+}
+
+struct EdgeCmiSpec {
+    dtype: Vec<u8>,
+    fill_raw: Vec<u8>,
+    unsigned_attr: bool,
+    scale: f64,
+    offset: f64,
+    payload: Vec<u8>,
+}
+
+fn build_edge_case_goes_hdf5(x: EdgeAxisSpec, y: EdgeAxisSpec, cmi: EdgeCmiSpec) -> Vec<u8> {
+    use hdf5_reader::checksum::jenkins_lookup3;
+    use hdf5_reader::superblock::HDF5_MAGIC;
+
+    let pad8 = |bytes: &[u8]| -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        out.resize((bytes.len() + 7) & !7, 0);
+        out
+    };
+    let ohdr_msg = |msg_type: u8, payload: &[u8]| -> Vec<u8> {
+        let mut m = Vec::with_capacity(4 + payload.len());
+        m.push(msg_type);
+        m.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        m.push(0);
+        m.extend_from_slice(payload);
+        m
+    };
+    let build_ohdr = |msgs: &[Vec<u8>]| -> Vec<u8> {
+        let body_len: usize = msgs.iter().map(Vec::len).sum();
+        let mut out = Vec::with_capacity(10 + body_len + 4);
+        out.extend_from_slice(b"OHDR");
+        out.push(2);
+        out.push(0x02);
+        out.extend_from_slice(&(body_len as u32).to_le_bytes());
+        for m in msgs {
+            out.extend_from_slice(m);
+        }
+        let csum = jenkins_lookup3(&out);
+        out.extend_from_slice(&csum.to_le_bytes());
+        out
+    };
+    let ds_bytes = |dims: &[u64]| -> Vec<u8> {
+        let mut b = vec![1, dims.len() as u8, 0, 0, 0, 0, 0, 0];
+        for &d in dims {
+            b.extend_from_slice(&d.to_le_bytes());
+        }
+        b
+    };
+    let dt_f64 = || -> Vec<u8> {
+        let mut b = Vec::with_capacity(20);
+        b.extend_from_slice(&(1_u32 | (1 << 4) | (0x20 << 8)).to_le_bytes());
+        b.extend_from_slice(&8_u32.to_le_bytes());
+        b.extend_from_slice(&0_u16.to_le_bytes());
+        b.extend_from_slice(&64_u16.to_le_bytes());
+        b.extend_from_slice(&[52, 11, 0, 52]);
+        b.extend_from_slice(&1023_u32.to_le_bytes());
+        b
+    };
+    let dt_int = |size: u8, signed: bool| -> Vec<u8> {
+        let mut b = Vec::with_capacity(12);
+        let flags = if signed { 0x08_u32 } else { 0 };
+        b.extend_from_slice(&((1 << 4) | (flags << 8)).to_le_bytes());
+        b.extend_from_slice(&(size as u32).to_le_bytes());
+        b.extend_from_slice(&0_u16.to_le_bytes());
+        b.extend_from_slice(&((size as u16) * 8).to_le_bytes());
+        b
+    };
+    let dt_str = |len: usize| -> Vec<u8> {
+        let mut b = Vec::with_capacity(8);
+        b.extend_from_slice(&(3_u32 | (1 << 4)).to_le_bytes());
+        b.extend_from_slice(&(len as u32).to_le_bytes());
+        b
+    };
+    let attr_msg = |name: &str, dt: &[u8], raw_val: &[u8]| -> Vec<u8> {
+        let ds = ds_bytes(&[]);
+        let mut p = Vec::new();
+        p.push(1);
+        p.push(0);
+        p.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        p.extend_from_slice(&(dt.len() as u16).to_le_bytes());
+        p.extend_from_slice(&(ds.len() as u16).to_le_bytes());
+        p.extend_from_slice(&pad8(name.as_bytes()));
+        p.extend_from_slice(&pad8(dt));
+        p.extend_from_slice(&pad8(&ds));
+        p.extend_from_slice(raw_val);
+        ohdr_msg(0x0C, &p)
+    };
+    let link_msg = |name: &str, addr: u64| -> Vec<u8> {
+        let mut p = Vec::with_capacity(3 + name.len() + 8);
+        p.push(1);
+        p.push(0);
+        p.push(name.len() as u8);
+        p.extend_from_slice(name.as_bytes());
+        p.extend_from_slice(&addr.to_le_bytes());
+        ohdr_msg(0x06, &p)
+    };
+    let layout_contig = |addr: u64, size: usize| -> Vec<u8> {
+        let mut p = vec![4, 1];
+        p.extend_from_slice(&addr.to_le_bytes());
+        p.extend_from_slice(&(size as u64).to_le_bytes());
+        ohdr_msg(0x08, &p)
+    };
+    let filter_pipeline_msg = |filters: &[(u16, Vec<u32>)]| -> Vec<u8> {
+        let mut p = vec![2_u8, filters.len() as u8];
+        for (id, cd) in filters {
+            p.extend_from_slice(&id.to_le_bytes());
+            if *id >= 256 {
+                p.extend_from_slice(&0_u16.to_le_bytes());
+            }
+            p.extend_from_slice(&1_u16.to_le_bytes());
+            p.extend_from_slice(&(cd.len() as u16).to_le_bytes());
+            for &val in cd {
+                p.extend_from_slice(&val.to_le_bytes());
+            }
+        }
+        ohdr_msg(0x0B, &p)
+    };
+
+    let mut file = vec![0_u8; 48];
+    let push_blob = |buf: &mut Vec<u8>, bytes: &[u8]| -> u64 {
+        buf.resize((buf.len() + 7) & !7, 0);
+        let addr = buf.len() as u64;
+        buf.extend_from_slice(bytes);
+        addr
+    };
+
+    let build_axis_ohdr = |buf: &mut Vec<u8>, spec: &EdgeAxisSpec| -> u64 {
+        let mut msgs = vec![
+            ohdr_msg(0x01, &ds_bytes(&[spec.len as u64])),
+            ohdr_msg(0x03, &spec.dtype),
+        ];
+        if spec.unallocated_contiguous {
+            msgs.push(layout_contig(u64::MAX, 0));
+        } else if !spec.filters.is_empty() {
+            let chunk_addr = push_blob(buf, &spec.payload);
+            let mut p = vec![4, 2, 0x02, 1, 4];
+            p.extend_from_slice(&(spec.len as u32).to_le_bytes());
+            p.push(1);
+            p.extend_from_slice(&(spec.payload.len() as u64).to_le_bytes());
+            p.extend_from_slice(&0_u32.to_le_bytes());
+            p.extend_from_slice(&chunk_addr.to_le_bytes());
+            msgs.push(ohdr_msg(0x08, &p));
+            msgs.push(filter_pipeline_msg(&spec.filters));
+        } else {
+            let addr = push_blob(buf, &spec.payload);
+            msgs.push(layout_contig(addr, spec.payload.len()));
+        }
+        let ohdr = build_ohdr(&msgs);
+        push_blob(buf, &ohdr)
+    };
+
+    let f64_dt = dt_f64();
+    let x_addr = build_axis_ohdr(&mut file, &x);
+    let y_addr = build_axis_ohdr(&mut file, &y);
+
+    let proj_data_addr = push_blob(&mut file, &0_i32.to_le_bytes());
+    let proj_ohdr = build_ohdr(&[
+        ohdr_msg(0x01, &ds_bytes(&[])),
+        ohdr_msg(0x03, &dt_int(4, true)),
+        layout_contig(proj_data_addr, 4),
+        attr_msg(
+            "perspective_point_height",
+            &f64_dt,
+            &35_786_023.0_f64.to_le_bytes(),
+        ),
+        attr_msg(
+            "longitude_of_projection_origin",
+            &f64_dt,
+            &(-75.0_f64).to_le_bytes(),
+        ),
+        attr_msg("sweep_angle_axis", &dt_str(1), b"x"),
+        attr_msg("semi_major_axis", &f64_dt, &6_378_137.0_f64.to_le_bytes()),
+        attr_msg(
+            "semi_minor_axis",
+            &f64_dt,
+            &6_356_752.314_14_f64.to_le_bytes(),
+        ),
+    ]);
+    let proj_addr = push_blob(&mut file, &proj_ohdr);
+
+    let cmi_layout = if cmi.payload.is_empty() {
+        layout_contig(u64::MAX, 0)
+    } else {
+        let addr = push_blob(&mut file, &cmi.payload);
+        layout_contig(addr, cmi.payload.len())
+    };
+    let mut cmi_msgs = vec![
+        ohdr_msg(0x01, &ds_bytes(&[y.len as u64, x.len as u64])),
+        ohdr_msg(0x03, &cmi.dtype),
+        cmi_layout,
+        attr_msg("_FillValue", &cmi.dtype, &cmi.fill_raw),
+        attr_msg("scale_factor", &f64_dt, &cmi.scale.to_le_bytes()),
+        attr_msg("add_offset", &f64_dt, &cmi.offset.to_le_bytes()),
+    ];
+    if cmi.unsigned_attr {
+        cmi_msgs.push(attr_msg("_Unsigned", &dt_str(4), b"true"));
+    }
+    let cmi_ohdr = build_ohdr(&cmi_msgs);
+    let cmi_addr = push_blob(&mut file, &cmi_ohdr);
+
+    let root_ohdr = build_ohdr(&[
+        link_msg("x", x_addr),
+        link_msg("y", y_addr),
+        link_msg("goes_imager_projection", proj_addr),
+        link_msg("CMI", cmi_addr),
+    ]);
+    let root_addr = push_blob(&mut file, &root_ohdr);
+
+    let total_len = file.len() as u64;
+    let mut sb = Vec::with_capacity(48);
+    sb.extend_from_slice(&HDF5_MAGIC);
+    sb.extend_from_slice(&[2, 8, 8, 0]);
+    sb.extend_from_slice(&0_u64.to_le_bytes());
+    sb.extend_from_slice(&u64::MAX.to_le_bytes());
+    sb.extend_from_slice(&total_len.to_le_bytes());
+    sb.extend_from_slice(&root_addr.to_le_bytes());
+    let sb_csum = jenkins_lookup3(&sb);
+    sb.extend_from_slice(&sb_csum.to_le_bytes());
+    file[..48].copy_from_slice(&sb);
+    file
+}
+
+fn test_f64_dt_le() -> Vec<u8> {
+    let mut b = Vec::with_capacity(20);
+    b.extend_from_slice(&(1_u32 | (1 << 4) | (0x20 << 8)).to_le_bytes());
+    b.extend_from_slice(&8_u32.to_le_bytes());
+    b.extend_from_slice(&0_u16.to_le_bytes());
+    b.extend_from_slice(&64_u16.to_le_bytes());
+    b.extend_from_slice(&[52, 11, 0, 52]);
+    b.extend_from_slice(&1023_u32.to_le_bytes());
+    b
+}
+
+fn test_int_dt_le(size: u8, signed: bool) -> Vec<u8> {
+    let mut b = Vec::with_capacity(12);
+    let flags = if signed { 0x08_u32 } else { 0 };
+    b.extend_from_slice(&((1 << 4) | (flags << 8)).to_le_bytes());
+    b.extend_from_slice(&(size as u32).to_le_bytes());
+    b.extend_from_slice(&0_u16.to_le_bytes());
+    b.extend_from_slice(&((size as u16) * 8).to_le_bytes());
+    b
+}
+
+#[test]
+fn unsigned_cmi_fill_value_renders_transparent_without_dqf() {
+    let ny = 32_usize;
+    let nx = 32_usize;
+    let x_raw: Vec<u8> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    let y_raw: Vec<u8> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    let bounds = Bounds {
+        west: -78.0,
+        east: -72.0,
+        south: 30.0,
+        north: 40.0,
+    };
+
+    // Signed i16 storage with `_Unsigned = "true"` and `_FillValue = -1_i16` (unsigned 65535).
+    let mut i16_bytes = Vec::with_capacity(ny * nx * 2);
+    for _r in 0..ny {
+        for c in 0..nx {
+            let v: i16 = if c < nx / 2 { -1 } else { 500 };
+            i16_bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let h5_i16 = build_edge_case_goes_hdf5(
+        EdgeAxisSpec {
+            len: nx,
+            dtype: test_f64_dt_le(),
+            payload: x_raw.clone(),
+            filters: Vec::new(),
+            unallocated_contiguous: false,
+        },
+        EdgeAxisSpec {
+            len: ny,
+            dtype: test_f64_dt_le(),
+            payload: y_raw.clone(),
+            filters: Vec::new(),
+            unallocated_contiguous: false,
+        },
+        EdgeCmiSpec {
+            dtype: test_int_dt_le(2, true),
+            fill_raw: (-1_i16).to_le_bytes().to_vec(),
+            unsigned_attr: true,
+            scale: 0.001,
+            offset: 0.0,
+            payload: i16_bytes,
+        },
+    );
+    let (png_i16, cov_i16, _) = render_goes_frame(&h5_i16, bounds, "visible", 256).unwrap();
+    let owned_i16 = render_goes_frame_owned(h5_i16, bounds, "visible", 256).unwrap();
+    assert_eq!(png_i16, owned_i16.0);
+    assert!(
+        cov_i16 > 0.2 && cov_i16 < 0.8,
+        "unexpected coverage {cov_i16}"
+    );
+    let ((w, h, color, _), gray_alpha) = decode_test_png(&png_i16);
+    assert_eq!(color, png::ColorType::GrayscaleAlpha);
+    assert!(w > 0 && h > 0);
+    assert!(gray_alpha.as_chunks::<2>().0.iter().any(|px| px[1] == 0));
+    assert!(gray_alpha.as_chunks::<2>().0.iter().any(|px| px[1] > 0));
+
+    // Signed i8 storage with `_Unsigned = "true"` and `_FillValue = -1_i8` (unsigned 255).
+    let mut i8_bytes = Vec::with_capacity(ny * nx);
+    for _r in 0..ny {
+        for c in 0..nx {
+            i8_bytes.push(if c < nx / 2 { -1_i8 as u8 } else { 100 });
+        }
+    }
+    let h5_i8 = build_edge_case_goes_hdf5(
+        EdgeAxisSpec {
+            len: nx,
+            dtype: test_f64_dt_le(),
+            payload: x_raw,
+            filters: Vec::new(),
+            unallocated_contiguous: false,
+        },
+        EdgeAxisSpec {
+            len: ny,
+            dtype: test_f64_dt_le(),
+            payload: y_raw,
+            filters: Vec::new(),
+            unallocated_contiguous: false,
+        },
+        EdgeCmiSpec {
+            dtype: test_int_dt_le(1, true),
+            fill_raw: vec![-1_i8 as u8],
+            unsigned_attr: true,
+            scale: 0.005,
+            offset: 0.0,
+            payload: i8_bytes,
+        },
+    );
+    let (png_i8, cov_i8, _) = render_goes_frame(&h5_i8, bounds, "visible", 256).unwrap();
+    assert!(
+        cov_i8 > 0.2 && cov_i8 < 0.8,
+        "unexpected i8 coverage {cov_i8}"
+    );
+    let (_, gray_alpha_i8) = decode_test_png(&png_i8);
+    assert!(gray_alpha_i8.as_chunks::<2>().0.iter().any(|px| px[1] == 0));
+    assert!(gray_alpha_i8.as_chunks::<2>().0.iter().any(|px| px[1] > 0));
+}
+
+#[test]
+fn unallocated_giant_contiguous_axis_rejected_before_allocation() {
+    let giant_len = super::decode::MAX_AXIS_LEN + 1;
+    let h5 = build_edge_case_goes_hdf5(
+        EdgeAxisSpec {
+            len: giant_len,
+            dtype: test_int_dt_le(1, false),
+            payload: Vec::new(),
+            filters: Vec::new(),
+            unallocated_contiguous: true,
+        },
+        EdgeAxisSpec {
+            len: giant_len,
+            dtype: test_int_dt_le(1, false),
+            payload: Vec::new(),
+            filters: Vec::new(),
+            unallocated_contiguous: true,
+        },
+        EdgeCmiSpec {
+            dtype: test_int_dt_le(2, true),
+            fill_raw: (-1_i16).to_le_bytes().to_vec(),
+            unsigned_attr: true,
+            scale: 0.001,
+            offset: 0.0,
+            payload: Vec::new(),
+        },
+    );
+    assert!(h5.len() < 4096);
+    let err = render_goes_frame(
+        &h5,
+        Bounds {
+            west: -78.0,
+            east: -72.0,
+            south: 30.0,
+            north: 40.0,
+        },
+        "visible",
+        256,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("GOES fixed-grid coordinate axis exceeds safety limit"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn chunked_1d_axis_with_szip_deflate_chain_rejected_before_read() {
+    use hdf5_reader::messages::filter_pipeline::{FILTER_DEFLATE, FILTER_SZIP};
+    let n = 16_usize;
+    let y_raw: Vec<u8> = (0..n)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((n - 1) as f64))
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    let h5 = build_edge_case_goes_hdf5(
+        EdgeAxisSpec {
+            len: n,
+            dtype: test_int_dt_le(1, false),
+            payload: vec![0_u8; 4],
+            filters: vec![
+                (FILTER_SZIP, vec![128 | 8, 16, 8, 16]),
+                (FILTER_DEFLATE, vec![6]),
+            ],
+            unallocated_contiguous: false,
+        },
+        EdgeAxisSpec {
+            len: n,
+            dtype: test_f64_dt_le(),
+            payload: y_raw,
+            filters: Vec::new(),
+            unallocated_contiguous: false,
+        },
+        EdgeCmiSpec {
+            dtype: test_int_dt_le(2, true),
+            fill_raw: 32767_i16.to_le_bytes().to_vec(),
+            unsigned_attr: false,
+            scale: 0.001,
+            offset: 0.0,
+            payload: vec![0_u8; n * n * 2],
+        },
+    );
+    let err = render_goes_frame(
+        &h5,
+        Bounds {
+            west: -78.0,
+            east: -72.0,
+            south: 30.0,
+            north: 40.0,
+        },
+        "visible",
+        256,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("GOES fixed-grid coordinate axis filter pipeline exceeds safety limit"),
+        "unexpected error: {err}"
+    );
+}

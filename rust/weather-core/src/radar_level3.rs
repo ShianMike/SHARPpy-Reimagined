@@ -537,16 +537,12 @@ pub fn client() -> &'static Level3Client {
 impl Default for Level3Client {
     fn default() -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let timeout = std::env::var("SHARPMOD_REMOTE_TIMEOUT")
-            .ok()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or(30.0);
+        let timeout = crate::http::remote_timeout(Duration::from_secs(30));
         Self {
             client: Client::builder()
                 .user_agent("sharpmod")
                 .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs_f64(timeout))
+                .timeout(timeout)
                 .build()
                 .map_err(|error| format!("radar HTTP client could not be created: {error}")),
             requests: Semaphore::new(4),

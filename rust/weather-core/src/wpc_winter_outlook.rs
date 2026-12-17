@@ -77,7 +77,7 @@ pub(crate) fn parse_wssi_endpoint(raw: &str) -> Option<OffsetDateTime> {
     let z_part = tokens.next()?.trim_end_matches(['Z', 'z']);
     let (hour, minute): (u8, u8) = match z_part.len() {
         1 | 2 => (z_part.parse().ok()?, 0),
-        4 => (z_part[..2].parse().ok()?, z_part[2..].parse().ok()?),
+        4 if z_part.is_ascii() => (z_part[..2].parse().ok()?, z_part[2..].parse().ok()?),
         _ => return None,
     };
     let date_part = tokens.next()?;
@@ -112,7 +112,7 @@ pub(crate) fn parse_wssi_issue_time(raw: &str) -> Option<OffsetDateTime> {
     let (hour, minute, second) = if let Some((h, m)) = clean_t.split_once(':') {
         let m_only = m.split(':').next().unwrap_or(m);
         (h.parse().ok()?, m_only.parse().ok()?, 0)
-    } else if clean_t.len() == 4 {
+    } else if clean_t.len() == 4 && clean_t.is_ascii() {
         (clean_t[..2].parse().ok()?, clean_t[2..].parse().ok()?, 0)
     } else {
         return None;
@@ -460,16 +460,12 @@ pub fn client() -> &'static WpcWinterOutlookClient {
 impl Default for WpcWinterOutlookClient {
     fn default() -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let timeout = std::env::var("SHARPMOD_REMOTE_TIMEOUT")
-            .ok()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or(15.0);
+        let timeout = crate::http::remote_timeout(Duration::from_secs(15));
         Self {
             client: Client::builder()
                 .user_agent("SHARPpy-Reimagined")
                 .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs_f64(timeout))
+                .timeout(timeout)
                 .build()
                 .map_err(|error| error.to_string()),
             layers: Mutex::new(HashMap::new()),
@@ -852,5 +848,24 @@ mod tests {
             ))
             .unwrap();
         assert!(res.is_none());
+    }
+
+    #[test]
+    fn non_ascii_wssi_timestamps_return_none_without_panicking() {
+        assert!(parse_wssi_endpoint("🔥Z 11/25/26").is_none());
+        assert!(parse_wssi_endpoint("a€ 11/25/26").is_none());
+        assert!(parse_wssi_issue_time("2026-11-25 🔥Z").is_none());
+        let bad_start = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"impact":"MINOR","issue_time":"2026-11-25 🔥Z","start_time":"🔥Z 11/25/26","end_time":"00Z 11/26/26"},"geometry":{"type":"Polygon","coordinates":[[[-90.0,30.0],[-89.0,30.0],[-89.0,31.0],[-90.0,31.0],[-90.0,30.0]]]}}]}"#;
+        assert!(
+            parse_wssi_geojson(bad_start.as_bytes(), 1, "Overall impact")
+                .unwrap()
+                .is_none()
+        );
+        let bad_issue = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"impact":"MINOR","issue_time":"2026-11-25 🔥Z","start_time":"12Z 11/25/26","end_time":"00Z 11/26/26"},"geometry":{"type":"Polygon","coordinates":[[[-90.0,30.0],[-89.0,30.0],[-89.0,31.0],[-90.0,31.0],[-90.0,30.0]]]}}]}"#;
+        assert!(
+            parse_wssi_geojson(bad_issue.as_bytes(), 1, "Overall impact")
+                .unwrap()
+                .is_some()
+        );
     }
 }

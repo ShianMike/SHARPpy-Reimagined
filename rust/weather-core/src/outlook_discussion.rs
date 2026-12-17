@@ -156,7 +156,12 @@ pub fn cap_text(text: &str, max_chars: usize) -> String {
     }
     let kept = &trimmed[..keep_end_byte];
     let cut = match kept.rfind(' ') {
-        Some(space) if space > keep / 2 => space,
+        Some(space)
+            if (kept.is_ascii() && space > keep / 2)
+                || (!kept.is_ascii() && kept[..space].chars().count() > keep / 2) =>
+        {
+            space
+        }
         _ => keep_end_byte,
     };
     let mut out = String::with_capacity(cut + '…'.len_utf8());
@@ -537,7 +542,7 @@ fn parse_wpc_valid_endpoint(part: &str) -> Option<OffsetDateTime> {
     let z_token = t0.trim_end_matches('Z').trim_end_matches('z');
     let (hour, minute): (u8, u8) = match z_token.len() {
         1 | 2 => (z_token.parse().ok()?, 0),
-        4 => (z_token[..2].parse().ok()?, z_token[2..].parse().ok()?),
+        4 if z_token.is_ascii() => (z_token[..2].parse().ok()?, z_token[2..].parse().ok()?),
         _ => return None,
     };
     let (month_tok, day_tok, year_tok) = match t4 {
@@ -1564,6 +1569,9 @@ $$";
         assert_eq!(cap_text("éé", 2), "éé");
         assert_eq!(cap_text("ééé", 2), "é…");
         assert_eq!(cap_text("alpha beta gamma", 12), "alpha beta…");
+        assert_eq!(cap_text("🎉🎉 1234567890", 10), "🎉🎉 123456…");
+        assert!(parse_wpc_valid_range("Valid 🔥Z Wed Nov 25 2026 - 12Z Thu Nov 26 2026").is_none());
+        assert!(parse_wpc_valid_range("Valid 12Z Wed Nov 25 2026 - a€Z Thu Nov 26 2026").is_none());
 
         let html = "<HTML><BODY><PRE class=\"bulletin\">Line 1 &amp; &lt;tag&gt; &quot;q&quot; &#39;s&#39;&nbsp;ok\r\n<b>Line 2</b> &amp;lt;kept</PRE>trailing</BODY></HTML>";
         assert_eq!(

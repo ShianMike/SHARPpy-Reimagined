@@ -238,6 +238,12 @@ pub fn collect_live_cache_entries(
     search_root: &Path,
     exclude: &Path,
 ) -> io::Result<Vec<CachedFileEntry>> {
+    let Ok(root_meta) = fs::symlink_metadata(search_root) else {
+        return Ok(Vec::new());
+    };
+    if !is_regular_entry(&root_meta) || !root_meta.is_dir() {
+        return Ok(Vec::new());
+    }
     let mut entries = Vec::new();
     let mut pending = vec![search_root.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -252,9 +258,12 @@ pub fn collect_live_cache_entries(
             if path == exclude {
                 continue;
             }
-            let Ok(meta) = fs::metadata(&path) else {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
+            if !is_regular_entry(&meta) {
+                continue;
+            }
             if meta.is_dir() {
                 pending.push(path);
             } else if meta.is_file() {
@@ -590,6 +599,37 @@ mod tests {
             let after = scan_storage_files(&root, &["*.png".to_string()], 0.0).expect("scan2");
             assert_eq!(after.len(), 1);
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn live_cache_collector_ignores_symlinks_and_cycles() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("sharpmod_live_sym_test_{nanos}"));
+        let cache = root.join("cache");
+        let outside = root.join("outside");
+        fs::create_dir_all(&cache).expect("mkdir cache");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+        let keep = cache.join("keep.json.gz");
+        let excluded = cache.join("excluded.json.gz");
+        let out_file = outside.join("outside.json.gz");
+        fs::write(&keep, b"123").expect("write keep");
+        fs::write(&excluded, b"456").expect("write excluded");
+        fs::write(&out_file, b"789").expect("write outside");
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&out_file, cache.join("link.json.gz")).expect("file sym");
+            std::os::unix::fs::symlink(&outside, cache.join("ext_dir")).expect("dir sym");
+            std::os::unix::fs::symlink(&cache, cache.join("cycle")).expect("cycle sym");
+        }
+
+        let got = collect_live_cache_entries(&cache, &excluded).expect("collect");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].path, keep);
         let _ = fs::remove_dir_all(&root);
     }
 }

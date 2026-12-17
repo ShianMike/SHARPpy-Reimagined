@@ -171,16 +171,12 @@ pub fn client() -> &'static MosaicClient {
 impl Default for MosaicClient {
     fn default() -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let timeout = std::env::var("SHARPMOD_REMOTE_TIMEOUT")
-            .ok()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or(15.0);
+        let timeout = crate::http::remote_timeout(Duration::from_secs(15));
         Self {
             client: Client::builder()
                 .user_agent("SHARPpy-Reimagined")
                 .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs_f64(timeout))
+                .timeout(timeout)
                 .build()
                 .map_err(|error| error.to_string()),
             frames: Mutex::new(VecDeque::new()),

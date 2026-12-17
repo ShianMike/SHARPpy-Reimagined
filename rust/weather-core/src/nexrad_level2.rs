@@ -73,17 +73,13 @@ pub fn client() -> &'static RadarClient {
 impl Default for RadarClient {
     fn default() -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let timeout = std::env::var("SHARPMOD_REMOTE_TIMEOUT")
-            .ok()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or(30.0)
-            .max(45.0);
+        let timeout =
+            crate::http::remote_timeout(Duration::from_secs(30)).max(Duration::from_secs(45));
         Self {
             client: reqwest::Client::builder()
                 .user_agent("SHARPpy-Reimagined")
                 .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs_f64(timeout))
+                .timeout(timeout)
                 .build()
                 .map_err(|error| error.to_string()),
             listings: Mutex::new(VecDeque::new()),

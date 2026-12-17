@@ -2228,6 +2228,68 @@ pub(super) fn verify_btree_dataset_regions_for_render(
 
 /// Compute the worst-case simultaneously live chunk-decode scratch across the stored chunks
 /// intersecting `[y0, y1) x [x0, x1)` within single-region inspection limits.
+pub(super) fn verify_1d_axis_filters(
+    file: &Hdf5File,
+    dataset: &hdf5_reader::Dataset,
+    elem_size: usize,
+    raw_file_len: usize,
+) -> Result<(), String> {
+    const MAX_1D_AXIS_FILTER_BYTES: usize = 16 * 1024 * 1024;
+    let Some(chunks) = dataset.chunks() else {
+        return Ok(());
+    };
+    if chunks.len() != 1 || chunks[0] == 0 {
+        return Err("GOES fixed-grid coordinate axis chunks are malformed".into());
+    }
+    let chunk_bytes = usize::try_from(chunks[0])
+        .ok()
+        .and_then(|n| n.checked_mul(elem_size))
+        .filter(|&n| n <= MAX_1D_AXIS_FILTER_BYTES)
+        .ok_or_else(|| "GOES fixed-grid coordinate axis exceeds safety limit".to_owned())?;
+    let header = file
+        .get_or_parse_header(dataset.address())
+        .map_err(|e| format!("GOES fixed-grid coordinate axis is malformed: {e}"))?;
+    let pipeline = header.messages.iter().rev().find_map(|msg| match msg {
+        HdfMessage::FilterPipeline(fp) => Some(fp.filters.as_slice()),
+        _ => None,
+    });
+    let Some(filters) = pipeline.filter(|f| !f.is_empty()) else {
+        return Ok(());
+    };
+    if filters.len() > 8 {
+        return Err("GOES fixed-grid coordinate axis filter pipeline exceeds safety limit".into());
+    }
+    let has_szip_chain = filters.len() > 1 && filters.iter().any(|f| f.id == FILTER_SZIP);
+    let stored_bound = (!has_szip_chain).then_some(raw_file_len);
+    for mask in 0..(1_u32 << filters.len()) {
+        match classify_chunk_filter_scratch(filters, mask, chunk_bytes, stored_bound) {
+            ChunkMaskClassification::Bounded(scratch) => {
+                let peak = match scratch {
+                    ChunkFilterScratch::SingleBuffer => chunk_bytes,
+                    ChunkFilterScratch::BoundedBytes(bytes) => bytes,
+                    ChunkFilterScratch::Unbounded => {
+                        return Err(
+                            "GOES fixed-grid coordinate axis filter exceeds safety limit".into(),
+                        );
+                    }
+                };
+                if peak > MAX_1D_AXIS_FILTER_BYTES {
+                    return Err(
+                        "GOES fixed-grid coordinate axis filter exceeds safety limit".into(),
+                    );
+                }
+            }
+            ChunkMaskClassification::ReaderUnsupported
+            | ChunkMaskClassification::ReaderDecodableUnbounded => {
+                return Err(
+                    "GOES fixed-grid coordinate axis filter pipeline exceeds safety limit".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) fn dataset_region_chunk_filter_scratch(
     file: &Hdf5File,

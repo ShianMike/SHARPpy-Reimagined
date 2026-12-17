@@ -360,6 +360,15 @@ fn tagged(response: Response, cache_status: &str) -> Result<Response> {
     Ok(response.with_headers(headers))
 }
 
+fn apply_stored_cache_headers<E>(
+    ttl: u32,
+    mut delete: impl FnMut(&str) -> std::result::Result<(), E>,
+    mut set: impl FnMut(&str, &str) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    delete("Age")?;
+    set("Cache-Control", &format!("public, max-age={ttl}"))
+}
+
 async fn forward(
     req: &Request,
     ctx: &Context,
@@ -388,10 +397,10 @@ async fn forward(
         && let Some(ttl) = candidate.response_ttl(&response).ok().flatten()
         && let Ok(clone) = response.cloned()
         && let Ok(mut stored) = tagged(clone, "HIT")
-        && stored
-            .headers_mut()
-            .set("Cache-Control", &format!("public, max-age={ttl}"))
-            .is_ok()
+        && {
+            let headers = stored.headers_mut();
+            apply_stored_cache_headers(ttl, |k| headers.delete(k), |k, v| headers.set(k, v)).is_ok()
+        }
     {
         ctx.wait_until(async move {
             if Cache::default().put(candidate.key, stored).await.is_err() {
@@ -533,5 +542,31 @@ mod tests {
             .unwrap();
             assert_eq!(opt_json, ref_json);
         }
+
+        let headers = std::cell::RefCell::new(std::collections::BTreeMap::from([
+            ("Age".to_string(), "35".to_string()),
+            (
+                "Cache-Control".to_string(),
+                "public, max-age=60".to_string(),
+            ),
+        ]));
+        apply_stored_cache_headers(
+            25,
+            |k| -> std::result::Result<(), ()> {
+                headers.borrow_mut().remove(k);
+                Ok(())
+            },
+            |k, v| -> std::result::Result<(), ()> {
+                headers.borrow_mut().insert(k.to_string(), v.to_string());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let headers = headers.into_inner();
+        assert!(!headers.contains_key("Age"));
+        assert_eq!(
+            headers.get("Cache-Control").map(String::as_str),
+            Some("public, max-age=25")
+        );
     }
 }

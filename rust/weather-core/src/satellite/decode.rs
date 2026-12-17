@@ -263,9 +263,26 @@ fn read_samples(
     })
 }
 
-pub(super) fn read_axis(dataset: &hdf5_reader::Dataset, len: usize) -> Result<Vec<f64>, String> {
+pub(super) const MAX_AXIS_LEN: usize = 262_144;
+
+pub(super) fn read_axis(
+    file: &hdf5_reader::Hdf5File,
+    dataset: &hdf5_reader::Dataset,
+    len: usize,
+    raw_file_len: usize,
+) -> Result<Vec<f64>, String> {
+    if len > MAX_AXIS_LEN {
+        return Err("GOES fixed-grid coordinate axis exceeds safety limit".into());
+    }
+    let elem_size = dtype_elem_size(dataset.dtype())
+        .ok_or_else(|| "GOES netCDF lacks supported imagery array dtype".to_owned())?;
+    verify_1d_axis_filters(file, dataset, elem_size, raw_file_len)?;
     let samples = read_samples(dataset, len, None)?;
-    Ok((0..len).map(|i| samples.value(i)).collect())
+    let mut out = try_alloc_vec::<f64>(len)?;
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = samples.value(i);
+    }
+    Ok(out)
 }
 
 pub(super) fn dtype_elem_size(dtype: &Datatype) -> Option<usize> {
@@ -286,10 +303,33 @@ struct SampleMeta {
 }
 
 fn read_sample_meta(dataset: &hdf5_reader::Dataset, default_fill: Option<f64>) -> SampleMeta {
+    let unsigned_attr = dataset
+        .attribute("_Unsigned")
+        .ok()
+        .and_then(|a| a.read_string().ok())
+        .is_some_and(|s| s.eq_ignore_ascii_case("true"));
     let fill = dataset
         .attribute("_FillValue")
         .ok()
-        .and_then(|a| a.read_as_f64().ok())
+        .and_then(|a| match (&a.datatype, unsigned_attr) {
+            (
+                Datatype::FixedPoint {
+                    size: 1,
+                    signed: true,
+                    ..
+                },
+                true,
+            ) => a.read_scalar::<i8>().ok().map(|v| f64::from(v as u8)),
+            (
+                Datatype::FixedPoint {
+                    size: 2,
+                    signed: true,
+                    ..
+                },
+                true,
+            ) => a.read_scalar::<i16>().ok().map(|v| f64::from(v as u16)),
+            _ => a.read_as_f64().ok(),
+        })
         .or(default_fill);
     let scale = dataset
         .attribute("scale_factor")
@@ -303,11 +343,6 @@ fn read_sample_meta(dataset: &hdf5_reader::Dataset, default_fill: Option<f64>) -
         .and_then(|a| a.read_as_f64().ok())
         .filter(|v| v.is_finite())
         .unwrap_or(0.0);
-    let unsigned_attr = dataset
-        .attribute("_Unsigned")
-        .ok()
-        .and_then(|a| a.read_string().ok())
-        .is_some_and(|s| s.eq_ignore_ascii_case("true"));
     SampleMeta {
         fill,
         scale,

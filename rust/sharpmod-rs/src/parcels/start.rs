@@ -74,21 +74,28 @@ impl ParcelProfile<'_> {
         }
     }
 
-    pub(super) fn forecast_start(&self) -> ParcelStart {
-        let top = self.surface_pressure - 100.0;
+    pub(super) fn forecast_and_mixed_layer_starts(&self) -> (ParcelStart, ParcelStart) {
+        let bottom = self.surface_pressure;
+        let top = bottom - 100.0;
         let top_temperature = self.temp_series.at(top);
-        let (_, mean_pressure, mean_dewpoint) = self.exact_layer_means(self.surface_pressure, top);
+        let (mean_theta, mean_pressure, mean_dewpoint) = self.exact_layer_means(bottom, top);
         let ratio = mix_ratio(mean_pressure, mean_dewpoint);
-        ParcelStart {
-            pressure: self.surface_pressure,
+        let dewpoint = temperature_at_mix_ratio(ratio, bottom);
+        let forecast = ParcelStart {
+            pressure: bottom,
             temperature: if top_temperature.is_finite() && top > 0.0 {
-                (top_temperature + ZERO_C_K + 2.0) * (self.surface_pressure / top).powf(ROCP)
-                    - ZERO_C_K
+                (top_temperature + ZERO_C_K + 2.0) * (bottom / top).powf(ROCP) - ZERO_C_K
             } else {
                 f64::NAN
             },
-            dewpoint: temperature_at_mix_ratio(ratio, self.surface_pressure),
-        }
+            dewpoint,
+        };
+        let mixed_layer = ParcelStart {
+            pressure: bottom,
+            temperature: theta(1_000.0, mean_theta, bottom),
+            dewpoint,
+        };
+        (forecast, mixed_layer)
     }
 
     pub(super) fn exact_layer_means(&self, bottom: f64, top: f64) -> (f64, f64, f64) {

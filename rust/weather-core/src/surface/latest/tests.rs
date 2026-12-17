@@ -89,6 +89,34 @@ fn rejects_a_truncated_or_empty_feed() {
     assert!(parse(&gzip(header), OffsetDateTime::now_utc()).is_err());
 }
 
+#[test]
+fn handles_reordered_headers_station_id_bounds_and_rejects_duplicate_or_missing_required_columns() {
+    let published_at = OffsetDateTime::parse("Fri, 20 Nov 2026 08:00:08 GMT", &Rfc2822).unwrap();
+    let reordered = concat!(
+        "station_id,observation_time,latitude,longitude,temp_c,dewpoint_c,wind_dir_degrees,wind_speed_kt,wind_gust_kt,raw_text\n",
+        "ABCDEFGHIJKLMNOP,2026-11-20T08:00:00Z,35.0,-97.0,22.5,-0.2,180,15,,METAR ABCDEFGHIJKLMNOP 200800Z 18015KT\n",
+        "ABCDEFGHIJKLMNOPQ,2026-11-20T08:00:00Z,35.0,-97.0,20.0,10.0,180,15,,METAR TOO_LONG\n",
+        "KÄAA,2026-11-20T08:00:00Z,35.0,-97.0,20.0,10.0,180,15,,METAR NON_ASCII\n"
+    );
+    let parsed = parse(&gzip(reordered), published_at).unwrap();
+    assert_eq!(parsed.snapshot.plots.len(), 1);
+    assert_eq!(parsed.snapshot.plots[0].id, "ABCDEFGHIJKLMNOP");
+    assert_eq!(parsed.snapshot.plots[0].upper_text, "22");
+    assert_eq!(parsed.snapshot.plots[0].lower_text, "0");
+
+    let dup_required = concat!(
+        "raw_text,station_id,station_id,observation_time,latitude,longitude,temp_c,dewpoint_c,wind_dir_degrees,wind_speed_kt,wind_gust_kt\n",
+        "METAR KAAA,KAAA,KAAA,2026-11-20T08:00:00Z,35,-97,20,10,180,10,\n"
+    );
+    assert!(parse(&gzip(dup_required), published_at).is_err());
+
+    let missing_required = concat!(
+        "raw_text,station_id,observation_time,latitude,longitude,temp_c,dewpoint_c,wind_dir_degrees,wind_speed_kt\n",
+        "METAR KAAA,KAAA,2026-11-20T08:00:00Z,35,-97,20,10,180,10\n"
+    );
+    assert!(parse(&gzip(missing_required), published_at).is_err());
+}
+
 async fn no_fetch() -> Result<LatestSurfacePlots, String> {
     panic!("a fetch during the cooldown");
 }

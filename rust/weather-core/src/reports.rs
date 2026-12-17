@@ -6,8 +6,7 @@ use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
-use time::UtcOffset;
-use time::{OffsetDateTime, PrimitiveDateTime};
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 
@@ -24,6 +23,41 @@ pub struct Report {
     pub wfo: String,
     pub source: String,
     pub remark: String,
+}
+
+#[inline]
+fn two_digits(b0: u8, b1: u8) -> Option<u8> {
+    if b0.is_ascii_digit() && b1.is_ascii_digit() {
+        Some((b0 - b'0') * 10 + (b1 - b'0'))
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn parse_iem_valid(
+    raw: &str,
+    fallback_format: &[time::format_description::BorrowedFormatItem<'_>],
+) -> Option<PrimitiveDateTime> {
+    let b = raw.as_bytes();
+    if b.len() == 12 {
+        let y_hi = two_digits(b[0], b[1])?;
+        let y_lo = two_digits(b[2], b[3])?;
+        let year = i32::from(y_hi) * 100 + i32::from(y_lo);
+        if year < 1 {
+            return None;
+        }
+        let month = Month::try_from(two_digits(b[4], b[5])?).ok()?;
+        let day = two_digits(b[6], b[7])?;
+        let hour = two_digits(b[8], b[9])?;
+        let minute = two_digits(b[10], b[11])?;
+        let date = Date::from_calendar_date(year, month, day).ok()?;
+        let time = Time::from_hms(hour, minute, 0).ok()?;
+        return Some(PrimitiveDateTime::new(date, time));
+    }
+    PrimitiveDateTime::parse(raw, fallback_format)
+        .ok()
+        .filter(|dt| dt.year() >= 1)
 }
 
 pub fn parse(text: &str) -> Vec<Report> {
@@ -56,25 +90,28 @@ pub fn parse(text: &str) -> Vec<Report> {
     let mut row = csv::StringRecord::new();
     while let Ok(true) = reader.read_record(&mut row) {
         let value = |position: usize| row.get(position).unwrap_or("").trim();
-        let code = value(code).to_ascii_uppercase();
-        if !matches!(code.as_str(), "T" | "G" | "D" | "H") {
-            continue;
-        }
+        let code_static = match value(code).as_bytes() {
+            [b'T' | b't'] => "T",
+            [b'G' | b'g'] => "G",
+            [b'D' | b'd'] => "D",
+            [b'H' | b'h'] => "H",
+            _ => continue,
+        };
         let finite = |value: &str| value.parse::<f64>().ok().filter(|value| value.is_finite());
-        let (Some(lat), Some(lon), Ok(valid)) = (
+        let (Some(lat), Some(lon), Some(valid)) = (
             finite(value(lat)),
             finite(value(lon)),
-            PrimitiveDateTime::parse(value(valid), &format),
+            parse_iem_valid(value(valid), &format),
         ) else {
             continue;
         };
-        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) || valid.year() < 1 {
+        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
             continue;
         }
         let [mag, city, county, ugc, state, wfo, source, remark] =
             optional.map(|position| position.map(value).unwrap_or(""));
         output.push(Report {
-            code,
+            code: code_static.to_owned(),
             valid: valid.assume_utc(),
             lat,
             lon,
@@ -269,6 +306,44 @@ fn fmt_dd_mon_hhmm(dt: OffsetDateTime) -> String {
     )
 }
 
+#[inline]
+fn fast_rfc3339_utc_already_utc(u: OffsetDateTime) -> String {
+    let year = u.year();
+    if (0..=9999).contains(&year) {
+        let y = year as u32;
+        let month = u8::from(u.month());
+        let day = u.day();
+        let hour = u.hour();
+        let min = u.minute();
+        let sec = u.second();
+        let buf = [
+            b'0' + ((y / 1000) as u8),
+            b'0' + (((y / 100) % 10) as u8),
+            b'0' + (((y / 10) % 10) as u8),
+            b'0' + ((y % 10) as u8),
+            b'-',
+            b'0' + (month / 10),
+            b'0' + (month % 10),
+            b'-',
+            b'0' + (day / 10),
+            b'0' + (day % 10),
+            b'T',
+            b'0' + (hour / 10),
+            b'0' + (hour % 10),
+            b':',
+            b'0' + (min / 10),
+            b'0' + (min % 10),
+            b':',
+            b'0' + (sec / 10),
+            b'0' + (sec % 10),
+            b'Z',
+        ];
+        String::from_utf8(buf.to_vec()).expect("ASCII digits")
+    } else {
+        format_rfc3339_utc(u)
+    }
+}
+
 fn normalise_filter(value: Option<&str>) -> &'static str {
     let raw = value
         .unwrap_or("all")
@@ -360,32 +435,49 @@ fn build_report_point(report: &Report) -> (i32, StormReportPoint) {
             }
         }
     };
-    let mut lines = Vec::new();
-    let where_parts: Vec<&str> = [
+    use std::fmt::Write as _;
+    let mut description = String::with_capacity(192);
+    let mut wrote_where = false;
+    for part in [
         report.city.as_str(),
         report.county.as_str(),
         report.state.as_str(),
-    ]
-    .into_iter()
-    .filter(|s| !s.is_empty())
-    .collect();
-    if !where_parts.is_empty() {
-        lines.push(where_parts.join(", "));
+    ] {
+        if !part.is_empty() {
+            if wrote_where {
+                description.push_str(", ");
+            }
+            description.push_str(part);
+            wrote_where = true;
+        }
     }
-    lines.push(format!("Event time: {}", fmt_dd_mon_hhmm(report.valid)));
+    if wrote_where {
+        description.push('\n');
+    }
+    let utc_valid = report.valid.to_offset(UtcOffset::UTC);
+    let _ = write!(
+        description,
+        "Event time: {:02} {} {:02}{:02}Z",
+        utc_valid.day(),
+        month_abbr(utc_valid.month()),
+        utc_valid.hour(),
+        utc_valid.minute()
+    );
     if !mag_text.is_empty() {
-        lines.push(format!("Magnitude: {mag_text}"));
+        let _ = write!(description, "\nMagnitude: {mag_text}");
     }
     if !report.source.is_empty() {
-        lines.push(format!("Source: {} (report source)", report.source));
+        let _ = write!(description, "\nSource: {} (report source)", report.source);
     }
     if !report.remark.is_empty() {
-        lines.push(report.remark.clone());
+        description.push('\n');
+        description.push_str(&report.remark);
     }
     if !report.wfo.is_empty() {
-        lines.push(format!("Issuing office: NWS WFO {}", report.wfo));
+        let _ = write!(description, "\nIssuing office: NWS WFO {}", report.wfo);
     }
-    lines.push(format!("Provider: {ATTRIBUTION}"));
+    description.push_str("\nProvider: ");
+    description.push_str(ATTRIBUTION);
     let rank = base_rank + if significant { 2 } else { 0 };
     let radius_px = if significant {
         3.5
@@ -398,7 +490,7 @@ fn build_report_point(report: &Report) -> (i32, StormReportPoint) {
         rank,
         StormReportPoint {
             label,
-            description: lines.join("\n"),
+            description,
             fill: Some(if significant { "#FFFFFF" } else { base_fill }.to_owned()),
             stroke: if significant { "#101010" } else { base_stroke }.to_owned(),
             radius_px,
@@ -410,7 +502,7 @@ fn build_report_point(report: &Report) -> (i32, StormReportPoint) {
             } else {
                 report.code.to_ascii_lowercase()
             },
-            valid: Some(format_rfc3339_utc(report.valid)),
+            valid: Some(fast_rfc3339_utc_already_utc(utc_valid)),
             lon: report.lon,
             lat: report.lat,
         },

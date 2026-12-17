@@ -775,7 +775,7 @@ mod tests {
             let mut products = catalogue(py)?;
             let special_specs = [
                 ("glob-bracket", "APCP", "surface", "0-[1-9]* acc fcst"),
-                ("unicode-lvl", "TMP", "2 m -- dtheta surface", ""),
+                ("unicode-lvl", "TMP", "2 m — Δθe surface", ""),
                 ("inst-rejects-acc", "ASNOW", "surface", ""),
             ];
             let base_template = hrrr_products.getattr("PRODUCTS")?.get_item("pwat")?;
@@ -798,7 +798,7 @@ mod tests {
                 (8, 700, 100, "APCP", "surface", "0-6 hour acc fcst"),
                 (9, 800, 100, "APCP", "surface", "0-6 hour acc fcst"),
                 (10, 900, 100, "ASNOW", "surface", "0-6 hour acc fcst"),
-                (11, 1000, 100, "TMP", "2 m -- dtheta surface", "6 hour fcst"),
+                (11, 1000, 100, "TMP", "2 m — Δθe surface", "6 hour fcst"),
             ];
             let py_rows = PyTuple::new(
                 py,

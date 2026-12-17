@@ -12,7 +12,7 @@
 
 | Kernel | Workload | Base Median | Opt Median | Speedup |
 | --- | --- | ---: | ---: | ---: |
-| `nssl_mpas_grid::prefilter_240_grib2_messages` | `240`-message MPAS GRIB2 Section-4 pre-filter vs ecCodes `address()` FFI | `82.6049 ms` | `0.3228 ms` | `255.90x` |
+| `nssl_mpas_grid::prefilter_240_grib2_messages` | `240`-message MPAS GRIB2 Section-4 pre-filter vs ecCodes `address()` FFI | `84.1300 ms` | `0.2990 ms` | `281.37x` |
 | `refs::wildcard_and_index_match` | `4 × 600`-row `(var, level) -> forecasts` index lookup vs `FieldSpec.matches` | `2.4577 ms` | `0.2168 ms` | `11.34x` |
 | `model_field_cache::arena_lru_and_promotion` | `40 × 64` 256-entry LRU cache hits, promotions, and evictions | `1.5577 ms` | `0.6473 ms` | `2.41x` |
 | `nssl_mpas_archive::archive_url_and_dataset_scan` | 1-year `<dataset ` `memmem` scan + `8 × 1,000` direct `archive_url()` formats | `3.6417 ms` | `2.1244 ms` | `1.71x` |
@@ -23,7 +23,7 @@
 | Workflow | Workload | Base Median | Opt Median | Speedup |
 | --- | --- | ---: | ---: | ---: |
 | `refs::e2e_available_products_600_rows` | `10 ×` full REFS catalogue filtering against `600`-row parsed inventory | `7.2978 ms` | `0.5502 ms` | `13.26x` |
-| `nssl_mpas_grid::e2e_decode_240_msg_member` | Full `240`-message ecCodes MPAS `decode()` + `1.91M`-pt `Array2<f32>` assembly | `84.7798 ms` | `7.8879 ms` | `10.75x` |
+| `nssl_mpas_grid::e2e_decode_240_msg_member` | Full `240`-message ecCodes MPAS `decode()` + `1.91M`-pt `Array2<f32>` assembly | `82.5520 ms` | `7.5689 ms` | `10.91x` |
 | `model_field_cache::e2e_request_stream` | `1,800`-request LRU dedup, transient/persistent flights, and byte eviction | `1.7152 ms` | `0.4323 ms` | `3.97x` |
 | `nssl_mpas_archive::e2e_year_catalog_xml` | `8 ×` full 1-year THREDDS `catalog.xml` (~2,190 datasets) parse & validation | `10.7190 ms` | `3.6862 ms` | `2.91x` |
 | `grib_streaming::e2e_chunked_sha256_verify` | `80 ×` `16 KiB`-chunked stream framing + `40.5 MiB` SHA-256 verification | `46.5174 ms` | `47.3355 ms` | `0.98x` |
@@ -51,11 +51,11 @@
   - `base`: `[10.5620, 10.7190, 10.9491, 11.1335, 10.5036, 10.4346, 10.9296]`
   - `opt`: `[3.7078, 3.6565, 3.6862, 3.5917, 3.9123, 3.6097, 3.6899]`
 - `nssl_mpas_grid::prefilter_240_grib2_messages`:
-  - `base`: `[101.8913, 90.8098, 81.3287, 83.1221, 80.3067, 82.6049, 80.6860]`
-  - `opt`: `[0.3228, 0.3158, 0.3173, 0.3111, 0.3604, 0.5339, 0.3262]`
+  - `base`: `[84.9086, 83.7256, 87.1726, 84.1051, 85.5144, 80.2275, 84.1300]`
+  - `opt`: `[0.2912, 0.2882, 0.2990, 0.2897, 0.3169, 0.3689, 0.3452]`
 - `nssl_mpas_grid::e2e_decode_240_msg_member`:
-  - `base`: `[84.2580, 82.2570, 86.0143, 83.1517, 84.7798, 89.7620, 84.9042]`
-  - `opt`: `[8.2323, 7.3185, 7.9881, 7.6371, 7.9049, 7.8879, 7.6260]`
+  - `base`: `[83.6864, 80.0803, 80.3812, 83.8290, 79.1130, 83.9851, 82.5520]`
+  - `opt`: `[7.3747, 7.5523, 8.6092, 6.4900, 7.5689, 7.9676, 8.0803]`
 - `grib_streaming::untruncated_message_framing`:
   - `base`: `[13.6091, 14.3356, 14.2013, 13.6242, 13.9728, 13.2351, 13.8689]`
   - `opt`: `[10.3124, 10.1786, 10.4663, 10.0572, 10.1994, 10.7229, 10.0110]`
@@ -66,7 +66,7 @@
 ## Memory & Allocation Tradeoffs
 
 - `model_field_cache.rs`: replaces `VecDeque<K>::retain` (`O(N)` string comparisons) and repeated `K::clone()` heap allocations with an intrusive doubly-linked slot arena (`O(1)` promotion and eviction), `Arc<K>` shared key lookup via `Borrow<K>`, `AtomicBool` lock-free readiness checks during eviction and `Drop`, and overflow-safe `u128` budget accounting.
-- `model_map_fields/refs.rs`: lazily indexes `(variable, level) -> unique forecasts` in Rust for exact `InventoryRow`/`FieldSpec` instances with interned attributes and pure-Rust glob matching (`*`/substring/instantaneous), eliminating `O(P × F × R)` Python `locate` calls and `HrrrFieldUnavailable` exception churn while falling back to `locate` for custom objects or bracket globs.
+- `model_map_fields/refs.rs`: lazily indexes `(variable, level) -> unique forecasts` in Rust for exact `InventoryRow`/`FieldSpec` instances with interned attributes and pure-Rust glob matching (`*`/substring/instantaneous), eliminating `O(P × F × R)` Python `locate` calls and `HrrrFieldUnavailable` exception churn while falling back to `fnmatch.fnmatchcase` for `?`/`[` globs on exact `FieldSpec` instances and to `locate` for custom subclasses or non-`str` attributes.
 - `nssl_mpas_archive.rs`: uses `memchr::memmem::Finder` for `<catalog ` / `<dataset ` scanning, validates `FRDD/NSSL-MPAS/{year}` and two-digit year tags directly from byte slices without allocating per-entry `Run::stamp` or `archive_path` `String`s, pre-sizes catalogue vectors, and formats `Run::archive_url` in one allocation.
-- `grib/nssl_mpas_grid.rs`: caches the `codes_get_double_array` symbol lookup, applies a pure-Rust WMO GRIB2 Section-4 structural pre-filter (`message_may_match_requests`) to skip unrequested messages before entering ecCodes handle construction, defers allocating the `15.24 MiB` `f64` decode buffer until a requested message matches, filters unrequested messages early in `address_for_requests`, and reuses decoded `Array2<f32>` grids across aliased requests.
+- `grib/nssl_mpas_grid.rs`: caches the `codes_get_double_array` symbol lookup, applies a pure-Rust WMO GRIB2 Section-4 structural pre-filter (`message_may_match_requests`) to skip unrequested messages before entering ecCodes handle construction, defers allocating the `14.54 MiB` (`15.24 MB`) `f64` decode buffer until a requested message matches, filters unrequested messages early in `address_for_requests`, and reuses decoded `Array2<f32>` grids across aliased requests.
 - `grib/streaming.rs`: maintains a high-water record buffer (`read_message_untruncated`) so smaller records avoid re-zeroing `buffer` via `resize(..., 0)` between multi-megabyte GRIB messages, coalesces the 8-byte GRIB indicator read into one syscall on buffered streams, and finishes SHA-256 once when `mapping.len() == self.bytes`.

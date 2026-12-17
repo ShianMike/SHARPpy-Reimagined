@@ -155,6 +155,7 @@ pub(crate) fn message_may_match_requests(
         return true;
     }
     let mut prev_section = 0_u8;
+    let mut seen_section_3 = false;
     let mut could_match = false;
     while !sections.is_empty() {
         if sections.len() < 5 {
@@ -179,16 +180,19 @@ pub(crate) fn message_may_match_requests(
         let valid_order = match prev_section {
             0 => number == 1,
             1 => matches!(number, 2 | 3),
-            2 => matches!(number, 3 | 4),
+            2 => number == 3 || (number == 4 && seen_section_3),
             3 => number == 4,
             4 => number == 5,
             5 => number == 6,
             6 => number == 7,
-            7 => matches!(number, 2..=7),
+            7 => matches!(number, 2..=4),
             _ => false,
         };
         if !valid_order {
             return true;
+        }
+        if number == 3 {
+            seen_section_3 = true;
         }
         let (section, rest) = sections.split_at(length);
         if number == 4 {
@@ -227,6 +231,8 @@ pub(crate) fn message_may_match_requests(
                         period_ok && surface_ok
                     });
                 }
+            } else {
+                return true;
             }
         }
         prev_section = number;
@@ -262,9 +268,6 @@ pub(crate) fn decode(
             continue;
         }
         if !records.is_empty() && !message_may_match_requests(message, records, &done) {
-            if fields.len() == records.len() {
-                return Ok(fields);
-            }
             continue;
         }
         let _lock = ECCODES_CALL_LOCK
@@ -646,5 +649,97 @@ mod tests {
         let mut corrupt = unrequested.clone();
         corrupt[19] = 250;
         assert!(message_may_match_requests(&corrupt, &reqs, &done_none));
+
+        let wrap_msg = |body: &[u8]| -> Vec<u8> {
+            let total = (16 + body.len() + 4) as u64;
+            let mut msg = vec![0_u8; 16];
+            msg[..4].copy_from_slice(b"GRIB");
+            msg[7] = 2;
+            msg[8..16].copy_from_slice(&total.to_be_bytes());
+            msg.extend_from_slice(body);
+            msg.extend_from_slice(b"7777");
+            msg
+        };
+        let sec = |len: usize, num: u8| -> Vec<u8> {
+            let mut s = vec![0_u8; len];
+            s[..4].copy_from_slice(&(len as u32).to_be_bytes());
+            s[4] = num;
+            s
+        };
+        let unreq_s4 = |tmpl: u16, len: usize| -> Vec<u8> {
+            let mut s4 = sec(len, 4);
+            s4[7..9].copy_from_slice(&tmpl.to_be_bytes());
+            s4[9] = 0;
+            s4[10] = 3;
+            if len >= 34 {
+                s4[22] = 100;
+                s4[28] = 255;
+            }
+            s4
+        };
+
+        // 1 -> 2 -> 4 -> 5 -> 6 -> 7 (omitted mandatory Section 3 on field 1) must surface to ecCodes.
+        let mut missing_s3_body = Vec::new();
+        missing_s3_body.extend_from_slice(&sec(21, 1));
+        missing_s3_body.extend_from_slice(&sec(5, 2));
+        missing_s3_body.extend_from_slice(&unreq_s4(0, 34));
+        missing_s3_body.extend_from_slice(&sec(11, 5));
+        missing_s3_body.extend_from_slice(&sec(6, 6));
+        missing_s3_body.extend_from_slice(&sec(8, 7));
+        assert!(message_may_match_requests(
+            &wrap_msg(&missing_s3_body),
+            &reqs,
+            &done_none
+        ));
+
+        // 1 -> 3 -> 4 -> 5 -> 6 -> 7 -> 2 -> 4 -> 5 -> 6 -> 7 (valid multi-field reuse of Section 3).
+        let mut reuse_s3_body = Vec::new();
+        reuse_s3_body.extend_from_slice(&sec(21, 1));
+        reuse_s3_body.extend_from_slice(&sec(14, 3));
+        reuse_s3_body.extend_from_slice(&unreq_s4(0, 34));
+        reuse_s3_body.extend_from_slice(&sec(11, 5));
+        reuse_s3_body.extend_from_slice(&sec(6, 6));
+        reuse_s3_body.extend_from_slice(&sec(8, 7));
+        reuse_s3_body.extend_from_slice(&sec(5, 2));
+        reuse_s3_body.extend_from_slice(&unreq_s4(0, 34));
+        reuse_s3_body.extend_from_slice(&sec(11, 5));
+        reuse_s3_body.extend_from_slice(&sec(6, 6));
+        reuse_s3_body.extend_from_slice(&sec(8, 7));
+        assert!(!message_may_match_requests(
+            &wrap_msg(&reuse_s3_body),
+            &reqs,
+            &done_none
+        ));
+
+        // 1 -> 3 -> 4 -> 5 -> 6 -> 7 -> 5 -> 6 -> 7 (invalid repetition from Section 5) -> true.
+        let mut bad_repeat_body = Vec::new();
+        bad_repeat_body.extend_from_slice(&sec(21, 1));
+        bad_repeat_body.extend_from_slice(&sec(14, 3));
+        bad_repeat_body.extend_from_slice(&unreq_s4(0, 34));
+        bad_repeat_body.extend_from_slice(&sec(11, 5));
+        bad_repeat_body.extend_from_slice(&sec(6, 6));
+        bad_repeat_body.extend_from_slice(&sec(8, 7));
+        bad_repeat_body.extend_from_slice(&sec(11, 5));
+        bad_repeat_body.extend_from_slice(&sec(6, 6));
+        bad_repeat_body.extend_from_slice(&sec(8, 7));
+        assert!(message_may_match_requests(
+            &wrap_msg(&bad_repeat_body),
+            &reqs,
+            &done_none
+        ));
+
+        // Non-0|8 truncated Section 4 template (template 1, 12 bytes) -> true so ecCodes checks it.
+        let mut non_08_body = Vec::new();
+        non_08_body.extend_from_slice(&sec(21, 1));
+        non_08_body.extend_from_slice(&sec(14, 3));
+        non_08_body.extend_from_slice(&unreq_s4(1, 12));
+        non_08_body.extend_from_slice(&sec(11, 5));
+        non_08_body.extend_from_slice(&sec(6, 6));
+        non_08_body.extend_from_slice(&sec(8, 7));
+        assert!(message_may_match_requests(
+            &wrap_msg(&non_08_body),
+            &reqs,
+            &done_none
+        ));
     }
 }

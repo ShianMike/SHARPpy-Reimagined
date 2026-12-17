@@ -555,13 +555,13 @@ mod tests {
             let ops: Vec<OpCase<'_>> = vec![
                 (None, Ok(special_payload.clone()), 4),
                 (Some(""), Ok(special_payload.clone()), 8),
-                (Some("storm-thetae-500mb"), Ok(vec![-0.0, 1.5]), 8),
+                (Some("storm-θe-500mb-⚡"), Ok(vec![-0.0, 1.5]), 8),
                 (Some(""), Ok(vec![9.0]), 8),
                 (Some("dup-fail-alpha"), Err("decode error: dp < 0"), 8),
                 (Some("oversized-beta"), Ok(vec![1.0; 16]), 64),
                 (Some("evict-1"), Ok(special_payload.clone()), 8),
                 (Some("evict-2"), Ok(vec![-0.0_f32, f32::NEG_INFINITY]), 16),
-                (Some("storm-thetae-500mb"), Ok(special_payload.clone()), 8),
+                (Some("storm-θe-500mb-⚡"), Ok(special_payload.clone()), 8),
                 (Some("evict-2"), Ok(vec![]), 0),
             ];
 

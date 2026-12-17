@@ -551,7 +551,6 @@ mod tests {
         }
 
         let mut malformed_cases: Vec<Vec<u8>> = (1..stream.len().min(40))
-            .filter(|&n| n != 4096 && n != 4108)
             .map(|n| stream[..n].to_vec())
             .collect();
         malformed_cases.extend([

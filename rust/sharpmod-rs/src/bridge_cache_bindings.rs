@@ -47,11 +47,11 @@ fn py_to_json(obj: &Bound<'_, PyAny>, sort_keys: bool) -> PyResult<Value> {
         return Ok(Value::String(s.to_str()?.to_owned()));
     }
     if let Ok(dict) = obj.cast::<PyDict>() {
-        let mut ordered: BTreeMap<String, Value> = BTreeMap::new();
-        let mut map = Map::new();
+        let mut map = Map::with_capacity(dict.len());
+        let mut ordered = sort_keys.then(BTreeMap::new);
         for (k, v) in dict.iter() {
-            let key_str = if let Ok(s) = k.extract::<String>() {
-                s
+            let key_str = if let Ok(s) = k.cast::<PyString>() {
+                s.to_str()?.to_owned()
             } else if k.is_instance_of::<PyBool>()
                 || k.is_instance_of::<PyInt>()
                 || k.is_instance_of::<PyFloat>()
@@ -64,13 +64,13 @@ fn py_to_json(obj: &Bound<'_, PyAny>, sort_keys: bool) -> PyResult<Value> {
                 ));
             };
             let json_val = py_to_json(&v, sort_keys)?;
-            if sort_keys {
+            if let Some(ordered) = &mut ordered {
                 ordered.insert(key_str, json_val);
             } else {
                 map.insert(key_str, json_val);
             }
         }
-        if sort_keys {
+        if let Some(ordered) = ordered {
             for (k, v) in ordered {
                 map.insert(k, v);
             }
@@ -78,7 +78,7 @@ fn py_to_json(obj: &Bound<'_, PyAny>, sort_keys: bool) -> PyResult<Value> {
         return Ok(Value::Object(map));
     }
     if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(obj.len().unwrap_or(0));
         for elem in obj.try_iter()? {
             items.push(py_to_json(&elem?, sort_keys)?);
         }
@@ -115,11 +115,11 @@ fn json_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
         }
         Value::String(s) => Ok(s.into_pyobject(py)?.into_any().unbind()),
         Value::Array(items) => {
-            let list = PyList::empty(py);
+            let mut list_items = Vec::with_capacity(items.len());
             for item in items {
-                list.append(json_to_py(py, item)?)?;
+                list_items.push(json_to_py(py, item)?);
             }
-            Ok(list.into_any().unbind())
+            Ok(PyList::new(py, list_items)?.into_any().unbind())
         }
         Value::Object(map) => {
             let dict = PyDict::new(py);
@@ -139,13 +139,19 @@ fn json_map_to_py<'py>(py: Python<'py>, map: Map<String, Value>) -> PyResult<Bou
     Ok(dict)
 }
 
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Vec::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[usize::from(b >> 4)]);
+        out.push(HEX[usize::from(b & 0x0F)]);
+    }
+    String::from_utf8(out).expect("hex table produces ASCII")
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let out = digest(&SHA256, bytes);
-    let mut hex = String::with_capacity(64);
-    for b in out.as_ref() {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    hex
+    encode_hex_lower(out.as_ref())
 }
 
 fn random_hex8() -> Result<String, PyErr> {
@@ -153,11 +159,7 @@ fn random_hex8() -> Result<String, PyErr> {
     SystemRandom::new()
         .fill(&mut bytes)
         .map_err(|_| PyOSError::new_err("system RNG unavailable"))?;
-    let mut hex = String::with_capacity(16);
-    for b in bytes {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    Ok(hex)
+    Ok(encode_hex_lower(&bytes))
 }
 
 #[pyfunction]
@@ -176,20 +178,24 @@ fn live_cache_ttl(method: &str, params: &Bound<'_, PyAny>) -> f64 {
     ) {
         return 60.0;
     }
-    let Ok(raw_time) = params
-        .get_item("valid_time")
-        .and_then(|v| v.extract::<String>())
-    else {
+    let Ok(raw_obj) = params.get_item(pyo3::intern!(params.py(), "valid_time")) else {
         return 60.0;
     };
-    let normalized = raw_time.replace('Z', "+00:00");
+    let Ok(raw_time) = raw_obj.extract::<String>() else {
+        return 60.0;
+    };
+    let normalized: std::borrow::Cow<'_, str> = if raw_time.contains('Z') {
+        std::borrow::Cow::Owned(raw_time.replace('Z', "+00:00"))
+    } else {
+        std::borrow::Cow::Borrowed(&raw_time)
+    };
     let when = if let Ok(dt) = OffsetDateTime::parse(
-        &normalized,
+        normalized.as_ref(),
         &time::format_description::well_known::Iso8601::DEFAULT,
     ) {
         dt
     } else if let Ok(date_time) = time::PrimitiveDateTime::parse(
-        &normalized,
+        normalized.as_ref(),
         &time::format_description::well_known::Iso8601::DEFAULT,
     ) {
         date_time.assume_utc()
@@ -265,10 +271,11 @@ fn live_cache_write(
     let compressed_len = compressed.len() as u64;
 
     let pathlib_path = if unlink_cb.is_some() {
-        Some(py.import("pathlib")?.getattr("Path")?)
+        Some(py.import("pathlib")?.getattr(pyo3::intern!(py, "Path"))?)
     } else {
         None
     };
+    let missing_ok_key = pyo3::intern!(py, "missing_ok");
 
     for entry in entries {
         if count < max_entries && total + compressed_len <= max_bytes {
@@ -280,7 +287,7 @@ fn live_cache_write(
                     continue;
                 };
                 let kwargs = PyDict::new(py);
-                let _ = kwargs.set_item("missing_ok", true);
+                let _ = kwargs.set_item(missing_ok_key, true);
                 cb.call((py_path,), Some(&kwargs)).is_ok()
             }
             _ => match fs::remove_file(&entry.path) {
@@ -439,6 +446,7 @@ mod tests {
 
     #[test]
     fn canonical_json_digest_is_order_independent() {
+        Python::initialize();
         Python::attach(|py| {
             let d1 = PyDict::new(py);
             d1.set_item("b", 2).unwrap();
@@ -449,6 +457,61 @@ mod tests {
             let h1 = live_cache_digest("radar.mosaic", d1.as_any()).unwrap();
             let h2 = live_cache_digest("radar.mosaic", d2.as_any()).unwrap();
             assert_eq!(h1, h2);
+        });
+    }
+
+    #[test]
+    fn hex_encoding_digest_edge_cases_and_ttl_match_expected() {
+        Python::initialize();
+        Python::attach(|py| {
+            let bytes = [0x00u8, 0x0f, 0x10, 0x9a, 0xff];
+            assert_eq!(encode_hex_lower(&bytes), "000f109aff");
+            let digest = sha256_hex(b"sharppy");
+            assert_eq!(digest.len(), 64);
+            assert!(digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            let rand1 = random_hex8().unwrap();
+            let rand2 = random_hex8().unwrap();
+            assert_eq!(rand1.len(), 16);
+            assert!(rand1
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            assert_ne!(rand1, rand2);
+
+            let nested_a = PyDict::new(py);
+            let sub_a = PyDict::new(py);
+            sub_a.set_item("z", vec![true, false]).unwrap();
+            sub_a.set_item("a", 1.5_f64).unwrap();
+            nested_a.set_item("sub", sub_a).unwrap();
+            nested_a.set_item(1_i64, "one").unwrap();
+
+            let nested_b = PyDict::new(py);
+            let sub_b = PyDict::new(py);
+            sub_b.set_item("a", 1.5_f64).unwrap();
+            sub_b.set_item("z", vec![true, false]).unwrap();
+            nested_b.set_item(1_i64, "one").unwrap();
+            nested_b.set_item("sub", sub_b).unwrap();
+            assert_eq!(
+                live_cache_digest("radar.mosaic", nested_a.as_any()).unwrap(),
+                live_cache_digest("radar.mosaic", nested_b.as_any()).unwrap()
+            );
+
+            let bad_float = PyDict::new(py);
+            bad_float.set_item("x", f64::NAN).unwrap();
+            assert!(live_cache_digest("radar.mosaic", bad_float.as_any()).is_err());
+
+            let expired = PyDict::new(py);
+            expired
+                .set_item("valid_time", "2020-01-01T00:00:00Z")
+                .unwrap();
+            assert!(live_cache_ttl("radar.mosaic", expired.as_any()).is_infinite());
+
+            let future = PyDict::new(py);
+            future
+                .set_item("valid_time", "2099-01-01T00:00:00+00:00")
+                .unwrap();
+            assert_eq!(live_cache_ttl("radar.mosaic", future.as_any()), 60.0);
         });
     }
 }

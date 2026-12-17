@@ -4,7 +4,8 @@ use super::*;
 pub(super) struct PointDecoder {
     coordinates: Vec<(f64, f64)>,
     missing: Option<f64>,
-    grids: HashMap<String, Vec<GridPoint>>,
+    grids: HashMap<String, CachedGridPoints>,
+    values: Vec<f64>,
     pub(super) states: Vec<PointDecodeState>,
     order: usize,
 }
@@ -15,6 +16,7 @@ impl PointDecoder {
             coordinates: coordinates.to_vec(),
             missing,
             grids: HashMap::new(),
+            values: Vec::new(),
             states: coordinates
                 .iter()
                 .map(|_| PointDecodeState::default())
@@ -90,16 +92,15 @@ impl PointDecoder {
                 },
             };
             if !self.coordinates.is_empty() {
-                let points = grid_points_for(
+                let (points, indexes) = grid_points_for(
                     api,
                     handle.as_ptr(),
                     &field.grid_key,
                     &self.coordinates,
                     &mut self.grids,
                 )?;
-                let indexes = points.iter().map(|point| point.index).collect::<Vec<_>>();
-                let values = api.get_elements(handle.as_ptr(), &indexes)?;
-                apply_field_values(&field, points, &values, &mut self.states, self.missing)?;
+                api.get_elements_into(handle.as_ptr(), indexes, &mut self.values)?;
+                apply_field_values(&field, points, &self.values, &mut self.states, self.missing)?;
             }
             fields.push(field);
             field_index += 1;

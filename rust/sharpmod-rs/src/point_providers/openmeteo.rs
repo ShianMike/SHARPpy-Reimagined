@@ -1,4 +1,96 @@
 use super::*;
+use std::fmt::Write as _;
+
+pub(super) fn lookup_hourly_value(
+    hourly: &Bound<'_, PyDict>,
+    name: &str,
+    index: usize,
+    api_model: &str,
+    suffix_scratch: &mut String,
+) -> PyResult<Option<f64>> {
+    let series = match hourly.get_item(name)?.filter(|v| !v.is_none()) {
+        Some(series) => series,
+        None => {
+            suffix_scratch.clear();
+            suffix_scratch.reserve(name.len() + 1 + api_model.len());
+            suffix_scratch.push_str(name);
+            suffix_scratch.push('_');
+            suffix_scratch.push_str(api_model);
+            let Some(series) = hourly.get_item(suffix_scratch.as_str())? else {
+                return Ok(None);
+            };
+            series
+        }
+    };
+    let value = if let Ok(list) = series.cast_exact::<pyo3::types::PyList>() {
+        if index >= list.len() {
+            return Ok(None);
+        }
+        list.get_item(index)?
+    } else if let Ok(tuple) = series.cast_exact::<pyo3::types::PyTuple>() {
+        if index >= tuple.len() {
+            return Ok(None);
+        }
+        tuple.get_item(index)?
+    } else if series.is_instance_of::<pyo3::types::PyList>()
+        || series.is_instance_of::<pyo3::types::PyTuple>()
+    {
+        if index >= series.len()? {
+            return Ok(None);
+        }
+        series.get_item(index)?
+    } else {
+        return Ok(None);
+    };
+    if value.is_none() {
+        return Ok(None);
+    }
+    let parsed = if let Ok(number) = value.cast_exact::<pyo3::types::PyFloat>() {
+        Some(number.value())
+    } else if value.cast_exact::<pyo3::types::PyInt>().is_ok() {
+        value.extract::<f64>().ok()
+    } else {
+        hourly
+            .py()
+            .get_type::<pyo3::types::PyFloat>()
+            .call1((value,))
+            .and_then(|v| v.extract::<f64>())
+            .ok()
+    };
+    Ok(parsed.filter(|v| v.is_finite()))
+}
+
+pub(super) fn surface_height_at(
+    len: usize,
+    pair_at: impl Fn(usize) -> (f64, f64),
+    pressure: f64,
+) -> Option<f64> {
+    if len < 2 || pressure <= 0. {
+        return None;
+    }
+    let mut bracket = None;
+    for i in 0..(len - 1) {
+        let upper = pair_at(i);
+        let lower = pair_at(i + 1);
+        if upper.0 >= pressure && pressure >= lower.0 {
+            bracket = Some((upper, lower));
+            break;
+        }
+    }
+    let ((p1, h1), (p2, h2)) = bracket.unwrap_or_else(|| {
+        if pressure > pair_at(0).0 {
+            (pair_at(0), pair_at(1))
+        } else {
+            (pair_at(len - 2), pair_at(len - 1))
+        }
+    });
+    if p1 <= 0. || p2 <= 0. || p1 == p2 {
+        return None;
+    }
+    let result = h1 + (h2 - h1) / (p2.ln() - p1.ln()) * (pressure.ln() - p1.ln());
+    result.is_finite().then_some(result)
+}
+
 #[pyfunction]
 #[pyo3(signature=(hourly,name,index,api_model))]
 pub(super) fn openmeteo_hourly_value(
@@ -7,59 +99,13 @@ pub(super) fn openmeteo_hourly_value(
     index: usize,
     api_model: &str,
 ) -> PyResult<Option<f64>> {
-    let py = hourly.py();
-    let value = hourly
-        .get_item(name)?
-        .filter(|v| !v.is_none())
-        .or(hourly.get_item(format!("{name}_{api_model}"))?);
-    let Some(series) = value else {
-        return Ok(None);
-    };
-    if !series.is_instance_of::<pyo3::types::PyList>()
-        && !series.is_instance_of::<pyo3::types::PyTuple>()
-    {
-        return Ok(None);
-    }
-    if index >= series.len()? {
-        return Ok(None);
-    }
-    let value = series.get_item(index)?;
-    if value.is_none() {
-        return Ok(None);
-    }
-    Ok(py
-        .get_type::<pyo3::types::PyFloat>()
-        .call1((value,))
-        .and_then(|v| v.extract::<f64>())
-        .ok()
-        .filter(|v| v.is_finite()))
+    let mut suffix_scratch = String::new();
+    lookup_hourly_value(hourly, name, index, api_model, &mut suffix_scratch)
 }
+
 #[pyfunction]
 pub(super) fn openmeteo_surface_height(pairs: Vec<(f64, f64)>, pressure: f64) -> PyResult<f64> {
-    let compute = || -> Option<f64> {
-        if pairs.len() < 2 || pressure <= 0. {
-            return None;
-        }
-        let pair = pairs
-            .windows(2)
-            .find(|p| p[0].0 >= pressure && pressure >= p[1].0)
-            .unwrap_or_else(|| {
-                if pressure > pairs[0].0 {
-                    &pairs[..2]
-                } else {
-                    &pairs[pairs.len() - 2..]
-                }
-            });
-        let [(p1, h1), (p2, h2)] = pair else {
-            unreachable!()
-        };
-        if *p1 <= 0. || *p2 <= 0. || p1 == p2 {
-            return None;
-        }
-        let result = h1 + (h2 - h1) / (p2.ln() - p1.ln()) * (pressure.ln() - p1.ln());
-        result.is_finite().then_some(result)
-    };
-    compute().ok_or_else(|| {
+    surface_height_at(pairs.len(), |i| pairs[i], pressure).ok_or_else(|| {
         pyo3::exceptions::PyValueError::new_err(
             "Open-Meteo pressure levels are unusable for a surface height",
         )
@@ -198,9 +244,13 @@ fn fetch_openmeteo_point<'py>(
         .extract()?;
     let model = capability.getattr("api_model")?.extract::<String>()?;
     let surface_names: Vec<String> = api.getattr("SURFACE_VARIABLES")?.extract()?;
-    let mut surface = std::collections::HashMap::new();
-    for name in surface_names {
-        let Some(value) = openmeteo_hourly_value(hourly, &name, index, &model)? else {
+    let mut key_scratch = String::with_capacity(64);
+    let mut suffix_scratch = String::with_capacity(64);
+    let mut surface_vals = [0.0_f64; 5];
+    let mut surface_mask = 0_u8;
+    for name in &surface_names {
+        let Some(value) = lookup_hourly_value(hourly, name, index, &model, &mut suffix_scratch)?
+        else {
             return Err(error(
                 &api,
                 "RetrievalError",
@@ -210,58 +260,108 @@ fn fetch_openmeteo_point<'py>(
                 ),
             )?);
         };
-        surface.insert(name, value);
+        match name.as_str() {
+            "surface_pressure" => {
+                surface_vals[0] = value;
+                surface_mask |= 1 << 0;
+            }
+            "temperature_2m" => {
+                surface_vals[1] = value;
+                surface_mask |= 1 << 1;
+            }
+            "dew_point_2m" => {
+                surface_vals[2] = value;
+                surface_mask |= 1 << 2;
+            }
+            "wind_speed_10m" => {
+                surface_vals[3] = value;
+                surface_mask |= 1 << 3;
+            }
+            "wind_direction_10m" => {
+                surface_vals[4] = value;
+                surface_mask |= 1 << 4;
+            }
+            _ => {}
+        }
     }
-    let mut pressure = surface["surface_pressure"];
+    if surface_mask != 0b1_1111 {
+        return Err(error(
+            &api,
+            "RetrievalError",
+            format!("{label} verified surface is missing required variables"),
+        )?);
+    }
+    let mut pressure = surface_vals[0];
     if pressure > 2000. {
         pressure /= 100.;
     }
     let requested: Vec<f64> = capability.getattr("pressure_levels")?.extract()?;
     let families: Vec<String> = api.getattr("PRESSURE_FAMILIES")?.extract()?;
-    let mut complete = Vec::new();
+    let families_unique = (1..families.len()).all(|i| !families[..i].contains(&families[i]));
+    let family_slots: Vec<Option<usize>> = families
+        .iter()
+        .map(|family| match family.as_str() {
+            "geopotential_height" => Some(0),
+            "temperature" => Some(1),
+            "dew_point" => Some(2),
+            "wind_direction" => Some(3),
+            "wind_speed" => Some(4),
+            _ => None,
+        })
+        .collect();
+    let mut complete: Vec<(f64, [f64; 5])> = Vec::with_capacity(requested.len());
     for &level in &requested {
-        let mut row = std::collections::HashMap::new();
-        for family in &families {
-            if let Some(value) = openmeteo_hourly_value(
-                hourly,
-                &format!("{family}_{}hPa", level as i64),
-                index,
-                &model,
-            )? {
-                row.insert(family.as_str(), value);
+        let mut row = [0.0_f64; 5];
+        let mut row_mask = 0_u8;
+        let mut count = 0_usize;
+        let level_int = level as i64;
+        for (family, &slot) in families.iter().zip(&family_slots) {
+            key_scratch.clear();
+            let _ = write!(key_scratch, "{family}_{level_int}hPa");
+            if let Some(value) =
+                lookup_hourly_value(hourly, &key_scratch, index, &model, &mut suffix_scratch)?
+            {
+                if let Some(s) = slot {
+                    row[s] = value;
+                    row_mask |= 1 << s;
+                }
+                count += 1;
             } else {
                 break;
             }
         }
-        if row.len() == families.len() {
+        if families_unique && count == families.len() && row_mask == 0b1_1111 {
             complete.push((level, row));
         }
     }
     if complete.len() < 2 {
         return Err(error(&api,"RetrievalError",format!("{label} returned no usable pressure level at {}. Every level needs all of: {}. A whole family may be unpublished for this model.",valid.call_method1("strftime",("%Y-%m-%d %H:%MZ",))?,families.join(", ")))?);
     }
-    let height = openmeteo_surface_height(
-        complete
-            .iter()
-            .map(|(p, r)| (*p, r["geopotential_height"]))
-            .collect(),
+    let Some(height) = surface_height_at(
+        complete.len(),
+        |i| (complete[i].0, complete[i].1[0]),
         pressure,
-    )
-    .map_err(|e| error(&api, "RetrievalError", e.value(py).to_string()).unwrap_or(e))?;
-    let mut rows = Vec::new();
+    ) else {
+        return Err(error(
+            &api,
+            "RetrievalError",
+            "Open-Meteo pressure levels are unusable for a surface height".into(),
+        )?);
+    };
+    let mut rows = Vec::with_capacity(complete.len());
     let knots: f64 = api.getattr("KNOTS_PER_MS")?.extract()?;
     for (p, row) in complete {
         if p >= pressure {
             continue;
         }
-        let direction = row["wind_direction"];
-        let speed = row["wind_speed"];
+        let direction = row[3];
+        let speed = row[4];
         let radians = direction.to_radians();
         rows.push([
             p,
-            row["geopotential_height"],
-            row["temperature"],
-            row["dew_point"],
+            row[0],
+            row[1],
+            row[2],
             direction,
             speed * knots,
             -9999.,
@@ -282,16 +382,16 @@ fn fetch_openmeteo_point<'py>(
             format!("{label} profile stops at {highest:0.1} hPa and must reach {top:0.1} hPa"),
         )?);
     }
-    let direction = surface["wind_direction_10m"].to_radians();
-    let speed = surface["wind_speed_10m"];
+    let direction = surface_vals[4].to_radians();
+    let speed = surface_vals[3];
     let merge = merged(
         py,
         &rows,
         [
             pressure,
             height,
-            surface["temperature_2m"],
-            surface["dew_point_2m"],
+            surface_vals[1],
+            surface_vals[2],
             -speed * direction.sin(),
             -speed * direction.cos(),
         ],

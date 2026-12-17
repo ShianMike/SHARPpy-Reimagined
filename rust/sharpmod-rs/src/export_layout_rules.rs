@@ -277,10 +277,10 @@ fn export_compose_layout(
 /// live ``QApplication`` palette -- resolves to the dark fallback colours
 /// used whenever no palette is available.
 pub(crate) fn composition_theme_hex_core(theme: &str) -> [String; 3] {
-    let requested = theme.trim().to_lowercase();
-    let triplet = match requested.as_str() {
-        "light" => ["#f4f1eb", "#ffffff", "#1a1815"],
-        _ => ["#0d0d0c", "#1f1e1b", "#f1efeb"],
+    let triplet = if theme.trim().eq_ignore_ascii_case("light") {
+        ["#f4f1eb", "#ffffff", "#1a1815"]
+    } else {
+        ["#0d0d0c", "#1f1e1b", "#f1efeb"]
     };
     triplet.map(|colour| colour.to_string())
 }
@@ -522,16 +522,15 @@ fn patch_registry_validate_version(py: Python<'_>, version: Option<&str>) -> PyR
 // Box-sequence hour selection (sharpmod.tools.box_extract)
 // ---------------------------------------------------------------------------
 
-/// The pure half of ``box_sounding.normalize_hours``: sorted, unique,
-/// validated forecast hours.
-pub(crate) fn normalize_sequence_hours_core(hours: &[i64]) -> Result<Vec<i64>, String> {
-    let mut values = hours.to_vec();
-    values.sort_unstable();
+fn normalize_sequence_hours_vec(mut values: Vec<i64>) -> Result<Vec<i64>, String> {
+    if !values.is_sorted() {
+        values.sort_unstable();
+    }
     values.dedup();
     if values.is_empty() {
         return Err("a sequence needs at least one forecast hour".to_string());
     }
-    if values.iter().any(|hour| hour.is_negative()) {
+    if values[0].is_negative() {
         return Err("forecast hours cannot be negative".to_string());
     }
     if values.len() > 12 {
@@ -541,6 +540,13 @@ pub(crate) fn normalize_sequence_hours_core(hours: &[i64]) -> Result<Vec<i64>, S
         ));
     }
     Ok(values)
+}
+
+/// The pure half of ``box_sounding.normalize_hours``: sorted, unique,
+/// validated forecast hours.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn normalize_sequence_hours_core(hours: &[i64]) -> Result<Vec<i64>, String> {
+    normalize_sequence_hours_vec(hours.to_vec())
 }
 
 /// The pure half of ``_sequence_hours``: resolve the forecast hours to
@@ -563,6 +569,40 @@ pub(crate) fn box_extract_sequence_hours_core(
 ) -> Result<Vec<i64>, String> {
     let start = fxx;
     let count = hours.max(1);
+    let target = usize::try_from(count).unwrap_or(usize::MAX);
+    if published.is_sorted() {
+        let pos = published.partition_point(|&hour| hour < start);
+        if pos >= published.len() || published[pos] != start {
+            return Err(format!(
+                "{model_label} does not publish F{start:03} for its {run_hour:02}Z cycle"
+            ));
+        }
+        if count == 1 {
+            return Ok(vec![start]);
+        }
+        let step = hour_step.max(1);
+        let step_u64 = step as u64;
+        let mut values = Vec::with_capacity(target.min(published.len() - pos).min(16));
+        let mut taken = 0_usize;
+        for &hour in &published[pos..] {
+            if hour.abs_diff(start) % step_u64 == 0 {
+                if values.last() != Some(&hour) {
+                    values.push(hour);
+                }
+                taken += 1;
+                if taken == target {
+                    break;
+                }
+            }
+        }
+        if taken < 2 {
+            return Err(format!(
+                "{model_label} publishes no further forecast hour at or after F{start:03} with a {step}-hour step"
+            ));
+        }
+        return normalize_sequence_hours_vec(values);
+    }
+
     if !published.contains(&start) {
         return Err(format!(
             "{model_label} does not publish F{start:03} for its {run_hour:02}Z cycle"
@@ -572,19 +612,20 @@ pub(crate) fn box_extract_sequence_hours_core(
         return Ok(vec![start]);
     }
     let step = hour_step.max(1);
-    let mut later = published.to_vec();
-    later.sort_unstable();
-    let chosen: Vec<i64> = later
-        .into_iter()
-        .filter(|hour| hour >= &start && (hour - start) % step == 0)
-        .take(count as usize)
+    let step_u64 = step as u64;
+    let mut matching: Vec<i64> = published
+        .iter()
+        .copied()
+        .filter(|&hour| hour >= start && hour.abs_diff(start) % step_u64 == 0)
         .collect();
-    if chosen.len() < 2 {
+    matching.sort_unstable();
+    matching.truncate(target);
+    if matching.len() < 2 {
         return Err(format!(
             "{model_label} publishes no further forecast hour at or after F{start:03} with a {step}-hour step"
         ));
     }
-    normalize_sequence_hours_core(&chosen)
+    normalize_sequence_hours_vec(matching)
 }
 
 /// Resolve the forecast hours a box sequence samples, or raise the reason
@@ -612,22 +653,59 @@ fn box_extract_sequence_hours(
 /// other character with ``_``, strip the boundary underscores, and never
 /// return an empty token.
 pub(crate) fn safe_token_core(value: &str) -> String {
-    let token: String = value
-        .chars()
-        .map(|character| {
-            if character.is_alphanumeric() {
-                character
+    if value.is_ascii() {
+        let bytes = value.as_bytes();
+        let Some(first) = bytes.iter().position(u8::is_ascii_alphanumeric) else {
+            return "station".to_string();
+        };
+        let last = bytes
+            .iter()
+            .rposition(u8::is_ascii_alphanumeric)
+            .expect("first alphanumeric implies last exists");
+        let trimmed = &bytes[first..=last];
+        if trimmed.iter().all(u8::is_ascii_alphanumeric) {
+            return value[first..=last].to_string();
+        }
+        let mut out = String::with_capacity(trimmed.len());
+        for &b in trimmed {
+            out.push(if b.is_ascii_alphanumeric() {
+                b as char
             } else {
                 '_'
-            }
-        })
-        .collect();
-    let stripped = token.trim_matches('_');
-    if stripped.is_empty() {
-        "station".to_string()
-    } else {
-        stripped.to_string()
+            });
+        }
+        return out;
     }
+
+    let mut start = None;
+    let mut end = 0_usize;
+    let mut interior_non_alnum = false;
+    let mut pending_non_alnum = false;
+    for (idx, ch) in value.char_indices() {
+        if ch.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(idx);
+            } else if pending_non_alnum {
+                interior_non_alnum = true;
+            }
+            pending_non_alnum = false;
+            end = idx + ch.len_utf8();
+        } else if start.is_some() {
+            pending_non_alnum = true;
+        }
+    }
+    let Some(first) = start else {
+        return "station".to_string();
+    };
+    let trimmed = &value[first..end];
+    if !interior_non_alnum {
+        return trimmed.to_string();
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        out.push(if ch.is_alphanumeric() { ch } else { '_' });
+    }
+    out
 }
 
 /// Filename-safe token for a provider or station label: alphanumeric
@@ -963,5 +1041,150 @@ mod tests {
         );
         assert_eq!(safe_token_core("_leading"), "leading");
         assert_eq!(safe_token_core("trailing_2_"), "trailing_2");
+    }
+
+    #[test]
+    fn export_rules_hours_tokens_and_themes_match_e898e956_reference() {
+        fn ref_theme_hex(theme: &str) -> [String; 3] {
+            let requested = theme.trim().to_lowercase();
+            let triplet = match requested.as_str() {
+                "light" => ["#f4f1eb", "#ffffff", "#1a1815"],
+                _ => ["#0d0d0c", "#1f1e1b", "#f1efeb"],
+            };
+            triplet.map(|colour| colour.to_string())
+        }
+
+        fn ref_sequence_hours(
+            model_label: &str,
+            run_hour: i64,
+            published: &[i64],
+            fxx: i64,
+            hours: i64,
+            hour_step: i64,
+        ) -> Result<Vec<i64>, String> {
+            let start = fxx;
+            let count = hours.max(1);
+            if !published.contains(&start) {
+                return Err(format!(
+                    "{model_label} does not publish F{start:03} for its {run_hour:02}Z cycle"
+                ));
+            }
+            if count == 1 {
+                return Ok(vec![start]);
+            }
+            let step = hour_step.max(1);
+            let mut later = published.to_vec();
+            later.sort_unstable();
+            let chosen: Vec<i64> = later
+                .into_iter()
+                .filter(|hour| hour >= &start && (hour - start) % step == 0)
+                .take(count as usize)
+                .collect();
+            if chosen.len() < 2 {
+                return Err(format!(
+                    "{model_label} publishes no further forecast hour at or after F{start:03} with a {step}-hour step"
+                ));
+            }
+            let mut values = chosen;
+            values.sort_unstable();
+            values.dedup();
+            if values.is_empty() {
+                return Err("a sequence needs at least one forecast hour".to_string());
+            }
+            if values.iter().any(|hour| hour.is_negative()) {
+                return Err("forecast hours cannot be negative".to_string());
+            }
+            if values.len() > 12 {
+                return Err(format!(
+                    "a box sequence is limited to 12 forecast hours ({} requested); each hour is its own download",
+                    values.len()
+                ));
+            }
+            Ok(values)
+        }
+
+        fn ref_safe_token(value: &str) -> String {
+            let token: String = value
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { '_' })
+                .collect();
+            let stripped = token.trim_matches('_');
+            if stripped.is_empty() {
+                "station".to_string()
+            } else {
+                stripped.to_string()
+            }
+        }
+
+        for theme in [
+            "",
+            "  ",
+            "light",
+            "LIGHT",
+            "\u{00A0}LiGhT\u{2003}",
+            "LİGHT",
+            "dark",
+            "K",
+        ] {
+            assert_eq!(composition_theme_hex_core(theme), ref_theme_hex(theme));
+        }
+
+        let gfs: Vec<i64> = (0..=384).step_by(3).collect();
+        let hour_cases: &[(&[i64], i64, i64, i64)] = &[
+            (&[], 0, 2, 1),
+            (&[0], 0, 1, 1),
+            (&[0], 0, 2, 1),
+            (&[0, 0], 0, 2, 1),
+            (&[-3, 0, 0, 6, 6, 12], 0, 3, 1),
+            (&[12, 6, 0, 6, 0], 0, 4, 6),
+            (&[-2, -1, 0, 1], -1, 1, 1),
+            (&[-2, -1, 0, 1], -1, 2, 1),
+            (&[i64::MAX, 0], -5, 2, 1),
+            (&gfs, 6, 12, 6),
+            (&gfs, 6, 40, 3),
+            (&gfs, 9, 0, -4),
+        ];
+        for &(pub_hours, fxx, cnt, step) in hour_cases {
+            assert_eq!(
+                box_extract_sequence_hours_core("GFS 0.25°", 12, pub_hours, fxx, cnt, step),
+                ref_sequence_hours("GFS 0.25°", 12, pub_hours, fxx, cnt, step),
+            );
+        }
+        assert_eq!(
+            box_extract_sequence_hours_core("GFS", 0, &[i64::MIN, -1], i64::MIN, 2, i64::MAX)
+                .unwrap_err(),
+            "forecast hours cannot be negative"
+        );
+        assert_eq!(
+            box_extract_sequence_hours_core("GFS", 0, &[-1, i64::MIN], i64::MIN, 2, i64::MAX)
+                .unwrap_err(),
+            "forecast hours cannot be negative"
+        );
+        assert_eq!(
+            normalize_sequence_hours_core(&[12, 0, 6, 6]).unwrap(),
+            vec![0, 6, 12]
+        );
+
+        for raw in [
+            "",
+            "___",
+            "  --/--  ",
+            "UWyo",
+            "--station--",
+            "_leading",
+            "trailing_2_",
+            "K-SEA//2024",
+            "ä ö",
+            "__München__",
+            "—…—",
+            "__東京--72469__",
+            "١٢٣-²³",
+        ] {
+            assert_eq!(
+                safe_token_core(raw),
+                ref_safe_token(raw),
+                "token mismatch on {raw:?}"
+            );
+        }
     }
 }

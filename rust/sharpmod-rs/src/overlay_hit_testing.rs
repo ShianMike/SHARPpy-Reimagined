@@ -27,6 +27,7 @@
 //! boundaries -- so the crate needs no regex dependency.
 
 use pyo3::prelude::*;
+use std::fmt::Write as _;
 
 // ---------------------------------------------------------------------------
 // Marker hit selection (marker_hits_at)
@@ -54,7 +55,7 @@ pub(crate) fn marker_hits_select_core(
     candidates: &[MarkerCandidate],
     point_px: Option<(f64, f64)>,
 ) -> Vec<(usize, usize)> {
-    let mut found: Vec<(i64, usize, usize)> = Vec::new();
+    let mut found: Vec<(i64, usize, usize)> = Vec::with_capacity(candidates.len().min(64));
     for &(rank, layer_index, shape_index, is_marker, radius_px, projected, contains) in candidates {
         if !is_marker {
             continue;
@@ -71,7 +72,7 @@ pub(crate) fn marker_hits_select_core(
             found.push((-rank, layer_index, shape_index));
         }
     }
-    found.sort();
+    found.sort_unstable();
     found
         .into_iter()
         .map(|(_, layer_index, shape_index)| (layer_index, shape_index))
@@ -112,51 +113,52 @@ pub(crate) fn format_description_core(
     qualifier_level: i64,
     qualifier_label: &str,
 ) -> Option<String> {
-    let mut heading = String::new();
-    if !owner_title.is_empty() {
-        heading = owner_title.to_string();
+    let has_heading = !owner_title.is_empty() || !subject_label.is_empty();
+    let has_desc = !subject_description.is_empty();
+    if !has_heading && !has_desc && !has_distinct_qualifier {
+        return None;
     }
-    if !subject_label.is_empty() {
-        heading = if heading.is_empty() {
-            subject_label.to_string()
-        } else {
-            format!("{heading} \u{2014} {subject_label}")
-        };
+    let cap = owner_title
+        .len()
+        .saturating_add(subject_label.len())
+        .saturating_add(subject_description.len())
+        .saturating_add(qualifier_label.len())
+        .saturating_add(64);
+    let mut out = String::with_capacity(cap);
+    match (!owner_title.is_empty(), !subject_label.is_empty()) {
+        (true, true) => {
+            out.push_str(owner_title);
+            out.push_str(" \u{2014} ");
+            out.push_str(subject_label);
+        }
+        (true, false) => out.push_str(owner_title),
+        (false, true) => out.push_str(subject_label),
+        (false, false) => {}
     }
-    let mut lines: Vec<String> = Vec::new();
-    if !heading.is_empty() {
-        lines.push(heading);
-    }
-    if !subject_description.is_empty() {
-        lines.push(subject_description.to_string());
+    if has_desc {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(subject_description);
     }
     if has_distinct_qualifier {
-        let level = qualifier_level;
-        let note = if !qualifier_label.is_empty() {
-            qualifier_label.to_string()
-        } else if level == 0 {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        if qualifier_level != 0 {
+            let _ = write!(out, "Also conditional intensity group {qualifier_level}");
+        } else {
+            out.push_str("Also significant");
+        }
+        if !qualifier_label.is_empty() {
+            out.push_str(": ");
+            out.push_str(qualifier_label);
+        } else if qualifier_level == 0 {
             // The pre-2026 ungraded area has no level of its own.
-            "Significant severe".to_string()
-        } else {
-            String::new()
-        };
-        let graded = if level != 0 {
-            format!("conditional intensity group {level}")
-        } else {
-            "significant".to_string()
-        };
-        let line = if note.is_empty() {
-            format!("Also {graded}")
-        } else {
-            format!("Also {graded}: {note}")
-        };
-        lines.push(line);
+            out.push_str(": Significant severe");
+        }
     }
-    if lines.is_empty() {
-        None
-    } else {
-        Some(lines.join("\n"))
-    }
+    Some(out)
 }
 
 /// Compose the prose naming whatever overlay covers a point.
@@ -416,10 +418,241 @@ fn comma_pair_match_at(text: &[char], start: usize) -> Option<usize> {
     None
 }
 
+/// ASCII zero-allocation matcher for `coordinate_label_matches`.
+#[inline]
+fn is_ascii_word_u8(character: u8) -> bool {
+    character.is_ascii_alphanumeric() || character == b'_'
+}
+
+#[inline]
+fn word_boundary_u8(previous: Option<u8>, next: Option<u8>) -> bool {
+    match (previous, next) {
+        (None, None) => false,
+        (None, Some(next)) => is_ascii_word_u8(next),
+        (Some(previous), None) => is_ascii_word_u8(previous),
+        (Some(previous), Some(next)) => is_ascii_word_u8(previous) != is_ascii_word_u8(next),
+    }
+}
+
+#[inline]
+fn digits_at_u8(text: &[u8], position: usize) -> usize {
+    let mut end = position;
+    while end < text.len() && text[end].is_ascii_digit() {
+        end += 1;
+    }
+    end - position
+}
+
+#[inline]
+fn fraction_end_u8(text: &[u8], position: usize) -> Option<usize> {
+    if text.get(position) != Some(&b'.') {
+        return None;
+    }
+    let end = position + 1 + digits_at_u8(text, position + 1);
+    (end > position + 1).then_some(end)
+}
+
+#[inline]
+fn bridge_decomposes_u8(bridge: &[u8]) -> bool {
+    let is_sep = |b: &u8| *b == b',' || *b == b'/';
+    let Some(first) = bridge.iter().position(is_sep) else {
+        return bridge.contains(&b' ');
+    };
+    let last = bridge.iter().rposition(is_sep).unwrap_or(first);
+    bridge[first..=last]
+        .iter()
+        .all(|&b| b == b',' || b == b'/' || b == b' ')
+}
+
+fn hemisphere_match_at_u8(text: &[u8], start: usize) -> Option<usize> {
+    if !word_boundary_u8(
+        start.checked_sub(1).map(|index| text[index]),
+        text.get(start).copied(),
+    ) {
+        return None;
+    }
+    let latitude_digits = digits_at_u8(text, start);
+    if latitude_digits == 0 {
+        return None;
+    }
+    for latitude_count in [2_usize, 1] {
+        if latitude_count > latitude_digits {
+            continue;
+        }
+        let after_digits = start + latitude_count;
+        let after_fraction = fraction_end_u8(text, after_digits).unwrap_or(after_digits);
+        let mut position = after_fraction;
+        while position < text.len() && (text[position] as char).is_whitespace() {
+            position += 1;
+        }
+        if !matches!(text.get(position), Some(b'N' | b'n' | b'S' | b's')) {
+            continue;
+        }
+        position += 1;
+        let bridge_start = position;
+        while position < text.len()
+            && ((text[position] as char).is_whitespace()
+                || text[position] == b','
+                || text[position] == b'/')
+        {
+            position += 1;
+        }
+        if position == bridge_start || !text.get(position).is_some_and(u8::is_ascii_digit) {
+            continue;
+        }
+        if !bridge_decomposes_u8(&text[bridge_start..position]) {
+            continue;
+        }
+        let longitude_digits = digits_at_u8(text, position);
+        for longitude_count in [3_usize, 2, 1] {
+            if longitude_count > longitude_digits {
+                continue;
+            }
+            let after_longitude = position + longitude_count;
+            let after_fraction = fraction_end_u8(text, after_longitude).unwrap_or(after_longitude);
+            let mut end = after_fraction;
+            while end < text.len() && (text[end] as char).is_whitespace() {
+                end += 1;
+            }
+            if !matches!(text.get(end), Some(b'E' | b'e' | b'W' | b'w')) {
+                continue;
+            }
+            if word_boundary_u8(Some(text[end]), text.get(end + 1).copied()) {
+                return Some(end + 1);
+            }
+        }
+    }
+    None
+}
+
+fn comma_pair_match_at_u8(text: &[u8], start: usize) -> Option<usize> {
+    let mut position = start;
+    if matches!(text.get(position), Some(b'-' | b'+')) {
+        position += 1;
+    }
+    let latitude_digits = digits_at_u8(text, position);
+    if latitude_digits == 0 {
+        return None;
+    }
+    for latitude_count in [2_usize, 1] {
+        if latitude_count > latitude_digits {
+            continue;
+        }
+        let after_digits = position + latitude_count;
+        let after_fraction = fraction_end_u8(text, after_digits).unwrap_or(after_digits);
+        let mut comma = after_fraction;
+        while comma < text.len() && (text[comma] as char).is_whitespace() {
+            comma += 1;
+        }
+        if text.get(comma) != Some(&b',') {
+            continue;
+        }
+        let mut rest = comma + 1;
+        while rest < text.len() && (text[rest] as char).is_whitespace() {
+            rest += 1;
+        }
+        if matches!(text.get(rest), Some(b'-' | b'+')) {
+            rest += 1;
+        }
+        let longitude_digits = digits_at_u8(text, rest);
+        if longitude_digits == 0 {
+            continue;
+        }
+        let after_longitude = rest + longitude_digits.min(3);
+        return Some(fraction_end_u8(text, after_longitude).unwrap_or(after_longitude));
+    }
+    None
+}
+
+fn coordinate_label_matches_ascii(bytes: &[u8]) -> bool {
+    if !bytes.iter().any(u8::is_ascii_digit) {
+        return false;
+    }
+    for (start, &b) in bytes.iter().enumerate() {
+        if b.is_ascii_digit() {
+            if hemisphere_match_at_u8(bytes, start).is_some()
+                || comma_pair_match_at_u8(bytes, start).is_some()
+            {
+                return true;
+            }
+        } else if (b == b'-' || b == b'+') && comma_pair_match_at_u8(bytes, start).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+enum NormAscii<'a> {
+    Stack(&'a [u8]),
+    Heap(Vec<u8>),
+}
+
+impl NormAscii<'_> {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            NormAscii::Stack(slice) => slice,
+            NormAscii::Heap(vec) => vec.as_slice(),
+        }
+    }
+}
+
+fn normalize_ascii_ws<'a>(text: &str, stack: &'a mut [u8]) -> (NormAscii<'a>, bool) {
+    let bytes = text.as_bytes();
+    let mut len = 0usize;
+    let mut overflow: Option<Vec<u8>> = None;
+    let mut has_digit = false;
+    let mut pending_space = false;
+
+    for &b in bytes {
+        if (b as char).is_whitespace() {
+            if len > 0 {
+                pending_space = true;
+            }
+            continue;
+        }
+        if b.is_ascii_digit() {
+            has_digit = true;
+        }
+        let need = usize::from(pending_space) + 1;
+        if let Some(vec) = &mut overflow {
+            if pending_space {
+                vec.push(b' ');
+            }
+            vec.push(b);
+            len += need;
+        } else if len + need <= stack.len() {
+            if pending_space {
+                stack[len] = b' ';
+                len += 1;
+            }
+            stack[len] = b;
+            len += 1;
+        } else {
+            let mut vec = Vec::with_capacity(bytes.len().min(512));
+            vec.extend_from_slice(&stack[..len]);
+            if pending_space {
+                vec.push(b' ');
+            }
+            vec.push(b);
+            len += need;
+            overflow = Some(vec);
+        }
+        pending_space = false;
+    }
+
+    match overflow {
+        Some(vec) => (NormAscii::Heap(vec), has_digit),
+        None => (NormAscii::Stack(&stack[..len]), has_digit),
+    }
+}
+
 /// The pure half of ``needs_town_name``'s ``_COORDINATE_LABEL_RE.search``:
 /// either alternative matching anywhere decides the label is only a
 /// coordinate fallback.
 pub(crate) fn coordinate_label_matches(text: &str) -> bool {
+    if text.is_ascii() {
+        return coordinate_label_matches_ascii(text.as_bytes());
+    }
     let characters: Vec<char> = text.chars().collect();
     (0..characters.len()).any(|start| {
         hemisphere_match_at(&characters, start).is_some()
@@ -439,11 +672,40 @@ fn whitespace_normalized(value: &str) -> String {
 /// or ``model`` + ``point``, compared case-insensitively over
 /// whitespace-normalized text).
 pub(crate) fn needs_town_name_core(label: Option<&str>, model: Option<&str>) -> bool {
-    let text = whitespace_normalized(label.unwrap_or(""));
+    let label_raw = label.unwrap_or("");
+    let model_raw = model.unwrap_or("");
+    if label_raw.is_ascii() && model_raw.is_ascii() {
+        let mut label_buf = [0u8; 128];
+        let (label_norm, has_digit) = normalize_ascii_ws(label_raw, &mut label_buf);
+        let text = label_norm.as_slice();
+        if text.is_empty() || (has_digit && coordinate_label_matches_ascii(text)) {
+            return true;
+        }
+        let mut model_buf = [0u8; 64];
+        let (model_norm, _) = normalize_ascii_ws(model_raw, &mut model_buf);
+        let m = model_norm.as_slice();
+        if m.is_empty() {
+            return false;
+        }
+        if text.len() == m.len() {
+            return text.eq_ignore_ascii_case(m);
+        }
+        if text.len() == m.len() + 2 {
+            return text[..m.len()].eq_ignore_ascii_case(m)
+                && text[m.len()..].eq_ignore_ascii_case(b"pt");
+        }
+        if text.len() == m.len() + 6 {
+            return text[..m.len()].eq_ignore_ascii_case(m)
+                && text[m.len()..].eq_ignore_ascii_case(b" point");
+        }
+        return false;
+    }
+
+    let text = whitespace_normalized(label_raw);
     if text.is_empty() || coordinate_label_matches(&text) {
         return true;
     }
-    let model_text = whitespace_normalized(model.unwrap_or(""));
+    let model_text = whitespace_normalized(model_raw);
     if model_text.is_empty() {
         return false;
     }
@@ -505,8 +767,20 @@ pub(crate) fn from_address_fields_core(
         .find(|value| !value.is_empty())
         .map(str::trim)
         .unwrap_or("");
-    if !region.is_empty() && region.to_lowercase() != settlement.to_lowercase() {
-        format!("{settlement}, {region}")
+    if region.is_empty() {
+        return settlement.to_string();
+    }
+    let same = if region.is_ascii() && settlement.is_ascii() {
+        region.eq_ignore_ascii_case(settlement)
+    } else {
+        region.to_lowercase() == settlement.to_lowercase()
+    };
+    if !same {
+        let mut combined = String::with_capacity(settlement.len() + 2 + region.len());
+        combined.push_str(settlement);
+        combined.push_str(", ");
+        combined.push_str(region);
+        combined
     } else {
         settlement.to_string()
     }
@@ -549,18 +823,20 @@ fn place_from_address_fields(
 /// unspecified (allowed) and otherwise the country name must be one of the
 /// U.S. wordings.
 pub(crate) fn is_us_address_core(country_code: Option<&str>, country: Option<&str>) -> bool {
-    let code = country_code.unwrap_or("").trim().to_lowercase();
+    let code = country_code.unwrap_or("").trim();
     if !code.is_empty() {
-        return code == "us";
+        return code.eq_ignore_ascii_case("us");
     }
-    let name = country.unwrap_or("").trim().to_lowercase();
+    let name = country.unwrap_or("").trim();
     if name.is_empty() {
         return true;
     }
-    matches!(
-        name.as_str(),
-        "united states" | "united states of america" | "u.s." | "u.s.a." | "us" | "usa"
-    )
+    name.eq_ignore_ascii_case("united states")
+        || name.eq_ignore_ascii_case("united states of america")
+        || name.eq_ignore_ascii_case("u.s.")
+        || name.eq_ignore_ascii_case("u.s.a.")
+        || name.eq_ignore_ascii_case("us")
+        || name.eq_ignore_ascii_case("usa")
 }
 
 /// Report whether an online reverse-geocode result is explicitly U.S. or
@@ -1281,5 +1557,45 @@ mod tests {
         );
         // The closing edge wrap-around flips parity too.
         assert!(point_in_polygon_core(0.5, 10.0, &ring));
+    }
+
+    #[test]
+    fn ascii_fast_path_and_unicode_fallback_match_across_long_and_mixed_inputs() {
+        let long_model = format!("{}M", "X".repeat(140));
+        let long_label = format!("   {long_model}   point  ");
+        assert!(needs_town_name_core(Some(&long_label), Some(&long_model)));
+        assert!(!needs_town_name_core(Some(&long_label), Some("OTHER")));
+        assert!(needs_town_name_core(
+            Some(&format!("   {}  ", "X".repeat(160))),
+            Some(&"x".repeat(160))
+        ));
+        assert!(needs_town_name_core(Some("41.53N\x0c,\t88.39W"), None));
+        assert!(coordinate_label_matches("41.53N\x0b,\t88.39W"));
+        assert!(!coordinate_label_matches("41.53N,\x0b/88.39W"));
+        assert!(needs_town_name_core(Some("HRRR\x0bpoint"), Some("HRRR")));
+        assert!(needs_town_name_core(
+            Some("M\u{00fc}nchen 48.13N 11.58E"),
+            Some("HRRR")
+        ));
+        assert!(needs_town_name_core(
+            Some("M\u{00dc}NCHEN  point"),
+            Some("m\u{00fc}nchen")
+        ));
+        assert!(!coordinate_label_matches("Oklahoma\u{00a0}City"));
+        assert!(coordinate_label_matches("S\u{00e3}o Paulo 23.55S, 46.63W"));
+        assert!(!is_us_address_core(None, Some("U\u{0130}ted States")));
+        assert_eq!(
+            from_address_fields_core(
+                Some("M\u{00fc}nchen"),
+                None,
+                None,
+                None,
+                None,
+                Some("m\u{00fc}nchen"),
+                None,
+                None,
+            ),
+            "M\u{00fc}nchen"
+        );
     }
 }

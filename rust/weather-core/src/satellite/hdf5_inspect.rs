@@ -1145,13 +1145,10 @@ fn parse_checked_fixed_array(
     length_size: u8,
     expected_entries: Option<usize>,
 ) -> Result<Option<ParsedFixedArray>, RegionFilterInspection> {
-    let Some(expected) = expected_entries else {
-        return Err(RegionFilterInspection::ReaderUnsupported);
-    };
     let Some(fa) = parse_fixed_array_index(storage, address, offset_size, length_size)? else {
         return Ok(None);
     };
-    if fa.num_entries != expected {
+    if Some(fa.num_entries) != expected_entries {
         return Err(RegionFilterInspection::ReaderDecodableUnbounded);
     }
     Ok(Some(fa))

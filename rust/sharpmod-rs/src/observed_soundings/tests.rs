@@ -293,3 +293,33 @@ fn observed_open_rolls_back_reserved_files_after_writer_decoder_or_registration_
     .unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn sounding_cache_add_without_rust_entries_raises_sounding_unavailable() {
+    let _backend = crate::lock_python_backend_test();
+    Python::initialize();
+    let root = std::env::temp_dir().join(format!(
+        "observed-no-entries-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).unwrap();
+    Python::attach(|py| -> PyResult<()> {
+        let mod_cache = PyModule::import(py, "sharpmod.bridge.sounding_cache")?;
+        let inst = mod_cache.getattr("SoundingCache")?.call1((&root,))?;
+        inst.setattr("_entries", py.None())?;
+        let entry = mod_cache.getattr("Entry")?.call1((
+            "deadbeef01234567",
+            root.join("deadbeef01234567.npz"),
+            PyDict::new(py),
+        ))?;
+        let err = inst.call_method1("add", (entry,)).unwrap_err();
+        assert_eq!(
+            err.value(py).getattr("code")?.extract::<String>()?,
+            "SOUNDING_UNAVAILABLE"
+        );
+        Ok(())
+    })
+    .unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

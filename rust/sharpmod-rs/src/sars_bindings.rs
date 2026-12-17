@@ -282,6 +282,7 @@ mod tests {
 
     #[test]
     fn supercell_and_hail_bindings_preserve_prefix_labels_and_zero_cape() {
+        let _sars_guard = sars::catalogue::lock_test();
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -412,6 +413,7 @@ DATE CAT unused MLCAPE unused MLLCL SRH1 SHR6 unused T500 unused LR SHR3 SHR9 SR
     #[test]
     fn profile_sars_populates_hemisphere_matches_and_missing_database_fallbacks() {
         let _guard = crate::lock_python_backend_test();
+        let _sars_guard = sars::catalogue::lock_test();
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

@@ -1,18 +1,21 @@
 //! Bounded immutable source fields, with independent owners for shared work.
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     hash::Hash,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Condvar, Mutex,
     },
     time::Duration,
 };
 
+const NONE: usize = usize::MAX;
+
 struct Flight<V> {
     value: Mutex<Option<Result<Arc<V>, WaitError>>>,
     changed: Condvar,
     users: AtomicUsize,
+    ready: AtomicBool,
 }
 
 impl<V> Flight<V> {
@@ -34,10 +37,104 @@ impl<V> Flight<V> {
     }
 }
 
-struct State<K, V> {
-    entries: HashMap<K, (Arc<Flight<V>>, usize)>,
-    order: VecDeque<K>,
+struct Slot<K, V> {
+    key: Option<Arc<K>>,
+    flight: Option<Arc<Flight<V>>>,
     bytes: usize,
+    generation: u64,
+    prev: usize,
+    next: usize,
+}
+
+struct State<K, V> {
+    entries: HashMap<Arc<K>, usize>,
+    slots: Vec<Slot<K, V>>,
+    free: Vec<usize>,
+    head: usize,
+    tail: usize,
+    next_generation: u64,
+    bytes: usize,
+}
+
+impl<K: Eq + Hash, V> State<K, V> {
+    fn link_tail(&mut self, index: usize) {
+        let old_tail = self.tail;
+        self.slots[index].prev = old_tail;
+        self.slots[index].next = NONE;
+        if old_tail != NONE {
+            self.slots[old_tail].next = index;
+        } else {
+            self.head = index;
+        }
+        self.tail = index;
+    }
+
+    fn unlink(&mut self, index: usize) {
+        let prev = self.slots[index].prev;
+        let next = self.slots[index].next;
+        if prev != NONE {
+            self.slots[prev].next = next;
+        } else {
+            self.head = next;
+        }
+        if next != NONE {
+            self.slots[next].prev = prev;
+        } else {
+            self.tail = prev;
+        }
+        self.slots[index].prev = NONE;
+        self.slots[index].next = NONE;
+    }
+
+    fn promote(&mut self, index: usize) {
+        if self.tail != index {
+            self.unlink(index);
+            self.link_tail(index);
+        }
+    }
+
+    fn insert_slot(&mut self, key: Arc<K>, flight: Arc<Flight<V>>) -> (usize, u64) {
+        let generation = self.next_generation;
+        self.next_generation = self.next_generation.wrapping_add(1).max(1);
+        let index = if let Some(reused) = self.free.pop() {
+            self.slots[reused] = Slot {
+                key: Some(Arc::clone(&key)),
+                flight: Some(flight),
+                bytes: 0,
+                generation,
+                prev: NONE,
+                next: NONE,
+            };
+            reused
+        } else {
+            let created = self.slots.len();
+            self.slots.push(Slot {
+                key: Some(Arc::clone(&key)),
+                flight: Some(flight),
+                bytes: 0,
+                generation,
+                prev: NONE,
+                next: NONE,
+            });
+            created
+        };
+        self.entries.insert(key, index);
+        self.link_tail(index);
+        (index, generation)
+    }
+
+    fn remove_slot(&mut self, index: usize) {
+        self.unlink(index);
+        let slot = &mut self.slots[index];
+        if let Some(key) = slot.key.take() {
+            self.entries.remove(&key);
+        }
+        slot.flight = None;
+        self.bytes -= slot.bytes;
+        slot.bytes = 0;
+        slot.generation = 0;
+        self.free.push(index);
+    }
 }
 
 pub(crate) struct Cache<K, V> {
@@ -48,7 +145,7 @@ pub(crate) struct Cache<K, V> {
 
 pub(crate) struct Ticket<K: Eq + Hash + Clone, V> {
     cache: Arc<Cache<K, V>>,
-    key: Option<K>,
+    entry: Option<(usize, u64)>,
     flight: Arc<Flight<V>>,
     pub leader: bool,
 }
@@ -65,7 +162,11 @@ impl<K: Eq + Hash + Clone, V> Cache<K, V> {
         Arc::new(Self {
             state: Mutex::new(State {
                 entries: HashMap::new(),
-                order: VecDeque::new(),
+                slots: Vec::new(),
+                free: Vec::new(),
+                head: NONE,
+                tail: NONE,
+                next_generation: 1,
                 bytes: 0,
             }),
             budget,
@@ -83,7 +184,7 @@ impl<K: Eq + Hash + Clone, V> Cache<K, V> {
         if ticket.leader {
             let consumer = Ticket {
                 cache: Arc::clone(self),
-                key: None,
+                entry: None,
                 flight: Arc::clone(&ticket.flight),
                 leader: false,
             };
@@ -95,57 +196,59 @@ impl<K: Eq + Hash + Clone, V> Cache<K, V> {
 
     fn reserve_with(self: &Arc<Self>, key: Option<K>, transient: bool) -> Ticket<K, V> {
         let mut state = self.state.lock().unwrap();
-        if let Some(key) = &key {
-            if let Some((flight, bytes)) = state.entries.get(key) {
+        if let Some(key_ref) = &key {
+            if let Some(&slot_index) = state.entries.get(key_ref) {
+                let slot_flight = state.slots[slot_index]
+                    .flight
+                    .as_ref()
+                    .expect("occupied cache slot has a flight");
                 let joined = if transient {
-                    flight.try_join_transient()
+                    slot_flight.try_join_transient()
                 } else {
-                    flight.users.fetch_add(1, Ordering::Relaxed);
+                    slot_flight.users.fetch_add(1, Ordering::Relaxed);
                     true
                 };
                 if joined {
-                    let flight = Arc::clone(flight);
-                    state.order.retain(|item| item != key);
-                    state.order.push_back(key.clone());
+                    let flight = Arc::clone(slot_flight);
+                    let generation = state.slots[slot_index].generation;
+                    state.promote(slot_index);
                     return Ticket {
                         cache: Arc::clone(self),
-                        key: Some(key.clone()),
+                        entry: Some((slot_index, generation)),
                         flight,
                         leader: false,
                     };
                 }
                 // The previous request left its producer with no consumers.
-                let bytes = *bytes;
-                state.entries.remove(key);
-                state.order.retain(|item| item != key);
-                state.bytes -= bytes;
+                state.remove_slot(slot_index);
             }
         }
         let flight = Arc::new(Flight {
             value: Mutex::new(None),
             changed: Condvar::new(),
             users: AtomicUsize::new(if transient { 2 } else { 1 }),
+            ready: AtomicBool::new(false),
         });
         if key.is_some() && state.entries.len() >= self.capacity {
-            if let Some(position) = state
-                .order
-                .iter()
-                .position(|key| state.entries[key].0.value.lock().unwrap().is_some())
-            {
-                let old = state.order.remove(position).unwrap();
-                if let Some((_, bytes)) = state.entries.remove(&old) {
-                    state.bytes -= bytes;
+            let mut cursor = state.head;
+            while cursor != NONE {
+                let is_ready = state.slots[cursor]
+                    .flight
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.ready.load(Ordering::Acquire));
+                if is_ready {
+                    state.remove_slot(cursor);
+                    break;
                 }
+                cursor = state.slots[cursor].next;
             }
         }
-        let key = key.filter(|_| state.entries.len() < self.capacity);
-        if let Some(key) = &key {
-            state.entries.insert(key.clone(), (Arc::clone(&flight), 0));
-            state.order.push_back(key.clone());
-        }
+        let entry = key
+            .filter(|_| state.entries.len() < self.capacity)
+            .map(|owned_key| state.insert_slot(Arc::new(owned_key), Arc::clone(&flight)));
         Ticket {
             cache: Arc::clone(self),
-            key,
+            entry,
             flight,
             leader: true,
         }
@@ -154,35 +257,52 @@ impl<K: Eq + Hash + Clone, V> Cache<K, V> {
     pub fn clear(&self) {
         let mut state = self.state.lock().unwrap();
         state.entries.clear();
-        state.order.clear();
+        state.slots.clear();
+        state.free.clear();
+        state.head = NONE;
+        state.tail = NONE;
         state.bytes = 0;
     }
 
-    fn finish(&self, key: &K, flight: &Arc<Flight<V>>, bytes: usize, success: bool) {
+    fn finish(
+        &self,
+        slot_index: usize,
+        generation: u64,
+        flight: &Arc<Flight<V>>,
+        bytes: usize,
+        success: bool,
+    ) {
         let mut state = self.state.lock().unwrap();
-        if !state
-            .entries
-            .get(key)
-            .is_some_and(|(current, _)| Arc::ptr_eq(current, flight))
-        {
+        let matches = state.slots.get(slot_index).is_some_and(|slot| {
+            slot.generation == generation
+                && slot
+                    .flight
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, flight))
+        });
+        if !matches {
             return; // An explicit clear must not be undone by an older producer.
         }
         if !success || bytes > self.budget {
-            state.entries.remove(key);
-            state.order.retain(|item| item != key);
+            state.remove_slot(slot_index);
             return;
         }
-        state.entries.get_mut(key).unwrap().1 = bytes;
-        state.bytes += bytes;
-        while state.bytes > self.budget {
-            let Some(position) = state.order.iter().position(|key| state.entries[key].1 > 0) else {
-                break;
-            };
-            let key = state.order.remove(position).unwrap();
-            if let Some((_, bytes)) = state.entries.remove(&key) {
-                state.bytes -= bytes;
+        let previous = state.slots[slot_index].bytes;
+        state.slots[slot_index].bytes = bytes;
+        let mut total = (state.bytes - previous) as u128 + bytes as u128;
+        let budget = self.budget as u128;
+        let mut cursor = state.head;
+        while total > budget && cursor != NONE {
+            let next = state.slots[cursor].next;
+            let slot_bytes = state.slots[cursor].bytes;
+            if slot_bytes > 0 {
+                total -= slot_bytes as u128;
+                state.slots[cursor].bytes = 0;
+                state.remove_slot(cursor);
             }
+            cursor = next;
         }
+        state.bytes = total as usize;
     }
 }
 
@@ -198,8 +318,9 @@ impl<K: Eq + Hash + Clone, V> Ticket<K, V> {
     /// Deliver a result only to callers that already hold this flight.
     pub fn complete_transient(self, value: V) {
         // Retire the key before a consumer can observe the result and reserve it again.
-        if let Some(key) = &self.key {
-            self.cache.finish(key, &self.flight, 0, false);
+        if let Some((slot_index, generation)) = self.entry {
+            self.cache
+                .finish(slot_index, generation, &self.flight, 0, false);
         }
         self.finish(Ok(Arc::new(value)), None);
     }
@@ -211,9 +332,11 @@ impl<K: Eq + Hash + Clone, V> Ticket<K, V> {
             return;
         }
         *stored = Some(value);
+        self.flight.ready.store(true, Ordering::Release);
         drop(stored);
-        if let (Some(key), Some(bytes)) = (&self.key, bytes) {
-            self.cache.finish(key, &self.flight, bytes, success);
+        if let (Some((slot_index, generation)), Some(bytes)) = (self.entry, bytes) {
+            self.cache
+                .finish(slot_index, generation, &self.flight, bytes, success);
         }
         self.flight.changed.notify_all();
     }
@@ -241,7 +364,7 @@ impl<K: Eq + Hash + Clone, V> Ticket<K, V> {
 
 impl<K: Eq + Hash + Clone, V> Drop for Ticket<K, V> {
     fn drop(&mut self) {
-        if self.leader {
+        if self.leader && !self.flight.ready.load(Ordering::Acquire) {
             self.finish(Err(WaitError::Abandoned), Some(0));
         }
         self.flight.users.fetch_sub(1, Ordering::Relaxed);
@@ -341,5 +464,153 @@ mod tests {
             7
         );
         assert_eq!(follower.wait(|| Ok(true)), Err(WaitError::Cancelled));
+    }
+
+    #[test]
+    fn parity_arena_lru_cache_matches_reference_across_eviction_floats_and_unicode() {
+        use std::collections::{HashMap, VecDeque};
+
+        struct RefCache<K, V> {
+            entries: HashMap<K, (Option<Result<V, String>>, usize)>,
+            order: VecDeque<K>,
+            bytes: usize,
+            budget: usize,
+            capacity: usize,
+        }
+        impl<K: Eq + Hash + Clone, V: Clone> RefCache<K, V> {
+            fn new(budget: usize, capacity: usize) -> Self {
+                Self {
+                    entries: HashMap::new(),
+                    order: VecDeque::new(),
+                    bytes: 0,
+                    budget,
+                    capacity,
+                }
+            }
+            fn reserve_and_complete(
+                &mut self,
+                key: Option<K>,
+                val: Result<V, String>,
+                size: usize,
+            ) -> bool {
+                if let Some(k) = &key {
+                    if self.entries.contains_key(k) {
+                        self.order.retain(|item| item != k);
+                        self.order.push_back(k.clone());
+                        return false;
+                    }
+                }
+                if key.is_some() && self.entries.len() >= self.capacity {
+                    if let Some(pos) = self.order.iter().position(|k| self.entries[k].0.is_some()) {
+                        let old = self.order.remove(pos).unwrap();
+                        if let Some((_, b)) = self.entries.remove(&old) {
+                            self.bytes -= b;
+                        }
+                    }
+                }
+                let stored_key = key.filter(|_| self.entries.len() < self.capacity);
+                if let Some(k) = &stored_key {
+                    self.entries.insert(k.clone(), (None, 0));
+                    self.order.push_back(k.clone());
+                }
+                let ok = val.is_ok();
+                if let Some(k) = &stored_key {
+                    if !ok || size > self.budget {
+                        self.entries.remove(k);
+                        self.order.retain(|item| item != k);
+                    } else {
+                        self.entries.get_mut(k).unwrap().0 = Some(val);
+                        self.entries.get_mut(k).unwrap().1 = size;
+                        self.bytes += size;
+                        while self.bytes > self.budget {
+                            let Some(pos) = self.order.iter().position(|ik| self.entries[ik].1 > 0)
+                            else {
+                                break;
+                            };
+                            let evicted = self.order.remove(pos).unwrap();
+                            if let Some((_, b)) = self.entries.remove(&evicted) {
+                                self.bytes -= b;
+                            }
+                        }
+                    }
+                }
+                true
+            }
+        }
+
+        for (budget, capacity) in [(0, 0), (8, 1), (24, 4)] {
+            let opt = Cache::<String, Vec<f32>>::new(budget, capacity);
+            let mut reference = RefCache::<String, Vec<f32>>::new(budget, capacity);
+
+            let special_payload = vec![
+                0.0_f32,
+                -0.0_f32,
+                f32::NAN,
+                f32::from_bits(0xffc0_0123),
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::MIN_POSITIVE,
+            ];
+            type OpCase<'a> = (Option<&'a str>, Result<Vec<f32>, &'a str>, usize);
+            let ops: Vec<OpCase<'_>> = vec![
+                (None, Ok(special_payload.clone()), 4),
+                (Some(""), Ok(special_payload.clone()), 8),
+                (Some("storm-θe-500mb-⚡"), Ok(vec![-0.0, 1.5]), 8),
+                (Some(""), Ok(vec![9.0]), 8),
+                (Some("dup-fail-alpha"), Err("decode error: dp < 0"), 8),
+                (Some("oversized-beta"), Ok(vec![1.0; 16]), 64),
+                (Some("evict-1"), Ok(special_payload.clone()), 8),
+                (Some("evict-2"), Ok(vec![-0.0_f32, f32::NEG_INFINITY]), 16),
+                (Some("storm-θe-500mb-⚡"), Ok(special_payload.clone()), 8),
+                (Some("evict-2"), Ok(vec![]), 0),
+            ];
+
+            for (raw_key, res, sz) in ops {
+                let key_opt = raw_key.map(str::to_owned);
+                let ref_leader = reference.reserve_and_complete(
+                    key_opt.clone(),
+                    res.clone().map_err(str::to_owned),
+                    sz,
+                );
+                let ticket = opt.reserve(key_opt);
+                assert_eq!(ticket.leader, ref_leader);
+                if ticket.leader {
+                    ticket.complete(res.clone().map_err(str::to_owned), sz);
+                    if let Ok(expected) = &res {
+                        let got = ticket.wait(|| Ok(false)).unwrap();
+                        let got_bits: Vec<u32> = got.iter().map(|v| v.to_bits()).collect();
+                        let exp_bits: Vec<u32> = expected.iter().map(|v| v.to_bits()).collect();
+                        assert_eq!(got_bits, exp_bits);
+                    } else {
+                        assert_eq!(
+                            ticket.wait(|| Ok(false)),
+                            Err(WaitError::Failed(res.unwrap_err().to_owned()))
+                        );
+                    }
+                } else {
+                    let got = ticket.wait(|| Ok(false)).unwrap();
+                    let exp = reference.entries[raw_key.unwrap()]
+                        .0
+                        .as_ref()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap();
+                    let got_bits: Vec<u32> = got.iter().map(|v| v.to_bits()).collect();
+                    let exp_bits: Vec<u32> = exp.iter().map(|v| v.to_bits()).collect();
+                    assert_eq!(got_bits, exp_bits);
+                }
+                let st = opt.state.lock().unwrap();
+                assert_eq!(st.bytes, reference.bytes);
+                assert_eq!(st.entries.len(), reference.entries.len());
+            }
+        }
+
+        // Regression test: u128 total accumulator avoids usize overflow at usize::MAX budget.
+        let max_cache = Cache::<u8, u8>::new(usize::MAX, 4);
+        max_cache.reserve(Some(1)).complete(Ok(1), usize::MAX - 10);
+        max_cache.reserve(Some(2)).complete(Ok(2), 20);
+        assert!(max_cache.reserve(Some(1)).leader);
+        assert!(!max_cache.reserve(Some(2)).leader);
+        assert_eq!(max_cache.state.lock().unwrap().bytes, 20);
     }
 }

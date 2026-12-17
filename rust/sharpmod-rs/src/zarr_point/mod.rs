@@ -137,18 +137,20 @@ fn hrrr_surface_plan<'py>(
     let mut absent = Vec::new();
     if let Ok(path_dict) = paths.cast::<PyDict>() {
         for (field, key_obj) in path_dict.iter() {
-            let key_py = key_obj.cast::<PyString>().ok();
-            let owned_key;
-            let key_str = if let Some(s) = key_py {
-                s.to_str()?
+            if let Ok(s) = key_obj.cast::<PyString>() {
+                let key_str = s.to_str()?;
+                if let Some(value) = metadata.get_item(s)?.filter(|v| !v.is_none()) {
+                    arrays.set_item(field, (key_str.trim_end_matches("/.zarray"), value))?;
+                } else {
+                    absent.push(field.extract::<String>()?);
+                }
             } else {
-                owned_key = key_obj.extract::<String>()?;
-                owned_key.as_str()
-            };
-            if let Some(value) = metadata.get_item(key_str)?.filter(|v| !v.is_none()) {
-                arrays.set_item(field, (key_str.trim_end_matches("/.zarray"), value))?;
-            } else {
-                absent.push(field.extract::<String>()?);
+                let key_owned = key_obj.extract::<String>()?;
+                if let Some(value) = metadata.get_item(&key_owned)?.filter(|v| !v.is_none()) {
+                    arrays.set_item(field, (key_owned.trim_end_matches("/.zarray"), value))?;
+                } else {
+                    absent.push(field.extract::<String>()?);
+                }
             }
         }
     } else {

@@ -74,11 +74,7 @@ impl Subsets {
     fn observe(&self, model: &str, seconds: f64) {
         let mut times = self.times.lock().unwrap();
         if let Some(value) = times.get_mut(model) {
-            value.1 = if value.0 == 0 {
-                seconds
-            } else {
-                0.75 * value.1 + 0.25 * seconds
-            };
+            value.1 = 0.75 * value.1 + 0.25 * seconds;
             value.0 = value.0.saturating_add(1);
             return;
         }

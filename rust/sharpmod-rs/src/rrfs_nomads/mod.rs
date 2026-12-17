@@ -85,7 +85,7 @@ pub(crate) fn lookup_domain(raw: &str) -> Option<RrfsDomainSpec> {
         let mut len = 0usize;
         let mut prev_space = true;
         for &b in raw.as_bytes() {
-            if b.is_ascii_whitespace() || b == b'_' || b == b'-' {
+            if b.is_ascii_whitespace() || b == 0x0B || b == b'_' || b == b'-' {
                 if !prev_space {
                     if len >= buf.len() {
                         return None;
@@ -314,6 +314,7 @@ mod domain_tests {
     fn lookup_domain_handles_ascii_separators_unicode_and_overlong_keys() {
         assert_eq!(lookup_domain("north-america").unwrap().tag, "na");
         assert_eq!(lookup_domain("  __Puerto__Rico__ ").unwrap().tag, "pr");
+        assert_eq!(lookup_domain("puerto\x0Brico").unwrap().tag, "pr");
         assert_eq!(lookup_domain("ALAS\u{212A}A").unwrap().tag, "ak");
         assert!(lookup_domain("very-long-invalid-domain-name-that-exceeds-stack-buf").is_none());
         assert!(lookup_domain("unknown").is_none());

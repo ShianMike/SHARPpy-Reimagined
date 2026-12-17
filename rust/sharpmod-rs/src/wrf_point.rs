@@ -26,10 +26,10 @@ fn column(
     }
     let array = ds.get_item(name)?;
     let dims = array.getattr(pyo3::intern!(py, "dims"))?;
-    let n_dims = dims.len()?;
+    let dims_vec: Vec<Bound<'_, PyAny>> = dims.try_iter()?.collect::<PyResult<_>>()?;
+    let n_dims = dims_vec.len();
     let selected = PyDict::new(py);
-    for (index, dim_obj) in dims.try_iter()?.enumerate() {
-        let dim_obj = dim_obj?;
+    for (index, dim_obj) in dims_vec.into_iter().enumerate() {
         let dim = dim_obj.cast::<PyString>()?.to_str()?;
         if dim == "Time" {
             selected.set_item(&dim_obj, time)?;

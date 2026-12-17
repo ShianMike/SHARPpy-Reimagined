@@ -118,27 +118,20 @@ fn wrf_stagger_handles_fortran_contiguous_and_c_contiguous_2d_arrays() {
                 r#"
 import numpy as np
 from types import SimpleNamespace
-from sharpmod.tests.test_wrf_workflow import _wrf_dataset
 
-ds = _wrf_dataset()
-class FortranVar:
-    def __init__(self, inner, vals):
-        self._inner = inner
-        self.dims = inner.dims
-        self._vals = vals
+class StaggerVar:
+    def __init__(self, values, dims=('bottom_top', 'west_east_stag')):
+        self._values = values
+        self.dims = dims
     def isel(self, *args, **kwargs):
-        sel = self._inner.isel(*args, **kwargs)
-        vals = np.asfortranarray(sel.values) if sel.values.ndim >= 2 else sel.values
-        return SimpleNamespace(values=vals)
+        return SimpleNamespace(values=self._values)
 
-u_f = FortranVar(ds['U'], ds['U'].values)
-ds_f = {k: ds[k] for k in ds.data_vars}
-ds_f['U'] = u_f
-ds_f['XLAT'] = ds['XLAT']
-ds_f['XLONG'] = ds['XLONG']
-ds_f['Times'] = ds['Times']
-class MapWrap(dict):
-    pass
+vals = np.array([[1.0, 3.0], [10.0, 30.0], [100.0, 300.0]])
+ds = {
+    'U_C': StaggerVar(np.ascontiguousarray(vals)),
+    'U_F': StaggerVar(np.asfortranarray(vals)),
+    'U_GEN': StaggerVar(np.asfortranarray(vals), dims=(d for d in ('bottom_top', 'west_east_stag'))),
+}
 "#,
             )
             .unwrap(),
@@ -151,10 +144,12 @@ class MapWrap(dict):
             numpy,
         };
         let ds = scope.get_item("ds")?.unwrap();
-        let ds_f = scope.get_item("ds_f")?.unwrap();
-        let c_u = column(&npy, &ds, pyo3::intern!(py, "U"), 0, 1, 1, Some("x"))?.unwrap();
-        let f_u = column(&npy, &ds_f, pyo3::intern!(py, "U"), 0, 1, 1, Some("x"))?.unwrap();
-        assert_eq!(c_u, f_u);
+        let c_u = column(&npy, &ds, pyo3::intern!(py, "U_C"), 0, 1, 1, Some("x"))?.unwrap();
+        let f_u = column(&npy, &ds, pyo3::intern!(py, "U_F"), 0, 1, 1, Some("x"))?.unwrap();
+        let g_u = column(&npy, &ds, pyo3::intern!(py, "U_GEN"), 0, 1, 1, Some("x"))?.unwrap();
+        assert_eq!(c_u, vec![2.0, 20.0, 200.0]);
+        assert_eq!(f_u, vec![2.0, 20.0, 200.0]);
+        assert_eq!(g_u, vec![2.0, 20.0, 200.0]);
         Ok(())
     })
     .unwrap();

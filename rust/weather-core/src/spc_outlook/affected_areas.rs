@@ -271,22 +271,37 @@ mod tests {
             [f64::NAN, 36.0]
         ));
 
-        // Line-only border contact outside the state must not trigger false state hits.
-        let wy_north = conus_state_boundaries()
+        // Line-only border contact strictly inside Oklahoma's bounding box exercises
+        // contains_strict_even_odd + i_overlay fallback without short-circuiting.
+        let ok_boundary = conus_state_boundaries()
             .iter()
             .find(|boundary| {
                 STATES
                     .iter()
-                    .any(|&(id, name)| id == boundary.state && name == "Wyoming")
+                    .any(|&(id, name)| id == boundary.state && name == "Oklahoma")
             })
-            .unwrap()
-            .bounds[3];
-        let north_of_wyoming = risk(
+            .unwrap();
+        let panhandle_south = ok_boundary
+            .points
+            .iter()
+            .filter(|&&[x, _]| (-102.6..=-100.4).contains(&x))
+            .map(|&[_, y]| y)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            panhandle_south > ok_boundary.bounds[2] + 1.0
+                && panhandle_south < ok_boundary.bounds[3]
+        );
+        let tx_panhandle = risk(
             1,
             false,
-            vec![rectangle([-109.0, -106.0, wy_north, wy_north + 1.0])],
+            vec![rectangle([
+                -102.5,
+                -100.5,
+                panhandle_south - 0.5,
+                panhandle_south,
+            ])],
         );
-        assert!(!highest_risk_states(&[north_of_wyoming]).contains(&"Wyoming"));
+        assert_eq!(highest_risk_states(&[tx_panhandle]), vec!["Texas"]);
 
         // Narrow sliver (< CERT_MARGIN) fails the fast certificate yet matches via i_overlay fallback.
         let sliver_ring = rectangle([-98.0, -97.999, 35.0, 35.5]);

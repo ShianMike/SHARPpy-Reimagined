@@ -158,6 +158,19 @@ mod tests {
             ordered_indices(&columns),
             Err(DecodeError::Parse(_))
         ));
+
+        let fast_too_few = [
+            vec![1010., 925.],
+            vec![30., MISSING],
+            vec![20.; 2],
+            vec![15.; 2],
+            vec![180.; 2],
+            vec![10.; 2],
+        ];
+        assert!(matches!(
+            ordered_indices(&fast_too_few),
+            Err(DecodeError::Parse(_))
+        ));
     }
 
     #[test]

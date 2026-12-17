@@ -563,4 +563,16 @@ fn parse_inventory_fallback_and_sorted_unsorted_merge_match() {
         merge_map_ranges_bounded(&[(u64::MAX - 2, 10), (10, 5)], 0, 100),
         Err(Error::Invalid(_))
     ));
+    assert!(matches!(
+        merge_map_ranges_bounded(&[(u64::MAX - 2, 10), (10, 501)], 0, 500),
+        Err(Error::Budget)
+    ));
+    assert!(matches!(
+        merge_map_ranges_bounded(&[(u64::MAX - 2, 10), (u64::MAX, 501)], 0, 500),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        merge_map_ranges_bounded(&[(u64::MAX - 2, 501)], 0, 500),
+        Err(Error::Budget)
+    ));
 }

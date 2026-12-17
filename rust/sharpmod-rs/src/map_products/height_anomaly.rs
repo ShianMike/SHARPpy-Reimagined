@@ -94,7 +94,15 @@ fn derive_hgt500_anomaly<'py>(
         .extract()?;
     let valid_time = OffsetDateTime::from_unix_timestamp(timestamp)
         .map_err(|error| PyValueError::new_err(format!("invalid forecast valid time: {error}")))?;
-    let values: Vec<f32> = array.iter().copied().collect();
+    let values: Vec<f32> = if let Some(slice) = array.as_slice() {
+        slice.to_vec()
+    } else {
+        let mut buf = Vec::with_capacity(rows * cols);
+        for row in array.rows() {
+            buf.extend(row.iter().copied());
+        }
+        buf
+    };
     let output = py.detach(move || {
         let climo = hgt500_climatology::evaluate_grid(valid_time);
         let weights = hgt500_climatology::lon_weights(cols);
@@ -240,5 +248,36 @@ mod tests {
         ] {
             assert_eq!(stops[index], expected, "stop {index}");
         }
+    }
+
+    #[test]
+    fn derive_hgt500_anomaly_matches_across_contiguous_and_strided_layouts() {
+        use numpy::{PyArrayMethods, PyUntypedArrayMethods};
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let c_grid = Array2::from_shape_fn((37, 72), |(r, c)| 5400.0 + (r * 3 + c) as f32);
+            let t_source = Array2::from_shape_fn((72, 37), |(c, r)| 5400.0 + (r * 3 + c) as f32);
+
+            let c_fields = PyDict::new(py);
+            c_fields.set_item("hgt500", c_grid.into_pyarray(py))?;
+            c_fields.set_item("__valid_time", 1_764_072_000_i64)?;
+
+            let s_fields = PyDict::new(py);
+            s_fields.set_item("hgt500", t_source.reversed_axes().into_pyarray(py))?;
+            s_fields.set_item("__valid_time", 1_764_072_000_i64)?;
+
+            let out_c = derive_hgt500_anomaly(py, &c_fields)?.readonly();
+            let out_s = derive_hgt500_anomaly(py, &s_fields)?.readonly();
+            assert_eq!(out_c.shape(), &[37, 72]);
+            assert_eq!(out_s.shape(), &[37, 72]);
+            assert!(out_c
+                .as_array()
+                .iter()
+                .map(|v| v.to_bits())
+                .eq(out_s.as_array().iter().map(|v| v.to_bits())));
+            Ok(())
+        })
+        .unwrap();
     }
 }

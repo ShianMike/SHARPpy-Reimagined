@@ -278,6 +278,286 @@ pub(crate) enum TileDecodeError {
     MalformedJson,
 }
 
+const MAX_JSON_DEPTH: usize = 128;
+
+enum ParsedNumber {
+    I64(i64),
+    NonI64,
+}
+
+struct AsciiJsonScanner<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> AsciiJsonScanner<'a> {
+    #[inline]
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    #[inline]
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    #[inline]
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn expect_literal(&mut self, lit: &[u8]) -> Result<(), TileDecodeError> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Ok(())
+        } else {
+            Err(TileDecodeError::MalformedJson)
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, TileDecodeError> {
+        let slice = self
+            .bytes
+            .get(self.pos..self.pos + 4)
+            .ok_or(TileDecodeError::MalformedJson)?;
+        let mut val = 0u16;
+        for &b in slice {
+            let digit = match b {
+                b'0'..=b'9' => b - b'0',
+                b'a'..=b'f' => b - b'a' + 10,
+                b'A'..=b'F' => b - b'A' + 10,
+                _ => return Err(TileDecodeError::MalformedJson),
+            };
+            val = (val << 4) | u16::from(digit);
+        }
+        self.pos += 4;
+        Ok(val)
+    }
+
+    fn skip_string(&mut self) -> Result<(), TileDecodeError> {
+        if self.peek() != Some(b'"') {
+            return Err(TileDecodeError::MalformedJson);
+        }
+        self.pos += 1;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b == b'"' {
+                self.pos += 1;
+                return Ok(());
+            }
+            if b < 0x20 {
+                return Err(TileDecodeError::MalformedJson);
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                let esc = *self
+                    .bytes
+                    .get(self.pos)
+                    .ok_or(TileDecodeError::MalformedJson)?;
+                self.pos += 1;
+                match esc {
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err(TileDecodeError::MalformedJson);
+                        }
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                return Err(TileDecodeError::MalformedJson);
+                            }
+                            self.pos += 2;
+                            let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err(TileDecodeError::MalformedJson);
+                            }
+                        }
+                    }
+                    _ => return Err(TileDecodeError::MalformedJson),
+                }
+            } else {
+                self.pos += 1;
+            }
+        }
+        Err(TileDecodeError::MalformedJson)
+    }
+
+    fn parse_number(&mut self) -> Result<ParsedNumber, TileDecodeError> {
+        let start = self.pos;
+        let negative = if self.peek() == Some(b'-') {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        let first = *self
+            .bytes
+            .get(self.pos)
+            .ok_or(TileDecodeError::MalformedJson)?;
+        let mut acc = 0u64;
+        let mut int_overflow = false;
+        match first {
+            b'0' => {
+                self.pos += 1;
+                if self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
+                    return Err(TileDecodeError::MalformedJson);
+                }
+            }
+            b'1'..=b'9' => {
+                acc = u64::from(first - b'0');
+                self.pos += 1;
+                while let Some(&b) = self.bytes.get(self.pos) {
+                    if !b.is_ascii_digit() {
+                        break;
+                    }
+                    self.pos += 1;
+                    if !int_overflow {
+                        if let Some(next) = acc
+                            .checked_mul(10)
+                            .and_then(|v| v.checked_add(u64::from(b - b'0')))
+                        {
+                            acc = next;
+                        } else {
+                            int_overflow = true;
+                        }
+                    }
+                }
+            }
+            _ => return Err(TileDecodeError::MalformedJson),
+        }
+
+        let mut is_float = false;
+        if self.peek() == Some(b'.') {
+            is_float = true;
+            self.pos += 1;
+            let frac_start = self.pos;
+            while self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += 1;
+            }
+            if self.pos == frac_start {
+                return Err(TileDecodeError::MalformedJson);
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let exp_start = self.pos;
+            while self.bytes.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Err(TileDecodeError::MalformedJson);
+            }
+        }
+
+        if !is_float && !int_overflow {
+            if negative {
+                if acc == 0 {
+                    // serde_json represents `-0` as N::Float(-0.0), so Value::as_i64() is None.
+                    return Ok(ParsedNumber::NonI64);
+                }
+                let min_abs = (i64::MAX as u64) + 1;
+                if acc < min_abs {
+                    return Ok(ParsedNumber::I64(-(acc as i64)));
+                } else if acc == min_abs {
+                    return Ok(ParsedNumber::I64(i64::MIN));
+                }
+            } else if acc <= i64::MAX as u64 {
+                return Ok(ParsedNumber::I64(acc as i64));
+            } else {
+                // Fits in u64 (> i64::MAX), valid serde_json PosInt whose as_i64() is None.
+                return Ok(ParsedNumber::NonI64);
+            }
+        }
+
+        // Fallback to serde_json number validation so floats, integer overflows,
+        // and extreme exponents match serde_json's accept/reject boundary 100%.
+        serde_json::from_slice::<serde_json::Number>(&self.bytes[start..self.pos])
+            .map_err(|_| TileDecodeError::MalformedJson)?;
+        Ok(ParsedNumber::NonI64)
+    }
+
+    fn skip_value(&mut self, remaining_depth: usize) -> Result<(), TileDecodeError> {
+        self.skip_ws();
+        match self.peek().ok_or(TileDecodeError::MalformedJson)? {
+            b'n' => self.expect_literal(b"null"),
+            b't' => self.expect_literal(b"true"),
+            b'f' => self.expect_literal(b"false"),
+            b'"' => self.skip_string(),
+            b'-' | b'0'..=b'9' => {
+                self.parse_number()?;
+                Ok(())
+            }
+            b'[' => {
+                let next_depth = remaining_depth
+                    .checked_sub(1)
+                    .ok_or(TileDecodeError::MalformedJson)?;
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                loop {
+                    self.skip_value(next_depth)?;
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => {
+                            self.pos += 1;
+                        }
+                        Some(b']') => {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        _ => return Err(TileDecodeError::MalformedJson),
+                    }
+                }
+            }
+            b'{' => {
+                let next_depth = remaining_depth
+                    .checked_sub(1)
+                    .ok_or(TileDecodeError::MalformedJson)?;
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                loop {
+                    self.skip_ws();
+                    self.skip_string()?;
+                    self.skip_ws();
+                    if self.peek() != Some(b':') {
+                        return Err(TileDecodeError::MalformedJson);
+                    }
+                    self.pos += 1;
+                    self.skip_value(next_depth)?;
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => {
+                            self.pos += 1;
+                        }
+                        Some(b'}') => {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        _ => return Err(TileDecodeError::MalformedJson),
+                    }
+                }
+            }
+            _ => Err(TileDecodeError::MalformedJson),
+        }
+    }
+}
+
 /// Port of the bundled county tile decoder (``_county_tile_lines_cached``):
 /// an ASCII JSON payload of delta-encoded ``1e-5``-degree integer paths.
 ///
@@ -296,59 +576,152 @@ pub(crate) fn decode_county_tile_core(
     if !payload.is_ascii() {
         return Err(TileDecodeError::NonAscii);
     }
-    let raw: serde_json::Value =
-        serde_json::from_slice(payload).map_err(|_| TileDecodeError::MalformedJson)?;
-    let serde_json::Value::Array(raw_lines) = raw else {
-        return Ok(Vec::new());
-    };
-    if raw_lines.len() > MAX_TILE_LINES {
+    let mut scanner = AsciiJsonScanner::new(payload);
+    scanner.skip_ws();
+    if scanner.peek() != Some(b'[') {
+        scanner.skip_value(MAX_JSON_DEPTH - 1)?;
+        scanner.skip_ws();
+        if scanner.pos != payload.len() {
+            return Err(TileDecodeError::MalformedJson);
+        }
         return Ok(Vec::new());
     }
+    scanner.pos += 1;
+    scanner.skip_ws();
+    if scanner.peek() == Some(b']') {
+        scanner.pos += 1;
+        scanner.skip_ws();
+        if scanner.pos != payload.len() {
+            return Err(TileDecodeError::MalformedJson);
+        }
+        return Ok(Vec::new());
+    }
+
     // float(10 ** 5): powi multiplies out exactly, like Python's literal.
     let scale = 10.0f64.powi(TILE_COORDINATE_PRECISION);
     let lon_min = tile_lon as f64 - TILE_POINT_MARGIN_WEST;
     let lon_max = tile_lon as f64 + TILE_POINT_MARGIN_EAST;
     let lat_min = tile_lat as f64 - TILE_POINT_MARGIN_WEST;
     let lat_max = tile_lat as f64 + TILE_POINT_MARGIN_EAST;
+
     let mut lines: Vec<Line> = Vec::new();
-    for raw_line in &raw_lines {
-        let serde_json::Value::Array(values) = raw_line else {
-            continue;
-        };
-        if values.len() < 4 || values.len() % 2 != 0 || values.len() > MAX_LINE_VALUES {
-            continue;
+    let mut scratch: Line = Vec::new();
+    let mut raw_line_count = 0usize;
+    let mut tile_overflowed = false;
+
+    loop {
+        scanner.skip_ws();
+        raw_line_count += 1;
+        if !tile_overflowed && raw_line_count > MAX_TILE_LINES {
+            tile_overflowed = true;
+            lines = Vec::new();
+            scratch = Vec::new();
         }
-        let Some(deltas) = values
-            .iter()
-            .map(|value| match value {
-                // bool is an int subclass in Python, so True decodes as 1.
-                serde_json::Value::Bool(flag) => Some(i64::from(*flag)),
-                serde_json::Value::Number(number) => number.as_i64(),
-                _ => None,
-            })
-            .collect::<Option<Vec<i64>>>()
-        else {
-            continue;
-        };
-        let mut lon = deltas[0] as i128;
-        let mut lat = deltas[1] as i128;
-        let mut points: Line = Vec::with_capacity(values.len() / 2);
-        points.push((lon as f64 / scale, lat as f64 / scale));
-        let mut index = 2;
-        while index < deltas.len() {
-            lon += deltas[index] as i128;
-            lat += deltas[index + 1] as i128;
-            index += 2;
-            points.push((lon as f64 / scale, lat as f64 / scale));
+        if scanner.peek() == Some(b'[') && !tile_overflowed {
+            scanner.pos += 1;
+            scanner.skip_ws();
+            if scanner.peek() == Some(b']') {
+                scanner.pos += 1;
+            } else {
+                scratch.clear();
+                let mut line_valid = true;
+                let mut value_count = 0usize;
+                let mut lon = 0i128;
+                let mut lat = 0i128;
+                let mut pending_dx = 0i64;
+                loop {
+                    scanner.skip_ws();
+                    let delta_opt = match scanner.peek().ok_or(TileDecodeError::MalformedJson)? {
+                        b'-' | b'0'..=b'9' => match scanner.parse_number()? {
+                            ParsedNumber::I64(v) => Some(v),
+                            ParsedNumber::NonI64 => None,
+                        },
+                        b't' => {
+                            scanner.expect_literal(b"true")?;
+                            Some(1)
+                        }
+                        b'f' => {
+                            scanner.expect_literal(b"false")?;
+                            Some(0)
+                        }
+                        _ => {
+                            scanner.skip_value(MAX_JSON_DEPTH - 3)?;
+                            None
+                        }
+                    };
+                    value_count += 1;
+                    if value_count > MAX_LINE_VALUES {
+                        line_valid = false;
+                        scratch.clear();
+                    }
+                    if let Some(delta) = delta_opt {
+                        if line_valid {
+                            if value_count & 1 == 1 {
+                                pending_dx = delta;
+                            } else {
+                                if value_count == 2 {
+                                    lon = i128::from(pending_dx);
+                                    lat = i128::from(delta);
+                                } else {
+                                    lon += i128::from(pending_dx);
+                                    lat += i128::from(delta);
+                                }
+                                let point_lon = lon as f64 / scale;
+                                let point_lat = lat as f64 / scale;
+                                if lon_min <= point_lon
+                                    && point_lon <= lon_max
+                                    && lat_min <= point_lat
+                                    && point_lat <= lat_max
+                                {
+                                    scratch.push((point_lon, point_lat));
+                                } else {
+                                    line_valid = false;
+                                    scratch.clear();
+                                }
+                            }
+                        }
+                    } else {
+                        line_valid = false;
+                        scratch.clear();
+                    }
+                    scanner.skip_ws();
+                    match scanner.peek() {
+                        Some(b',') => {
+                            scanner.pos += 1;
+                        }
+                        Some(b']') => {
+                            scanner.pos += 1;
+                            break;
+                        }
+                        _ => return Err(TileDecodeError::MalformedJson),
+                    }
+                }
+                if line_valid && value_count >= 4 && (value_count & 1 == 0) {
+                    lines.push(std::mem::take(&mut scratch));
+                } else {
+                    scratch.clear();
+                }
+            }
+        } else {
+            scanner.skip_value(MAX_JSON_DEPTH - 2)?;
         }
-        if points.iter().all(|&(point_lon, point_lat)| {
-            lon_min <= point_lon
-                && point_lon <= lon_max
-                && lat_min <= point_lat
-                && point_lat <= lat_max
-        }) {
-            lines.push(points);
+
+        scanner.skip_ws();
+        match scanner.peek() {
+            Some(b',') => {
+                scanner.pos += 1;
+            }
+            Some(b']') => {
+                scanner.pos += 1;
+                break;
+            }
+            _ => return Err(TileDecodeError::MalformedJson),
         }
+    }
+
+    scanner.skip_ws();
+    if scanner.pos != payload.len() {
+        return Err(TileDecodeError::MalformedJson);
     }
     Ok(lines)
 }
@@ -419,19 +792,29 @@ pub(crate) fn filter_global_lines_core(
         if line.is_empty() {
             continue;
         }
-        let adjusted: Line = line
-            .iter()
-            .map(|&(lon, lat)| (longitude_near_core(lon, center), lat))
-            .collect();
-        let (mut line_west, mut line_south) = adjusted[0];
-        let (mut line_east, mut line_north) = adjusted[0];
-        for &(point_lon, point_lat) in &adjusted[1..] {
-            line_west = py_min(line_west, point_lon);
-            line_east = py_max(line_east, point_lon);
+        let mut line_south = line[0].1;
+        let mut line_north = line_south;
+        for &(_, point_lat) in &line[1..] {
             line_south = py_min(line_south, point_lat);
             line_north = py_max(line_north, point_lat);
         }
-        if line_east >= west && line_west <= east && line_north >= south && line_south <= north {
+        if !(line_north >= south && line_south <= north) {
+            continue;
+        }
+        let first_lon = longitude_near_core(line[0].0, center);
+        let mut line_west = first_lon;
+        let mut line_east = first_lon;
+        for &(lon, _) in &line[1..] {
+            let point_lon = longitude_near_core(lon, center);
+            line_west = py_min(line_west, point_lon);
+            line_east = py_max(line_east, point_lon);
+        }
+        if line_east >= west && line_west <= east {
+            let mut adjusted = Vec::with_capacity(line.len());
+            adjusted.push((first_lon, line[0].1));
+            for &(lon, lat) in &line[1..] {
+                adjusted.push((longitude_near_core(lon, center), lat));
+            }
             matches.push(adjusted);
         }
     }
@@ -1389,5 +1772,205 @@ mod tests {
         assert!(!inside);
         assert_eq!(x, rect.0 + MARKER_EDGE_MARGIN);
         assert_eq!(y, rect.1 + MARKER_EDGE_MARGIN);
+    }
+
+    fn reference_decode_county_tile(
+        payload: &[u8],
+        tile_lon: i64,
+        tile_lat: i64,
+    ) -> Result<Vec<Line>, TileDecodeError> {
+        if !payload.is_ascii() {
+            return Err(TileDecodeError::NonAscii);
+        }
+        let raw: serde_json::Value =
+            serde_json::from_slice(payload).map_err(|_| TileDecodeError::MalformedJson)?;
+        let serde_json::Value::Array(raw_lines) = raw else {
+            return Ok(Vec::new());
+        };
+        if raw_lines.len() > MAX_TILE_LINES {
+            return Ok(Vec::new());
+        }
+        let scale = 10.0f64.powi(TILE_COORDINATE_PRECISION);
+        let lon_min = tile_lon as f64 - TILE_POINT_MARGIN_WEST;
+        let lon_max = tile_lon as f64 + TILE_POINT_MARGIN_EAST;
+        let lat_min = tile_lat as f64 - TILE_POINT_MARGIN_WEST;
+        let lat_max = tile_lat as f64 + TILE_POINT_MARGIN_EAST;
+        let mut lines: Vec<Line> = Vec::new();
+        for raw_line in &raw_lines {
+            let serde_json::Value::Array(values) = raw_line else {
+                continue;
+            };
+            if values.len() < 4 || values.len() % 2 != 0 || values.len() > MAX_LINE_VALUES {
+                continue;
+            }
+            let Some(deltas) = values
+                .iter()
+                .map(|value| match value {
+                    serde_json::Value::Bool(flag) => Some(i64::from(*flag)),
+                    serde_json::Value::Number(number) => number.as_i64(),
+                    _ => None,
+                })
+                .collect::<Option<Vec<i64>>>()
+            else {
+                continue;
+            };
+            let mut lon = deltas[0] as i128;
+            let mut lat = deltas[1] as i128;
+            let mut points: Line = Vec::with_capacity(values.len() / 2);
+            points.push((lon as f64 / scale, lat as f64 / scale));
+            let mut index = 2;
+            while index < deltas.len() {
+                lon += deltas[index] as i128;
+                lat += deltas[index + 1] as i128;
+                index += 2;
+                points.push((lon as f64 / scale, lat as f64 / scale));
+            }
+            if points.iter().all(|&(point_lon, point_lat)| {
+                lon_min <= point_lon
+                    && point_lon <= lon_max
+                    && lat_min <= point_lat
+                    && point_lat <= lat_max
+            }) {
+                lines.push(points);
+            }
+        }
+        Ok(lines)
+    }
+
+    #[test]
+    fn county_tile_streaming_scanner_matches_serde_json_reference_across_edge_cases() {
+        let mut cases: Vec<Vec<u8>> = vec![
+            b"[]".to_vec(),
+            b" [ [ -0 , 0 , 50000 , 50000 ] ] ".to_vec(),
+            b"[[-0.0, 0, 0, 0], [0, 0, 10, 10]]".to_vec(),
+            b"[[1e2, 0, 0, 0], [0, 0, 10, 10]]".to_vec(),
+            b"[[9223372036854775807, 0, 0, 0]]".to_vec(),
+            b"[[-9223372036854775808, 0, 0, 0]]".to_vec(),
+            b"[[9223372036854775808, 0, 0, 0], [0, 0, 5, 5]]".to_vec(),
+            b"[[99999999999999999999999999999, 0, 0, 0], [0, 0, 5, 5]]".to_vec(),
+            b"[[1e400, 0, 0, 0]]".to_vec(),
+            b"[[-1e400, 0, 0, 0]]".to_vec(),
+            b"[[01, 0, 0, 0]]".to_vec(),
+            b"[[-01, 0, 0, 0]]".to_vec(),
+            b"[[+1, 0, 0, 0]]".to_vec(),
+            b"[[1., 0, 0, 0]]".to_vec(),
+            b"[[.5, 0, 0, 0]]".to_vec(),
+            b"[[1e, 0, 0, 0]]".to_vec(),
+            b"[[1e+, 0, 0, 0]]".to_vec(),
+            br#"[["ok\n\"\\\/\b\f\r\t\uD83D\uDE00", 1, 2, 3], [0, 0, 1, 1]]"#.to_vec(),
+            br#"[["\uD800"]]"#.to_vec(),
+            br#"[["\uDC00"]]"#.to_vec(),
+            br#"[["\uD800\u0041"]]"#.to_vec(),
+            b"[[\"\x1f\"]]".to_vec(),
+            b"\x0c[]".to_vec(),
+            b"[] 1".to_vec(),
+            b"[[0,0,0,0],]".to_vec(),
+            br#"{"a":[1,2,{"b":true,"c":null,"d":"x"}]}"#.to_vec(),
+        ];
+        // Depth limit parity around 128 levels (arrays and objects, root and inner).
+        for depth in [125, 126, 127, 128, 129, 130] {
+            cases.push(format!("{}{}", "[".repeat(depth), "]".repeat(depth)).into_bytes());
+            cases.push(format!("{}0{}", r#"{"a":"#.repeat(depth), "}".repeat(depth)).into_bytes());
+        }
+        // Malformed JSON after MAX_TILE_LINES must still be rejected.
+        let mut overflow_bad = String::from("[");
+        for _ in 0..=MAX_TILE_LINES {
+            overflow_bad.push_str("0,");
+        }
+        overflow_bad.push_str("INVALID]");
+        cases.push(overflow_bad.into_bytes());
+
+        // Extreme-exponent number tokens beside a valid line must match
+        // serde_json's accept/reject boundary 100%.
+        let accepted_extreme_exp =
+            format!("[[0,0,1,1],1{}e-1000000]", "0".repeat(1_000_000)).into_bytes();
+        assert_eq!(
+            reference_decode_county_tile(&accepted_extreme_exp, 0, 0).unwrap(),
+            vec![vec![(0.0, 0.0), (1.0e-5, 1.0e-5)]]
+        );
+        cases.push(accepted_extreme_exp);
+
+        let rejected_extreme_exp =
+            format!("[[0,0,1,1],0.{}1e1001000]", "0".repeat(1_000_000)).into_bytes();
+        assert!(matches!(
+            reference_decode_county_tile(&rejected_extreme_exp, 0, 0),
+            Err(TileDecodeError::MalformedJson)
+        ));
+        assert!(matches!(
+            decode_county_tile_core(&rejected_extreme_exp, 0, 0),
+            Err(TileDecodeError::MalformedJson)
+        ));
+        cases.push(rejected_extreme_exp);
+
+        for payload in &cases {
+            let expected = reference_decode_county_tile(payload, 0, 0);
+            let actual = decode_county_tile_core(payload, 0, 0);
+            let preview = String::from_utf8_lossy(&payload[..payload.len().min(128)]);
+            assert_eq!(
+                actual.is_ok(),
+                expected.is_ok(),
+                "ok/err mismatch for {preview:?}"
+            );
+            if let (Ok(a), Ok(e)) = (actual, expected) {
+                assert_eq!(a, e, "value mismatch for {preview:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn global_lines_filter_preserves_nan_and_antimeridian_parity() {
+        let reference =
+            |lines: &[Line], west: f64, south: f64, east: f64, north: f64| -> Vec<Line> {
+                let center = (west + east) / 2.0;
+                let mut matches = Vec::new();
+                for line in lines {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let adjusted: Line = line
+                        .iter()
+                        .map(|&(lon, lat)| (longitude_near_core(lon, center), lat))
+                        .collect();
+                    let (mut lw, mut ls) = adjusted[0];
+                    let (mut le, mut ln) = adjusted[0];
+                    for &(plon, plat) in &adjusted[1..] {
+                        lw = py_min(lw, plon);
+                        le = py_max(le, plon);
+                        ls = py_min(ls, plat);
+                        ln = py_max(ln, plat);
+                    }
+                    if le >= west && lw <= east && ln >= south && ls <= north {
+                        matches.push(adjusted);
+                    }
+                }
+                matches
+            };
+
+        let lines: Vec<Line> = vec![
+            vec![],
+            vec![(f64::NAN, 35.0), (-97.0, 35.5)],
+            vec![(-97.0, f64::NAN), (-97.2, 35.5)],
+            vec![(-97.0, 35.2), (f64::NAN, f64::NAN)],
+            vec![(179.5, 35.1), (-179.5, 35.4)],
+            vec![(-10.0, 10.0), (-9.0, 11.0)],
+            vec![(-97.5, 35.0), (-97.1, 35.8)],
+        ];
+        for bounds in [
+            (-98.0, 34.5, -96.5, 36.0),
+            (178.0, 34.5, 182.0, 36.0),
+            (f64::NAN, 34.5, -96.5, 36.0),
+            (-98.0, f64::NAN, -96.5, 36.0),
+        ] {
+            let got = filter_global_lines_core(&lines, bounds.0, bounds.1, bounds.2, bounds.3);
+            let exp = reference(&lines, bounds.0, bounds.1, bounds.2, bounds.3);
+            assert_eq!(got.len(), exp.len(), "bounds {bounds:?}");
+            for (g, e) in got.iter().zip(exp.iter()) {
+                assert_eq!(g.len(), e.len());
+                for (&(gx, gy), &(ex, ey)) in g.iter().zip(e.iter()) {
+                    assert_eq!(gx.to_bits(), ex.to_bits());
+                    assert_eq!(gy.to_bits(), ey.to_bits());
+                }
+            }
+        }
     }
 }

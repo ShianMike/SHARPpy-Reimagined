@@ -75,9 +75,40 @@ impl StationCatalog {
     }
 }
 
-fn chars_within(value: &str, low: usize, high: usize) -> bool {
-    let n = value.chars().count();
+pub(crate) fn chars_within_fast(value: &str, low: usize, high: usize) -> bool {
+    if low > high {
+        return false;
+    }
+    let len = value.len();
+    if len < low || len > high.saturating_mul(4) {
+        return false;
+    }
+    if len <= high && (low <= 1 || low.checked_mul(4).is_some_and(|min_b| len >= min_b)) {
+        return true;
+    }
+    let n = value.bytes().filter(|&b| (b as i8) >= -0x40).count();
     (low..=high).contains(&n)
+}
+
+pub(crate) fn check_text_fast(
+    field: &str,
+    value: &str,
+    low: usize,
+    high: usize,
+) -> Result<(), String> {
+    if chars_within_fast(value, low, high) {
+        Ok(())
+    } else {
+        Err(format!("{field} must be {low} to {high} characters"))
+    }
+}
+
+pub(crate) fn check_opt_text_fast(
+    field: &str,
+    value: Option<&String>,
+    high: usize,
+) -> Result<(), String> {
+    value.map_or(Ok(()), |v| check_text_fast(field, v, 0, high))
 }
 
 /// The record rule (DESIGN-contracts C4), shared by the bridge conversion and
@@ -91,7 +122,17 @@ pub fn check_record(
     lon: f64,
     src: &str,
 ) -> Result<(), &'static str> {
-    if id.trim() != id || !chars_within(id, 1, MAX_ID_CHARS) {
+    let bytes = id.as_bytes();
+    let trimmed_clean = match (bytes.first(), bytes.last()) {
+        (Some(&first), Some(&last))
+            if first > b' ' && first < 0x7f && last > b' ' && last < 0x7f =>
+        {
+            true
+        }
+        (Some(_), Some(_)) => id.trim().len() == id.len(),
+        _ => false,
+    };
+    if !trimmed_clean || !chars_within_fast(id, 1, MAX_ID_CHARS) {
         return Err("id must be 1 to 16 characters");
     }
     if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
@@ -100,11 +141,15 @@ pub fn check_record(
     if !lon.is_finite() || !(-180.0..=180.0).contains(&lon) {
         return Err("longitude must be finite and within [-180, 180]");
     }
-    if !chars_within(name, 0, MAX_NAME_CHARS) {
+    if !chars_within_fast(name, 0, MAX_NAME_CHARS) {
         return Err("name must be at most 200 characters");
     }
-    if !chars_within(src, 1, MAX_SOURCE_CHARS) {
+    if !chars_within_fast(src, 1, MAX_SOURCE_CHARS) {
         return Err("source must be 1 to 16 characters");
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "stations_tests.rs"]
+mod tests;

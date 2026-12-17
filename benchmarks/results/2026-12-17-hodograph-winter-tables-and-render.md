@@ -15,7 +15,7 @@
 | `sounding_render::request_validate_and_choice` | `1,000 ×` interactive `Request::new` validation + key/cache/choice checks | `6.9482 ms` | `1.2372 ms` | `5.62x` |
 | `interactive_profile::tie_even_stamps` | `1,000 × 8` tie-to-even `".0f"` pressure stamp formats | `2.2134 ms` | `0.4083 ms` | `5.42x` |
 | `winter_tables::escape_and_ascii_snow` | `10,000 × 5` XML text escapes + ASCII snow checks | `12.1876 ms` | `2.4175 ms` | `5.04x` |
-| `hodograph::rings_and_speed_pen` | `1 ×` ring configure + `50`-speed `PySet`/`QPen` lookups | `0.0914 ms` | `0.0319 ms` | `2.87x` |
+| `hodograph::rings_and_speed_pen` | `1 ×` ring configure + `50`-speed `PySet`/`QPen` lookups (`QColor` `fg_color`) | `0.0598 ms` | `0.0254 ms` | `2.35x` |
 | `quality_control::valid_scan_500_levels` | `5,000 × 500`-level valid profile QC scans | `21.7072 ms` | `17.2344 ms` | `1.26x` |
 
 ## End-to-End Module Workflows
@@ -23,7 +23,7 @@
 | Workflow | Workload | Base Median | Opt Median | Speedup |
 | --- | --- | ---: | ---: | ---: |
 | `winter_tables::e2e_diagnostics_svg` | `40 ×` full `diagnostics` winter table SVG renders | `13.3819 ms` | `3.8072 ms` | `3.51x` |
-| `hodograph::e2e_ring_loop_50` | `100 ×` ring configure + axes draw + `50`-ring pen lookups | `5.6910 ms` | `2.0001 ms` | `2.85x` |
+| `hodograph::e2e_ring_loop_50` | `100 ×` ring configure + axes draw + `50`-ring pen lookups (`QColor` `fg_color`) | `7.2127 ms` | `2.9426 ms` | `2.45x` |
 | `interactive_profile::e2e_120_level_geometry` | `10 ×` paired `120`-level target + inspection geometry builds | `8.9024 ms` | `4.7022 ms` | `1.89x` |
 | `sounding_render::e2e_cache_hit_and_image_read` | `200 × 256 KiB` bounded PNG read + 4-entry `OrderedDict` key scan | `14.6966 ms` | `9.2296 ms` | `1.59x` |
 | `quality_control::e2e_mixed_profiles` | `5,000 × 250`-level mixed valid/missing/out-of-range QC scans | `10.3221 ms` | `8.2981 ms` | `1.24x` |
@@ -31,11 +31,11 @@
 ## Raw 7-Sample Timings (ms)
 
 - `hodograph::rings_and_speed_pen`:
-  - `base`: `[0.0856, 0.1197, 0.1167, 0.0914, 0.0922, 0.0621, 0.0523]`
-  - `opt`: `[0.0298, 0.0396, 0.0327, 0.0324, 0.0319, 0.0309, 0.0181]`
+  - `base`: `[0.0651, 0.0639, 0.0596, 0.0598, 0.0595, 0.0594, 0.0599]`
+  - `opt`: `[0.0252, 0.0251, 0.0256, 0.0254, 0.0255, 0.0253, 0.0255]`
 - `hodograph::e2e_ring_loop_50`:
-  - `base`: `[5.6342, 6.6485, 5.6528, 5.6291, 5.6910, 5.9112, 6.5431]`
-  - `opt`: `[2.1188, 2.0983, 1.8607, 1.8441, 2.0001, 2.0155, 1.8528]`
+  - `base`: `[6.9565, 7.2377, 7.2127, 7.5519, 7.0683, 7.6404, 7.1930]`
+  - `opt`: `[3.0381, 2.9379, 2.9399, 2.9292, 2.9426, 2.9429, 2.9717]`
 - `interactive_profile::tie_even_stamps`:
   - `base`: `[2.1408, 2.0353, 2.0571, 2.2851, 2.2929, 2.4376, 2.2134]`
   - `opt`: `[0.3843, 0.3864, 0.4083, 0.4008, 0.4372, 0.4685, 0.4235]`
@@ -64,7 +64,7 @@
 ## Memory & Allocation Tradeoffs
 
 - `winter_view/tables.rs`: writes XML-escaped strings directly into a pre-reserved `12 KiB` SVG buffer without intermediate `String::replace` allocations, checks ASCII `ptype` for `"snow"` without lowercasing, batches all 10 split-row measurements and the footer metric probe into a single `QSvgRenderer.load` call using interned identifiers, and caches wrapped footer columns per `(renderer_class, probe_width)` pair.
-- `hodograph.rs`: pre-sizes `rings()` output vectors once, avoids per-call `String` extraction on `wind_units`, builds `_sharpmod_hodo_ring_labels` from the already-computed `rings` slice when label and ring increments match, uses `PySet::contains` fast paths, and caches 0.72-alpha speed-label `QPen` instances per `(QPen_class, QColor_class, fg_color_str)` tuple with bounded eviction.
+- `hodograph.rs`: pre-sizes `rings()` output vectors once, avoids per-call `String` extraction on `wind_units`, builds `_sharpmod_hodo_ring_labels` from the already-computed `rings` slice when label and ring increments match, uses `PySet::contains` fast paths, and caches 0.72-alpha speed-label `QPen` instances per `(QPen_class, QColor_class, QColor_rgba_bits | fg_color_str)` tuple with bounded eviction.
 - `interactive_profile/geometry.rs`: destructures profile columns instead of collecting per-level `Vec<Option<f64>>`, binds `pres_to_pix`/`tmpc_to_pix`/`uv_to_pix` lazily once per call, clips coordinates prior to building Python dicts/labels, formats tie-to-even `".0f"` pressure stamps in Rust for `|p| < 2^52` once per level, constructs field dicts directly in Rust, and accumulates `inspection` level rows in a single typed `Vec` before sorting.
 - `quality_control.rs`: hoists missing-sentinel branching out of the per-level loop via generic specialization, replaces `Option<f64>` tracking with `±Inf` sentinels, pre-slices columns for bounds-check elimination, and returns an empty `Vec` on clean profiles without building a temporary array.
 - `sounding_render/mod.rs` & `files.rs`: pre-sizes `Vec::with_capacity` in `Image::read` from bounded file metadata, validates request keys and choices directly in Rust in exact `INVALID_ARGUMENT`/`SOUNDING_NOT_FOUND` precedence using `param_keys_core`, scans reverse `OrderedDict` items up to the newest matching alias on cache hits, and skips empty/non-evicting `prune` calls when `len <= max_images`.

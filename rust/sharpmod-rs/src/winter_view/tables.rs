@@ -1544,10 +1544,17 @@ def with_mock_qt(fn):
                     let expected3 = ref_diagnostics(&data, &diag, &prof, &palette)?;
                     assert_eq!(opt3, expected3);
 
-                    // Distinct MockRenderer2 class at same scale must miss cache cleanly.
+                    // Distinct MockRenderer2 class at same scale must miss cache cleanly, then hit.
                     svg_mod.setattr("QSvgRenderer", mock2)?;
+                    load_counts.set_item(0, 0usize)?;
                     let opt4 = diagnostics(&data, &diag, &prof, &palette)?;
+                    assert!(load_counts.get_item(0)?.extract::<usize>()? > 1);
                     assert_eq!(opt4, expected3);
+
+                    load_counts.set_item(0, 0usize)?;
+                    let opt5 = diagnostics(&data, &diag, &prof, &palette)?;
+                    assert_eq!(load_counts.get_item(0)?.extract::<usize>()?, 1);
+                    assert_eq!(opt5, expected3);
                     Ok(py.None())
                 },
             )?;

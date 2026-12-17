@@ -320,10 +320,14 @@ fn newest_image_key<'py>(
     for item in items.try_iter()? {
         let item = item?;
         let item_out = item.get_item(1)?.get_item(0)?;
-        if item_out.is(cached_out)
-            || (item_out.get_type().is(cached_out.get_type()) && item_out.eq(cached_out)?)
-            || item_out.extract::<PathBuf>()? == path
-        {
+        let matches = if item_out.is(cached_out) {
+            true
+        } else if item_out.get_type().is(cached_out.get_type()) {
+            item_out.eq(cached_out)?
+        } else {
+            item_out.extract::<PathBuf>()? == path
+        };
+        if matches {
             return Ok(Some(item.get_item(0)?));
         }
     }

@@ -323,10 +323,39 @@ fn configure_hodograph_rings(widget: &Bound<'_, PyAny>) -> PyResult<()> {
     widget.setattr(pyo3::intern!(py, "_sharpmod_hodo_ring_labels"), labels)
 }
 
+enum ColorKey<'a> {
+    Str(&'a str),
+    RgbaF([u64; 4]),
+}
+
+impl ColorKey<'_> {
+    fn into_owned(self) -> OwnedColorKey {
+        match self {
+            Self::Str(s) => OwnedColorKey::Str(s.to_owned()),
+            Self::RgbaF(rgba) => OwnedColorKey::RgbaF(rgba),
+        }
+    }
+}
+
+enum OwnedColorKey {
+    Str(String),
+    RgbaF([u64; 4]),
+}
+
+impl OwnedColorKey {
+    fn matches(&self, key: &ColorKey<'_>) -> bool {
+        match (self, key) {
+            (Self::Str(a), ColorKey::Str(b)) => a == b,
+            (Self::RgbaF(a), ColorKey::RgbaF(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 struct CachedLabelPen {
     qpen_cls: Py<PyAny>,
     qcolor_cls: Py<PyAny>,
-    fg: String,
+    color: OwnedColorKey,
     pen: Py<PyAny>,
 }
 
@@ -335,9 +364,41 @@ struct CachedLabelPen {
 const SPEED_LABEL_PEN_CACHE_CAP: usize = 16;
 static SPEED_LABEL_PEN_CACHE: Mutex<Vec<CachedLabelPen>> = Mutex::new(Vec::new());
 
+fn extract_color_key<'a, 'py>(
+    py: Python<'py>,
+    fg_color: &'a Bound<'py, PyAny>,
+    qcolor_cls: &Bound<'py, PyAny>,
+) -> Option<ColorKey<'a>> {
+    if let Ok(fg_py_str) = fg_color.cast_exact::<PyString>() {
+        return fg_py_str.to_str().ok().map(ColorKey::Str);
+    }
+    if fg_color.get_type().is(qcolor_cls) {
+        if fg_color
+            .call_method0(pyo3::intern!(py, "isValid"))
+            .and_then(|v| v.extract::<bool>())
+            .ok()
+            != Some(true)
+        {
+            return None;
+        }
+        let Ok((r, g, b, a)) = fg_color
+            .call_method0(pyo3::intern!(py, "getRgbF"))
+            .and_then(|v| v.extract::<(f64, f64, f64, f64)>())
+        else {
+            return None;
+        };
+        return Some(ColorKey::RgbaF([
+            r.to_bits(),
+            g.to_bits(),
+            b.to_bits(),
+            a.to_bits(),
+        ]));
+    }
+    None
+}
+
 fn build_grid_pen<'py>(
     py: Python<'py>,
-    gui: &Bound<'py, PyModule>,
     qcolor_cls: &Bound<'py, PyAny>,
     qpen_cls: &Bound<'py, PyAny>,
     fg_color: &Bound<'py, PyAny>,
@@ -346,7 +407,6 @@ fn build_grid_pen<'py>(
     let color = qcolor_cls.call1((fg_color,))?;
     let alpha: f64 = color.call_method0(pyo3::intern!(py, "alphaF"))?.extract()?;
     color.call_method1(pyo3::intern!(py, "setAlphaF"), (alpha * opacity,))?;
-    let _ = gui;
     qpen_cls.call1((color,))
 }
 
@@ -369,54 +429,51 @@ fn hodograph_speed_label_pen<'py>(
     let gui = PyModule::import(py, pyo3::intern!(py, "qtpy.QtGui"))?;
     let qpen_cls = gui.getattr(pyo3::intern!(py, "QPen"))?;
     let qcolor_cls = gui.getattr(pyo3::intern!(py, "QColor"))?;
-    if let Ok(fg_py_str) = fg_color.cast_exact::<PyString>() {
-        if let Ok(fg_str) = fg_py_str.to_str() {
-            let qpen_ptr = qpen_cls.as_ptr();
-            let qcolor_ptr = qcolor_cls.as_ptr();
-            {
-                let cache = SPEED_LABEL_PEN_CACHE
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(entry) = cache.iter().find(|entry| {
-                    entry.qpen_cls.as_ptr() == qpen_ptr
-                        && entry.qcolor_cls.as_ptr() == qcolor_ptr
-                        && entry.fg == fg_str
-                }) {
-                    return Ok(Some(entry.pen.bind(py).clone()));
-                }
+    if let Some(color_key) = extract_color_key(py, &fg_color, &qcolor_cls) {
+        let qpen_ptr = qpen_cls.as_ptr();
+        let qcolor_ptr = qcolor_cls.as_ptr();
+        {
+            let cache = SPEED_LABEL_PEN_CACHE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = cache.iter().find(|entry| {
+                entry.qpen_cls.as_ptr() == qpen_ptr
+                    && entry.qcolor_cls.as_ptr() == qcolor_ptr
+                    && entry.color.matches(&color_key)
+            }) {
+                return Ok(Some(entry.pen.bind(py).clone()));
             }
-            let pen = build_grid_pen(py, &gui, &qcolor_cls, &qpen_cls, &fg_color, 0.72)?;
-            let evicted = {
-                let mut cache = SPEED_LABEL_PEN_CACHE
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(entry) = cache.iter().find(|entry| {
-                    entry.qpen_cls.as_ptr() == qpen_ptr
-                        && entry.qcolor_cls.as_ptr() == qcolor_ptr
-                        && entry.fg == fg_str
-                }) {
-                    let _ = entry;
-                    None
-                } else {
-                    let removed = if cache.len() >= SPEED_LABEL_PEN_CACHE_CAP {
-                        Some(cache.remove(0))
-                    } else {
-                        None
-                    };
-                    cache.push(CachedLabelPen {
-                        qpen_cls: qpen_cls.unbind(),
-                        qcolor_cls: qcolor_cls.unbind(),
-                        fg: fg_str.to_owned(),
-                        pen: pen.clone().unbind(),
-                    });
-                    removed
-                }
-            };
-            drop(evicted);
-            return Ok(Some(pen));
         }
+        let pen = build_grid_pen(py, &qcolor_cls, &qpen_cls, &fg_color, 0.72)?;
+        let evicted = {
+            let mut cache = SPEED_LABEL_PEN_CACHE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.iter().any(|entry| {
+                entry.qpen_cls.as_ptr() == qpen_ptr
+                    && entry.qcolor_cls.as_ptr() == qcolor_ptr
+                    && entry.color.matches(&color_key)
+            }) {
+                None
+            } else {
+                let removed = if cache.len() >= SPEED_LABEL_PEN_CACHE_CAP {
+                    Some(cache.remove(0))
+                } else {
+                    None
+                };
+                cache.push(CachedLabelPen {
+                    qpen_cls: qpen_cls.unbind(),
+                    qcolor_cls: qcolor_cls.unbind(),
+                    color: color_key.into_owned(),
+                    pen: pen.clone().unbind(),
+                });
+                removed
+            }
+        };
+        drop(evicted);
+        return Ok(Some(pen));
     }
-    build_grid_pen(py, &gui, &qcolor_cls, &qpen_cls, &fg_color, 0.72).map(Some)
+    build_grid_pen(py, &qcolor_cls, &qpen_cls, &fg_color, 0.72).map(Some)
 }
 
 #[pyfunction]
@@ -430,7 +487,7 @@ fn draw_hodograph_axes(widget: &Bound<'_, PyAny>, painter: &Bound<'_, PyAny>) ->
     let qcolor_cls = gui.getattr(pyo3::intern!(py, "QColor"))?;
     let qpen_cls = gui.getattr(pyo3::intern!(py, "QPen"))?;
     let fg_color = widget.getattr(pyo3::intern!(py, "fg_color"))?;
-    let pen = build_grid_pen(py, &gui, &qcolor_cls, &qpen_cls, &fg_color, 0.55)?;
+    let pen = build_grid_pen(py, &qcolor_cls, &qpen_cls, &fg_color, 0.55)?;
     pen.call_method1(pyo3::intern!(py, "setWidthF"), (1.0,))?;
     painter.call_method1(pyo3::intern!(py, "setPen"), (pen,))?;
     let tly: f64 = widget.getattr(pyo3::intern!(py, "tly"))?.extract()?;
@@ -760,7 +817,6 @@ mod tests {
         let _guard = crate::lock_python_backend_test();
         Python::initialize();
         Python::attach(|py| -> PyResult<()> {
-            let scope = PyDict::new(py);
             let runner = PyModule::from_code(
                 py,
                 pyo3::ffi::c_str!(
@@ -775,18 +831,42 @@ def with_mock_qt(fn):
             calls = []
             class MockColor:
                 def __init__(self, spec):
-                    self.spec = getattr(spec, "spec", spec)
-                    self._alpha = getattr(spec, "_alpha", 1.0)
+                    if isinstance(spec, MockColor):
+                        self.spec = spec.spec
+                        self._valid = spec._valid
+                        self._rgba = spec._rgba
+                    elif isinstance(spec, str) and len(spec) == 7 and spec.startswith("#"):
+                        self.spec = spec
+                        self._valid = True
+                        r = int(spec[1:3], 16) / 255.0
+                        g = int(spec[3:5], 16) / 255.0
+                        b = int(spec[5:7], 16) / 255.0
+                        self._rgba = (r, g, b, 1.0)
+                    elif isinstance(spec, str):
+                        self.spec = spec
+                        self._valid = True
+                        self._rgba = (0.5, 0.5, 0.5, 1.0)
+                    else:
+                        self.spec = spec
+                        self._valid = False
+                        self._rgba = (0.0, 0.0, 0.0, 1.0)
+                def isValid(self):
+                    return self._valid
+                def getRgbF(self):
+                    return self._rgba
+                def setRgbF(self, r, g, b, a=1.0):
+                    self._rgba = (float(r), float(g), float(b), float(a))
                 def alphaF(self):
-                    return self._alpha
+                    return self._rgba[3]
                 def setAlphaF(self, a):
-                    self._alpha = a
+                    r, g, b, _ = self._rgba
+                    self._rgba = (r, g, b, float(a))
             class MockPen:
                 def __init__(self, color):
                     self.color = color
                     self.width = None
                     self.tag = pen_tag
-                    calls.append((color.spec, color._alpha))
+                    calls.append((color.spec, color.alphaF()))
                 def setWidthF(self, w):
                     self.width = w
             class MockLineF:
@@ -839,19 +919,47 @@ def with_mock_qt(fn):
                     assert!(hodograph_speed_label_pen(&widget, 15)?.is_none());
                     assert_eq!(calls1.len()?, 0);
 
-                    // Member speed populates cache on first call, hits on second.
+                    // Member speed with str populates cache on first call, hits on second.
                     let p1 = hodograph_speed_label_pen(&widget, 10)?.unwrap();
                     let p2 = hodograph_speed_label_pen(&widget, 20)?.unwrap();
                     assert_eq!(calls1.len()?, 1);
                     assert!(p1.is(&p2));
                     assert_eq!(p1.getattr("tag")?.extract::<String>()?, "A");
 
-                    // Non-PyString fg_color bypasses cache cleanly.
+                    // QColor fg_color populates cache and hits on subsequent rings.
                     let obj_color = color_cls1.call1(("#abcdef",))?;
-                    widget.setattr("fg_color", obj_color)?;
+                    widget.setattr("fg_color", &obj_color)?;
                     let p3 = hodograph_speed_label_pen(&widget, 10)?.unwrap();
+                    let p3_hit = hodograph_speed_label_pen(&widget, 20)?.unwrap();
                     assert_eq!(calls1.len()?, 2);
                     assert!(!p3.is(&p1));
+                    assert!(p3_hit.is(&p3));
+
+                    // In-place alpha or RGB mutation on the same QColor instance must miss cache.
+                    obj_color.call_method1("setAlphaF", (0.5_f64,))?;
+                    let p_alpha = hodograph_speed_label_pen(&widget, 10)?.unwrap();
+                    assert_eq!(calls1.len()?, 3);
+                    assert!(!p_alpha.is(&p3));
+
+                    obj_color.call_method1("setRgbF", (0.1_f64, 0.2_f64, 0.3_f64, 0.5_f64))?;
+                    let p_rgb = hodograph_speed_label_pen(&widget, 10)?.unwrap();
+                    assert_eq!(calls1.len()?, 4);
+                    assert!(!p_rgb.is(&p3));
+                    assert!(!p_rgb.is(&p_alpha));
+
+                    // Invalid QColor and non-str/non-QColor objects bypass cache cleanly.
+                    let invalid_color = color_cls1.call1((py.None(),))?;
+                    widget.setattr("fg_color", &invalid_color)?;
+                    let p_inv1 = hodograph_speed_label_pen(&widget, 10)?.unwrap();
+                    let p_inv2 = hodograph_speed_label_pen(&widget, 20)?.unwrap();
+                    assert_eq!(calls1.len()?, 6);
+                    assert!(!p_inv2.is(&p_inv1));
+
+                    widget.setattr("fg_color", ns.call0()?)?;
+                    let p_other1 = hodograph_speed_label_pen(&widget, 10)?.unwrap();
+                    let p_other2 = hodograph_speed_label_pen(&widget, 20)?.unwrap();
+                    assert_eq!(calls1.len()?, 8);
+                    assert!(!p_other2.is(&p_other1));
 
                     // Swapping QtGui to a new MockPen class B must not collide in cache.
                     let pair2 = make_qt.call1(("B",))?;
@@ -899,7 +1007,6 @@ class Painter:
                     Ok(py.None())
                 },
             )?;
-            let _ = scope;
             runner.getattr("with_mock_qt")?.call1((test_fn,))?;
             Ok(())
         })

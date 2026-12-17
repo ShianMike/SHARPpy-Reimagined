@@ -60,7 +60,6 @@ fn geometry_preserves_tie_to_even_stamps_bounds_and_inspection_sorting() {
             assert_eq!(geometry::format_pressure_stamp(py, p)?, py_stamp, "p={p}");
         }
 
-        let scope = PyDict::new(py);
         let setup = PyModule::from_code(
             py,
             c_str!(
@@ -70,7 +69,11 @@ import types
 import numpy as np
 
 def run_with_sw(fn):
-    saved = {k: sys.modules.get(k) for k in ("qtpy", "qtpy.QtCore")}
+    saved = {
+        k: sys.modules.get(k)
+        for k in ("qtpy", "qtpy.QtCore", "sharpmod.rendering.interactive")
+    }
+    mock_qpoint = None
     try:
         qtpy = types.ModuleType("qtpy")
         core = types.ModuleType("qtpy.QtCore")
@@ -79,10 +82,12 @@ def run_with_sw(fn):
                 self._x, self._y = x, y
             def x(self): return self._x
             def y(self): return self._y
+        mock_qpoint = QPoint
         core.QPoint = QPoint
         qtpy.QtCore = core
         sys.modules["qtpy"] = qtpy
         sys.modules["qtpy.QtCore"] = core
+        sys.modules.pop("sharpmod.rendering.interactive", None)
 
         class Sound:
             pmin, pmax, scale, originx, originy = 100.0, 1050.0, 2.0, 10.0, 20.0
@@ -121,7 +126,7 @@ def run_with_sw(fn):
         )
         sw.width = lambda: 1000.0
         sw.height = lambda: 600.0
-        return fn(sw)
+        return fn(sw), mock_qpoint
     finally:
         for k, v in saved.items():
             if v is None:
@@ -183,8 +188,12 @@ def run_with_sw(fn):
                 Ok(py.None())
             },
         )?;
-        let _ = scope;
-        setup.getattr("run_with_sw")?.call1((checker,))?;
+        let pair = setup.getattr("run_with_sw")?.call1((checker,))?;
+        let mock_qpoint = pair.get_item(1)?;
+        let sys_modules = PyModule::import(py, "sys")?.getattr("modules")?;
+        if let Ok(interactive_mod) = sys_modules.get_item("sharpmod.rendering.interactive") {
+            assert!(!interactive_mod.getattr("QPoint")?.is(&mock_qpoint));
+        }
         Ok(())
     })
     .unwrap();

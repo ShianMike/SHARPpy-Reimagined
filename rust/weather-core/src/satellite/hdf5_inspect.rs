@@ -349,9 +349,6 @@ fn inspect_fixed_array_2d(
         return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
     }
     let entry_size = usize::from(bytes[6]);
-    if entry_size < off_len {
-        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
-    }
     let page_bits = bytes[7];
     let Some(num_entries_u64) = read_le_uint(&bytes[8..8 + len_len]) else {
         return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
@@ -365,6 +362,9 @@ fn inspect_fixed_array_2d(
             call_fixed_bytes: 0,
             raw_full_extra_bytes: 0,
         };
+    }
+    if entry_size < off_len {
+        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
     }
     let Ok(num_entries) = usize::try_from(num_entries_u64) else {
         return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
@@ -918,7 +918,7 @@ struct ParsedFixedArray {
     offset_size: u8,
     is_filtered: bool,
     entry_size: usize,
-    chunk_size_len: usize,
+    chunk_size_len: Option<usize>,
     page_bits: u8,
     num_entries: usize,
     after_fadb_hdr: u64,
@@ -955,21 +955,6 @@ fn parse_fixed_array_index(
     }
     let is_filtered = bytes[5] == 1;
     let entry_size = usize::from(bytes[6]);
-    if entry_size < off_len {
-        return Err(RegionFilterInspection::ReaderUnsupported);
-    }
-    let chunk_size_len = if is_filtered {
-        let Some(csl) = entry_size
-            .checked_sub(off_len)
-            .and_then(|rem| rem.checked_sub(4))
-            .filter(|&csl| (1..=8).contains(&csl))
-        else {
-            return Err(RegionFilterInspection::ReaderUnsupported);
-        };
-        csl
-    } else {
-        0
-    };
     let page_bits = bytes[7];
     let Some(num_entries_u64) = read_le_uint(&bytes[8..8 + len_len]) else {
         return Err(RegionFilterInspection::ReaderUnsupported);
@@ -980,9 +965,20 @@ fn parse_fixed_array_index(
     if is_undefined_hdf5_offset(dblk_addr, offset_size) {
         return Ok(None);
     }
+    if entry_size < off_len {
+        return Err(RegionFilterInspection::ReaderUnsupported);
+    }
     let Ok(num_entries) = usize::try_from(num_entries_u64) else {
         return Err(RegionFilterInspection::ReaderUnsupported);
     };
+    let chunk_size_len = is_filtered
+        .then(|| {
+            entry_size
+                .checked_sub(off_len)
+                .and_then(|rem| rem.checked_sub(4))
+                .filter(|&csl| (1..=8).contains(&csl))
+        })
+        .flatten();
 
     let block_header_len = 6 + off_len;
     let Ok(fadb_hdr) = storage.read_range(dblk_addr, block_header_len) else {
@@ -1014,15 +1010,22 @@ fn scan_fixed_array_entries(
     chunk_bytes: usize,
     max_stored_by_mask: &mut HashMap<u32, usize>,
 ) -> Result<(), ()> {
+    if raw_bytes.is_empty() {
+        return Ok(());
+    }
+    let csl = if fa.is_filtered {
+        fa.chunk_size_len.ok_or(())?
+    } else {
+        0
+    };
     for raw_entry in raw_bytes.chunks_exact(fa.entry_size) {
         let addr = read_le_uint(&raw_entry[..fa.off_len]).ok_or(())?;
         if is_undefined_hdf5_offset(addr, fa.offset_size) {
             continue;
         }
         let (raw_size, filter_mask) = if fa.is_filtered {
-            let sz =
-                read_le_uint(&raw_entry[fa.off_len..fa.off_len + fa.chunk_size_len]).ok_or(())?;
-            let fm_off = fa.off_len + fa.chunk_size_len;
+            let sz = read_le_uint(&raw_entry[fa.off_len..fa.off_len + csl]).ok_or(())?;
+            let fm_off = fa.off_len + csl;
             let fm = u32::from_le_bytes([
                 raw_entry[fm_off],
                 raw_entry[fm_off + 1],
@@ -1063,12 +1066,12 @@ fn scan_fixed_array_linear_range(
     if let Some(per_page) = entries_per_page {
         let num_pages = fa.num_entries.div_ceil(per_page);
         let bitmap_bytes = num_pages.div_ceil(8);
-        let pages_start = bitmap_bytes
-            .checked_add(4)
-            .and_then(|n| u64::try_from(n).ok())
+        let bitmap_end = u64::try_from(bitmap_bytes)
+            .ok()
             .and_then(|n| fa.after_fadb_hdr.checked_add(n))
-            .filter(|&s| s <= storage.len())
+            .filter(|&end| end <= storage.len())
             .ok_or(())?;
+        let pages_start = bitmap_end.checked_add(4).ok_or(())?;
         let page_stride = per_page
             .checked_mul(fa.entry_size)
             .and_then(|n| n.checked_add(4))
@@ -1157,33 +1160,15 @@ fn parse_checked_fixed_array(
 #[allow(clippy::too_many_arguments)]
 fn inspect_fixed_array_region_filter_scratch_2d(
     storage: &dyn hdf5_reader::Storage,
-    address: u64,
-    offset_size: u8,
-    length_size: u8,
+    fa: &ParsedFixedArray,
     shape: &[u64],
-    cy: u64,
     cx: u64,
     first_chunk: [u64; 2],
     last_chunk: [u64; 2],
     filters: &[FilterDescription],
     chunk_bytes: usize,
 ) -> RegionFilterInspection {
-    let chunks_per_col = shape[0].div_ceil(cy);
     let chunks_per_row = shape[1].div_ceil(cx);
-    let expected_entries = chunks_per_col
-        .checked_mul(chunks_per_row)
-        .and_then(|n| usize::try_from(n).ok());
-    let fa = match parse_checked_fixed_array(
-        storage,
-        address,
-        offset_size,
-        length_size,
-        expected_entries,
-    ) {
-        Ok(Some(fa)) => fa,
-        Ok(None) => return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer),
-        Err(failed) => return failed,
-    };
     let Some(max_linear_u64) = last_chunk[0]
         .checked_mul(chunks_per_row)
         .and_then(|r| r.checked_add(last_chunk[1]))
@@ -1207,7 +1192,7 @@ fn inspect_fixed_array_region_filter_scratch_2d(
             usize::try_from(cr * chunks_per_row + first_chunk[1]).expect("checked <= max_linear");
         if scan_fixed_array_linear_range(
             storage,
-            &fa,
+            fa,
             row_start,
             run_cols,
             chunk_bytes,
@@ -1887,7 +1872,7 @@ pub(super) fn inspect_dataset_region_chunk_filter_scratch(
         return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer);
     }
 
-    if matches!(chunk_indexing, Some(ChunkIndexing::FixedArray { .. })) {
+    let prechecked_fa = if matches!(chunk_indexing, Some(ChunkIndexing::FixedArray { .. })) {
         let expected_entries = shape[0]
             .div_ceil(cy_u64)
             .checked_mul(shape[1].div_ceil(cx_u64))
@@ -1899,11 +1884,13 @@ pub(super) fn inspect_dataset_region_chunk_filter_scratch(
             sb.length_size,
             expected_entries,
         ) {
-            Ok(Some(_)) => {}
+            Ok(Some(fa)) => Some(fa),
             Ok(None) => return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer),
             Err(failed) => return failed,
         }
-    }
+    } else {
+        None
+    };
 
     let pipeline = header.messages.iter().rev().find_map(|msg| match msg {
         HdfMessage::FilterPipeline(fp) => Some(fp.filters.as_slice()),
@@ -1978,13 +1965,13 @@ pub(super) fn inspect_dataset_region_chunk_filter_scratch(
             if region_chunks_u64 > MAX_INSPECTED_CHUNK_RECORDS as u64 {
                 RegionFilterInspection::InspectionCapExceeded
             } else {
+                let fa = prechecked_fa
+                    .as_ref()
+                    .expect("FixedArray header parsed in precheck above");
                 inspect_fixed_array_region_filter_scratch_2d(
                     file.storage(),
-                    *address,
-                    sb.offset_size,
-                    sb.length_size,
+                    fa,
                     shape,
-                    cy_u64,
                     cx_u64,
                     first_chunk,
                     last_chunk,

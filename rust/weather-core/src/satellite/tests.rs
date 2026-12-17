@@ -4626,7 +4626,7 @@ fn build_filtered_goes_hdf5(
                 let fahd_addr = push_blob(buf, &[0_u8; 28]);
                 let per_page = (page_bits > 0)
                     .then(|| 1_usize << u32::from(page_bits))
-                    .filter(|&pp| num_entries > pp);
+                    .filter(|&pp| slots.len() > pp);
                 let mut fadb = Vec::new();
                 fadb.extend_from_slice(b"FADB");
                 fadb.push(0);
@@ -4640,7 +4640,7 @@ fn build_filtered_goes_hdf5(
                     }
                 };
                 if let Some(pp) = per_page {
-                    let num_pages = num_entries.div_ceil(pp);
+                    let num_pages = slots.len().div_ceil(pp);
                     let bitmap_bytes = num_pages.div_ceil(8);
                     fadb.extend_from_slice(&vec![0xFF_u8; bitmap_bytes]);
                     let hdr_csum = jenkins_lookup3(&fadb);
@@ -9032,4 +9032,222 @@ fn fixed_array_mismatched_num_entries_enforces_2d_budgets_dqf_and_unfiltered_1d_
             "expected fail-closed DQF refusal, got: {err}"
         );
     }
+
+    // 5. Patch FAHD/FADB to match `hdf5-reader` 0.13.0's header-check ordering and lazy
+    //    `chunk_size_len` validation so valid fill-value DQF is decoded rather than omitted, and
+    //    `num_entries != expected_entries` always fails closed with `DQF_ADMISSION_REFUSED_PREFIX`.
+    let h5_no_dqf = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Contiguous {
+            values: &cmi_vals,
+            scale: 0.001,
+            offset: 0.0,
+        },
+        None,
+        -75.0,
+    );
+    let (_, base_cov, _) = render_goes_frame(&h5_no_dqf, bounds, "visible", 256).unwrap();
+    assert!(
+        base_cov > 0.5,
+        "baseline without DQF should have > 50% coverage, got {base_cov}"
+    );
+
+    let patch_fahd = |buf: &mut [u8],
+                      client_id: Option<u8>,
+                      entry_size: u8,
+                      num_entries: Option<u64>,
+                      dblk_addr: Option<u64>|
+     -> usize {
+        let fahd_off = buf
+            .windows(4)
+            .position(|w| w == b"FAHD")
+            .expect("FAHD header in test HDF5");
+        let orig_csum = u32::from_le_bytes(buf[fahd_off + 24..fahd_off + 28].try_into().unwrap());
+        assert_eq!(
+            orig_csum,
+            hdf5_reader::checksum::jenkins_lookup3(&buf[fahd_off..fahd_off + 24]),
+            "matched wrong FAHD bytes"
+        );
+        if let Some(cid) = client_id {
+            buf[fahd_off + 5] = cid;
+        }
+        buf[fahd_off + 6] = entry_size;
+        if let Some(ne) = num_entries {
+            buf[fahd_off + 8..fahd_off + 16].copy_from_slice(&ne.to_le_bytes());
+        }
+        if let Some(addr) = dblk_addr {
+            buf[fahd_off + 16..fahd_off + 24].copy_from_slice(&addr.to_le_bytes());
+        }
+        let csum = hdf5_reader::checksum::jenkins_lookup3(&buf[fahd_off..fahd_off + 24]);
+        buf[fahd_off + 24..fahd_off + 28].copy_from_slice(&csum.to_le_bytes());
+        fahd_off
+    };
+
+    // 5a. Path A: `FAHD.data_block_address = u64::MAX` with `entry_size = 0`, `num_entries = 0`,
+    //     `DQF` `_FillValue = 2` decodes in `hdf5-reader` as fill values and must screen CMI to
+    //     0% coverage (and report an empty Direct chunk profile), not omit DQF.
+    let dqf_empty_z = {
+        let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
+        e.write_all(&vec![0_u8; ny * nx]).unwrap();
+        e.finish().unwrap()
+    };
+    for (dqf_filters, dqf_payload) in [
+        (&[][..], vec![0_u8; ny * nx]),
+        (shuffle_deflate, dqf_empty_z.clone()),
+    ] {
+        let mut h5_pa = build_filtered_goes_hdf5(
+            &x_axis,
+            &y_axis,
+            TestCmiSpec::I16Contiguous {
+                values: &cmi_vals,
+                scale: 0.001,
+                offset: 0.0,
+            },
+            Some(TestChunkedU8Dataset {
+                chunk_dims: (ny as u32, nx as u32),
+                filters: dqf_filters,
+                chunks: vec![(0, 0, 0, dqf_payload)],
+                use_single_chunk_layout: false,
+                index_layout: Some(TestChunkIndexLayout::FixedArray { page_bits: 0 }),
+                fill: 2,
+                scale: 1.0,
+                offset: 0.0,
+            }),
+            -75.0,
+        );
+        patch_fahd(&mut h5_pa, None, 0, Some(0), Some(u64::MAX));
+        let parsed = Hdf5File::from_bytes_with_options(&h5_pa, hdf5_open_options()).unwrap();
+        let dqf_ds = parsed.dataset("DQF").unwrap();
+        assert_eq!(dqf_ds.read_raw_bytes().unwrap(), vec![2_u8; ny * nx]);
+        assert_eq!(
+            super::hdf5_inspect::dataset_chunk_index_profile(&parsed, &dqf_ds),
+            super::hdf5_inspect::ChunkIndexProfile::Direct {
+                dataset_chunks: 0,
+                call_fixed_bytes: 0,
+                raw_full_extra_bytes: 0,
+            }
+        );
+        assert_eq!(
+            inspect_dataset_region_with_tile_fallback(&parsed, &dqf_ds, 1, 0, ny, 0, nx),
+            super::hdf5_inspect::RegionFilterInspection::Verified(
+                super::hdf5_inspect::ChunkFilterScratch::SingleBuffer
+            )
+        );
+        assert_eq!(
+            render_goes_frame(&h5_pa, bounds, "visible", 256).unwrap_err(),
+            "the selected GOES sector does not cover this map view"
+        );
+    }
+
+    // 5b. Path B1: `client_id = 1`, `entry_size = 8`, `num_entries = 0 != expected_entries = 1` with
+    //     valid `FADB` decodes in `hdf5-reader` via `read_raw_bytes` (`read_entries` count=0 is a
+    //     no-op) and must fail closed with `DQF_ADMISSION_REFUSED_PREFIX`.
+    let dqf_fill_z = dqf_empty_z;
+    let dqf_fill_raw_deflate = {
+        let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
+        e.write_all(&vec![0_u8; ny * nx]).unwrap();
+        e.finish().unwrap()
+    };
+    for (dqf_filters, dqf_payload) in [
+        (&[][..], vec![0_u8; ny * nx]),
+        (&[(FILTER_DEFLATE, &[6][..])][..], dqf_fill_raw_deflate),
+        (shuffle_deflate, dqf_fill_z),
+    ] {
+        let mut h5_pb1 = build_filtered_goes_hdf5(
+            &x_axis,
+            &y_axis,
+            TestCmiSpec::I16Contiguous {
+                values: &cmi_vals,
+                scale: 0.001,
+                offset: 0.0,
+            },
+            Some(TestChunkedU8Dataset {
+                chunk_dims: (ny as u32, nx as u32),
+                filters: dqf_filters,
+                chunks: vec![(0, 0, 0, dqf_payload)],
+                use_single_chunk_layout: false,
+                index_layout: Some(TestChunkIndexLayout::FixedArray { page_bits: 0 }),
+                fill: 2,
+                scale: 1.0,
+                offset: 0.0,
+            }),
+            -75.0,
+        );
+        patch_fahd(&mut h5_pb1, Some(1), 8, Some(0), None);
+        let parsed = Hdf5File::from_bytes_with_options(&h5_pb1, hdf5_open_options()).unwrap();
+        let dqf_ds = parsed.dataset("DQF").unwrap();
+        assert_eq!(dqf_ds.read_raw_bytes().unwrap(), vec![2_u8; ny * nx]);
+        let err = render_goes_frame(&h5_pb1, bounds, "visible", 256).unwrap_err();
+        assert!(
+            err.starts_with(DQF_ADMISSION_REFUSED_PREFIX),
+            "Path B1 mismatched num_entries=0 DQF must fail closed, got: {err}"
+        );
+    }
+
+    // 5c. Path B2: `client_id = 1`, `entry_size = 8`, `num_entries = 16 == expected_entries = 16`
+    //     on `chunk_dims = (8, 8)` with `page_bits = 1` and all pages uninitialized
+    //     (`page_bitmap = 0x00`) must decode fill value `2` in `hdf5-reader` and screen CMI to
+    //     0% coverage without returning `ReaderUnsupported`.
+    let mut h5_pb2 = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::I16Contiguous {
+            values: &cmi_vals,
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (8, 8),
+            filters: shuffle_deflate,
+            chunks: Vec::new(),
+            use_single_chunk_layout: false,
+            index_layout: Some(TestChunkIndexLayout::FixedArray { page_bits: 1 }),
+            fill: 2,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    );
+    let fahd_off = patch_fahd(&mut h5_pb2, Some(1), 8, None, None);
+    let fadb_off =
+        u64::from_le_bytes(h5_pb2[fahd_off + 16..fahd_off + 24].try_into().unwrap()) as usize;
+    assert_eq!(&h5_pb2[fadb_off..fadb_off + 4], b"FADB");
+    h5_pb2[fadb_off + 14] = 0x00;
+    let parsed_pb2 = Hdf5File::from_bytes_with_options(&h5_pb2, hdf5_open_options()).unwrap();
+    let dqf_pb2 = parsed_pb2.dataset("DQF").unwrap();
+    let pb2_sel = hdf5_reader::SliceInfo {
+        selections: vec![
+            hdf5_reader::SliceInfoElem::Slice {
+                start: 0,
+                end: ny as u64,
+                step: 1,
+            },
+            hdf5_reader::SliceInfoElem::Slice {
+                start: 0,
+                end: nx as u64,
+                step: 1,
+            },
+        ],
+    };
+    assert_eq!(dqf_pb2.read_raw_bytes().unwrap(), vec![2_u8; ny * nx]);
+    assert_eq!(
+        dqf_pb2
+            .read_slice::<u8>(&pb2_sel)
+            .unwrap()
+            .iter()
+            .copied()
+            .collect::<Vec<u8>>(),
+        vec![2_u8; ny * nx]
+    );
+    assert_eq!(
+        inspect_dataset_region_with_tile_fallback(&parsed_pb2, &dqf_pb2, 1, 0, ny, 0, nx),
+        super::hdf5_inspect::RegionFilterInspection::Verified(
+            super::hdf5_inspect::ChunkFilterScratch::SingleBuffer
+        )
+    );
+    assert_eq!(
+        render_goes_frame(&h5_pb2, bounds, "visible", 256).unwrap_err(),
+        "the selected GOES sector does not cover this map view"
+    );
 }

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use sharpmod_weather::surface::MAX_LATEST_PLOTS;
 use sharpmod_weather::surface::{SurfacePlotsSnapshot, MAX_LATEST_OFFSET_MIN};
 
-use crate::dto::checks::{check_lat_lon, check_text};
+use std::collections::HashSet;
 
 pub const MAX_PLOTS: usize = 64;
 
@@ -124,10 +124,28 @@ impl From<SurfacePlotsSnapshot> for SurfacePlots {
     }
 }
 
-fn time_ok(value: &Option<String>) -> Result<(), String> {
+fn text_ok(field: &str, value: &str, low: usize, high: usize) -> Result<(), String> {
+    let bytes = value.len();
+    let ok = if bytes < low {
+        false
+    } else if bytes <= high && value.is_ascii() {
+        true
+    } else if bytes > high.saturating_mul(4) {
+        false
+    } else {
+        (low..=high).contains(&value.chars().count())
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{field} must be {low} to {high} characters"))
+    }
+}
+
+fn time_ok(value: Option<&str>) -> Result<(), String> {
     match value {
         None => Ok(()),
-        Some(text) if (10..=40).contains(&text.chars().count()) && text.is_ascii() => Ok(()),
+        Some(text) if (10..=40).contains(&text.len()) && text.is_ascii() => Ok(()),
         Some(_) => Err("a plot time must be an RFC 3339 time".into()),
     }
 }
@@ -151,13 +169,18 @@ impl SurfacePlot {
         {
             return Err("surface temperatures must be finite or null".into());
         }
-        check_text("id", &self.id, 1, 16)?;
-        check_lat_lon(Some(self.latitude), Some(self.longitude))?;
-        time_ok(&self.valid)?;
-        check_text("label", &self.label, 1, 120)?;
-        check_text("description", &self.description, 1, 600)?;
-        check_text("upperText", &self.upper_text, 1, 4)?;
-        check_text("lowerText", &self.lower_text, 1, 4)?;
+        text_ok("id", &self.id, 1, 16)?;
+        if !(-90.0..=90.0).contains(&self.latitude) {
+            return Err("latitude must be within [-90, 90]".into());
+        }
+        if !(-180.0..=180.0).contains(&self.longitude) {
+            return Err("longitude must be within [-180, 180]".into());
+        }
+        time_ok(self.valid.as_deref())?;
+        text_ok("label", &self.label, 1, 120)?;
+        text_ok("description", &self.description, 1, 600)?;
+        text_ok("upperText", &self.upper_text, 1, 4)?;
+        text_ok("lowerText", &self.lower_text, 1, 4)?;
         if !matches!(
             self.availability.as_str(),
             "available" | "unavailable" | "unknown"
@@ -200,42 +223,36 @@ impl SurfacePlots {
     }
 
     fn validate_with(&self, max_plots: usize, offset_ok: fn(f64) -> bool) -> Result<(), String> {
-        check_text("validTime", &self.valid_time, 10, 40)?;
+        text_ok("validTime", &self.valid_time, 10, 40)?;
         if self.plots.len() > max_plots {
             return Err("too many station plots".into());
         }
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = HashSet::with_capacity(self.plots.len());
+        let (mut matched, mut stale, mut no_observation, mut failed) = (0u32, 0u32, 0u32, 0u32);
         for plot in &self.plots {
             if !seen.insert(plot.id.as_str()) {
                 return Err("a station appears twice in the plots".into());
+            }
+            if plot.stale {
+                stale += 1;
+            }
+            match plot.availability.as_str() {
+                "available" => matched += 1,
+                "unavailable" => no_observation += 1,
+                "unknown" => failed += 1,
+                _ => {}
             }
         }
         if self.counts.unqueried.checked_add(self.counts.queried) != Some(self.counts.nearby) {
             return Err("the station counts do not add up".into());
         }
-        let tallies = [
-            ("matched", self.counts.matched),
-            ("stale", self.counts.stale),
-            ("noObservation", self.counts.no_observation),
-            ("failed", self.counts.failed),
-        ];
-        let observed = [
-            self.plots
-                .iter()
-                .filter(|plot| plot.availability == "available")
-                .count() as u32,
-            self.plots.iter().filter(|plot| plot.stale).count() as u32,
-            self.plots
-                .iter()
-                .filter(|plot| plot.availability == "unavailable")
-                .count() as u32,
-            self.plots
-                .iter()
-                .filter(|plot| plot.availability == "unknown")
-                .count() as u32,
-        ];
-        for ((name, count), seen) in tallies.into_iter().zip(observed) {
-            if count != seen {
+        for (name, count, observed) in [
+            ("matched", self.counts.matched, matched),
+            ("stale", self.counts.stale, stale),
+            ("noObservation", self.counts.no_observation, no_observation),
+            ("failed", self.counts.failed, failed),
+        ] {
+            if count != observed {
                 return Err(format!("the {name} count disagrees with the records"));
             }
         }
@@ -244,3 +261,7 @@ impl SurfacePlots {
             .try_for_each(|plot| plot.validate(offset_ok))
     }
 }
+
+#[cfg(test)]
+#[path = "surface_tests.rs"]
+mod tests;

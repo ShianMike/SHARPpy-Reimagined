@@ -3,7 +3,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::checks::{check_lat_lon, check_text};
 use crate::dto::map::colour_ok;
 use crate::dto::stations::{
     check_record, Station, StationAvailability as StationAvailabilityState, MAX_ID_CHARS,
@@ -89,45 +88,68 @@ pub struct SpcOutlook {
     pub outlook: Option<Outlook>,
 }
 
+fn text_ok(field: &str, value: &str, low: usize, high: usize) -> Result<(), String> {
+    let bytes = value.len();
+    let ok = if bytes < low {
+        false
+    } else if bytes <= high && value.is_ascii() {
+        true
+    } else if bytes > high.saturating_mul(4) {
+        false
+    } else {
+        (low..=high).contains(&value.chars().count())
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{field} must be {low} to {high} characters"))
+    }
+}
+
 impl SpcOutlook {
     pub fn validate(&self) -> Result<(), String> {
         let Some(outlook) = &self.outlook else {
             return Ok(());
         };
-        check_text("title", &outlook.title, 0, 300)?;
+        text_ok("title", &outlook.title, 0, 300)?;
         if let Some(states) = &outlook.affected_states {
             if states.len() > 49 {
                 return Err("too many affected states".into());
             }
             for state in states {
-                check_text("affected state", state, 1, 32)?;
+                text_ok("affected state", state, 1, 32)?;
             }
         }
         if let Some(discussion) = &outlook.discussion {
-            check_text("discussion headline", &discussion.headline, 0, 600)?;
-            check_text("discussion summary", &discussion.summary, 0, 1_500)?;
-            check_text("discussion source url", &discussion.source_url, 1, 500)?;
+            text_ok("discussion headline", &discussion.headline, 0, 600)?;
+            text_ok("discussion summary", &discussion.summary, 0, 1_500)?;
+            text_ok("discussion source url", &discussion.source_url, 1, 500)?;
             if discussion.sections.len() > 24 {
                 return Err("too many discussion sections".into());
             }
             for section in &discussion.sections {
-                check_text("section heading", &section.heading, 1, 200)?;
-                check_text("section body", &section.body, 1, 12_000)?;
+                text_ok("section heading", &section.heading, 1, 200)?;
+                text_ok("section body", &section.body, 1, 12_000)?;
             }
         }
         if outlook.areas.len() > MAX_AREAS {
             return Err("too many outlook areas".into());
         }
         for area in &outlook.areas {
-            check_text("label", &area.label, 0, 120)?;
-            let fill_ok = area.fill.as_deref().is_none_or(colour_ok);
-            let points: usize = area.rings.iter().map(Vec::len).sum();
-            let coords_ok = area
-                .rings
-                .iter()
-                .flatten()
-                .all(|[lon, lat]| check_lat_lon(Some(*lat), Some(*lon)).is_ok());
-            if !fill_ok || !colour_ok(&area.stroke) || points > MAX_RING_POINTS || !coords_ok {
+            text_ok("label", &area.label, 0, 120)?;
+            let mut points = 0usize;
+            let ok = area.fill.as_deref().is_none_or(colour_ok)
+                && colour_ok(&area.stroke)
+                && area.rings.iter().all(|ring| {
+                    points = points.saturating_add(ring.len());
+                    points <= MAX_RING_POINTS
+                })
+                && area.rings.iter().all(|ring| {
+                    ring.iter().all(|&[lon, lat]| {
+                        (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)
+                    })
+                });
+            if !ok {
                 return Err(format!("outlook area {:?} is malformed", area.label));
             }
         }
@@ -159,8 +181,13 @@ impl PlaceLabels {
             return Err("too many places".into());
         }
         for place in &self.places {
-            check_text("name", &place.name, 1, 200)?;
-            check_lat_lon(Some(place.lat), Some(place.lon))?;
+            text_ok("name", &place.name, 1, 200)?;
+            if !(-90.0..=90.0).contains(&place.lat) {
+                return Err("latitude must be within [-90, 90]".into());
+            }
+            if !(-180.0..=180.0).contains(&place.lon) {
+                return Err("longitude must be within [-180, 180]".into());
+            }
             if !(1..=2).contains(&place.tier) {
                 return Err("tier must be 1 or 2".into());
             }
@@ -193,11 +220,19 @@ impl AvailabilityResult {
     /// Applies the record rule to the ids and the extra stations, as the catalogue does.
     pub fn into_report(self) -> AvailabilityReport {
         let mut dropped = self.dropped_count;
-        let listed_ids: Vec<String> = self
-            .listed_ids
-            .into_iter()
-            .filter(|id| id.trim() == id && (1..=MAX_ID_CHARS).contains(&id.chars().count()))
-            .collect();
+        let mut listed_ids = self.listed_ids;
+        listed_ids.retain(|id| {
+            let bytes = id.as_bytes();
+            if bytes.is_empty() || bytes.len() > MAX_ID_CHARS * 4 {
+                return false;
+            }
+            if bytes.len() <= MAX_ID_CHARS && id.is_ascii() {
+                !matches!(bytes[0], b' ' | b'\t'..=b'\r')
+                    && !matches!(bytes[bytes.len() - 1], b' ' | b'\t'..=b'\r')
+            } else {
+                id.trim() == id && (1..=MAX_ID_CHARS).contains(&id.chars().count())
+            }
+        });
         let mut extra_stations = Vec::with_capacity(self.extra_stations.len());
         for record in self.extra_stations {
             if check_record(
@@ -229,3 +264,7 @@ impl AvailabilityResult {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "overlays_tests.rs"]
+mod tests;

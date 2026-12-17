@@ -117,7 +117,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
 
   useEffect(() => {
     if (!inspecting) return;
-    const dismiss = (event: KeyboardEvent): void => { if (event.key === "Escape") setInspected(null); };
+    const dismiss = (event: KeyboardEvent): void => { if (event.key === "Escape") { event.preventDefault(); setInspected(null); } };
     window.addEventListener("keydown", dismiss);
     return () => { window.removeEventListener("keydown", dismiss); };
   }, [inspecting]);
@@ -235,7 +235,10 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
   </>;
   return <div className={styles.imageViewer} onKeyDown={(event) => {
     if ((event.target as HTMLElement).closest("input,select,textarea,[role=combobox],[role=listbox]")) return;
-    if (event.key === "Escape") { setEditing(false); setSelected(null); setInspected(null); }
+    if (event.key === "Escape") {
+      if (editing || selected !== null || inspected !== null) event.preventDefault();
+      setEditing(false); setSelected(null); setInspected(null);
+    }
     if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) {
       event.preventDefault(); if (event.shiftKey || event.key.toLowerCase() === "y") redo(); else undo();
     }

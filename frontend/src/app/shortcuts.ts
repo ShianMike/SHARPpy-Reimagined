@@ -65,8 +65,10 @@ export function handleGlobalKey(event: KeyboardEvent): void {
     focusSearch(event);
     return;
   }
-  const { selectedStationId, selectedPoint } = useAppStore.getState();
-  if (event.key === "Escape" && isPlainKey(event) && (selectedStationId !== null || selectedPoint !== null)) {
+  const { activeWorkspace, selectedStationId, selectedPoint } = useAppStore.getState();
+  if (event.key === "Escape" && isPlainKey(event)
+    && (activeWorkspace === "overview" || activeWorkspace === "map" || activeWorkspace === "live")
+    && (selectedStationId !== null || selectedPoint !== null)) {
     event.preventDefault();
     useAppStore.getState().clearSelection();
   }

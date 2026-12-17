@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import fixture from "@contracts/public/map/reports.json";
 import surface from "@contracts/public/map/surface.json";
 import { afterEach, describe, expect, it } from "vitest";
 import { ReportTooltip } from "./ReportTooltip";
 import { useHoverStore, type HoveredReport } from "./hoverStore";
 import { DEFAULT_UNITS } from "../../lib/displayUnits";
+import { useAppStore } from "../../stores/appStore";
 import { useUiStore } from "../../stores/uiStore";
+import { handleGlobalKey } from "../../app/shortcuts";
 
-afterEach(() => { cleanup(); useHoverStore.getState().clear(); useUiStore.getState().setUnits(DEFAULT_UNITS); });
+afterEach(() => { cleanup(); useHoverStore.getState().clear(); useUiStore.getState().setUnits(DEFAULT_UNITS); useAppStore.setState(useAppStore.getInitialState(), true); });
 function show(overrides: Partial<HoveredReport> = {}) {
   const report = fixture.reports[0];
   if (report === undefined) throw new Error("Missing report fixture");
@@ -122,5 +124,28 @@ describe("report popup paragraphs", () => {
     expect(tooltip.style.getPropertyValue("--tooltip-x")).toBe("100px");
     act(() => { useHoverStore.getState().clear(); });
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("closes a pinned spotter card on Escape without clearing the selected station", () => {
+    useAppStore.getState().setActiveWorkspace("live");
+    useAppStore.getState().selectStation("72357");
+    useHoverStore.setState({
+      pinnedSpotter: {
+        panel: 0,
+        position: { latitude: 35.2, longitude: -97.4, updatedAt: "2026-10-04T21:00:00Z", chaseCam: false, displayName: "Spotter 1" },
+        x: 100,
+        y: 50,
+      },
+    });
+    document.addEventListener("keydown", handleGlobalKey);
+    try {
+      render(<ReportTooltip />);
+      const dialog = screen.getByRole("dialog");
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      expect(useHoverStore.getState().pinnedSpotter).toBeNull();
+      expect(useAppStore.getState().selectedStationId).toBe("72357");
+    } finally {
+      document.removeEventListener("keydown", handleGlobalKey);
+    }
   });
 });

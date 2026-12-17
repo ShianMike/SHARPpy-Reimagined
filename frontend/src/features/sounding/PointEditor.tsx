@@ -20,8 +20,14 @@ export function PointEditor({ point, busy, onApply }: {
       displayMax: Math.ceil(convertUnit(field.max, field.unit, unit) * 100) / 100 };
   }), [point.values, units]);
   const [values, setValues] = useState(Object.fromEntries(fields.map((field) => [field.key, field.text])));
-  const applied = Object.fromEntries(fields.map((field) => [field.key, values[field.key] === field.text
-    ? field.value : convertUnit(Number(values[field.key]), field.displayUnit, field.unit)]));
+  const applied = Object.fromEntries(fields.map((field) => {
+    const raw = values[field.key] ?? "";
+    if (raw === field.text) return [field.key, field.value];
+    const num = Number(raw);
+    const canonical = convertUnit(num, field.displayUnit, field.unit);
+    return [field.key, num >= field.displayMin && num <= field.displayMax
+      ? Math.min(field.max, Math.max(field.min, canonical)) : canonical];
+  }));
   const invalid = new Set(point.values.filter((field) => {
     const value = applied[field.key] ?? NaN;
     return values[field.key]?.trim() === "" || !Number.isFinite(value) || value < field.min || value > field.max;

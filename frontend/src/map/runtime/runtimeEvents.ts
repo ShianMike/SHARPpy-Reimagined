@@ -134,6 +134,7 @@ export function createPanelOverlay(tokens: CanvasTokens, pixelRatio: number, tar
   }
   const removeOverlay = (overlay as { onRemove?: (map: MapLibreMap) => void }).onRemove?.bind(overlay);
   overlay.onRemove = (map) => {
+    captures.clear();
     origin.dispose();
     removeOverlay?.(map);
   };

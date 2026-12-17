@@ -237,5 +237,5 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
     ...(auxiliaryWanted && contourQuery.isError ? ["Wind and contour overlays unavailable."] : []),
     ...(missingWind ? ["Wind barbs are missing from this frame."] : []),
     ...(isobarRequest && isobarQuery.isError ? ["Isobars unavailable."] : []),
-  ], retry: () => { radarImage.retry(); satellite.retry(); if (auxiliaryWanted) void contourQuery.refetch(); if (isobarRequest) void isobarQuery.refetch(); } };
+  ], retry: () => { radarImage.retry(); satellite.retry(); if (surfaceVisible) void surfaceQuery.refetch(); if (auxiliaryWanted) void contourQuery.refetch(); if (isobarRequest) void isobarQuery.refetch(); } };
 }

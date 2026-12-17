@@ -1,7 +1,7 @@
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { failureOf } from "../lib/backend/errors";
 import { mapKeys } from "../lib/backend/queryOptions";
-import type { DrawnField } from "./panelField";
+import { fieldAuxiliaries, type DrawnField } from "./panelField";
 
 type MemoryState = "cached" | "loading" | "failed" | "unavailable";
 const EMPTY = new Map<number, MemoryState>();
@@ -35,7 +35,7 @@ export function forecastHourMemory(client: QueryClient, model: string, run: stri
     if (hour < minimum) continue;
     const keys = products.flatMap(({ product, key }): QueryKey[] => [
       mapKeys.field(key, run, hour, model),
-      ...(product.contour !== null || product.wind ? [mapKeys.contours(product.key, run, hour, model)] : []),
+      ...(fieldAuxiliaries(product) ? [mapKeys.contours(product.key, run, hour, model)] : []),
     ]);
     const row = { hour, keys };
     for (const key of keys) rowByQuery.set(hashKey(key), row);

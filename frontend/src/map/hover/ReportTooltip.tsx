@@ -46,7 +46,7 @@ export function ReportTooltip(): ReactNode {
       data-testid={pinned === null ? "report-tooltip" : "spotter-details"}
       style={{ "--tooltip-x": `${String(anchor.x)}px`, "--tooltip-y": `${String(anchor.y)}px` } as CSSProperties}
       onKeyDown={(event) => {
-        if (pinned !== null && event.key === "Escape") { event.stopPropagation(); close(); }
+        if (pinned !== null && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
       }}>
       <header className={styles.spotterHeading}>
         <div className={styles.reportHeading}>

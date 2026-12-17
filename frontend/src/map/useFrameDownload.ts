@@ -5,7 +5,7 @@ import { useBackendClient } from "../lib/backend/BackendProvider";
 import { useForecastStore } from "../stores/forecastStore";
 import { contourQueryOptions } from "./contourQueries";
 import { fieldQueryOptions, useMapCatalog } from "./mapQueries";
-import { useDrawnFields } from "./panelField";
+import { fieldAuxiliaries, useDrawnFields } from "./panelField";
 import { queryFrame } from "./queryFrame";
 import { forecastHourMemory, idleForecastHourMemory } from "./forecastHourMemory";
 
@@ -29,7 +29,7 @@ export function useFrameDownload(watchHours = true) {
   const forecastHours = context?.hours ?? NO_HOURS;
   const scope = JSON.stringify([model, run, forecastHours]);
   const nextKey = JSON.stringify([scope, drawnProducts.map(({ product, key }) =>
-    `${key}/${String(product.minimumForecastHour)}/${String(product.contour !== null || product.wind)}`).sort()]);
+    `${key}/${String(product.minimumForecastHour)}/${String(fieldAuxiliaries(product))}`).sort()]);
   const [selection, setSelection] = useState({ scope, key: nextKey, products: drawnProducts, hours: forecastHours });
   if (selection.scope !== scope || !checkingProducts && selection.key !== nextKey) {
     setSelection({ scope, key: nextKey, products: drawnProducts, hours: forecastHours });
@@ -77,7 +77,7 @@ export function useFrameDownload(watchHours = true) {
     const contourRequest = { model: context.model.key, product: product.key, runTime: context.run, forecastHour: hour };
     return [
       queryFrame(queryClient, { ...fieldQueryOptions(client, queryClient, request), staleTime }, signal),
-      ...(product.contour !== null || product.wind ? [queryFrame(queryClient, { ...contourQueryOptions(client, queryClient, contourRequest), staleTime }, signal)] : []),
+      ...(fieldAuxiliaries(product) ? [queryFrame(queryClient, { ...contourQueryOptions(client, queryClient, contourRequest), staleTime }, signal)] : []),
     ];
   }));
 

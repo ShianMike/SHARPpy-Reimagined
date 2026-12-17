@@ -210,3 +210,53 @@ it("prepares and retains the next hour's actual products and isobars when a run 
     queryClient.clear();
   }
 });
+
+it("invalidates in-flight handoff and fetches updated wpc-winter selection when changed during playback", async () => {
+  vi.useFakeTimers();
+  const run = "2026-10-04T16:00:00Z";
+  useAppStore.getState().setActiveWorkspace("map");
+  useForecastStore.setState({ modelKey: "hrrr", runTime: run, forecastHour: 0, playing: true });
+  useUiStore.setState({ speed: 4, loop: true });
+  const layers = defaultLayerStates();
+  layers["model-field"].visible = true;
+  layers["wpc-winter"].visible = true;
+  useMapStore.setState({ panelLayout: 1, productKey: "refc", layers, wpcWinterProduct: "winter-overall" });
+  const client = new BackendClient(createTransport());
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(QUERY_KEYS.models, parseModelCatalog(models));
+  queryClient.setQueryData(mapKeys.catalog("hrrr", run, 0), parseMapCatalog(catalog));
+  const frame = parseFieldFrame(Uint8Array.from(atob(field.split(",")[1] ?? ""), (c) => c.charCodeAt(0)).buffer);
+  for (const h of [0, 1]) queryClient.setQueryData(mapKeys.field("refc", run, h), { ...frame, forecastHour: h, product: "refc" });
+  vi.spyOn(fieldImages, "prepareFieldImage").mockResolvedValue(undefined);
+  const wpcCalls: { product: string; signal?: AbortSignal }[] = [];
+  let resolveSnow: () => void = () => undefined;
+  vi.spyOn(client, "getWpcOutlook").mockImplementation((_t, signal, _day, product = "ero") => {
+    wpcCalls.push({ product, ...(signal === undefined ? {} : { signal }) });
+    if (product === "winter-overall") return new Promise(() => undefined);
+    return new Promise((resolve) => { resolveSnow = () => { resolve({ product, validTime: null, outlook: null }); }; });
+  });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
+  );
+  const hook = renderHook(usePlayback, { wrapper });
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(Math.ceil(FRAME_INTERVAL_MS / 4)); });
+    expect(wpcCalls.some((c) => c.product === "winter-overall")).toBe(true);
+    expect(useForecastStore.getState().forecastHour).toBe(0);
+    await act(async () => {
+      useMapStore.getState().setWpcWinterProduct("winter-snow");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(wpcCalls.find((c) => c.product === "winter-overall")?.signal?.aborted).toBe(true);
+    expect(wpcCalls.some((c) => c.product === "winter-snow")).toBe(true);
+    await act(async () => {
+      resolveSnow();
+      await vi.advanceTimersByTimeAsync(Math.ceil(FRAME_INTERVAL_MS / 4));
+    });
+    expect(useForecastStore.getState().forecastHour).toBe(1);
+  } finally {
+    hook.unmount();
+    resolveSnow();
+    queryClient.clear();
+  }
+});

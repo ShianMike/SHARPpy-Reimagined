@@ -45,6 +45,7 @@ export function hourAfter(hours: readonly number[], hour: number, steps: number,
 const playbackLayout = (state: MapState) => ({
   count: state.panelLayout, layers: state.layers, panels: state.panels, product: state.productKey,
   reportWindow: state.reportWindowS, reportFilter: state.reportFilter,
+  wpcOutlookDay: state.wpcOutlookDay, wpcWinterDay: state.wpcWinterDay, wpcWinterProduct: state.wpcWinterProduct,
 });
 
 interface FrameLoad {

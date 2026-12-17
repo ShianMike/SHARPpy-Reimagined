@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useBackendClient } from "../../lib/backend/BackendProvider";
 import { BASE_QUERY_OPTIONS } from "../../lib/backend/queryOptions";
@@ -27,6 +28,7 @@ export function useSoundingView(id: string, choice: RenderChoice, quality: Image
     ...(reserveLocator ? { reserveLocator } : {}),
     ...(timeIndex === 0 ? {} : { timeIndex }),
   };
+  const viewContext = JSON.stringify([mode, choice, quality, colorStyle, parcelColumns, hodograph, reserveLocator]);
   const mutationKey = ["sounding-edit", id, timeIndex] as const;
   const pending = useIsMutating({ mutationKey }) > 0;
   const key = (view: ViewRequest, style = colorStyle) => ["soundings", id, "view", timeIndex, choice, quality, style, view] as const;
@@ -38,7 +40,7 @@ export function useSoundingView(id: string, choice: RenderChoice, quality: Image
   const edit = useMutation({
     mutationKey,
     onMutate: () => useSoundingStore.getState().views[viewId] ?? INITIAL_VIEW,
-    mutationFn: ({ view, style }: { view: ViewRequest; style: SoundingColorStyle }) => {
+    mutationFn: ({ view, style }: { view: ViewRequest; style: SoundingColorStyle; context: string }) => {
       useUpdateStore.getState().noteSoundingWork();
       return client.renderSoundingView(id, choice, quality, view, style);
     },
@@ -51,8 +53,13 @@ export function useSoundingView(id: string, choice: RenderChoice, quality: Image
       setView(viewId, appendEdit(original, result.edits));
     },
   });
-  return { image, edit: { ...edit, variables: edit.variables?.view, mutate: (view: ViewRequest) => { edit.mutate({ view, style: colorStyle }); } }, state, edits, request,
-    ready: image.isSuccess && !image.isPlaceholderData && !image.isFetching && !pending && !edit.isError && image.data.image.size > 0,
+  const { isError, reset, variables } = edit;
+  useEffect(() => {
+    if (isError && variables.context !== viewContext) reset();
+  }, [isError, reset, variables, viewContext]);
+  const editError = isError && variables.context === viewContext;
+  return { image, edit: { ...edit, isError: editError, variables: edit.variables?.view, mutate: (view: ViewRequest) => { edit.mutate({ view, style: colorStyle, context: viewContext }); } }, state, edits, request,
+    ready: image.isSuccess && !image.isPlaceholderData && !image.isFetching && !pending && !editError && image.data.image.size > 0,
     busy: image.isFetching || pending,
     update: (next: typeof state) => { edit.reset(); setView(viewId, next); },
   };

@@ -35,7 +35,7 @@ const NO_STATIONS: readonly Station[] = [];
 const NO_PLACES: readonly Place[] = [];
 const NO_SURFACE_DETAILS: readonly SurfacePlot[] = [];
 const DRAWING_HIDDEN_LAYERS = new Set<LayerId>([
-  "stations", "station-labels", "selection", SURFACE_LAYER_ID, "wpc-ero",
+  "stations", "station-labels", "selection", SURFACE_LAYER_ID, "wpc-ero", "wpc-winter",
   ...OUTLOOK_KEYS.map((key) => `spc-${key}` as const),
 ]);
 
@@ -44,7 +44,7 @@ function weatherShown(layers: Readonly<Record<LayerId, LayerState>>, data: Scene
   return (layers["model-field"].visible && data.field !== null) || (layers.satellite.visible && data.satellite !== null)
     || (layers.radar.visible && data.radar !== null)
     || (data.alerts?.some((alert) => layers[alert.kind === "warning" ? "warnings" : "watches"].visible) ?? false)
-    || (layers["wpc-ero"].visible && data.outlooks.ero !== undefined)
+    || (layers["wpc-ero"].visible && data.outlooks.ero !== undefined) || (layers["wpc-winter"].visible && data.outlooks.winter !== undefined)
     || OUTLOOK_KEYS.some((key) => layers[`spc-${key}` as const].visible && data.outlooks[key] !== undefined);
 }
 

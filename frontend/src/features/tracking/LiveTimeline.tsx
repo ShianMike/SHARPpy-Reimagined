@@ -16,6 +16,9 @@ import hints from "../../ui/HoverHint.module.css";
 import { MapInteractionControls } from "../timeline/MapInteractionControls";
 import { PlaybackTransport } from "../timeline/PlaybackTransport";
 
+const isLiveStatusQuery = (key: readonly unknown[]): boolean =>
+  isLiveQuery(key) || (key[0] === "radar" && key[1] !== "sites") || key[0] === "radar-site";
+
 export function LiveTimeline({ className, scanTarget }: { className?: string | undefined; scanTarget?: HTMLDivElement | null }): ReactNode {
   const { now, selectedTime, playing, selectTime, setPlaying } = useLiveTrackingStore();
   const { speed, loop } = useUiStore();
@@ -24,10 +27,10 @@ export function LiveTimeline({ className, scanTarget }: { className?: string | u
   const times = liveHistoryTimes(now);
   const previous = times.findLast((step) => step < time), next = times.find((step) => step > time);
   const queryClient = useQueryClient();
-  const fetching = useIsFetching({ predicate: (query) => isLiveQuery(query.queryKey) && query.getObserversCount() > 0 });
+  const fetching = useIsFetching({ predicate: (query) => isLiveStatusQuery(query.queryKey) && query.getObserversCount() > 0 });
   const failed = useSyncExternalStore(
     useCallback((notify: () => void) => queryClient.getQueryCache().subscribe(notify), [queryClient]),
-    useCallback(() => queryClient.getQueryCache().findAll({ predicate: (query) => isLiveQuery(query.queryKey) && query.getObserversCount() > 0 && query.state.status === "error" }).length, [queryClient]),
+    useCallback(() => queryClient.getQueryCache().findAll({ predicate: (query) => isLiveStatusQuery(query.queryKey) && query.getObserversCount() > 0 && query.state.status === "error" }).length, [queryClient]),
   );
   const history = useLiveHistory();
   useEffect(() => {

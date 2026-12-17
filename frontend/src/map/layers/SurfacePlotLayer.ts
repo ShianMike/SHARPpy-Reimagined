@@ -119,7 +119,7 @@ export function buildSurfacePlotLayers(ctx: LayerBuildContext, state: LayerState
       fontSettings: { sdf: true, fontSize: 32, buffer: 6, radius: 8, smoothing: 0.06 },
       outlineWidth: ctx.tokens.lengths.labelHaloWidth * 1.5,
       outlineColor: deckColour(ctx.tokens.colours.labelHalo),
-      characterSet: "auto",
+      characterSet: items.text.length === 0 ? [" "] : "auto",
       extensions: surfaceExtensions,
       pickable: true,
       autoHighlight: true,

@@ -23,12 +23,17 @@ export function attachMapEvents(map: MapLibreMap, handlers: MapEventHandlers): v
     const sourceId: unknown = (event as { sourceId?: unknown }).sourceId;
     handlers.error(event, typeof sourceId === "string" ? sourceId : null);
   });
-  map.on("styleimagemissing", (event) => {
-    const id = (event as { id?: unknown }).id;
+  const registerFallbackImage = (id: unknown): void => {
     if (typeof id === "string" && id.length > 0 && typeof map.hasImage === "function"
       && typeof map.addImage === "function" && !map.hasImage(id)) {
       map.addImage(id, { width: 1, height: 1, data: new Uint8Array(4) });
     }
+  };
+  if (typeof map.setMissingStyleImageResolver === "function") {
+    map.setMissingStyleImageResolver((id) => { registerFallbackImage(id); });
+  }
+  map.on("styleimagemissing", (event) => {
+    registerFallbackImage((event as { id?: unknown }).id);
   });
   map.on("load", handlers.loaded);
   map.on("style.load", handlers.styleLoaded);

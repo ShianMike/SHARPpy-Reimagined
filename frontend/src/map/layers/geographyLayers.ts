@@ -73,7 +73,7 @@ export function buildPlaceLabels(ctx: LayerBuildContext, state: LayerState): Tex
       fontSettings: { sdf: true },
       outlineWidth: lengths.labelHaloWidth,
       outlineColor: deckColour(colours.labelHalo),
-      characterSet: "auto",
+      characterSet: ctx.placeLabels.length === 0 ? [" "] : "auto",
       pickable: false,
       visible: state.visible && ctx.placeLabels.length > 0,
       opacity: state.opacity,

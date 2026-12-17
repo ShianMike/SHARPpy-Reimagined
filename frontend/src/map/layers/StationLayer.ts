@@ -101,10 +101,12 @@ function stationLabelStyle(ctx: LayerBuildContext) {
 /** Quiet, pickable labels; the selected station shares its marker's accent. */
 export function buildStationLabels(ctx: LayerBuildContext, state: LayerState): TextLayer<Station> {
   const { colours } = ctx.tokens;
+  const labelStations = ctx.labels?.stations ?? NO_LABELS;
   return new TextLayer<Station>({
     ...stationLabelStyle(ctx),
     id: STATION_LABELS_LAYER_ID,
-    data: ctx.labels?.stations ?? NO_LABELS,
+    data: labelStations,
+    characterSet: labelStations.length === 0 ? [" "] : "auto",
     getPosition: position,
     getText: (station) => station.id,
     getBackgroundColor: (station) => deckColour(station.id === ctx.selected?.id ? colours.selected : colours.stationLabelFill),

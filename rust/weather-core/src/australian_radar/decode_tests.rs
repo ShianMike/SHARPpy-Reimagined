@@ -381,7 +381,7 @@ fn parallel_mrrl_blocks_preserve_byte_order_and_global_limit() {
     let bytes = include_bytes!("../../resources/mrrl_mf94_20261111_100933.ar2v");
     let packed = &bytes[24..];
     let expected = inflate(packed, MAX_DECOMPRESSED_BYTES).unwrap();
-    for workers in 2..=4 {
+    for workers in 2..=8 {
         assert_eq!(
             unpack_parallel(packed, MAX_DECOMPRESSED_BYTES, workers).unwrap(),
             expected
@@ -498,9 +498,10 @@ fn real_abrd_archive_ii_sample() {
             let body = &raw[frame_offset + 28..frame_offset + length];
             let ray = read_ray(body, b"ABRD", b"REF").unwrap();
             angles.insert((ray.angle * 10.0).round() as i32);
-            acquisitions.push(ray.time);
+            let ray_time = scan_time(u32::from(ray.time_key.0), ray.time_key.1).unwrap();
+            acquisitions.push(ray_time);
             if ray.elevation == 1 {
-                low_acquisitions.push(ray.time);
+                low_acquisitions.push(ray_time);
             }
             for index in 0..usize::from(u16_at(body, 30).unwrap()) {
                 let pointer = u32_at(body, 32 + index * 4).unwrap() as usize;
@@ -565,4 +566,62 @@ fn real_abrd_archive_ii_sample() {
     println!("ABRD velocity native decode: time={} elevation={} radials={} finite_values={} minimum_mps={} maximum_mps={} missing={} folded={} elapsed={:?}",
         velocity.valid_time, velocity.elevation_angle, velocity.radials.len(), velocity_values.len(), minimum, maximum,
         values.clone().filter(|value| value.is_nan()).count(), values.filter(|value| **value == f32::INFINITY).count(), velocity_elapsed);
+}
+
+#[test]
+fn byte_calibration_cache_matches_scalar_across_scale_offset_changes() {
+    let mut cache = ByteCalibrationCache::new();
+    for &(scale, offset, folded) in &[
+        (2.0_f32, 66.0_f32, f32::NAN),
+        (2.0, 129.0, f32::INFINITY),
+        (1.0, 129.0, f32::INFINITY),
+        (2.0, 66.0, f32::NAN),
+    ] {
+        let lut = *cache.lut_for(scale, offset, folded).unwrap();
+        assert!(lut[0].is_nan());
+        assert_eq!(lut[1].to_bits(), folded.to_bits());
+        for raw in 2..=255u8 {
+            let expected = (f32::from(raw) - offset) / scale;
+            assert_eq!(lut[usize::from(raw)].to_bits(), expected.to_bits());
+        }
+    }
+}
+
+#[test]
+fn parallel_mrrl_unpack_handles_small_block_counts_under_worker_cap() {
+    let mut seed = 99_u32;
+    let mut random_bytes = |len: usize| {
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            out.push((seed >> 24) as u8);
+        }
+        out
+    };
+    for block_count in [4, 5, 6, 7, 8] {
+        let per_block = (64 * 1024 / block_count) + 4_096;
+        let parts: Vec<Vec<u8>> = (0..block_count).map(|_| random_bytes(per_block)).collect();
+        let slices: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let expected: Vec<u8> = parts.iter().flatten().copied().collect();
+        let packed = compressed(&slices);
+        assert!(packed.len() >= 64 * 1024);
+        assert_eq!(
+            unpack_parallel(&packed, MAX_DECOMPRESSED_BYTES, 8).unwrap(),
+            expected
+        );
+        assert_eq!(unpack(&packed, expected.len()).unwrap().as_ref(), expected);
+        assert!(unpack(&packed, expected.len() - 1)
+            .unwrap_err()
+            .contains("limit"));
+    }
+    let single = random_bytes(68 * 1024);
+    let single_packed = compressed(&[single.as_slice()]);
+    assert!(single_packed.len() >= 64 * 1024);
+    assert!(unpack_parallel(&single_packed, MAX_DECOMPRESSED_BYTES, 8).is_none());
+    assert_eq!(
+        unpack(&single_packed, MAX_DECOMPRESSED_BYTES)
+            .unwrap()
+            .as_ref(),
+        single.as_slice()
+    );
 }

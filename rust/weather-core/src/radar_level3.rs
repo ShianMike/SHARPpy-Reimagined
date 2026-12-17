@@ -61,16 +61,27 @@ pub fn echo_tops_palette() -> Palette {
 }
 
 pub fn palette_for(product: &str) -> Palette {
+    static VELOCITY: OnceLock<Palette> = OnceLock::new();
+    static ECHO_TOPS: OnceLock<Palette> = OnceLock::new();
+    static REFLECTIVITY: OnceLock<Palette> = OnceLock::new();
     match product {
-        "velocity" => serde_json::from_str(include_str!(
-            "../resources/australian_velocity.palette.json"
-        ))
-        .expect("bundled velocity palette"),
-        "echo-tops" => echo_tops_palette(),
-        _ => serde_json::from_str(include_str!(
-            "../resources/australian_reflectivity.palette.json"
-        ))
-        .expect("bundled reflectivity palette"),
+        "velocity" => VELOCITY
+            .get_or_init(|| {
+                serde_json::from_str(include_str!(
+                    "../resources/australian_velocity.palette.json"
+                ))
+                .expect("bundled velocity palette")
+            })
+            .clone(),
+        "echo-tops" => ECHO_TOPS.get_or_init(echo_tops_palette).clone(),
+        _ => REFLECTIVITY
+            .get_or_init(|| {
+                serde_json::from_str(include_str!(
+                    "../resources/australian_reflectivity.palette.json"
+                ))
+                .expect("bundled reflectivity palette")
+            })
+            .clone(),
     }
 }
 

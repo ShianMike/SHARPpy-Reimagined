@@ -5,19 +5,18 @@ use crate::rrfs_nomads::rrfs_unavailable;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyTuple};
-use std::collections::{BTreeMap, BTreeSet};
 
 const UNUSABLE_PRESSURE_FIELDS: [&str; 1] = ["DZDT"];
 
-const NOAA_SURFACE_PAIRS: [(&str, &str); 8] = [
-    ("PRES", "surface"),
-    ("HGT", "surface"),
-    ("TMP", "2 m above ground"),
-    ("DPT", "2 m above ground"),
-    ("RH", "2 m above ground"),
-    ("SPFH", "2 m above ground"),
-    ("UGRD", "10 m above ground"),
-    ("VGRD", "10 m above ground"),
+const NOAA_SURFACE_TOKENS: [&str; 8] = [
+    ":PRES:surface:",
+    ":HGT:surface:",
+    ":TMP:2 m above ground:",
+    ":DPT:2 m above ground:",
+    ":RH:2 m above ground:",
+    ":SPFH:2 m above ground:",
+    ":UGRD:10 m above ground:",
+    ":VGRD:10 m above ground:",
 ];
 
 const CFS_SURFACE_SEARCH: &str = concat!(
@@ -26,13 +25,13 @@ const CFS_SURFACE_SEARCH: &str = concat!(
     "|:(?:UGRD|VGRD):10 m above ground:",
 );
 
-const CFS_SURFACE_PAIRS: [(&str, &str); 6] = [
-    ("PRES", "surface"),
-    ("HGT", "surface"),
-    ("TMP", "2 m above ground"),
-    ("SPFH", "2 m above ground"),
-    ("UGRD", "10 m above ground"),
-    ("VGRD", "10 m above ground"),
+const CFS_SURFACE_TOKENS: [&str; 6] = [
+    ":PRES:surface:",
+    ":HGT:surface:",
+    ":TMP:2 m above ground:",
+    ":SPFH:2 m above ground:",
+    ":UGRD:10 m above ground:",
+    ":VGRD:10 m above ground:",
 ];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -69,35 +68,39 @@ pub(crate) fn parse_idx_rows(
     text: &str,
     total_size: i64,
 ) -> Result<Vec<IdxRecordRow>, IdxParseError> {
-    let mut rows: Vec<(u64, i64, String, String, String, String)> = Vec::new();
+    let mut rows: Vec<(u64, i64, &str, &str, &str, &str)> = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() {
             continue;
         }
-        let Some((num_str, rest_after_num)) = line.split_once(':') else {
+        let mut parts = line.split(':');
+        let Some(num_str) = parts.next() else {
             continue;
         };
         if num_str.is_empty() || !num_str.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        let Some((start_str, _)) = rest_after_num.split_once(':') else {
+        let Some(start_str) = parts.next() else {
             continue;
         };
         if start_str.is_empty() || !start_str.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
+        // Require a second colon after `start_str` to match `rest_after_num.split_once(':')`.
+        let Some(_date_part) = parts.next() else {
+            continue;
+        };
         let Ok(number) = num_str.parse::<i64>() else {
             continue;
         };
         let Ok(start) = start_str.parse::<u64>() else {
             continue;
         };
-        let mut parts = line.split(':');
-        let variable = parts.nth(3).unwrap_or("").to_string();
-        let level = parts.next().unwrap_or("").to_string();
-        let forecast = parts.next().unwrap_or("").to_string();
-        rows.push((start, number, variable, level, forecast, line.to_string()));
+        let variable = parts.next().unwrap_or("");
+        let level = parts.next().unwrap_or("");
+        let forecast = parts.next().unwrap_or("");
+        rows.push((start, number, variable, level, forecast, line));
     }
 
     if rows.is_empty() {
@@ -108,38 +111,36 @@ pub(crate) fn parse_idx_rows(
     }
     let total = total_size as u64;
 
-    rows.sort();
-    let starts: Vec<u64> = rows
-        .iter()
-        .map(|row| row.0)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let mut following: BTreeMap<u64, u64> = BTreeMap::new();
-    for (index, &start) in starts.iter().enumerate() {
-        let next = starts.get(index + 1).copied().unwrap_or(total);
-        following.insert(start, next);
-    }
+    rows.sort_unstable();
 
     let mut records = Vec::with_capacity(rows.len());
-    for (start, number, variable, level, forecast, line) in rows {
-        let next_start = following[&start];
-        if next_start == 0 {
-            return Err(IdxParseError::UnusableRecordRange(number));
+    let mut i = 0;
+    while i < rows.len() {
+        let start = rows[i].0;
+        let mut j = i + 1;
+        while j < rows.len() && rows[j].0 == start {
+            j += 1;
         }
-        let end = next_start - 1;
-        if end < start || end >= total {
-            return Err(IdxParseError::UnusableRecordRange(number));
+        let next_start = if j < rows.len() { rows[j].0 } else { total };
+        for &(row_start, number, variable, level, forecast, line) in &rows[i..j] {
+            if next_start == 0 {
+                return Err(IdxParseError::UnusableRecordRange(number));
+            }
+            let end = next_start - 1;
+            if end < row_start || end >= total {
+                return Err(IdxParseError::UnusableRecordRange(number));
+            }
+            records.push(IdxRecordRow {
+                number,
+                start: row_start,
+                end,
+                variable: variable.to_string(),
+                level: level.to_string(),
+                forecast: forecast.to_string(),
+                line: line.to_string(),
+            });
         }
-        records.push(IdxRecordRow {
-            number,
-            start,
-            end,
-            variable,
-            level,
-            forecast,
-            line,
-        });
+        i = j;
     }
     Ok(records)
 }
@@ -147,9 +148,10 @@ pub(crate) fn parse_idx_rows(
 enum CompiledSearch {
     NoaaPressureAndSurface {
         vars: Vec<String>,
+        vars_have_colon: bool,
         include_surface: bool,
     },
-    SurfacePairs(&'static [(&'static str, &'static str)]),
+    SurfaceTokens(&'static [&'static str]),
     ExactToken(String),
 }
 
@@ -174,10 +176,10 @@ fn unescape_simple_name(token: &str) -> Option<String> {
 
 fn compile_known_search(pattern: &str) -> Option<CompiledSearch> {
     if pattern == NOAA_SURFACE_SEARCH {
-        return Some(CompiledSearch::SurfacePairs(&NOAA_SURFACE_PAIRS));
+        return Some(CompiledSearch::SurfaceTokens(&NOAA_SURFACE_TOKENS));
     }
     if pattern == CFS_SURFACE_SEARCH {
-        return Some(CompiledSearch::SurfacePairs(&CFS_SURFACE_PAIRS));
+        return Some(CompiledSearch::SurfaceTokens(&CFS_SURFACE_TOKENS));
     }
     if pattern == ":HGT:surface:" || pattern == ":z:sfc:" {
         return Some(CompiledSearch::ExactToken(pattern.to_string()));
@@ -192,19 +194,57 @@ fn compile_known_search(pattern: &str) -> Option<CompiledSearch> {
         for raw in middle.split('|') {
             vars.push(unescape_simple_name(raw)?);
         }
+        let vars_have_colon = vars.iter().any(|v| v.contains(':'));
         return Some(CompiledSearch::NoaaPressureAndSurface {
             vars,
+            vars_have_colon,
             include_surface: true,
         });
     }
     None
 }
 
-fn line_matches_mb_vars(line: &str, vars: &[String]) -> bool {
-    for (idx, ch) in line.char_indices() {
-        if ch != ':' {
-            continue;
+#[inline]
+fn starts_with_mb_level(bytes: &[u8]) -> bool {
+    let mut pos = 0;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        pos += 1;
+    }
+    if pos == 0 {
+        return false;
+    }
+    if pos < bytes.len() && bytes[pos] == b'.' {
+        pos += 1;
+        let frac_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            pos += 1;
         }
+        if pos == frac_start {
+            return false;
+        }
+    }
+    bytes[pos..].starts_with(b" mb:")
+}
+
+fn line_matches_mb_vars(line: &str, vars: &[String], vars_have_colon: bool) -> bool {
+    let bytes = line.as_bytes();
+    if !vars_have_colon {
+        let mut colon_iter = memchr::memchr_iter(b':', bytes);
+        let Some(mut prev_colon) = colon_iter.next() else {
+            return false;
+        };
+        for next_colon in colon_iter {
+            if starts_with_mb_level(&bytes[next_colon + 1..]) {
+                let candidate = &line[prev_colon + 1..next_colon];
+                if vars.iter().any(|v| v == candidate) {
+                    return true;
+                }
+            }
+            prev_colon = next_colon;
+        }
+        return false;
+    }
+    for idx in memchr::memchr_iter(b':', bytes) {
         let after_colon = &line[idx + 1..];
         for var in vars {
             let Some(after_var) = after_colon.strip_prefix(var.as_str()) else {
@@ -213,25 +253,7 @@ fn line_matches_mb_vars(line: &str, vars: &[String]) -> bool {
             let Some(after_var_colon) = after_var.strip_prefix(':') else {
                 continue;
             };
-            let bytes = after_var_colon.as_bytes();
-            let mut pos = 0;
-            while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-                pos += 1;
-            }
-            if pos == 0 {
-                continue;
-            }
-            if pos < bytes.len() && bytes[pos] == b'.' {
-                pos += 1;
-                let frac_start = pos;
-                while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-                    pos += 1;
-                }
-                if pos == frac_start {
-                    continue;
-                }
-            }
-            if after_var_colon[pos..].starts_with(" mb:") {
+            if starts_with_mb_level(after_var_colon.as_bytes()) {
                 return true;
             }
         }
@@ -239,10 +261,12 @@ fn line_matches_mb_vars(line: &str, vars: &[String]) -> bool {
     false
 }
 
-fn line_matches_surface_pairs(line: &str, pairs: &[(&str, &str)]) -> bool {
-    pairs
-        .iter()
-        .any(|(var, level)| line.contains(&format!(":{var}:{level}:")))
+#[inline]
+fn line_matches_surface_tokens(line: &str, tokens: &[&str]) -> bool {
+    if !line.contains("surface:") && !line.contains(" above ground:") {
+        return false;
+    }
+    tokens.iter().any(|token| line.contains(token))
 }
 
 pub(crate) fn match_known_search(pattern: &str, lines: &[&str]) -> Option<Vec<usize>> {
@@ -252,12 +276,13 @@ pub(crate) fn match_known_search(pattern: &str, lines: &[&str]) -> Option<Vec<us
         let is_match = match &compiled {
             CompiledSearch::NoaaPressureAndSurface {
                 vars,
+                vars_have_colon,
                 include_surface,
             } => {
-                line_matches_mb_vars(line, vars)
-                    || (*include_surface && line_matches_surface_pairs(line, &NOAA_SURFACE_PAIRS))
+                line_matches_mb_vars(line, vars, *vars_have_colon)
+                    || (*include_surface && line_matches_surface_tokens(line, &NOAA_SURFACE_TOKENS))
             }
-            CompiledSearch::SurfacePairs(pairs) => line_matches_surface_pairs(line, pairs),
+            CompiledSearch::SurfaceTokens(tokens) => line_matches_surface_tokens(line, tokens),
             CompiledSearch::ExactToken(token) => line.contains(token.as_str()),
         };
         if is_match {

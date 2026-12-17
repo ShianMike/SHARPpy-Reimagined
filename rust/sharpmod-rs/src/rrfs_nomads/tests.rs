@@ -67,6 +67,19 @@ fn fast_search_matcher_matches_generated_noaa_and_surface_patterns() {
 
     let surf_matched = match_known_search(NOAA_SURFACE_SEARCH, &lines).expect("surface");
     assert_eq!(surf_matched, vec![2, 3]);
+
+    // Fractional millibar levels and escaped-colon variable names preserve exact regex parity.
+    let extra_lines = [
+        "1:0:d=2026101200:TMP:0.5 mb:18 hour fcst:",
+        "2:100:d=2026101200:TMP:500. mb:18 hour fcst:",
+        "3:200:d=2026101200:A:B:850 mb:18 hour fcst:",
+        "4:300:d=2026101200:UGRD:10 m above ground:18 hour fcst:",
+    ];
+    let colon_search = build_noaa_search_str(&["TMP".into(), "A:B".into()]);
+    assert_eq!(
+        match_known_search(&colon_search, &extra_lines).expect("colon var pattern"),
+        vec![0, 2, 3]
+    );
 }
 
 #[test]

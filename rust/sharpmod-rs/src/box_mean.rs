@@ -587,10 +587,10 @@ fn run_box_mean(
     let (centre_lat, centre_lon) = match (lat, lon) {
         (Some(la), Some(lo)) => (la, lo),
         _ => {
-            let mut lat_sum = 0.0;
+            let mut lat_sum = -0.0_f64;
             let mut lat_cnt = 0usize;
-            let mut sin_sum = 0.0;
-            let mut cos_sum = 0.0;
+            let mut sin_sum = -0.0_f64;
+            let mut cos_sum = -0.0_f64;
             let mut lon_cnt = 0usize;
             for m in &members {
                 if let Some(la) = m.lat {
@@ -789,6 +789,61 @@ mod tests {
         assert!((out.omeg[1] - 0.5 * (m1_o_850 - 0.6)).abs() < 1e-12);
         assert!((out.lat - 35.0).abs() < 1e-9);
         assert!((out.lon - -97.0).abs() < 1e-9);
+
+        let neg_zero = (-0.0_f64).to_bits();
+        let make_coord_member = |lat: Option<f64>, lon: Option<f64>| MemberInput {
+            pres: vec![1000.0, 500.0],
+            hght: Some(vec![100.0, 5500.0]),
+            tmpc: Some(vec![20.0, -15.0]),
+            dwpc: None,
+            wdir: None,
+            wspd: None,
+            omeg: None,
+            uwnd: Some(vec![5.0, 10.0]),
+            vwnd: Some(vec![0.0, 5.0]),
+            lat,
+            lon,
+        };
+        let all_neg = run_box_mean(
+            vec![
+                make_coord_member(Some(-0.0), Some(-98.0)),
+                make_coord_member(Some(-0.0), Some(-96.0)),
+            ],
+            None,
+            None,
+        )
+        .unwrap();
+        let ref_all_neg: f64 = [-0.0_f64, -0.0_f64].into_iter().sum::<f64>() / 2.0;
+        assert_eq!(all_neg.lat.to_bits(), neg_zero);
+        assert_eq!(all_neg.lat.to_bits(), ref_all_neg.to_bits());
+
+        let one_neg = run_box_mean(
+            vec![
+                make_coord_member(Some(-0.0), Some(-0.0)),
+                make_coord_member(None, Some(-0.0)),
+            ],
+            None,
+            None,
+        )
+        .unwrap();
+        let (ref_lat, ref_lon) =
+            crate::box_mean_rules::circular_centre_core(&[-0.0], &[-0.0, -0.0]).unwrap();
+        assert_eq!(one_neg.lat.to_bits(), neg_zero);
+        assert_eq!(one_neg.lat.to_bits(), ref_lat.to_bits());
+        assert_eq!(one_neg.lon.to_bits(), ref_lon.to_bits());
+
+        let mixed_zero = run_box_mean(
+            vec![
+                make_coord_member(Some(-0.0), Some(-98.0)),
+                make_coord_member(Some(0.0), Some(-96.0)),
+            ],
+            None,
+            None,
+        )
+        .unwrap();
+        let ref_mixed: f64 = [-0.0_f64, 0.0_f64].into_iter().sum::<f64>() / 2.0;
+        assert_eq!(mixed_zero.lat.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(mixed_zero.lat.to_bits(), ref_mixed.to_bits());
 
         let target_log = [3.1, 3.0, 2.95, 2.8, 2.8, 2.5, 2.4];
         let source_log = [3.0, 2.9, 2.7, 2.5];

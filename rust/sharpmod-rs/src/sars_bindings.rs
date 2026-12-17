@@ -264,6 +264,21 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pyo3::types::PyInt;
+
+    struct TempPath(PathBuf);
+    impl Drop for TempPath {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn supercell_and_hail_bindings_preserve_prefix_labels_and_zero_cape() {
@@ -271,18 +286,20 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let hail_path = std::env::temp_dir().join(format!(
+        let hail_file = TempPath(std::env::temp_dir().join(format!(
             "sharpmod-sars-bind-hail-{}-{nonce}.txt",
             std::process::id()
-        ));
-        let sup_path = std::env::temp_dir().join(format!(
+        )));
+        let sup_file = TempPath(std::env::temp_dir().join(format!(
             "sharpmod-sars-bind-sup-{}-{nonce}.txt",
             std::process::id()
-        ));
+        )));
         let hail_text = "\
-DATE ID HAIL MIXR CAPE T500 unused LR unused SHR3 SHR6 SHR9 SRH3
-99050300.OUN 2.50 1 15.0 1000 -9.0 0 7.0 0 18.0 20.0 25.0 300.0
-99050301.OUN 1.00 1 15.0 1000 -9.0 0 7.0 0 18.0 20.0 25.0 300.0
+DATE ID HAIL CAPE MIXR T500 unused LR unused SHR3 SHR6 SHR9 SRH3
+99050300.OUN 1 2.50 0 15.0 -9.0 0 7.0 0 18.0 20.0 25.0 300.0
+99050301.OUN 1 1.00 0 15.0 -9.0 0 7.0 0 18.0 20.0 25.0 300.0
+99050302.OUN 1 2.75 1000 15.0 -9.0 0 7.0 0 18.0 20.0 25.0 300.0
+99050303.OUN 1 1.25 1000 15.0 -9.0 0 7.0 0 18.0 20.0 25.0 300.0
 ";
         let sup_text = "\
 DATE CAT unused MLCAPE unused MLLCL SRH1 SHR6 unused T500 unused LR SHR3 SHR9 SRH3
@@ -291,29 +308,277 @@ DATE CAT unused MLCAPE unused MLLCL SRH1 SHR6 unused T500 unused LR SHR3 SHR9 SR
 99050302.OUN 0 0 2000 0 900 200.0 40.0 0 -9.0 0 7.0 30.0 50.0 250.0
 99050303.OUN 123456789 0 2000 0 900 200.0 40.0 0 -9.0 0 7.0 30.0 50.0 250.0
 ";
-        std::fs::write(&hail_path, hail_text).unwrap();
-        std::fs::write(&sup_path, sup_text).unwrap();
+        std::fs::write(&hail_file.0, hail_text).unwrap();
+        std::fs::write(&sup_file.0, sup_text).unwrap();
 
         Python::initialize();
         Python::attach(|py| -> PyResult<()> {
-            let hail_res = match_sars_hail(
+            // Zero-CAPE matches two records loosely yet must still return exact integer 0 probability.
+            let hail_zero = match_sars_hail(
                 py,
-                hail_path.clone(),
+                hail_file.0.clone(),
                 [15.0, 0.0, -9.0, 7.0, 20.0, 25.0, 18.0, 300.0],
             )?;
-            assert_eq!(hail_res.get_item(4)?.extract::<i32>()?, 0);
+            let zero_names: Vec<String> =
+                hail_zero.get_item(0)?.call_method0("tolist")?.extract()?;
+            let zero_sizes: Vec<f64> = hail_zero.get_item(1)?.call_method0("tolist")?.extract()?;
+            assert_eq!(zero_names, vec!["99050300.OUN", "99050301.OUN"]);
+            assert_eq!(zero_sizes, vec![2.5, 1.0]);
+            assert_eq!(hail_zero.get_item(2)?.extract::<f64>()?, 2.0);
+            assert_eq!(hail_zero.get_item(3)?.extract::<f64>()?, 1.0);
+            let zero_prob = hail_zero.get_item(4)?;
+            assert!(zero_prob.is_instance_of::<PyInt>());
+            assert_eq!(zero_prob.extract::<i32>()?, 0);
+
+            // Positive CAPE returns full matching record payloads and fractional probability.
+            let hail_pos = match_sars_hail(
+                py,
+                hail_file.0.clone(),
+                [15.0, 1000.0, -9.0, 7.0, 20.0, 25.0, 18.0, 300.0],
+            )?;
+            let pos_names: Vec<String> = hail_pos.get_item(0)?.call_method0("tolist")?.extract()?;
+            let pos_sizes: Vec<f64> = hail_pos.get_item(1)?.call_method0("tolist")?.extract()?;
+            assert_eq!(pos_names, vec!["99050302.OUN", "99050303.OUN"]);
+            assert_eq!(pos_sizes, vec![2.75, 1.25]);
+            assert_eq!(hail_pos.get_item(2)?.extract::<f64>()?, 2.0);
+            assert_eq!(hail_pos.get_item(3)?.extract::<f64>()?, 1.0);
+            assert!((hail_pos.get_item(4)?.extract::<f64>()? - 0.5).abs() < 1e-12);
+
+            // Unmatched / NaN inputs return empty arrays and zero probability.
+            let hail_nan = match_sars_hail(
+                py,
+                hail_file.0.clone(),
+                [15.0, f64::NAN, -9.0, 7.0, 20.0, 25.0, 18.0, 300.0],
+            )?;
+            assert!(hail_nan
+                .get_item(0)?
+                .call_method0("tolist")?
+                .extract::<Vec<String>>()?
+                .is_empty());
+            assert!(hail_nan
+                .get_item(1)?
+                .call_method0("tolist")?
+                .extract::<Vec<f64>>()?
+                .is_empty());
+            assert_eq!(hail_nan.get_item(2)?.extract::<f64>()?, 0.0);
+            assert_eq!(hail_nan.get_item(3)?.extract::<f64>()?, 0.0);
+            assert!(hail_nan.get_item(4)?.is_instance_of::<PyInt>());
+            assert_eq!(hail_nan.get_item(4)?.extract::<i32>()?, 0);
 
             let sup_res = match_sars_supercell(
                 py,
-                sup_path.clone(),
+                sup_file.0.clone(),
                 [2000.0, 900.0, -9.0, 7.0, 40.0, 200.0, 30.0, 50.0, 250.0],
             )?;
+            let names: Vec<String> = sup_res.get_item(0)?.call_method0("tolist")?.extract()?;
             let labels: Vec<String> = sup_res.get_item(1)?.call_method0("tolist")?.extract()?;
+            assert_eq!(
+                names,
+                vec![
+                    "99050300.OUN",
+                    "99050301.OUN",
+                    "99050302.OUN",
+                    "99050303.OUN"
+                ]
+            );
             assert_eq!(labels, vec!["SIGTOR", "WEAKTOR", "NONTOR", "1234567"]);
+            assert_eq!(sup_res.get_item(2)?.extract::<usize>()?, 4);
+            assert_eq!(sup_res.get_item(3)?.extract::<usize>()?, 3);
+            assert!((sup_res.get_item(4)?.extract::<f64>()? - 0.75).abs() < 1e-12);
+
+            let sup_nan = match_sars_supercell(
+                py,
+                sup_file.0.clone(),
+                [f64::NAN, 900.0, -9.0, 7.0, 40.0, 200.0, 30.0, 50.0, 250.0],
+            )?;
+            assert!(sup_nan
+                .get_item(0)?
+                .call_method0("tolist")?
+                .extract::<Vec<String>>()?
+                .is_empty());
+            assert!(sup_nan
+                .get_item(1)?
+                .call_method0("tolist")?
+                .extract::<Vec<String>>()?
+                .is_empty());
+            assert_eq!(sup_nan.get_item(2)?.extract::<usize>()?, 0);
+            assert_eq!(sup_nan.get_item(3)?.extract::<usize>()?, 0);
+            assert_eq!(sup_nan.get_item(4)?.extract::<f64>()?, 0.0);
             Ok(())
         })
         .unwrap();
-        std::fs::remove_file(&hail_path).unwrap();
-        std::fs::remove_file(&sup_path).unwrap();
+    }
+
+    #[test]
+    fn profile_sars_populates_hemisphere_matches_and_missing_database_fallbacks() {
+        let _guard = crate::lock_python_backend_test();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = TempDir(
+            std::env::temp_dir().join(format!("sharpmod-sars-prof-{}-{nonce}", std::process::id())),
+        );
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let hail_text = "\
+DATE ID HAIL CAPE MIXR T500 unused LR unused SHR3 SHR6 SHR9 SRH3
+99050300.OUN 1 2.50 1000 13.9 -12.0 0 6.9 0 14.5 25.7 29.1 300.0
+99050301.OUN 1 1.00 1000 13.9 -12.0 0 6.9 0 14.5 25.7 29.1 300.0
+";
+        let sup_text = "\
+DATE CAT unused MLCAPE unused MLLCL SRH1 SHR6 unused T500 unused LR SHR3 SHR9 SRH3
+99050300.OUN 2 0 2000 0 900 200.0 50.0 0 -12.0 0 6.9 28.3 56.6 300.0
+99050301.OUN 0 0 2000 0 900 200.0 50.0 0 -12.0 0 6.9 28.3 56.6 300.0
+";
+        let marker_path = dir.0.join("__init__.py");
+        std::fs::write(&marker_path, "").unwrap();
+        std::fs::write(dir.0.join("sars_hail.txt"), hail_text).unwrap();
+        std::fs::write(dir.0.join("sars_supercell.txt"), sup_text).unwrap();
+
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let locals = PyDict::new(py);
+            locals.set_item("marker_path", marker_path.to_string_lossy().as_ref())?;
+            py.run(
+                pyo3::ffi::c_str!(
+                    r#"
+import numpy as np
+from types import SimpleNamespace
+from sharppy.sharptab import profile
+
+p = np.array([1000., 950., 900., 850., 800., 700., 600., 500., 400., 300., 200., 100.])
+h = np.array([100., 500., 950., 1450., 2000., 3100., 4300., 5700., 7300., 9200., 12000., 16000.])
+t = np.array([25., 22., 19., 16., 13., 6., -2., -12., -25., -38., -52., -65.])
+d = t - np.array([4., 4., 5., 7., 8., 10., 10., 12., 15., 15., 15., 15.])
+prof = profile.create_profile(
+    profile='default',
+    pres=p,
+    hght=h,
+    tmpc=t,
+    dwpc=d,
+    wdir=np.linspace(150., 280., len(p)),
+    wspd=np.linspace(10., 95., len(p)),
+    missing=-9999.,
+    latitude=35.0,
+)
+prof.mupcl = SimpleNamespace(bplus=1000.0, pres=950.0, dwpc=18.0)
+prof.mlpcl = SimpleNamespace(bplus=2000.0, lclhght=900.0)
+prof.sfc_6km_shear = (30.0, 40.0)
+prof.sfc_9km_shear = (40.0, 40.0)
+prof.sfc_3km_shear = (20.0, 20.0)
+prof.right_srh3km = (300.0, 0.0, 0.0)
+prof.left_srh3km = (300.0, 0.0, 0.0)
+prof.right_srh1km = (200.0, 0.0, 0.0)
+prof.left_srh1km = (300.0, 0.0, 0.0)
+"#
+                ),
+                None,
+                Some(&locals),
+            )?;
+
+            let sars_mod = PyModule::import(py, "sharppy.databases.sars")?;
+            let orig_file = sars_mod.getattr("__file__")?;
+            sars_mod.setattr("__file__", locals.get_item("marker_path")?.unwrap())?;
+            let res: PyResult<()> = (|| {
+                let prof = locals.get_item("prof")?.unwrap();
+                let north = profile_sars(py, &prof)?;
+                assert_eq!(
+                    north
+                        .get_item("hail_database")?
+                        .unwrap()
+                        .extract::<String>()?,
+                    "sars_hail.txt"
+                );
+                assert_eq!(
+                    north
+                        .get_item("supercell_database")?
+                        .unwrap()
+                        .extract::<String>()?,
+                    "sars_supercell.txt"
+                );
+                assert!(north
+                    .get_item("matches")?
+                    .unwrap()
+                    .is(north.get_item("right_matches")?.unwrap()));
+                assert!(north
+                    .get_item("supercell_matches")?
+                    .unwrap()
+                    .is(north.get_item("right_supercell_matches")?.unwrap()));
+                assert_eq!(
+                    north
+                        .get_item("right_matches")?
+                        .unwrap()
+                        .get_item(0)?
+                        .call_method0("tolist")?
+                        .extract::<Vec<String>>()?,
+                    vec!["99050300.OUN", "99050301.OUN"]
+                );
+                assert!(north
+                    .get_item("left_matches")?
+                    .unwrap()
+                    .get_item(0)?
+                    .call_method0("tolist")?
+                    .extract::<Vec<String>>()?
+                    .is_empty());
+                assert_eq!(
+                    north
+                        .get_item("right_matches")?
+                        .unwrap()
+                        .get_item(2)?
+                        .extract::<f64>()?,
+                    2.0
+                );
+                assert_eq!(
+                    north
+                        .get_item("right_supercell_matches")?
+                        .unwrap()
+                        .get_item(2)?
+                        .extract::<usize>()?,
+                    2
+                );
+                assert_eq!(
+                    north
+                        .get_item("left_supercell_matches")?
+                        .unwrap()
+                        .get_item(2)?
+                        .extract::<usize>()?,
+                    0
+                );
+
+                prof.setattr("latitude", -35.0)?;
+                let south = profile_sars(py, &prof)?;
+                assert!(south
+                    .get_item("matches")?
+                    .unwrap()
+                    .is(south.get_item("left_matches")?.unwrap()));
+                assert!(south
+                    .get_item("supercell_matches")?
+                    .unwrap()
+                    .is(south.get_item("left_supercell_matches")?.unwrap()));
+
+                sars_mod.setattr("__file__", py.None())?;
+                let empty_res = profile_sars(py, &prof)?;
+                for key in [
+                    "right_matches",
+                    "left_matches",
+                    "right_supercell_matches",
+                    "left_supercell_matches",
+                    "matches",
+                    "supercell_matches",
+                ] {
+                    let tup = empty_res.get_item(key)?.unwrap();
+                    assert!(tup.get_item(0)?.extract::<Vec<f64>>()?.is_empty());
+                    assert!(tup.get_item(1)?.extract::<Vec<f64>>()?.is_empty());
+                    assert_eq!(tup.get_item(2)?.extract::<i32>()?, 0);
+                    assert_eq!(tup.get_item(3)?.extract::<i32>()?, 0);
+                    assert_eq!(tup.get_item(4)?.extract::<i32>()?, 0);
+                }
+                Ok(())
+            })();
+            let restore = sars_mod.setattr("__file__", orig_file);
+            res?;
+            restore
+        })
+        .unwrap();
     }
 }

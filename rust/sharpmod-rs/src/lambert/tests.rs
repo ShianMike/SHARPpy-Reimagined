@@ -53,13 +53,34 @@ fn operational_hrrr_origin_curved_edges_and_membership_match_the_published_grid(
 fn bounds_preserve_closed_edges_and_degenerate_single_cell_grids() {
     let mut spec = grid(38.5, 38.5).spec;
     spec.shape = (1, 1);
-    let grid = Grid::new(spec).unwrap();
-    let outline = grid.outline(2);
+    let degenerate = Grid::new(spec).unwrap();
+    let outline = degenerate.outline(2);
     assert_eq!(outline.len(), 9);
     assert!(outline.iter().all(|p| *p == outline[0]));
-    assert_eq!(grid.extent(), (grid.spec.x0, grid.spec.y0));
     assert_eq!(
-        grid.bounds(32),
+        degenerate.extent(),
+        (degenerate.spec.x0, degenerate.spec.y0)
+    );
+    assert_eq!(
+        degenerate.bounds(32),
         (outline[0].0, outline[0].0, outline[0].1, outline[0].1)
     );
+
+    for (first, second) in [(38.5, 38.5), (33.0, 45.0), (-33.0, -45.0)] {
+        let g = grid(first, second);
+        for count in [0, 1, 2, 17, 32] {
+            let expected = g.outline(count).into_iter().fold(
+                (
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                ),
+                |(west, east, south, north), (lon, lat)| {
+                    (west.min(lon), east.max(lon), south.min(lat), north.max(lat))
+                },
+            );
+            assert_eq!(g.bounds(count), expected);
+        }
+    }
 }

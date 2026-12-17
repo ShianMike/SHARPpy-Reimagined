@@ -1,9 +1,9 @@
 # SARS, Lambert Bounds, and Wind Integral Optimizations (`perf/batch-sars-ensemble-and-wind-grids`)
 
 ## Scope
-- `rust/sharpmod-rs/src/lambert.rs`: compute `Grid::bounds` min/max longitude and latitude directly across boundary grid coordinates instead of materializing an outline `Vec` and projecting redundant corner points twice.
+- `rust/sharpmod-rs/src/lambert.rs`: cache `x1`/`y1` grid extents on `Grid` construction and fold `Grid::bounds` min/max longitude and latitude directly across boundary projections instead of allocating and scanning an intermediate `Grid::outline` `Vec`.
 - `rust/sharpmod-rs/src/sars.rs`: reuse a single preallocated whitespace-token `Vec<&str>` scratch buffer across rows inside `sars::parse` instead of allocating a fresh `Vec` per line.
-- `rust/sharpmod-rs/src/sars_bindings.rs`: intern Python attribute/method/dict keys, borrow `&str` prefixes directly via `char_indices` without `String` allocation, reuse imported `numpy.array`, and avoid cloning `String` entries in `match_sars_supercell` / `profile_sars`.
+- `rust/sharpmod-rs/src/sars_bindings.rs`: intern Python attribute, method (`"array"`), and dictionary keys, borrow `&str` classification prefixes directly via `char_indices` without per-record `String` allocations, avoid intermediate `Vec<String>` clones in `match_sars_hail` / `match_sars_supercell`, and eliminate `format!` key allocations and duplicate path joins in `profile_sars`.
 - `rust/sharpmod-rs/src/wind_integrals.rs`: iterate zipped `u`/`v` profile slices directly inside `PressureWinds::helicity` and specialize the knot-to-m/s conversion without constructing intermediate `[0, 1].map(...)` closures or `Option` arrays per level.
 
 Non-winning experiments (`wind.rs`, `wind_grid.rs`, `wind_integrals::mean` branch splitting, and `sars::select` const unrolling) measured `< 1.0x` under `--release` paired benchmarking and were reverted cleanly to baseline.

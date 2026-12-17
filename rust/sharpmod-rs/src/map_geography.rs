@@ -1531,6 +1531,17 @@ mod tests {
         }
         let prot_1 = [(-2.930988785010413e-15, 100.0)];
         let empty_widths = HashMap::new();
+        assert!(
+            PlacedGrid::try_new(
+                &prot_1,
+                Some((1280.0, 720.0)),
+                48.0,
+                binade_cands_1.len(),
+                80
+            )
+            .is_some(),
+            "binade_cands_1 fixture must select PlacedGrid"
+        );
         let actual_b1 = declutter_core(
             binade_cands_1.clone(),
             &prot_1,
@@ -1564,6 +1575,17 @@ mod tests {
             ));
         }
         let prot_2 = [(36.9, 100.0)];
+        assert!(
+            PlacedGrid::try_new(
+                &prot_2,
+                Some((800.0, 600.0)),
+                12.3,
+                binade_cands_2.len(),
+                80
+            )
+            .is_some(),
+            "binade_cands_2 fixture must select PlacedGrid"
+        );
         let actual_b2 = declutter_core(
             binade_cands_2.clone(),
             &prot_2,
@@ -1622,6 +1644,14 @@ class TupleIterRow(tuple):
     def __iter__(self):
         return iter(reversed(tuple(tuple.__iter__(self))))
 
+class TupleIterRect(tuple):
+    def __new__(cls, stored, yielded):
+        return tuple.__new__(cls, stored)
+    def __init__(self, stored, yielded):
+        self._yielded = yielded
+    def __iter__(self):
+        return iter(self._yielded)
+
 class ListIterRow(list):
     def __init__(self, stored, yielded):
         super().__init__(stored)
@@ -1645,6 +1675,14 @@ class ClearingFloat:
         self._row.clear()
         return self._value
 
+class ClearingLabel:
+    def __init__(self, row, value):
+        self._row = row
+        self._value = value
+    def __str__(self):
+        self._row.clear()
+        return self._value
+
 class AbortIfCalled:
     def __init__(self, outer):
         self._outer = outer
@@ -1659,19 +1697,22 @@ class CustomIterRect:
         return iter((float("nan"), AbortIfCalled(self._outer), 20.0, 20.0))
 
 # 1. Subclass __iter__ for candidate tuples/lists, widths, protected points, and rects
-tuple_cand = TupleIterRow(("Yielded", 300.0, 300.0, 2))
+tuple_cand = TupleIterRow(("Yielded", 420.0, 300.0, 2))
 list_cand = ListIterRow([2, 10.0, 10.0, "Stored"], [2, 100.0, 100.0, "Iterated"])
 widths = [WidthTuple(("StoredLabel", 1.0)), WidthList(["StoredList", 1.0])]
 prot_sub = [
     ListIterRow([999.0, 999.0], [100.0, 100.0]),
-    TupleIterRow((300.0, 300.0)),
+    TupleIterRow((420.0, 300.0)),
 ]
 rect_sub = [
-    ListIterRow([999.0, 999.0, 10.0, 10.0], [900.0, 900.0, 20.0, 20.0]),
-    TupleIterRow((20.0, 20.0, 950.0, 950.0)),
+    ListIterRow([10.0, 10.0, 20.0, 20.0], [900.0, 900.0, 20.0, 20.0]),
+    TupleIterRect((10.0, 10.0, 10.0, 10.0), (950.0, 950.0, 20.0, 20.0)),
 ]
 
-# 2. Protected list rows that clear themselves during first field conversion
+# 2. Protected & candidate list rows that clear themselves during first field conversion
+cand_clear = []
+cand_clear.extend([2, 800.0, 800.0, ClearingLabel(cand_clear, "ClearedCand")])
+
 prot_clear_pt = []
 prot_clear_pt.extend([ClearingFloat(prot_clear_pt, 200.0), 200.0])
 
@@ -1715,7 +1756,7 @@ rects_iter.extend([CustomIterRect(rects_iter), (600.0, 600.0, 20.0, 20.0)])
                 unblocked_sub,
                 vec![
                     (2, 100.0, 100.0, "Iterated".to_owned()),
-                    (2, 300.0, 300.0, "Yielded".to_owned()),
+                    (2, 300.0, 420.0, "Yielded".to_owned()),
                 ]
             );
             let kept_sub = geo_declutter_labels(
@@ -1734,6 +1775,7 @@ rects_iter.extend([CustomIterRect(rects_iter), (600.0, 600.0, 20.0, 20.0)])
                 PyList::new(
                     py,
                     [
+                        (2_i64, 15.0_f64, 15.0_f64, "UnblockedInsideStoredRect"),
                         (2_i64, 905.0_f64, 905.0_f64, "BlockedListRectSub"),
                         (2_i64, 955.0_f64, 955.0_f64, "BlockedTupleRectSub"),
                     ],
@@ -1747,7 +1789,10 @@ rects_iter.extend([CustomIterRect(rects_iter), (600.0, 600.0, 20.0, 20.0)])
                 None,
                 None,
             )?;
-            assert!(kept_sub_rects.is_empty());
+            assert_eq!(
+                kept_sub_rects,
+                vec![(2, 15.0, 15.0, "UnblockedInsideStoredRect".to_owned())]
+            );
 
             // Width subclass overrides key so rect overlapping at (55..263) / (355..563) blocks neighbor
             let cands_width = PyList::new(
@@ -1777,7 +1822,7 @@ rects_iter.extend([CustomIterRect(rects_iter), (600.0, 600.0, 20.0, 20.0)])
                 ]
             );
 
-            // Clearing list entries retain captured sibling items (points & rects) without IndexError
+            // Clearing list entries retain captured sibling items (candidates, points, rects) without IndexError
             let cands_clear = PyList::new(
                 py,
                 [
@@ -1786,6 +1831,7 @@ rects_iter.extend([CustomIterRect(rects_iter), (600.0, 600.0, 20.0, 20.0)])
                     (2_i64, 700.0_f64, 700.0_f64, "Allowed"),
                 ],
             )?;
+            cands_clear.append(locals.get_item("cand_clear")?.unwrap())?;
             let prot_clear_pt = PyList::new(py, [&locals.get_item("prot_clear_pt")?.unwrap()])?;
             let prot_clear_rect =
                 PyList::new(py, [&locals.get_item("prot_clear_rect")?.unwrap()])?;
@@ -1799,8 +1845,13 @@ rects_iter.extend([CustomIterRect(rects_iter), (600.0, 600.0, 20.0, 20.0)])
                 None,
                 None,
             )?;
-            assert_eq!(kept_clear.len(), 1);
-            assert_eq!(kept_clear[0].3, "Allowed");
+            assert_eq!(
+                kept_clear,
+                vec![
+                    (2, 700.0, 700.0, "Allowed".to_owned()),
+                    (2, 800.0, 800.0, "ClearedCand".to_owned()),
+                ]
+            );
 
             // Short-circuiting after NaN first coord leaves subsequent rect intact
             for (name, x, y) in [

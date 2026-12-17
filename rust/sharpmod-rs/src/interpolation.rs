@@ -115,6 +115,17 @@ impl PreparedInterpolation {
 
     /// SHARPpy clamps near either endpoint, including a single usable level.
     pub(crate) fn scalar_sharppy(&self, target: f64, log_output: bool) -> f64 {
+        let mut unused_hint = 0;
+        self.scalar_sharppy_hinted(target, log_output, &mut unused_hint)
+    }
+
+    /// Cursor-hinted [`scalar_sharppy`] variant for monotonic multi-step queries.
+    pub(crate) fn scalar_sharppy_hinted(
+        &self,
+        target: f64,
+        log_output: bool,
+        upper_hint: &mut usize,
+    ) -> f64 {
         if is_missing(target, self.missing) || self.pairs.is_empty() {
             return f64::NAN;
         }
@@ -124,7 +135,19 @@ impl PreparedInterpolation {
                 return finish_value(value, log_output);
             }
         }
-        self.scalar(target, log_output)
+        let len = self.pairs.len();
+        if len < 2 || target < self.pairs[0].0 || target > self.pairs[len - 1].0 {
+            return f64::NAN;
+        }
+        let mut upper = (*upper_hint).min(len);
+        while upper > 0 && self.pairs[upper - 1].0 > target {
+            upper -= 1;
+        }
+        while upper < len && self.pairs[upper].0 <= target {
+            upper += 1;
+        }
+        *upper_hint = upper;
+        finish_value(value_from_upper(&self.pairs, target, upper), log_output)
     }
 
     pub(crate) fn interpolate(&self, targets: &[f64], log_output: bool) -> Vec<f64> {
@@ -236,6 +259,58 @@ fn single_target(target: f64, pairs: impl Iterator<Item = (f64, f64)>, log_outpu
 /// sentinels produce NaN. If fewer than two usable pairs remain, every target
 /// produces NaN. When `log_output` is true, valid results are transformed with
 /// `10_f64.powf(result)`.
+/// Zero-allocation single-pass linear interpolation for two target coordinates.
+pub(crate) fn interpolate_pair(
+    targets: [f64; 2],
+    coordinates: &[f64],
+    values: &[f64],
+    missing: Option<f64>,
+    log_output: bool,
+) -> Result<[f64; 2], String> {
+    let pairs = usable_pairs(coordinates, values, missing)?;
+    let [t0, t1] = targets;
+    match (is_missing(t0, missing), is_missing(t1, missing)) {
+        (true, true) => Ok([f64::NAN, f64::NAN]),
+        (true, false) => Ok([f64::NAN, single_target(t1, pairs, log_output)]),
+        (false, true) => Ok([single_target(t0, pairs, log_output), f64::NAN]),
+        (false, false) => {
+            let mut low0 = (f64::NEG_INFINITY, f64::NAN);
+            let mut high0 = (f64::INFINITY, f64::NAN);
+            let mut low1 = (f64::NEG_INFINITY, f64::NAN);
+            let mut high1 = (f64::INFINITY, f64::NAN);
+            let mut count = 0usize;
+            for (x, y) in pairs {
+                count += 1;
+                if x <= t0 {
+                    if x >= low0.0 {
+                        low0 = (x, y);
+                    }
+                } else if x < high0.0 {
+                    high0 = (x, y);
+                }
+                if x <= t1 {
+                    if x >= low1.0 {
+                        low1 = (x, y);
+                    }
+                } else if x < high1.0 {
+                    high1 = (x, y);
+                }
+            }
+            if count < 2 {
+                return Ok([f64::NAN, f64::NAN]);
+            }
+            let eval = |low: (f64, f64), high: (f64, f64), target: f64| -> f64 {
+                if !low.0.is_finite() || (target > low.0 && !high.0.is_finite()) {
+                    f64::NAN
+                } else {
+                    finish_value(value_from_upper(&[low, high], target, 1), log_output)
+                }
+            };
+            Ok([eval(low0, high0, t0), eval(low1, high1, t1)])
+        }
+    }
+}
+
 pub fn interpolate_1d(
     targets: &[f64],
     coordinates: &[f64],
@@ -251,6 +326,14 @@ pub fn interpolate_1d(
             single_target(target, pairs, log_output)
         };
         return Ok(vec![value]);
+    }
+    if let &[t0, t1] = targets {
+        return interpolate_pair([t0, t1], coordinates, values, missing, log_output)
+            .map(|[a, b]| vec![a, b]);
+    }
+    if targets.is_empty() {
+        let _ = usable_pairs(coordinates, values, missing)?;
+        return Ok(Vec::new());
     }
     PreparedInterpolation::new(coordinates, values, missing)
         .map(|prepared| prepared.interpolate(targets, log_output))
@@ -441,6 +524,66 @@ mod tests {
                 assert!(actual.is_nan());
             } else {
                 assert_close(actual, value);
+            }
+        }
+    }
+
+    #[test]
+    fn interpolate_pair_empty_and_hinted_lookups_match_vector_contract() {
+        assert!(interpolate_1d(&[], &[1.0, 2.0], &[3.0], None, false).is_err());
+        assert!(interpolate_1d(&[], &[1.0, 2.0], &[3.0, 4.0], None, false)
+            .unwrap()
+            .is_empty());
+
+        let x = [1.0, -0.0, 3.0, 1.0, 0.0, -1.0, 2.0, f64::NAN];
+        let y = [1.0, 0.0, 3.0, 2.0, -0.0, -1.0, -9999.0, 4.0];
+        let samples = [
+            -2.0,
+            -1.0,
+            -0.5,
+            0.0,
+            0.5,
+            1.0,
+            2.0,
+            3.0,
+            4.0,
+            -9999.0,
+            f64::NAN,
+        ];
+        for log in [false, true] {
+            for &a in &samples {
+                for &b in &samples {
+                    let expected = PreparedInterpolation::new(&x, &y, Some(-9999.0))
+                        .unwrap()
+                        .interpolate(&[a, b], log);
+                    let got_1d = interpolate_1d(&[a, b], &x, &y, Some(-9999.0), log).unwrap();
+                    let got_pair =
+                        super::interpolate_pair([a, b], &x, &y, Some(-9999.0), log).unwrap();
+                    assert_eq!(got_1d.len(), 2);
+                    assert_eq!(got_1d[0].to_bits(), expected[0].to_bits());
+                    assert_eq!(got_1d[1].to_bits(), expected[1].to_bits());
+                    assert_eq!(got_pair[0].to_bits(), expected[0].to_bits());
+                    assert_eq!(got_pair[1].to_bits(), expected[1].to_bits());
+                }
+            }
+        }
+        let fewer_than_two = interpolate_1d(&[0.0, 1.0], &[0.0], &[5.0], None, false).unwrap();
+        assert!(fewer_than_two[0].is_nan() && fewer_than_two[1].is_nan());
+
+        let mono_x = [100.0, 50.0, 50.0, 10.0, 0.0];
+        let mono_y = [10.0, 20.0, 30.0, 40.0, 50.0];
+        let prepared = PreparedInterpolation::new(&mono_x, &mono_y, Some(-9999.0)).unwrap();
+        for initial_hint in [0usize, 2, usize::MAX] {
+            let mut hint = initial_hint;
+            for &target in &[
+                105.0, 100.0001, 75.0, 50.0, 12.0, 0.0, -0.0000001, 80.0, -9999.0,
+            ] {
+                assert_eq!(
+                    prepared.scalar_sharppy(target, false).to_bits(),
+                    prepared
+                        .scalar_sharppy_hinted(target, false, &mut hint)
+                        .to_bits()
+                );
             }
         }
     }

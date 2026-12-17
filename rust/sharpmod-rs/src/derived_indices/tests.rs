@@ -200,6 +200,7 @@ fn moshe_max_tevv_handles_valid_and_masked_omega() {
 fn bundled_oax_fast_stp_matches_sharppy_parity() {
     use pyo3::prelude::*;
     use std::ffi::CString;
+    Python::initialize();
     Python::attach(|py| {
         let code = CString::new(
             r#"
@@ -273,4 +274,94 @@ RESULT = (
             "rust={rust_val} vs sharppy={ref_val}"
         );
     });
+}
+
+#[test]
+fn stp_and_tevv_early_exits_and_partial_windows_match_contract() {
+    let hght: Vec<f64> = (0..16).map(|i| 200.0 + i as f64 * 600.0).collect();
+    let pres: Vec<f64> = hght
+        .iter()
+        .map(|&z| 1000.0 * (-(z - 200.0) / 8000.0).exp())
+        .collect();
+    let tmpc: Vec<f64> = (0..16).map(|i| 25.0 - i as f64 * 3.0).collect();
+    let dwpc: Vec<f64> = (0..16).map(|i| 20.0 - i as f64 * 3.2).collect();
+    let missing_vec = vec![-9999.0; 16];
+
+    // Missing winds short-circuits cleanly as Ok(None).
+    assert_eq!(
+        compute_fast_effective_stp_cin(
+            &pres,
+            &hght,
+            &missing_vec,
+            &missing_vec,
+            Some(0),
+            Some(-9999.0),
+            980.0,
+            500.0,
+            2500.0,
+            -10.0,
+            11000.0,
+            2000.0,
+            -20.0,
+            800.0,
+            35.0,
+        )
+        .unwrap(),
+        None
+    );
+
+    // Inverted pressure bounds (raw_count <= 0 / exceed > 5000 hPa) return Ok(None) cleanly.
+    let u = vec![10.0; 16];
+    let v = vec![15.0; 16];
+    assert_eq!(
+        compute_fast_effective_stp_cin(
+            &pres,
+            &hght,
+            &u,
+            &v,
+            Some(0),
+            Some(-9999.0),
+            200.0,
+            500.0,
+            2500.0,
+            -10.0,
+            11000.0,
+            2000.0,
+            -20.0,
+            800.0,
+            35.0,
+        )
+        .unwrap(),
+        None
+    );
+
+    // All-missing omega returns Ok(None) early; partial finite omega uses memoized 500m grid.
+    assert_eq!(
+        super::composites::compute_max_tevv(
+            &pres,
+            &hght,
+            &tmpc,
+            &dwpc,
+            &missing_vec,
+            0,
+            Some(-9999.0)
+        )
+        .unwrap(),
+        None
+    );
+    let mut partial_omeg = missing_vec;
+    partial_omeg[4] = -1.5;
+    partial_omeg[5] = -2.0;
+    partial_omeg[6] = -1.5;
+    assert!(super::composites::compute_max_tevv(
+        &pres,
+        &hght,
+        &tmpc,
+        &dwpc,
+        &partial_omeg,
+        0,
+        Some(-9999.0)
+    )
+    .unwrap()
+    .is_some());
 }

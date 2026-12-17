@@ -45,7 +45,7 @@ pub(crate) fn compute_field_statistics(
         }
     }
     let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
+    sorted.sort_unstable_by(f64::total_cmp);
     let mean = sum / (count as f64);
     let median = percentile_linear(&sorted, 50.0);
     let p10 = percentile_linear(&sorted, 10.0);
@@ -84,12 +84,15 @@ pub(crate) fn compute_envelope_stats(
     let mut high = Vec::with_capacity(level_count);
     let mut maximum = Vec::with_capacity(level_count);
     let mut counts = Vec::with_capacity(level_count);
+    let mut present = Vec::with_capacity(columns.len());
 
     for idx in 0..level_count {
-        let mut present: Vec<f64> = columns
-            .iter()
-            .filter_map(|col| col.get(idx).copied().flatten())
-            .collect();
+        present.clear();
+        present.extend(
+            columns
+                .iter()
+                .filter_map(|col| col.get(idx).copied().flatten()),
+        );
         counts.push(present.len());
         if present.is_empty() {
             minimum.push(None);
@@ -123,7 +126,7 @@ pub(crate) fn compute_envelope_stats(
                 *deg = center + ((*deg - center + 180.0).rem_euclid(360.0) - 180.0);
             }
         }
-        present.sort_by(f64::total_cmp);
+        present.sort_unstable_by(f64::total_cmp);
         minimum.push(Some(present[0]));
         low.push(Some(percentile_linear(&present, low_pct)));
         median.push(Some(percentile_linear(&present, 50.0)));

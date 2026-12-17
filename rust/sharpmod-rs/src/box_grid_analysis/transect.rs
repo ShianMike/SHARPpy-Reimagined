@@ -7,12 +7,17 @@ use pyo3::types::{PyDict, PyTuple};
 
 const MISSING_LIMIT: f64 = -9000.0;
 
-pub(crate) fn compute_transect_column(
+fn is_valid_sample(value: f64) -> bool {
+    value.is_finite() && value > MISSING_LIMIT
+}
+
+pub(crate) fn compute_transect_column_with_logp(
     pres: &[f64],
     raw: &[f64],
     wspd: Option<&[f64]>,
     log_ladder: &[f64],
     is_wdir: bool,
+    precomputed_logp: Option<(&[f64], bool)>,
 ) -> Result<Vec<Option<f64>>, String> {
     let blank = || vec![None; log_ladder.len()];
     if pres.len() != raw.len() {
@@ -25,18 +30,33 @@ pub(crate) fn compute_transect_column(
         if speed.len() != pres.len() {
             return Ok(blank());
         }
-        let mut coords = Vec::new();
-        let mut dirs = Vec::new();
-        let mut spds = Vec::new();
-        for ((&p, &d), &s) in pres.iter().zip(raw.iter()).zip(speed.iter()) {
-            if p.is_finite()
-                && d.is_finite()
-                && s.is_finite()
-                && p > 0.0
-                && d > MISSING_LIMIT
-                && s > MISSING_LIMIT
+        if let Some((logp, true)) = precomputed_logp {
+            if raw
+                .iter()
+                .zip(speed.iter())
+                .all(|(&d, &s)| is_valid_sample(d) && is_valid_sample(s))
             {
-                coords.push(p.log10());
+                if pres.len() < 2 {
+                    return Ok(blank());
+                }
+                let (u, v) = wind_to_components(raw, speed, None)?;
+                let interp_u = interpolate_1d(log_ladder, logp, &u, None, false)?;
+                let interp_v = interpolate_1d(log_ladder, logp, &v, None, false)?;
+                let (interpolated, _) = components_to_wind(&interp_u, &interp_v, None)?;
+                return Ok(interpolated
+                    .into_iter()
+                    .map(|val| val.is_finite().then_some(val))
+                    .collect());
+            }
+        }
+        let cap = pres.len();
+        let mut coords = Vec::with_capacity(cap);
+        let mut dirs = Vec::with_capacity(cap);
+        let mut spds = Vec::with_capacity(cap);
+        let logp_slice = precomputed_logp.map(|(s, _)| s);
+        for (idx, ((&p, &d), &s)) in pres.iter().zip(raw.iter()).zip(speed.iter()).enumerate() {
+            if p.is_finite() && p > 0.0 && is_valid_sample(d) && is_valid_sample(s) {
+                coords.push(logp_slice.map_or_else(|| p.log10(), |lp| lp[idx]));
                 dirs.push(d);
                 spds.push(s);
             }
@@ -53,11 +73,25 @@ pub(crate) fn compute_transect_column(
             .map(|val| val.is_finite().then_some(val))
             .collect())
     } else {
-        let mut coords = Vec::new();
-        let mut vals = Vec::new();
-        for (&p, &val) in pres.iter().zip(raw.iter()) {
-            if p.is_finite() && val.is_finite() && p > 0.0 && val > MISSING_LIMIT {
-                coords.push(p.log10());
+        if let Some((logp, true)) = precomputed_logp {
+            if raw.iter().all(|&val| is_valid_sample(val)) {
+                if pres.len() < 2 {
+                    return Ok(blank());
+                }
+                let interpolated = interpolate_1d(log_ladder, logp, raw, None, false)?;
+                return Ok(interpolated
+                    .into_iter()
+                    .map(|val| val.is_finite().then_some(val))
+                    .collect());
+            }
+        }
+        let cap = pres.len();
+        let mut coords = Vec::with_capacity(cap);
+        let mut vals = Vec::with_capacity(cap);
+        let logp_slice = precomputed_logp.map(|(s, _)| s);
+        for (idx, (&p, &val)) in pres.iter().zip(raw.iter()).enumerate() {
+            if p.is_finite() && p > 0.0 && is_valid_sample(val) {
+                coords.push(logp_slice.map_or_else(|| p.log10(), |lp| lp[idx]));
                 vals.push(val);
             }
         }
@@ -70,6 +104,16 @@ pub(crate) fn compute_transect_column(
             .map(|val| val.is_finite().then_some(val))
             .collect())
     }
+}
+
+pub(crate) fn compute_transect_column(
+    pres: &[f64],
+    raw: &[f64],
+    wspd: Option<&[f64]>,
+    log_ladder: &[f64],
+    is_wdir: bool,
+) -> Result<Vec<Option<f64>>, String> {
+    compute_transect_column_with_logp(pres, raw, wspd, log_ladder, is_wdir, None)
 }
 
 #[pyfunction]
@@ -110,6 +154,20 @@ pub(super) fn box_transect_columns<'py>(
     let omeg_buf = omeg.as_ref().map(slice_or_vec);
     let ladder_s = slice_or_vec(&log_ladder);
 
+    let mut all_pres_valid = true;
+    let log_pres: Vec<f64> = pres_s
+        .iter()
+        .map(|&p| {
+            if p.is_finite() && p > 0.0 {
+                p.log10()
+            } else {
+                all_pres_valid = false;
+                f64::NAN
+            }
+        })
+        .collect();
+    let shared_logp = Some((log_pres.as_slice(), all_pres_valid));
+
     let out = PyDict::new(py);
     let insert = |name: &str, col: Vec<Option<f64>>| -> PyResult<()> {
         let tup = PyTuple::new(py, col)?;
@@ -119,23 +177,35 @@ pub(super) fn box_transect_columns<'py>(
     let err = pyo3::exceptions::PyValueError::new_err;
     insert(
         "tmpc",
-        compute_transect_column(&pres_s, &tmpc_s, None, &ladder_s, false).map_err(err)?,
+        compute_transect_column_with_logp(&pres_s, &tmpc_s, None, &ladder_s, false, shared_logp)
+            .map_err(err)?,
     )?;
     insert(
         "dwpc",
-        compute_transect_column(&pres_s, &dwpc_s, None, &ladder_s, false).map_err(err)?,
+        compute_transect_column_with_logp(&pres_s, &dwpc_s, None, &ladder_s, false, shared_logp)
+            .map_err(err)?,
     )?;
     insert(
         "wspd",
-        compute_transect_column(&pres_s, &wspd_s, None, &ladder_s, false).map_err(err)?,
+        compute_transect_column_with_logp(&pres_s, &wspd_s, None, &ladder_s, false, shared_logp)
+            .map_err(err)?,
     )?;
     insert(
         "wdir",
-        compute_transect_column(&pres_s, &wdir_s, Some(&wspd_s), &ladder_s, true).map_err(err)?,
+        compute_transect_column_with_logp(
+            &pres_s,
+            &wdir_s,
+            Some(&wspd_s),
+            &ladder_s,
+            true,
+            shared_logp,
+        )
+        .map_err(err)?,
     )?;
     let omeg_col = match omeg_buf.as_deref() {
         Some(omega) => {
-            compute_transect_column(&pres_s, omega, None, &ladder_s, false).map_err(err)?
+            compute_transect_column_with_logp(&pres_s, omega, None, &ladder_s, false, shared_logp)
+                .map_err(err)?
         }
         None => vec![None; ladder_s.len()],
     };

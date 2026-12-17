@@ -391,8 +391,9 @@ fn address_for_requests(
         let scaled = match kind {
             1 | 5 | 10 | 101 | 200 => 0,
             100 | 103 | 108 => {
-                let scale = integer(factor)?;
-                let value = integer(value)? as f64 * 10_f64.powi(-scale);
+                #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
+                let scale = i32::try_from(integer(factor)?).ok()?;
+                let value = integer(value)? as f64 * 10_f64.powi(scale.checked_neg()?);
                 if !value.is_finite() || value < i32::MIN as f64 || value > i32::MAX as f64 {
                     return None;
                 }

@@ -106,3 +106,51 @@ fn selected_wrf_column_matches_mass_level_conventions_and_preserves_masks() {
     })
     .unwrap();
 }
+
+#[test]
+fn wrf_stagger_handles_fortran_contiguous_and_c_contiguous_2d_arrays() {
+    let _guard = crate::lock_python_backend_test();
+    Python::initialize();
+    Python::attach(|py| -> PyResult<()> {
+        let scope = PyDict::new(py);
+        py.run(
+            &CString::new(
+                r#"
+import numpy as np
+from types import SimpleNamespace
+
+class StaggerVar:
+    def __init__(self, values, dims=('bottom_top', 'west_east_stag')):
+        self._values = values
+        self.dims = dims
+    def isel(self, *args, **kwargs):
+        return SimpleNamespace(values=self._values)
+
+vals = np.array([[1.0, 3.0], [10.0, 30.0], [100.0, 300.0]])
+ds = {
+    'U_C': StaggerVar(np.ascontiguousarray(vals)),
+    'U_F': StaggerVar(np.asfortranarray(vals)),
+    'U_GEN': StaggerVar(np.asfortranarray(vals), dims=(d for d in ('bottom_top', 'west_east_stag'))),
+}
+"#,
+            )
+            .unwrap(),
+            Some(&scope),
+            Some(&scope),
+        )?;
+        let numpy = PyModule::import(py, "numpy")?;
+        let npy = Npy {
+            float64: numpy.getattr(pyo3::intern!(py, "float64"))?,
+            numpy,
+        };
+        let ds = scope.get_item("ds")?.unwrap();
+        let c_u = column(&npy, &ds, pyo3::intern!(py, "U_C"), 0, 1, 1, Some("x"))?.unwrap();
+        let f_u = column(&npy, &ds, pyo3::intern!(py, "U_F"), 0, 1, 1, Some("x"))?.unwrap();
+        let g_u = column(&npy, &ds, pyo3::intern!(py, "U_GEN"), 0, 1, 1, Some("x"))?.unwrap();
+        assert_eq!(c_u, vec![2.0, 20.0, 200.0]);
+        assert_eq!(f_u, vec![2.0, 20.0, 200.0]);
+        assert_eq!(g_u, vec![2.0, 20.0, 200.0]);
+        Ok(())
+    })
+    .unwrap();
+}

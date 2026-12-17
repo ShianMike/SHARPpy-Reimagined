@@ -5,7 +5,8 @@ mod tests;
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyInt};
+use pyo3::types::{PyBool, PyInt, PyString};
+use std::fmt::Write as _;
 use std::sync::Mutex;
 
 const NOMADS_ROOT: &str = "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs";
@@ -79,6 +80,37 @@ pub(crate) fn rrfs_unavailable(py: Python<'_>, message: impl Into<String>) -> Py
 }
 
 pub(crate) fn lookup_domain(raw: &str) -> Option<RrfsDomainSpec> {
+    if raw.is_ascii() {
+        let mut buf = [0u8; 32];
+        let mut len = 0usize;
+        let mut prev_space = true;
+        for &b in raw.as_bytes() {
+            if b.is_ascii_whitespace() || b == 0x0B || b == b'_' || b == b'-' {
+                if !prev_space {
+                    if len >= buf.len() {
+                        return None;
+                    }
+                    buf[len] = b' ';
+                    len += 1;
+                    prev_space = true;
+                }
+            } else {
+                if len >= buf.len() {
+                    return None;
+                }
+                buf[len] = b.to_ascii_lowercase();
+                len += 1;
+                prev_space = false;
+            }
+        }
+        while len > 0 && buf[len - 1] == b' ' {
+            len -= 1;
+        }
+        let key_str = std::str::from_utf8(&buf[..len]).expect("ASCII domain key");
+        return DOMAINS
+            .iter()
+            .find_map(|(key, spec)| (*key == key_str).then_some(*spec));
+    }
     let normalized = raw
         .trim()
         .to_lowercase()
@@ -92,18 +124,27 @@ pub(crate) fn lookup_domain(raw: &str) -> Option<RrfsDomainSpec> {
 }
 
 fn domain_from_py(domain: &Bound<'_, PyAny>) -> PyResult<(String, String)> {
-    if let (Ok(tag), Ok(resolution)) = (domain.getattr("tag"), domain.getattr("resolution")) {
+    let py = domain.py();
+    if let (Ok(tag), Ok(resolution)) = (
+        domain.getattr(pyo3::intern!(py, "tag")),
+        domain.getattr(pyo3::intern!(py, "resolution")),
+    ) {
         return Ok((tag.extract::<String>()?, resolution.extract::<String>()?));
     }
-    let raw = if domain.is_none() {
-        String::new()
-    } else {
-        domain.str()?.to_str()?.to_owned()
-    };
-    if let Some(spec) = lookup_domain(&raw) {
-        return Ok((spec.tag.to_string(), spec.resolution.to_string()));
+    if !domain.is_none() {
+        if let Ok(text) = domain.cast::<PyString>() {
+            if let Some(spec) = lookup_domain(text.to_str()?) {
+                return Ok((spec.tag.to_string(), spec.resolution.to_string()));
+            }
+        } else {
+            let text_obj = domain.str()?;
+            if let Some(spec) = lookup_domain(text_obj.to_str()?) {
+                return Ok((spec.tag.to_string(), spec.resolution.to_string()));
+            }
+        }
     }
-    let repr = domain.repr()?.to_str()?.to_owned();
+    let repr = domain.repr()?;
+    let repr = repr.to_str()?;
     Err(PyValueError::new_err(format!(
         "unknown RRFS domain: {repr}"
     )))
@@ -150,15 +191,20 @@ pub(crate) fn forget_release_value() {
 fn rrfs_domain_for(
     name: &Bound<'_, PyAny>,
 ) -> PyResult<(&'static str, &'static str, &'static str, &'static str)> {
-    let raw = if name.is_none() {
-        String::new()
-    } else {
-        name.str()?.to_str()?.to_owned()
-    };
-    if let Some(spec) = lookup_domain(&raw) {
-        return Ok((spec.name, spec.tag, spec.resolution, spec.label));
+    if !name.is_none() {
+        if let Ok(text) = name.cast::<PyString>() {
+            if let Some(spec) = lookup_domain(text.to_str()?) {
+                return Ok((spec.name, spec.tag, spec.resolution, spec.label));
+            }
+        } else {
+            let text_obj = name.str()?;
+            if let Some(spec) = lookup_domain(text_obj.to_str()?) {
+                return Ok((spec.name, spec.tag, spec.resolution, spec.label));
+            }
+        }
     }
-    let repr = name.repr()?.to_str()?.to_owned();
+    let repr = name.repr()?;
+    let repr = repr.to_str()?;
     Err(PyValueError::new_err(format!(
         "unknown RRFS domain: {repr}"
     )))
@@ -174,18 +220,19 @@ fn rrfs_build_url(
     domain: &Bound<'_, PyAny>,
     member: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<String> {
+    let py = run_dt.py();
     let (tag, resolution) = domain_from_py(domain)?;
-    let year: i32 = run_dt.getattr("year")?.extract()?;
-    let month: u32 = run_dt.getattr("month")?.extract()?;
-    let day: u32 = run_dt.getattr("day")?.extract()?;
-    let hour: u32 = run_dt.getattr("hour")?.extract()?;
+    let year: i32 = run_dt.getattr(pyo3::intern!(py, "year"))?.extract()?;
+    let month: u32 = run_dt.getattr(pyo3::intern!(py, "month"))?.extract()?;
+    let day: u32 = run_dt.getattr(pyo3::intern!(py, "day"))?.extract()?;
+    let hour: u32 = run_dt.getattr(pyo3::intern!(py, "hour"))?.extract()?;
 
     if fxx.is_instance_of::<PyBool>() {
         return Err(PyValueError::new_err("fxx must be an integer"));
     }
     let fxx_val: i64 = if let Ok(v) = fxx.extract::<i64>() {
         v
-    } else if let Ok(text) = fxx.extract::<String>() {
+    } else if let Some(text) = fxx.cast::<PyString>().ok().and_then(|s| s.to_str().ok()) {
         text.trim()
             .parse::<i64>()
             .map_err(|_| PyValueError::new_err("fxx must be an integer"))?
@@ -193,32 +240,36 @@ fn rrfs_build_url(
         return Err(PyValueError::new_err("fxx must be an integer"));
     };
 
-    let mut directory = format!("rrfs.{year:04}{month:02}{day:02}/{hour:02}");
-    let mut prefix = format!("rrfs.t{hour:02}z");
-    let mut resolved_product = product.to_string();
-
-    if let Some(member_obj) = member {
-        if !member_obj.is_none() {
-            if !member_obj.is_exact_instance_of::<PyInt>() {
-                return Err(PyValueError::new_err(
-                    "REFS member must be an integer from 1 to 5",
-                ));
-            }
-            let m: i64 = member_obj.extract()?;
-            if !(1..=5).contains(&m) {
-                return Err(PyValueError::new_err(
-                    "REFS member must be an integer from 1 to 5",
-                ));
-            }
-            directory = format!("rrfsens.{year:04}{month:02}{day:02}/{hour:02}/m{m:03}");
-            prefix.push_str(&format!(".m{m:03}"));
-            resolved_product.push_str("nomads");
+    let member_num = if let Some(member_obj) = member.filter(|m| !m.is_none()) {
+        if !member_obj.is_exact_instance_of::<PyInt>() {
+            return Err(PyValueError::new_err(
+                "REFS member must be an integer from 1 to 5",
+            ));
         }
-    }
+        let m: i64 = member_obj.extract()?;
+        if !(1..=5).contains(&m) {
+            return Err(PyValueError::new_err(
+                "REFS member must be an integer from 1 to 5",
+            ));
+        }
+        Some(m)
+    } else {
+        None
+    };
 
-    Ok(format!(
-        "{NOMADS_ROOT}/{release}/{directory}/{prefix}.{resolved_product}.{resolution}.f{fxx_val:03}.{tag}.grib2"
-    ))
+    let mut url = String::with_capacity(144);
+    if let Some(m) = member_num {
+        let _ = write!(
+            url,
+            "{NOMADS_ROOT}/{release}/rrfsens.{year:04}{month:02}{day:02}/{hour:02}/m{m:03}/rrfs.t{hour:02}z.m{m:03}.{product}nomads.{resolution}.f{fxx_val:03}.{tag}.grib2"
+        );
+    } else {
+        let _ = write!(
+            url,
+            "{NOMADS_ROOT}/{release}/rrfs.{year:04}{month:02}{day:02}/{hour:02}/rrfs.t{hour:02}z.{product}.{resolution}.f{fxx_val:03}.{tag}.grib2"
+        );
+    }
+    Ok(url)
 }
 
 #[pyfunction]
@@ -253,4 +304,19 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(provenance::rrfs_write_provenance, module)?)?;
     module.add_function(wrap_pyfunction!(provenance::rrfs_read_provenance, module)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod domain_tests {
+    use super::*;
+
+    #[test]
+    fn lookup_domain_handles_ascii_separators_unicode_and_overlong_keys() {
+        assert_eq!(lookup_domain("north-america").unwrap().tag, "na");
+        assert_eq!(lookup_domain("  __Puerto__Rico__ ").unwrap().tag, "pr");
+        assert_eq!(lookup_domain("puerto\x0Brico").unwrap().tag, "pr");
+        assert_eq!(lookup_domain("ALAS\u{212A}A").unwrap().tag, "ak");
+        assert!(lookup_domain("very-long-invalid-domain-name-that-exceeds-stack-buf").is_none());
+        assert!(lookup_domain("unknown").is_none());
+    }
 }

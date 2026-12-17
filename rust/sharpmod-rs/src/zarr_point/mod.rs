@@ -1,7 +1,7 @@
 //! HRRR F000 Zarr planning and sampling. Keep numcodecs' compiled decompressor.
 use pyo3::{
     prelude::*,
-    types::{PyDict, PyTuple},
+    types::{PyDict, PyString, PyTuple},
 };
 mod fetch;
 mod normalize;
@@ -25,20 +25,36 @@ fn hrrr_pressure_plan<'py>(
         std::collections::HashMap<String, (String, Py<PyAny>)>,
     >::new();
     for (key, value) in metadata.iter() {
-        let key = key.str()?.to_str()?.to_owned();
-        let parts: Vec<_> = key.split('/').collect();
-        if parts.len() != 5 || parts[0] != parts[2] || parts[1] != parts[3] || parts[4] != ".zarray"
-        {
+        let key_py = key.cast::<PyString>().ok();
+        let owned_key;
+        let key_str = if let Some(s) = key_py {
+            s.to_str()?
+        } else {
+            owned_key = key.str()?.to_str()?.to_owned();
+            owned_key.as_str()
+        };
+        let mut parts = key_str.split('/');
+        let (Some(p0), Some(p1), Some(p2), Some(p3), Some(".zarray"), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        if p0 != p2 || p1 != p3 {
             continue;
         }
-        let Some(raw) = parts[0].strip_suffix("mb") else {
+        let Some(raw) = p0.strip_suffix("mb") else {
             continue;
         };
         if raw.is_empty()
-            || !raw.chars().all(|c| c.is_ascii_digit() || c == '.')
-            || !parts[1]
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            || !raw.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            || !p1
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         {
             continue;
         }
@@ -49,8 +65,11 @@ fn hrrr_pressure_plan<'py>(
             continue;
         }
         available.entry(level.to_bits()).or_default().insert(
-            parts[1].into(),
-            (key.trim_end_matches("/.zarray").into(), value.unbind()),
+            p1.to_owned(),
+            (
+                key_str.trim_end_matches("/.zarray").to_owned(),
+                value.unbind(),
+            ),
         );
     }
     if available.is_empty() {
@@ -60,14 +79,16 @@ fn hrrr_pressure_plan<'py>(
         ));
     }
     let levels: Vec<f64> = available.keys().rev().map(|&v| f64::from_bits(v)).collect();
-    let mut fields = vec!["HGT", "TMP", "UGRD", "VGRD"];
+    let mut fields = Vec::with_capacity(7);
+    fields.extend(["HGT", "TMP", "UGRD", "VGRD"]);
     for &level in &levels {
-        let absent: Vec<_> = fields
-            .iter()
-            .filter(|&&f| !available[&level.to_bits()].contains_key(f))
-            .copied()
-            .collect();
-        if !absent.is_empty() {
+        let map = &available[&level.to_bits()];
+        if fields.iter().any(|&f| !map.contains_key(f)) {
+            let absent: Vec<_> = fields
+                .iter()
+                .filter(|&&f| !map.contains_key(f))
+                .copied()
+                .collect();
             return Err(error(
                 py,
                 format!(
@@ -95,13 +116,14 @@ fn hrrr_pressure_plan<'py>(
     }
     let arrays = PyDict::new(py);
     for &level in &levels {
+        let map = &available[&level.to_bits()];
         for &field in &fields {
-            let (path, meta) = &available[&level.to_bits()][field];
+            let (path, meta) = &map[field];
             arrays.set_item((level, field), (path, meta.bind(py)))?;
         }
     }
     PyModule::import(py, "sharpmod.providers.hrrr_zarr")?
-        .getattr("PressurePlan")?
+        .getattr(pyo3::intern!(py, "PressurePlan"))?
         .call1((PyTuple::new(py, levels)?, PyTuple::new(py, fields)?, arrays))
 }
 #[pyfunction]
@@ -110,17 +132,37 @@ fn hrrr_surface_plan<'py>(
     metadata: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let api = PyModule::import(py, "sharpmod.providers.hrrr_zarr")?;
-    let paths = api.getattr("_SURFACE_ARRAY_PATHS")?;
+    let paths = api.getattr(pyo3::intern!(py, "_SURFACE_ARRAY_PATHS"))?;
     let arrays = PyDict::new(py);
     let mut absent = Vec::new();
-    for entry in paths.call_method0("items")?.try_iter()? {
-        let entry = entry?;
-        let field = entry.get_item(0)?;
-        let key = entry.get_item(1)?.extract::<String>()?;
-        if let Some(value) = metadata.get_item(&key)?.filter(|v| !v.is_none()) {
-            arrays.set_item(field, (key.trim_end_matches("/.zarray"), value))?;
-        } else {
-            absent.push(field.extract::<String>()?);
+    if let Ok(path_dict) = paths.cast::<PyDict>() {
+        for (field, key_obj) in path_dict.iter() {
+            if let Ok(s) = key_obj.cast::<PyString>() {
+                let key_str = s.to_str()?;
+                if let Some(value) = metadata.get_item(s)?.filter(|v| !v.is_none()) {
+                    arrays.set_item(field, (key_str.trim_end_matches("/.zarray"), value))?;
+                } else {
+                    absent.push(field.extract::<String>()?);
+                }
+            } else {
+                let key_owned = key_obj.extract::<String>()?;
+                if let Some(value) = metadata.get_item(&key_owned)?.filter(|v| !v.is_none()) {
+                    arrays.set_item(field, (key_owned.trim_end_matches("/.zarray"), value))?;
+                } else {
+                    absent.push(field.extract::<String>()?);
+                }
+            }
+        }
+    } else {
+        for entry in paths.call_method0(pyo3::intern!(py, "items"))?.try_iter()? {
+            let entry = entry?;
+            let field = entry.get_item(0)?;
+            let key = entry.get_item(1)?.extract::<String>()?;
+            if let Some(value) = metadata.get_item(&key)?.filter(|v| !v.is_none()) {
+                arrays.set_item(field, (key.trim_end_matches("/.zarray"), value))?;
+            } else {
+                absent.push(field.extract::<String>()?);
+            }
         }
     }
     if !absent.is_empty() {
@@ -132,19 +174,21 @@ fn hrrr_surface_plan<'py>(
             ),
         ));
     }
-    api.getattr("SurfacePlan")?.call1((arrays,))
+    api.getattr(pyo3::intern!(py, "SurfacePlan"))?
+        .call1((arrays,))
 }
 pub(super) fn geometry(
     meta: &Bound<'_, PyDict>,
     iy: usize,
     ix: usize,
 ) -> PyResult<([usize; 2], [usize; 2], [usize; 2])> {
+    let py = meta.py();
     let shape: [usize; 2] = meta
-        .get_item("shape")?
+        .get_item(pyo3::intern!(py, "shape"))?
         .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("missing Zarr shape"))?
         .extract()?;
     let chunks: [usize; 2] = meta
-        .get_item("chunks")?
+        .get_item(pyo3::intern!(py, "chunks"))?
         .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("missing Zarr chunks"))?
         .extract()?;
     if chunks.contains(&0) || shape.contains(&0) || iy >= shape[0] || ix >= shape[1] {
@@ -168,38 +212,43 @@ pub(super) fn decode_hrrr_zarr_point(
     ix: usize,
 ) -> PyResult<f64> {
     let result = (|| {
-        if metadata.get_item("filters")?.is_some_and(|v| {
-            !v.is_none() && (!v.is_instance_of::<pyo3::types::PyList>() || v.len().ok() != Some(0))
-        }) {
+        if metadata
+            .get_item(pyo3::intern!(py, "filters"))?
+            .is_some_and(|v| {
+                !v.is_none()
+                    && (!v.is_instance_of::<pyo3::types::PyList>() || v.len().ok() != Some(0))
+            })
+        {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "filtered HRRR Zarr arrays are unsupported",
             ));
         }
         let (chunks, edge, local) = geometry(metadata, iy, ix)?;
         let compressor = metadata
-            .get_item("compressor")?
+            .get_item(pyo3::intern!(py, "compressor"))?
             .filter(|v| v.is_truthy().unwrap_or(false));
         let raw = if let Some(codec) = compressor {
             PyModule::import(py, "numcodecs")?
-                .call_method1("get_codec", (codec,))?
-                .call_method1("decode", (payload,))?
+                .call_method1(pyo3::intern!(py, "get_codec"), (codec,))?
+                .call_method1(pyo3::intern!(py, "decode"), (payload,))?
         } else {
             payload.clone()
         };
         let np = PyModule::import(py, "numpy")?;
         let dtype = metadata
-            .get_item("dtype")?
+            .get_item(pyo3::intern!(py, "dtype"))?
             .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("missing Zarr dtype"))?;
-        let dtype = np.call_method1("dtype", (dtype,))?;
-        let kind: String = dtype.getattr("kind")?.extract()?;
-        if dtype.getattr("hasobject")?.is_truthy()? || !["f", "i", "u"].contains(&kind.as_str()) {
+        let dtype = np.call_method1(pyo3::intern!(py, "dtype"), (dtype,))?;
+        let kind_obj = dtype.getattr(pyo3::intern!(py, "kind"))?;
+        let kind = kind_obj.cast::<PyString>()?.to_str()?;
+        if dtype.getattr(pyo3::intern!(py, "hasobject"))?.is_truthy()?
+            || !matches!(kind, "f" | "i" | "u")
+        {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "unsupported Zarr numeric dtype",
             ));
         }
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("dtype", dtype)?;
-        let values = np.call_method("frombuffer", (raw,), Some(&kwargs))?;
+        let values = np.call_method1(pyo3::intern!(py, "frombuffer"), (raw, dtype))?;
         let size = values.len()?;
         let shape = if chunks[0].checked_mul(chunks[1]) == Some(size) {
             chunks
@@ -210,12 +259,12 @@ pub(super) fn decode_hrrr_zarr_point(
                 "decoded chunk has an unexpected size",
             ));
         };
-        let order = metadata
-            .get_item("order")?
-            .map(|v| v.extract::<String>())
-            .transpose()?
-            .unwrap_or_else(|| "C".into());
-        let index = match order.as_str() {
+        let order_obj = metadata.get_item(pyo3::intern!(py, "order"))?;
+        let order = match &order_obj {
+            Some(v) => v.cast::<PyString>()?.to_str()?,
+            None => "C",
+        };
+        let index = match order {
             "C" => local[0] * shape[1] + local[1],
             "F" => local[1] * shape[0] + local[0],
             _ => {

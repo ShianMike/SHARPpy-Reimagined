@@ -24,12 +24,14 @@ impl Display {
                 }
             })
             .collect();
-        let mut prepared = Vec::new();
+        let rev_logp: Vec<_> = logp.iter().copied().rev().collect();
+        let mut rev_col = Vec::with_capacity(p.len());
+        let mut prepared = Vec::with_capacity(columns.len().saturating_sub(1));
         for c in &columns[1..] {
             // SharpTab reverses pressure coordinates; reverse duplicate ties too.
-            let x: Vec<_> = logp.iter().copied().rev().collect();
-            let y: Vec<_> = c.iter().copied().rev().collect();
-            prepared.push(PreparedInterpolation::new(&x, &y, missing)?);
+            rev_col.clear();
+            rev_col.extend(c.iter().copied().rev());
+            prepared.push(PreparedInterpolation::new(&rev_logp, &rev_col, missing)?);
         }
         Ok(Self {
             pressure: p.clone(),
@@ -41,8 +43,11 @@ impl Display {
             height_pressure: PreparedInterpolation::new(&columns[1], &logp, missing)?,
         })
     }
+    fn at_logp(&self, field: usize, logp: f64) -> f64 {
+        self.fields[field].scalar_sharppy(logp, false)
+    }
     pub fn at(&self, field: usize, p: f64) -> f64 {
-        self.fields[field].scalar_sharppy(p.log10(), false)
+        self.at_logp(field, p.log10())
     }
     pub fn pressure_at(&self, agl: f64) -> f64 {
         self.height_pressure
@@ -73,8 +78,9 @@ impl Display {
         let mut sum = [0.; 2];
         let mut weights = [0.; 2];
         for p in Self::samples(bottom, top) {
+            let lp = p.log10();
             for i in 0..2 {
-                let v = self.at(4 + i, p);
+                let v = self.at_logp(4 + i, lp);
                 if v.is_finite() {
                     sum[i] += v * p;
                     weights[i] += p;
@@ -93,7 +99,9 @@ impl Display {
         let mut sum = 0.;
         let mut weights = 0.;
         for p in Self::samples(bottom, top) {
-            let rh = 100. * vapor_pressure(self.at(2, p)) / vapor_pressure(self.at(1, p));
+            let lp = p.log10();
+            let rh =
+                100. * vapor_pressure(self.at_logp(2, lp)) / vapor_pressure(self.at_logp(1, lp));
             if rh.is_finite() {
                 sum += p * rh;
                 weights += p;
@@ -160,42 +168,57 @@ impl Display {
             / 9.81
             * std::f64::consts::PI
             / 180.;
-        for i in 1..count {
-            let b = bottom - (i - 1) as f64 * 100.;
-            let t = bottom - i as f64 * 100.;
-            let [u, v] = self.mean_wind(b, t);
-            let speed = u.hypot(v) * 0.514444;
-            let direction =
-                |p| (270. - self.at(5, p).atan2(self.at(4, p)).to_degrees()).rem_euclid(360.);
-            let theta = (direction(t) + 180. - direction(b)).rem_euclid(360.) - 180.;
-            let avg = (self.at(1, t) + self.at(1, b) + 546.3) * 2.;
-            values.push(
-                multiplier * speed.powi(2) * avg * theta / (self.at(0, t) - self.at(0, b)) * 3600.,
-            );
-            bounds.push([b, t]);
+        if count > 1 {
+            let endpoint = |p: f64| {
+                let lp = p.log10();
+                let z = self.at_logp(0, lp);
+                let temp = self.at_logp(1, lp);
+                let dir = (270. - self.at_logp(5, lp).atan2(self.at_logp(4, lp)).to_degrees())
+                    .rem_euclid(360.);
+                (z, temp, dir)
+            };
+            let mut prev = endpoint(bottom - 0. * 100.);
+            for i in 1..count {
+                let b = bottom - (i - 1) as f64 * 100.;
+                let t = bottom - i as f64 * 100.;
+                let [u, v] = self.mean_wind(b, t);
+                let speed = u.hypot(v) * 0.514444;
+                let curr = endpoint(t);
+                let theta = (curr.2 + 180. - prev.2).rem_euclid(360.) - 180.;
+                let avg = (curr.1 + prev.1 + 546.3) * 2.;
+                values.push(multiplier * speed.powi(2) * avg * theta / (curr.0 - prev.0) * 3600.);
+                bounds.push([b, t]);
+                prev = curr;
+            }
         }
         Some((values, bounds))
     }
     pub fn freezing_height(&self, temperature: &[f64]) -> f64 {
-        let points: Vec<_> = self
+        let mut prev: Option<(f64, f64)> = None;
+        let mut first_crossing: Option<(f64, f64, f64, f64)> = None;
+        for (p, t) in self
             .pressure
             .iter()
             .copied()
             .zip(temperature.iter().copied())
             .filter(|(p, t)| p.is_finite() && t.is_finite())
-            .collect();
-        if let Some(&(p, _)) = points.iter().find(|(_, t)| *t == 0.) {
-            return self.at(0, p);
-        }
-        for pair in points.windows(2) {
-            let [(p1, t1), (p2, t2)] = pair else {
-                unreachable!()
-            };
-            if t1 * t2 < 0. {
-                let pressure =
-                    10_f64.powf(p2.log10() + (p1.log10() - p2.log10()) * (0. - t2) / (t1 - t2));
-                return self.at(0, pressure);
+        {
+            if t == 0. {
+                return self.at(0, p);
             }
+            if first_crossing.is_none() {
+                if let Some((p1, t1)) = prev {
+                    if t1 * t < 0. {
+                        first_crossing = Some((p1, t1, p, t));
+                    }
+                }
+            }
+            prev = Some((p, t));
+        }
+        if let Some((p1, t1, p2, t2)) = first_crossing {
+            let lp2 = p2.log10();
+            let pressure = 10_f64.powf(lp2 + (p1.log10() - lp2) * (0. - t2) / (t1 - t2));
+            return self.at(0, pressure);
         }
         f64::NAN
     }
@@ -204,30 +227,58 @@ impl Display {
             return None;
         }
         let z = self.height[self.surface];
+        if !self.height.iter().any(|&h| h - z <= 1000.) {
+            return None;
+        }
+        let mut upper_winds = Vec::new();
+        for &upper in self
+            .height
+            .iter()
+            .filter(|&&h| h - z >= 6000. && h - z < 10000.)
+        {
+            let q = self.height_pressure.scalar_sharppy(upper, true);
+            let lq = q.log10();
+            let u_q = self.at_logp(4, lq);
+            let v_q = self.at_logp(5, lq);
+            if u_q.is_finite() && v_q.is_finite() {
+                upper_winds.push((u_q, v_q));
+            }
+        }
+        if upper_winds.is_empty() {
+            return None;
+        }
         let mut shear = f64::NAN;
         for &lower in self.height.iter().filter(|&&h| h - z <= 1000.) {
             let p = self.height_pressure.scalar_sharppy(lower, true);
-            let u = self.at(4, p);
-            let v = self.at(5, p);
-            for &upper in self
-                .height
-                .iter()
-                .filter(|&&h| h - z >= 6000. && h - z < 10000.)
-            {
-                let q = self.height_pressure.scalar_sharppy(upper, true);
-                let s = (self.at(4, q) - u).hypot(self.at(5, q) - v);
+            let lp = p.log10();
+            let u = self.at_logp(4, lp);
+            let v = self.at_logp(5, lp);
+            if !u.is_finite() || !v.is_finite() {
+                continue;
+            }
+            for &(u_q, v_q) in &upper_winds {
+                let s = (u_q - u).hypot(v_q - v);
                 if s.is_finite() && (!shear.is_finite() || s > shear) {
                     shear = s;
                 }
             }
         }
+        if !shear.is_finite() {
+            return None;
+        }
         let lapse = inputs[0].unwrap_or_else(|| self.lapse(3000., 8000., false));
-        let [u, v] = self.mean_wind(self.pressure_at(3000.), self.pressure_at(12000.));
+        if !lapse.is_finite() {
+            return None;
+        }
+        let wind_speed = inputs[1].unwrap_or_else(|| {
+            let [u, v] = self.mean_wind(self.pressure_at(3000.), self.pressure_at(12000.));
+            u.hypot(v)
+        });
         let value = 13.
             - 4.59e-2 * shear * 0.514444
             - 1.16 * lapse
             - 6.17e-4 * mucape
-            - 0.17 * inputs[1].unwrap_or_else(|| u.hypot(v)) * 0.514444;
+            - 0.17 * wind_speed * 0.514444;
         value.is_finite().then_some(value)
     }
 }
@@ -252,4 +303,184 @@ pub(crate) fn ship([cape, mut ratio, lapse, mut temp, mut shear, freezing]: [f64
         value *= freezing / 2400.;
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_display_columns() -> Vec<Vec<f64>> {
+        let n = 40usize;
+        let p: Vec<f64> = (0..n).map(|i| 1000. - i as f64 * 22.5).collect();
+        let h: Vec<f64> = (0..n).map(|i| i as f64 * 350.).collect();
+        let t: Vec<f64> = (0..n)
+            .map(|i| match i {
+                0..=3 => 24. - i as f64 * 2.5,
+                4..=7 => -2. + (i - 4) as f64 * 0.7, // sign crossings around 4..7
+                _ => 18. - i as f64 * 2.1,
+            })
+            .collect();
+        let td: Vec<f64> = t
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v - 3. - (i % 4) as f64)
+            .collect();
+        let tv: Vec<f64> = t
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + 1.2 - (i % 3) as f64 * 0.1)
+            .collect();
+        let u: Vec<f64> = (0..n).map(|i| 5. + i as f64 * 1.4).collect();
+        let v: Vec<f64> = (0..n)
+            .map(|i| -4. + (i as f64 * 0.35).sin() * 20.)
+            .collect();
+        vec![p, h, t, td, tv, u, v]
+    }
+
+    fn ref_advection(
+        display: &Display,
+        latitude: Option<f64>,
+        winds: bool,
+    ) -> Option<(Vec<f64>, Vec<[f64; 2]>)> {
+        if !winds || display.pressure.iter().all(|p| *p <= 100.) {
+            return None;
+        }
+        let top = *display.pressure.iter().rfind(|&&p| p >= 100.)?;
+        let bottom = display.pressure[display.surface];
+        let count = ((bottom - top) / 100.).ceil().max(0.) as usize;
+        let mut values = Vec::with_capacity(count.saturating_sub(1));
+        let mut bounds = Vec::with_capacity(values.capacity());
+        let multiplier = latitude.unwrap_or(f64::NAN).to_radians().sin()
+            * (4. * std::f64::consts::PI / 86164.)
+            / 9.81
+            * std::f64::consts::PI
+            / 180.;
+        for i in 1..count {
+            let b = bottom - (i - 1) as f64 * 100.;
+            let t = bottom - i as f64 * 100.;
+            let [u, v] = display.mean_wind(b, t);
+            let speed = u.hypot(v) * 0.514444;
+            let direction =
+                |p| (270. - display.at(5, p).atan2(display.at(4, p)).to_degrees()).rem_euclid(360.);
+            let theta = (direction(t) + 180. - direction(b)).rem_euclid(360.) - 180.;
+            let avg = (display.at(1, t) + display.at(1, b) + 546.3) * 2.;
+            values.push(
+                multiplier * speed.powi(2) * avg * theta / (display.at(0, t) - display.at(0, b))
+                    * 3600.,
+            );
+            bounds.push([b, t]);
+        }
+        Some((values, bounds))
+    }
+
+    fn ref_freezing_height(display: &Display, temperature: &[f64]) -> f64 {
+        let points: Vec<_> = display
+            .pressure
+            .iter()
+            .copied()
+            .zip(temperature.iter().copied())
+            .filter(|(p, t)| p.is_finite() && t.is_finite())
+            .collect();
+        if let Some(&(p, _)) = points.iter().find(|(_, t)| *t == 0.) {
+            return display.at(0, p);
+        }
+        for pair in points.windows(2) {
+            let [(p1, t1), (p2, t2)] = pair else {
+                unreachable!()
+            };
+            if t1 * t2 < 0. {
+                let pressure =
+                    10_f64.powf(p2.log10() + (p1.log10() - p2.log10()) * (0. - t2) / (t1 - t2));
+                return display.at(0, pressure);
+            }
+        }
+        f64::NAN
+    }
+
+    fn ref_mmp(
+        display: &Display,
+        mucape: f64,
+        winds: bool,
+        inputs: [Option<f64>; 2],
+    ) -> Option<f64> {
+        if !mucape.is_finite() || !winds {
+            return None;
+        }
+        let z = display.height[display.surface];
+        let mut shear = f64::NAN;
+        for &lower in display.height.iter().filter(|&&h| h - z <= 1000.) {
+            let p = display.height_pressure.scalar_sharppy(lower, true);
+            let u = display.at(4, p);
+            let v = display.at(5, p);
+            for &upper in display
+                .height
+                .iter()
+                .filter(|&&h| h - z >= 6000. && h - z < 10000.)
+            {
+                let q = display.height_pressure.scalar_sharppy(upper, true);
+                let s = (display.at(4, q) - u).hypot(display.at(5, q) - v);
+                if s.is_finite() && (!shear.is_finite() || s > shear) {
+                    shear = s;
+                }
+            }
+        }
+        let lapse = inputs[0].unwrap_or_else(|| display.lapse(3000., 8000., false));
+        let [u, v] = display.mean_wind(display.pressure_at(3000.), display.pressure_at(12000.));
+        let value = 13.
+            - 4.59e-2 * shear * 0.514444
+            - 1.16 * lapse
+            - 6.17e-4 * mucape
+            - 0.17 * inputs[1].unwrap_or_else(|| u.hypot(v)) * 0.514444;
+        value.is_finite().then_some(value)
+    }
+
+    #[test]
+    fn display_diagnostics_match_reference_bit_for_bit() {
+        let mut cols = reference_display_columns();
+        cols[5][12] = -9999.;
+        cols[2][6] = f64::NAN;
+        let display = Display::new(&cols, 1, Some(-9999.)).unwrap();
+        let (vals, bounds) = display.advection(Some(35.2), true).unwrap();
+        let (ref_vals, ref_bounds) = ref_advection(&display, Some(35.2), true).unwrap();
+        assert_eq!(bounds, ref_bounds);
+        assert_eq!(
+            vals.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            ref_vals.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        // Empty advection when count <= 1.
+        let shallow_cols: Vec<Vec<f64>> = cols.iter().map(|c| c[..2].to_vec()).collect();
+        let shallow = Display::new(&shallow_cols, 0, Some(-9999.)).unwrap();
+        let shallow_adv = shallow.advection(Some(40.), true).unwrap();
+        assert!(shallow_adv.0.is_empty() && shallow_adv.1.is_empty());
+        assert_eq!(
+            shallow_adv,
+            ref_advection(&shallow, Some(40.), true).unwrap()
+        );
+        // Freezing height: earlier crossing followed by later exact +0.0 / -0.0 wins exact zero.
+        let mut temps = cols[2].clone();
+        assert_eq!(
+            display.freezing_height(&temps).to_bits(),
+            ref_freezing_height(&display, &temps).to_bits()
+        );
+        temps[15] = -0.0;
+        assert_eq!(
+            display.freezing_height(&temps).to_bits(),
+            ref_freezing_height(&display, &temps).to_bits()
+        );
+        temps.fill(5.0);
+        assert!(display.freezing_height(&temps).is_nan());
+        // MMP with standard, overridden, and missing inputs.
+        for inputs in [
+            [None, None],
+            [Some(7.2), None],
+            [None, Some(22.5)],
+            [Some(f64::NAN), None],
+        ] {
+            assert_eq!(
+                display.mmp(2100., true, inputs).map(f64::to_bits),
+                ref_mmp(&display, 2100., true, inputs).map(f64::to_bits)
+            );
+        }
+        assert_eq!(shallow.mmp(2100., true, [None, None]), None);
+    }
 }

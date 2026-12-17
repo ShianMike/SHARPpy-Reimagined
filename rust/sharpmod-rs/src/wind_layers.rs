@@ -55,19 +55,25 @@ impl WindProfile {
         pressure.is_finite().then_some(pressure)
     }
 
-    pub fn components(&self, pressure: Option<f64>) -> Vector {
+    #[inline]
+    fn components_at_logp(&self, logp: f64) -> Vector {
         if !self.has_wind {
             return [None; 2];
         }
-        let Some(pressure) = pressure else {
-            return [None; 2];
-        };
         [&self.logp_to_u, &self.logp_to_v].map(|series| {
-            let value = series.scalar_sharppy(pressure.log10(), false);
+            let value = series.scalar_sharppy(logp, false);
             value.is_finite().then_some(value)
         })
     }
 
+    pub fn components(&self, pressure: Option<f64>) -> Vector {
+        let Some(pressure) = pressure else {
+            return [None; 2];
+        };
+        self.components_at_logp(pressure.log10())
+    }
+
+    #[cfg(test)]
     pub fn layer(&self, bottom: Option<f64>, top: Option<f64>) -> Result<WindLayer, String> {
         let mut result = WindLayer {
             mean: [None; 2],
@@ -79,8 +85,8 @@ impl WindProfile {
         if !self.has_wind {
             return Ok(result);
         }
-        let lower = self.components(Some(bottom));
-        let upper = self.components(Some(top));
+        let lower = self.components_at_logp(bottom.log10());
+        let upper = self.components_at_logp(top.log10());
         result.shear = [0, 1].map(|i| upper[i].zip(lower[i]).map(|(a, b)| a - b));
         // np.arange(bottom, top - 1, -1) can sample beyond a fractional top.
         let count = ((top - 1.0 - bottom) / -1.0).ceil().max(0.0);
@@ -96,7 +102,11 @@ impl WindProfile {
         let mut weights = [0.0; 2];
         for index in 0..count as usize {
             let pressure = bottom + index as f64 * step;
-            for (component, value) in self.components(Some(pressure)).into_iter().enumerate() {
+            for (component, value) in self
+                .components_at_logp(pressure.log10())
+                .into_iter()
+                .enumerate()
+            {
                 if let Some(value) = value {
                     sums[component] += value * pressure;
                     weights[component] += pressure;
@@ -105,6 +115,78 @@ impl WindProfile {
         }
         result.mean = [0, 1].map(|i| (weights[i] != 0.0).then(|| sums[i] / weights[i]));
         Ok(result)
+    }
+
+    pub(crate) fn layers(
+        &self,
+        bounds: &[(Option<f64>, Option<f64>)],
+    ) -> Result<Vec<WindLayer>, String> {
+        let mut results: Vec<_> = (0..bounds.len())
+            .map(|_| WindLayer {
+                mean: [None; 2],
+                shear: [None; 2],
+            })
+            .collect();
+        if !self.has_wind {
+            return Ok(results);
+        }
+        let mut entries: Vec<(u64, usize, usize, f64, f64)> = Vec::with_capacity(bounds.len());
+        for (idx, &(bottom, top)) in bounds.iter().enumerate() {
+            let (Some(bottom), Some(top)) = (bottom, top) else {
+                continue;
+            };
+            let count = ((top - 1.0 - bottom) / -1.0).ceil().max(0.0);
+            if !bottom.is_finite() || !top.is_finite() || count > 1_000_000.0 {
+                return Err("wind layer has invalid or excessive pressure samples".into());
+            }
+            entries.push((bottom.to_bits(), count as usize, idx, bottom, top));
+        }
+        entries.sort_unstable_by_key(|&(bits, count, ..)| (bits, count));
+        let mut pos = 0;
+        while pos < entries.len() {
+            let (bits, _, _, bottom, _) = entries[pos];
+            let mut end = pos + 1;
+            while end < entries.len() && entries[end].0 == bits {
+                end += 1;
+            }
+            let lower = self.components_at_logp(bottom.log10());
+            for &(_, count, idx, _, top) in &entries[pos..end] {
+                let upper = self.components_at_logp(top.log10());
+                results[idx].shear = [0, 1].map(|i| upper[i].zip(lower[i]).map(|(a, b)| a - b));
+                if count == 0 {
+                    results[idx].mean = [Some(f64::NAN); 2];
+                }
+            }
+            let max_n = entries[end - 1].1;
+            if max_n > 0 {
+                let step = (bottom - 1.0) - bottom;
+                let mut sums = [0.0; 2];
+                let mut weights = [0.0; 2];
+                let mut cursor = pos;
+                while cursor < end && entries[cursor].1 == 0 {
+                    cursor += 1;
+                }
+                for index in 0..max_n {
+                    let pressure = bottom + index as f64 * step;
+                    let values = self.components_at_logp(pressure.log10());
+                    for component in 0..2 {
+                        if let Some(value) = values[component] {
+                            sums[component] += value * pressure;
+                            weights[component] += pressure;
+                        }
+                    }
+                    let prefix_len = index + 1;
+                    while cursor < end && entries[cursor].1 == prefix_len {
+                        let idx = entries[cursor].2;
+                        results[idx].mean =
+                            [0, 1].map(|i| (weights[i] != 0.0).then(|| sums[i] / weights[i]));
+                        cursor += 1;
+                    }
+                }
+            }
+            pos = end;
+        }
+        Ok(results)
     }
 }
 
@@ -245,5 +327,57 @@ mod tests {
             [Some(20.), Some(0.)]
         );
         assert!((profile.components(Some(10.0f64.powf(2.6)))[0].unwrap() - 69.5).abs() < 1e-10);
+    }
+
+    #[test]
+    fn batched_layers_match_single_layer_calls_bit_for_bit() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("wind_layers_reference.json")).unwrap();
+        let column = |name: &str| {
+            fixture[name]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap_or(f64::NAN))
+                .collect::<Vec<_>>()
+        };
+        let profile = WindProfile::new(["hght", "logp", "u", "v"].map(column), true).unwrap();
+        let mut bounds: Vec<(Option<f64>, Option<f64>)> = fixture["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let b = row["bounds"].as_array().unwrap();
+                (b[0].as_f64(), b[1].as_f64())
+            })
+            .collect();
+        bounds.push((Some(500.), Some(501.))); // count == 0
+        bounds.push((Some(-0.0), Some(-1.0)));
+        bounds.push((Some(0.0), Some(-1.0)));
+        bounds.push((None, Some(500.)));
+        let batched = profile.layers(&bounds).unwrap();
+        assert_eq!(batched.len(), bounds.len());
+        for (idx, &(b, t)) in bounds.iter().enumerate() {
+            let expected = profile.layer(b, t).unwrap();
+            assert_eq!(
+                batched[idx].mean.map(|v| v.map(f64::to_bits)),
+                expected.mean.map(|v| v.map(f64::to_bits)),
+                "mean mismatch at {idx} ({b:?}, {t:?})"
+            );
+            assert_eq!(
+                batched[idx].shear.map(|v| v.map(f64::to_bits)),
+                expected.shear.map(|v| v.map(f64::to_bits)),
+                "shear mismatch at {idx} ({b:?}, {t:?})"
+            );
+        }
+        // `!has_wind` ignores invalid bounds, matching `layer`.
+        let no_wind = WindProfile::new(
+            [&[0., 6000.][..], &[3., 2.], &[0., 0.], &[0., 0.]].map(Vec::from),
+            false,
+        )
+        .unwrap();
+        let no_wind_res = no_wind.layers(&[(Some(f64::NAN), Some(500.))]).unwrap();
+        assert_eq!(no_wind_res[0].mean, [None; 2]);
+        assert!(profile.layers(&[(Some(f64::NAN), Some(500.))]).is_err());
     }
 }

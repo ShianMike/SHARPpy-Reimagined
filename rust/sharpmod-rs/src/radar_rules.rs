@@ -263,9 +263,37 @@ pub(crate) fn service_exception_text_core(payload: &[u8], max_scan_bytes: usize)
                 end += 1;
             }
             if scan.get(end) == Some(&b'>') {
+                const MAX_EXCEPTION_CHARS: usize = 300;
                 let text = String::from_utf8_lossy(&scan[content_start..close]);
-                let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                return collapsed.chars().take(300).collect();
+                let mut out = String::with_capacity(
+                    close.saturating_sub(content_start).min(MAX_EXCEPTION_CHARS),
+                );
+                let mut char_count = 0usize;
+                for word in text.split_whitespace() {
+                    if char_count >= MAX_EXCEPTION_CHARS {
+                        break;
+                    }
+                    if char_count > 0 {
+                        out.push(' ');
+                        char_count += 1;
+                        if char_count >= MAX_EXCEPTION_CHARS {
+                            break;
+                        }
+                    }
+                    if char_count + word.len() <= MAX_EXCEPTION_CHARS && word.is_ascii() {
+                        out.push_str(word);
+                        char_count += word.len();
+                    } else {
+                        for ch in word.chars() {
+                            out.push(ch);
+                            char_count += 1;
+                            if char_count == MAX_EXCEPTION_CHARS {
+                                break;
+                            }
+                        }
+                    }
+                }
+                return out;
             }
             close_search = after_close;
         }
@@ -318,17 +346,22 @@ fn radar_site_bounds(lat: f64, lon: f64, half_span_deg: f64) -> (f64, f64, f64, 
     site_bounds_core(lat, lon, half_span_deg)
 }
 
+#[inline]
+fn site_distance_from_origin_km(phi0: f64, cos_phi0: f64, lon0: f64, lat1: f64, lon1: f64) -> f64 {
+    let radius = 6371.0;
+    let phi1 = lat1.to_radians();
+    let dphi = phi1 - phi0;
+    let dlambda = (lon1 - lon0).to_radians();
+    let a = (dphi / 2.0).sin().powi(2) + cos_phi0 * phi1.cos() * (dlambda / 2.0).sin().powi(2);
+    2.0 * radius * a.sqrt().min(1.0).asin()
+}
+
 /// The pure half of ``radar_site._distance_km``: the great-circle
 /// distance in kilometres, so site choice stays right at high latitude
 /// where a degree of longitude is half its equatorial length.
 pub(crate) fn site_distance_km_core(lat0: f64, lon0: f64, lat1: f64, lon1: f64) -> f64 {
-    let radius = 6371.0;
     let phi0 = lat0.to_radians();
-    let phi1 = lat1.to_radians();
-    let dphi = phi1 - phi0;
-    let dlambda = (lon1 - lon0).to_radians();
-    let a = (dphi / 2.0).sin().powi(2) + phi0.cos() * phi1.cos() * (dlambda / 2.0).sin().powi(2);
-    2.0 * radius * a.sqrt().min(1.0).asin()
+    site_distance_from_origin_km(phi0, phi0.cos(), lon0, lat1, lon1)
 }
 
 /// Great-circle distance between two points, in kilometres.
@@ -354,12 +387,14 @@ pub(crate) fn site_nearest_index_core(
     site_coords: &[(f64, f64, bool)],
     max_km: f64,
 ) -> Option<(usize, f64)> {
+    let phi0 = lat.to_radians();
+    let cos_phi0 = phi0.cos();
     let mut best: Option<(usize, f64)> = None;
     for (index, &(site_lat, site_lon, supported)) in site_coords.iter().enumerate() {
         if !supported {
             continue;
         }
-        let distance = site_distance_km_core(lat, lon, site_lat, site_lon);
+        let distance = site_distance_from_origin_km(phi0, cos_phi0, lon, site_lat, site_lon);
         if best.is_none_or(|(_, best_km)| distance < best_km) {
             best = Some((index, distance));
         }
@@ -768,5 +803,26 @@ mod tests {
         assert_eq!(site_frame_size_core(clamped, 2048, 256), (256, 2048));
         // A zero-height tie floors at min_px as well.
         assert_eq!(site_frame_size_core(degenerate, 5, 256), (5, 256));
+    }
+
+    #[test]
+    fn service_exception_text_respects_300_char_limit_across_ascii_and_utf8() {
+        let exact_space = format!(
+            "<ServiceException>{}\t\n  tail</ServiceException>",
+            "a".repeat(299)
+        );
+        let expected_space = format!("{} ", "a".repeat(299));
+        assert_eq!(
+            service_exception_text_core(exact_space.as_bytes(), 4096),
+            expected_space
+        );
+
+        let utf8_long = format!(
+            "<ServiceException>  {}\u{00e9}\u{00e9}\u{00e9}  </ServiceException>",
+            "\u{00e9}".repeat(300)
+        );
+        let out = service_exception_text_core(utf8_long.as_bytes(), 4096);
+        assert_eq!(out.chars().count(), 300);
+        assert_eq!(out, "\u{00e9}".repeat(300));
     }
 }

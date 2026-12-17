@@ -120,19 +120,31 @@ pub(crate) fn project_shape_rings_core(
     map_rect: Rect,
 ) -> Result<Vec<Line>, ZeroDivision> {
     let (west, south, east, north) = bounds;
+    let dx = east - west;
+    let dy = north - south;
+    let valid_rings = rings.iter().filter(|ring| ring.len() >= 3).count();
     // Python only divides inside rings it actually projects, so an empty or
     // all-short ring list never raises.
-    if rings.iter().any(|ring| ring.len() >= 3) && (east - west == 0.0 || north - south == 0.0) {
+    if valid_rings == 0 {
+        return Ok(Vec::new());
+    }
+    if dx == 0.0 || dy == 0.0 {
         return Err(ZeroDivision);
     }
-    let mut projected: Vec<Line> = Vec::new();
+    let mut projected: Vec<Line> = Vec::with_capacity(valid_rings);
+    let (left, top, width, height) = map_rect;
     for ring in rings {
         if ring.len() < 3 {
             continue;
         }
         projected.push(
             ring.iter()
-                .map(|&(lon, lat)| map_point_core(map_rect, bounds, lat, lon))
+                .map(|&(lon, lat)| {
+                    (
+                        left + (lon - west) / dx * width,
+                        top + (north - lat) / dy * height,
+                    )
+                })
                 .collect(),
         );
     }
@@ -197,6 +209,50 @@ pub(crate) fn overlay_timing_text_core(stamp: &str, basis: &str) -> String {
 /// One indexed character: byte offset plus the character.
 type Indexed = (usize, char);
 
+/// Zero-allocation cursor abstraction over ASCII `&[u8]` or UTF-8
+/// `Vec<(usize, char)>` so regex backtracking stays single-pass on ASCII labels
+/// without changing non-ASCII `\w`/`\s` semantics.
+trait TextCursor {
+    fn len(&self) -> usize;
+    fn char_at(&self, idx: usize) -> char;
+    fn byte_range(&self, start: usize, end: usize) -> (usize, usize);
+}
+
+impl TextCursor for &[u8] {
+    #[inline]
+    fn len(&self) -> usize {
+        <[u8]>::len(self)
+    }
+
+    #[inline]
+    fn char_at(&self, idx: usize) -> char {
+        self[idx] as char
+    }
+
+    #[inline]
+    fn byte_range(&self, start: usize, end: usize) -> (usize, usize) {
+        (start, end)
+    }
+}
+
+impl TextCursor for &[Indexed] {
+    #[inline]
+    fn len(&self) -> usize {
+        <[Indexed]>::len(self)
+    }
+
+    #[inline]
+    fn char_at(&self, idx: usize) -> char {
+        self[idx].1
+    }
+
+    #[inline]
+    fn byte_range(&self, start: usize, end: usize) -> (usize, usize) {
+        let (offset, last) = self[end - 1];
+        (self[start].0, offset + last.len_utf8())
+    }
+}
+
 /// Python's ``\w`` for str patterns: alphanumerics and the underscore.
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -212,19 +268,19 @@ fn is_east_west(c: char) -> bool {
 
 /// ``\b`` before consuming the (digit) character at ``at``: the previous
 /// character must not be a word character.
-fn leading_word_boundary(chars: &[Indexed], at: usize) -> bool {
-    at < chars.len() && (at == 0 || !is_word_char(chars[at - 1].1))
+fn leading_word_boundary<T: TextCursor>(chars: &T, at: usize) -> bool {
+    at < chars.len() && (at == 0 || !is_word_char(chars.char_at(at - 1)))
 }
 
 /// ``\b`` just past the character ending at ``at``: the next character must
 /// not be a word character (or the text is over).
-fn trailing_word_boundary(chars: &[Indexed], at: usize) -> bool {
-    at >= chars.len() || !is_word_char(chars[at].1)
+fn trailing_word_boundary<T: TextCursor>(chars: &T, at: usize) -> bool {
+    at >= chars.len() || !is_word_char(chars.char_at(at))
 }
 
 /// Consume one character matching ``matcher``, returning the next index.
-fn at_char(chars: &[Indexed], at: usize, matcher: fn(char) -> bool) -> Option<usize> {
-    if at < chars.len() && matcher(chars[at].1) {
+fn at_char<T: TextCursor>(chars: &T, at: usize, matcher: fn(char) -> bool) -> Option<usize> {
+    if at < chars.len() && matcher(chars.char_at(at)) {
         Some(at + 1)
     } else {
         None
@@ -232,67 +288,85 @@ fn at_char(chars: &[Indexed], at: usize, matcher: fn(char) -> bool) -> Option<us
 }
 
 /// Possible ends for ``\d{min..=max}``, greedy: longest consumption first.
-fn digit_ends(chars: &[Indexed], at: usize, min: usize, max: usize) -> Vec<usize> {
-    let run = (at..chars.len())
-        .take_while(|&i| chars[i].1.is_ascii_digit())
-        .count()
-        .min(max);
-    if run < min {
-        return Vec::new();
+fn digit_ends<T: TextCursor>(
+    chars: &T,
+    at: usize,
+    min: usize,
+    max: usize,
+) -> std::iter::Rev<std::ops::Range<usize>> {
+    let limit = (at + max).min(chars.len());
+    let mut end = at;
+    while end < limit && chars.char_at(end).is_ascii_digit() {
+        end += 1;
     }
-    (min..=run).rev().map(|count| at + count).collect()
+    let run = end - at;
+    if run < min {
+        (0..0).rev()
+    } else {
+        (at + min..end + 1).rev()
+    }
 }
 
 /// Possible ends for ``(?:\.\d+)?``, greedy: with the fraction first.
-fn fraction_ends(chars: &[Indexed], at: usize) -> Vec<usize> {
-    let mut ends = vec![at];
-    if at < chars.len() && chars[at].1 == '.' {
-        let digits = (at + 1..chars.len())
-            .take_while(|&i| chars[i].1.is_ascii_digit())
-            .count();
-        if digits > 0 {
-            ends.insert(0, at + 1 + digits);
+fn fraction_ends<T: TextCursor>(chars: &T, at: usize) -> ([usize; 2], usize) {
+    if at < chars.len() && chars.char_at(at) == '.' {
+        let len = chars.len();
+        let mut end = at + 1;
+        while end < len && chars.char_at(end).is_ascii_digit() {
+            end += 1;
+        }
+        if end > at + 1 {
+            return ([end, at], 2);
         }
     }
-    ends
+    ([at, 0], 1)
 }
 
 /// Possible ends for ``\s*``, greedy: longest whitespace run first.
-fn space_ends(chars: &[Indexed], at: usize) -> Vec<usize> {
-    let spaces = (at..chars.len())
-        .take_while(|&i| chars[i].1.is_whitespace())
-        .count();
-    (at..=at + spaces).rev().collect()
+fn space_ends<T: TextCursor>(
+    chars: &T,
+    at: usize,
+) -> std::iter::Rev<std::ops::RangeInclusive<usize>> {
+    let len = chars.len();
+    let mut end = at;
+    while end < len && chars.char_at(end).is_whitespace() {
+        end += 1;
+    }
+    (at..=end).rev()
 }
 
 /// Possible ends for ``[,/ ]+``, greedy and non-empty.
-fn separator_ends(chars: &[Indexed], at: usize) -> Vec<usize> {
-    let run = (at..chars.len())
-        .take_while(|&i| matches!(chars[i].1, ',' | '/' | ' '))
-        .count();
-    if run == 0 {
-        return Vec::new();
+fn separator_ends<T: TextCursor>(chars: &T, at: usize) -> std::iter::Rev<std::ops::Range<usize>> {
+    let len = chars.len();
+    let mut end = at;
+    while end < len && matches!(chars.char_at(end), ',' | '/' | ' ') {
+        end += 1;
     }
-    (at + 1..=at + run).rev().collect()
+    if end == at {
+        (0..0).rev()
+    } else {
+        (at + 1..end + 1).rev()
+    }
 }
 
 /// Possible ends for ``[-+]?``, greedy: with the sign first.
-fn sign_ends(chars: &[Indexed], at: usize) -> Vec<usize> {
-    let mut ends = vec![at];
-    if at < chars.len() && matches!(chars[at].1, '+' | '-') {
-        ends.insert(0, at + 1);
+fn sign_ends<T: TextCursor>(chars: &T, at: usize) -> ([usize; 2], usize) {
+    if at < chars.len() && matches!(chars.char_at(at), '+' | '-') {
+        ([at + 1, at], 2)
+    } else {
+        ([at, 0], 1)
     }
-    ends
 }
 
 /// The bearing form: ``\b\d{1,2}(?:\.\d+)?\s*[NS]\s*[,/ ]+\s*
 /// \d{1,3}(?:\.\d+)?\s*[EW]\b``.  Returns the match's end index.
-fn match_bearing_form(chars: &[Indexed], start: usize) -> Option<usize> {
+fn match_bearing_form<T: TextCursor>(chars: &T, start: usize) -> Option<usize> {
     if !leading_word_boundary(chars, start) {
         return None;
     }
     for lat_end in digit_ends(chars, start, 1, 2) {
-        for frac_end in fraction_ends(chars, lat_end) {
+        let (fracs, fracs_len) = fraction_ends(chars, lat_end);
+        for &frac_end in &fracs[..fracs_len] {
             for pre_north_south in space_ends(chars, frac_end) {
                 let Some(after_north_south) = at_char(chars, pre_north_south, is_north_south)
                 else {
@@ -302,8 +376,9 @@ fn match_bearing_form(chars: &[Indexed], start: usize) -> Option<usize> {
                     for separator_end in separator_ends(chars, pre_separator) {
                         for post_separator in space_ends(chars, separator_end) {
                             for lon_end in digit_ends(chars, post_separator, 1, 3) {
-                                for frac_end in fraction_ends(chars, lon_end) {
-                                    for pre_east_west in space_ends(chars, frac_end) {
+                                let (lon_fracs, lon_fracs_len) = fraction_ends(chars, lon_end);
+                                for &lon_frac_end in &lon_fracs[..lon_fracs_len] {
+                                    for pre_east_west in space_ends(chars, lon_frac_end) {
                                         let Some(end) = at_char(chars, pre_east_west, is_east_west)
                                         else {
                                             continue;
@@ -326,20 +401,22 @@ fn match_bearing_form(chars: &[Indexed], start: usize) -> Option<usize> {
 /// The comma form: ``[-+]?\d{1,2}(?:\.\d+)?\s*,\s*[-+]?\d{1,3}(?:\.\d+)?``.
 /// Nothing follows the optional fraction, so the first completion is the
 /// greedy one Python returns.
-fn match_comma_form(chars: &[Indexed], start: usize) -> Option<usize> {
-    for signed in sign_ends(chars, start) {
+fn match_comma_form<T: TextCursor>(chars: &T, start: usize) -> Option<usize> {
+    let (signs, signs_len) = sign_ends(chars, start);
+    for &signed in &signs[..signs_len] {
         for lat_end in digit_ends(chars, signed, 1, 2) {
-            for frac_end in fraction_ends(chars, lat_end) {
+            let (fracs, fracs_len) = fraction_ends(chars, lat_end);
+            for &frac_end in &fracs[..fracs_len] {
                 for pre_comma in space_ends(chars, frac_end) {
                     let Some(after_comma) = at_char(chars, pre_comma, |c| c == ',') else {
                         continue;
                     };
                     for post_comma in space_ends(chars, after_comma) {
-                        for signed_lon in sign_ends(chars, post_comma) {
-                            for lon_end in digit_ends(chars, signed_lon, 1, 3) {
-                                if let Some(&end) = fraction_ends(chars, lon_end).first() {
-                                    return Some(end);
-                                }
+                        let (lon_signs, lon_signs_len) = sign_ends(chars, post_comma);
+                        for &signed_lon in &lon_signs[..lon_signs_len] {
+                            if let Some(lon_end) = digit_ends(chars, signed_lon, 1, 3).next() {
+                                let (lon_fracs, _) = fraction_ends(chars, lon_end);
+                                return Some(lon_fracs[0]);
                             }
                         }
                     }
@@ -350,19 +427,36 @@ fn match_comma_form(chars: &[Indexed], start: usize) -> Option<usize> {
     None
 }
 
+fn search_coordinate_label<T: TextCursor>(chars: &T) -> Option<(usize, usize)> {
+    let len = chars.len();
+    for start in 0..len {
+        let ch = chars.char_at(start);
+        let is_digit = ch.is_ascii_digit();
+        if !is_digit && ch != '+' && ch != '-' {
+            continue;
+        }
+        let end = if is_digit {
+            match_bearing_form(chars, start).or_else(|| match_comma_form(chars, start))
+        } else {
+            match_comma_form(chars, start)
+        };
+        if let Some(end) = end {
+            return Some(chars.byte_range(start, end));
+        }
+    }
+    None
+}
+
 /// ``re.search`` over the combined pattern: the leftmost position wins, and
 /// at a shared position the bearing form outranks the comma form.  Returns
 /// the byte range of the first match.
 fn find_coordinate_label(text: &str) -> Option<(usize, usize)> {
-    let chars: Vec<Indexed> = text.char_indices().collect();
-    for start in 0..chars.len() {
-        let end = match_bearing_form(&chars, start).or_else(|| match_comma_form(&chars, start));
-        if let Some(end) = end {
-            let (offset, last) = chars[end - 1];
-            return Some((chars[start].0, offset + last.len_utf8()));
-        }
+    if text.is_ascii() {
+        search_coordinate_label(&text.as_bytes())
+    } else {
+        let chars: Vec<Indexed> = text.char_indices().collect();
+        search_coordinate_label(&chars.as_slice())
     }
-    None
 }
 
 /// Port of the legacy-label cut in ``location_name_from_widget``:
@@ -756,5 +850,48 @@ mod tests {
         // comma form needs its comma straight after the first number, so
         // the whole label survives -- exactly what Python does.
         assert_eq!(find_coordinate_label("35.22N, -97.44"), None);
+    }
+
+    #[test]
+    fn coordinate_labels_handle_non_ascii_prefixes_and_word_boundaries() {
+        assert_eq!(find_coordinate_label("\u{00e9}45N 91W"), None);
+        assert_eq!(
+            find_coordinate_label("\u{00e9}45.76N 91.60W"),
+            Some((5, 15))
+        );
+        assert_eq!(
+            find_coordinate_label("\u{00e9}-45.76, 91.60"),
+            Some((2, 15))
+        );
+        assert_eq!(
+            strip_coordinate_label_core("Caf\u{00e9} 45.76N 91.60W"),
+            "Caf\u{00e9}"
+        );
+        assert_eq!(
+            strip_coordinate_label_core("C\u{00f6}rd +35.22, -97.44"),
+            "C\u{00f6}rd"
+        );
+    }
+
+    #[test]
+    fn rings_project_multiple_rings_and_skip_short_ones() {
+        let short_ring = vec![(-100.0, 35.0), (-99.0, 36.0)];
+        let tri = vec![(-100.0, 30.0), (-90.0, 30.0), (-90.0, 40.0)];
+        let quad = vec![(-100.0, 30.0), (-95.0, 30.0), (-95.0, 40.0), (-100.0, 40.0)];
+        let projected = project_shape_rings_core(
+            &[short_ring, tri, quad],
+            (-100.0, 30.0, -90.0, 40.0),
+            (10.0, 20.0, 100.0, 200.0),
+        )
+        .unwrap();
+        assert_eq!(projected.len(), 2);
+        assert_eq!(
+            projected[0],
+            vec![(10.0, 220.0), (110.0, 220.0), (110.0, 20.0)]
+        );
+        assert_eq!(
+            projected[1],
+            vec![(10.0, 220.0), (60.0, 220.0), (60.0, 20.0), (10.0, 20.0)]
+        );
     }
 }

@@ -217,20 +217,91 @@ fn wrong_record(key: &[u8]) -> GribError {
     ))
 }
 
+#[inline]
+fn scale_cell_unit(value: f64, missing: Option<f64>) -> f32 {
+    let valid = match missing {
+        Some(miss) => value.is_finite() && value != miss,
+        None => value.is_finite(),
+    };
+    if valid {
+        value as f32
+    } else {
+        f32::NAN
+    }
+}
+
+#[inline]
+fn scale_cell_div(value: f64, missing: Option<f64>, divisor: f64) -> f32 {
+    let valid = match missing {
+        Some(miss) => value.is_finite() && value != miss,
+        None => value.is_finite(),
+    };
+    if valid {
+        (value / divisor) as f32
+    } else {
+        f32::NAN
+    }
+}
+
+fn map_order_dispatch<const UNIT_DIVISOR: bool>(
+    values: &[f64],
+    width: usize,
+    missing: Option<f64>,
+    divisor: f64,
+) -> Vec<f32> {
+    let half = width / 2;
+    let exact_len = (values.len() / width) * width;
+    let mut out = Vec::with_capacity(exact_len);
+    match missing {
+        Some(miss) => {
+            for row in values.chunks_exact(width).rev() {
+                if UNIT_DIVISOR {
+                    out.extend(row[half..].iter().map(|&v| scale_cell_unit(v, Some(miss))));
+                    out.extend(row[..half].iter().map(|&v| scale_cell_unit(v, Some(miss))));
+                } else {
+                    out.extend(
+                        row[half..]
+                            .iter()
+                            .map(|&v| scale_cell_div(v, Some(miss), divisor)),
+                    );
+                    out.extend(
+                        row[..half]
+                            .iter()
+                            .map(|&v| scale_cell_div(v, Some(miss), divisor)),
+                    );
+                }
+            }
+        }
+        None => {
+            for row in values.chunks_exact(width).rev() {
+                if UNIT_DIVISOR {
+                    out.extend(row[half..].iter().map(|&v| scale_cell_unit(v, None)));
+                    out.extend(row[..half].iter().map(|&v| scale_cell_unit(v, None)));
+                } else {
+                    out.extend(
+                        row[half..]
+                            .iter()
+                            .map(|&v| scale_cell_div(v, None, divisor)),
+                    );
+                    out.extend(
+                        row[..half]
+                            .iter()
+                            .map(|&v| scale_cell_div(v, None, divisor)),
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
 fn map_order(values: &[f64], width: usize, missing: Option<f64>, divisor: f64) -> Vec<f32> {
     // MSC starts at the South Pole and Greenwich; map cells start north-west.
-    values
-        .chunks_exact(width)
-        .rev()
-        .flat_map(|row| row[width / 2..].iter().chain(&row[..width / 2]))
-        .map(|&value| {
-            if value.is_finite() && Some(value) != missing {
-                (value / divisor) as f32
-            } else {
-                f32::NAN
-            }
-        })
-        .collect()
+    if divisor == 1.0 {
+        map_order_dispatch::<true>(values, width, missing, divisor)
+    } else {
+        map_order_dispatch::<false>(values, width, missing, divisor)
+    }
 }
 
 #[cfg(test)]
@@ -244,5 +315,51 @@ mod tests {
         assert!(output[0].is_nan());
         assert_eq!(output[1..], [7., 4., 5., 2., 3., 0., 1.]);
         assert_eq!(map_order(&values, 4, None, 1.)[0], 9999.);
+    }
+
+    fn ref_map_order(values: &[f64], width: usize, missing: Option<f64>, divisor: f64) -> Vec<f32> {
+        values
+            .chunks_exact(width)
+            .rev()
+            .flat_map(|row| row[width / 2..].iter().chain(&row[..width / 2]))
+            .map(|&value| {
+                if value.is_finite() && Some(value) != missing {
+                    (value / divisor) as f32
+                } else {
+                    f32::NAN
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn optimized_gdps_reordering_and_scaling_match_reference_to_bits() {
+        let values = [
+            -0.0,
+            0.0,
+            -999.0,
+            3.0,
+            9999.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            12.345_678_9,
+            -1.0,
+            42.5,
+            1e308,
+            // Deliberate incomplete trailing chunk ignored by chunks_exact(4).
+            77.0,
+        ];
+        for missing in [None, Some(9999.0), Some(0.0), Some(-0.0), Some(f64::NAN)] {
+            for divisor in [1.0, 3.0] {
+                let got = map_order(&values, 4, missing, divisor);
+                let want = ref_map_order(&values, 4, missing, divisor);
+                assert_eq!(
+                    got.iter().copied().map(f32::to_bits).collect::<Vec<_>>(),
+                    want.iter().copied().map(f32::to_bits).collect::<Vec<_>>(),
+                    "map_order missing={missing:?} divisor={divisor}"
+                );
+            }
+        }
     }
 }

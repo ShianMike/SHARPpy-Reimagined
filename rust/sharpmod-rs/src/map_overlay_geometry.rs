@@ -17,6 +17,7 @@ const MIN_RING_POINTS: usize = 3;
 
 const IMAGE_MAGIC: [&[u8]; 4] = [b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a", b"\xff\xd8\xff"];
 
+#[cfg(test)]
 type RawPoint = (Option<f64>, Option<f64>);
 type Point = (f64, f64);
 type Ring = Vec<Point>;
@@ -62,28 +63,22 @@ fn finite_coord(value: &Bound<'_, PyAny>) -> Option<f64> {
         .filter(|number| number.is_finite())
 }
 
-/// Apply the ring rules to decoded candidate coordinates: drop non-numeric,
-/// non-finite and out-of-range vertices plus consecutive duplicates, remove a
-/// single closing vertex, and require three distinct points.
-fn normalise_ring(raw_points: &[RawPoint]) -> Option<Ring> {
-    if raw_points.len() > MAX_POINTS_PER_RING {
-        return None;
+fn push_ring_point(points: &mut Ring, lon: Option<f64>, lat: Option<f64>) {
+    let (Some(lon), Some(lat)) = (lon, lat) else {
+        return;
+    };
+    if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
+        return;
     }
-    let mut points: Ring = Vec::with_capacity(raw_points.len());
-    for &(lon, lat) in raw_points {
-        let (Some(lon), Some(lat)) = (lon, lat) else {
-            continue;
-        };
-        if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
-            continue;
+    if let Some(&(last_lon, last_lat)) = points.last() {
+        if last_lon == lon && last_lat == lat {
+            return;
         }
-        if let Some(&(last_lon, last_lat)) = points.last() {
-            if last_lon == lon && last_lat == lat {
-                continue;
-            }
-        }
-        points.push((lon, lat));
     }
+    points.push((lon, lat));
+}
+
+fn finish_ring(mut points: Ring) -> Option<Ring> {
     if points.len() > 1 && points[0] == points[points.len() - 1] {
         points.pop();
     }
@@ -93,7 +88,81 @@ fn normalise_ring(raw_points: &[RawPoint]) -> Option<Ring> {
     Some(points)
 }
 
+/// Apply the ring rules to decoded candidate coordinates: drop non-numeric,
+/// non-finite and out-of-range vertices plus consecutive duplicates, remove a
+/// single closing vertex, and require three distinct points.
+#[cfg(test)]
+fn normalise_ring(raw_points: &[RawPoint]) -> Option<Ring> {
+    if raw_points.len() > MAX_POINTS_PER_RING {
+        return None;
+    }
+    let mut points: Ring = Vec::with_capacity(raw_points.len());
+    for &(lon, lat) in raw_points {
+        push_ring_point(&mut points, lon, lat);
+    }
+    finish_ring(points)
+}
+
+fn decode_raw_point(raw_point: &Bound<'_, PyAny>) -> (Option<f64>, Option<f64>) {
+    if let Ok(list) = raw_point.cast_exact::<PyList>() {
+        return (
+            list.get_item(0).ok().and_then(|item| finite_coord(&item)),
+            list.get_item(1).ok().and_then(|item| finite_coord(&item)),
+        );
+    }
+    if let Ok(tuple) = raw_point.cast_exact::<PyTuple>() {
+        return (
+            tuple.get_item(0).ok().and_then(|item| finite_coord(&item)),
+            tuple.get_item(1).ok().and_then(|item| finite_coord(&item)),
+        );
+    }
+    if !is_sequence(raw_point) {
+        return (None, None);
+    }
+    let lon = raw_point
+        .get_item(0)
+        .ok()
+        .and_then(|item| finite_coord(&item));
+    let lat = raw_point
+        .get_item(1)
+        .ok()
+        .and_then(|item| finite_coord(&item));
+    (lon, lat)
+}
+
 fn decode_ring(raw_ring: &Bound<'_, PyAny>) -> Option<Ring> {
+    if let Ok(list) = raw_ring.cast_exact::<PyList>() {
+        let length = list.len();
+        if length > MAX_POINTS_PER_RING {
+            return None;
+        }
+        let mut points: Ring = Vec::with_capacity(length);
+        let mut idx = 0;
+        while idx < list.len() {
+            if idx >= MAX_POINTS_PER_RING {
+                return None;
+            }
+            let Ok(raw_point) = list.get_item(idx) else {
+                break;
+            };
+            let (lon, lat) = decode_raw_point(&raw_point);
+            push_ring_point(&mut points, lon, lat);
+            idx += 1;
+        }
+        return finish_ring(points);
+    }
+    if let Ok(tuple) = raw_ring.cast_exact::<PyTuple>() {
+        let length = tuple.len();
+        if length > MAX_POINTS_PER_RING {
+            return None;
+        }
+        let mut points: Ring = Vec::with_capacity(length);
+        for raw_point in tuple.iter() {
+            let (lon, lat) = decode_raw_point(&raw_point);
+            push_ring_point(&mut points, lon, lat);
+        }
+        return finish_ring(points);
+    }
     if !is_sequence(raw_ring) {
         return None;
     }
@@ -101,24 +170,16 @@ fn decode_ring(raw_ring: &Bound<'_, PyAny>) -> Option<Ring> {
     if length > MAX_POINTS_PER_RING {
         return None;
     }
-    let mut raw_points: Vec<RawPoint> = Vec::with_capacity(length);
-    for entry in raw_ring.try_iter().ok()? {
-        let raw_point = entry.ok()?;
-        if !is_sequence(&raw_point) {
-            raw_points.push((None, None));
-            continue;
+    let mut points: Ring = Vec::with_capacity(length);
+    for (seen, entry) in raw_ring.try_iter().ok()?.enumerate() {
+        if seen >= MAX_POINTS_PER_RING {
+            return None;
         }
-        let lon = raw_point
-            .get_item(0)
-            .ok()
-            .and_then(|item| finite_coord(&item));
-        let lat = raw_point
-            .get_item(1)
-            .ok()
-            .and_then(|item| finite_coord(&item));
-        raw_points.push((lon, lat));
+        let raw_point = entry.ok()?;
+        let (lon, lat) = decode_raw_point(&raw_point);
+        push_ring_point(&mut points, lon, lat);
     }
-    normalise_ring(&raw_points)
+    finish_ring(points)
 }
 
 /// Split a `GeoJSON` geometry into validated per-polygon ring groups
@@ -212,14 +273,56 @@ fn rings_bounds(rings: &[Ring]) -> Option<(f64, f64, f64, f64)> {
     Some((min_lon, max_lon, min_lat, max_lat))
 }
 
-fn collect_rings(rings: &Bound<'_, PyAny>) -> PyResult<Vec<Ring>> {
-    let mut collected: Vec<Ring> = Vec::new();
-    for ring in rings.try_iter()? {
-        let mut points: Ring = Vec::new();
-        for point in ring?.try_iter()? {
-            points.push(point?.extract::<Point>()?);
+fn collect_ring_points(ring: &Bound<'_, PyAny>) -> PyResult<Ring> {
+    if let Ok(tuple) = ring.cast_exact::<PyTuple>() {
+        let mut points = Vec::with_capacity(tuple.len());
+        for point in tuple.iter() {
+            points.push(point.extract::<Point>()?);
         }
-        collected.push(points);
+        return Ok(points);
+    }
+    if let Ok(list) = ring.cast_exact::<PyList>() {
+        let mut points = Vec::with_capacity(list.len());
+        let mut idx = 0;
+        while idx < list.len() {
+            let Ok(point) = list.get_item(idx) else {
+                break;
+            };
+            points.push(point.extract::<Point>()?);
+            idx += 1;
+        }
+        return Ok(points);
+    }
+    let mut points = Vec::new();
+    for point in ring.try_iter()? {
+        points.push(point?.extract::<Point>()?);
+    }
+    Ok(points)
+}
+
+fn collect_rings(rings: &Bound<'_, PyAny>) -> PyResult<Vec<Ring>> {
+    if let Ok(tuple) = rings.cast_exact::<PyTuple>() {
+        let mut collected = Vec::with_capacity(tuple.len());
+        for ring in tuple.iter() {
+            collected.push(collect_ring_points(&ring)?);
+        }
+        return Ok(collected);
+    }
+    if let Ok(list) = rings.cast_exact::<PyList>() {
+        let mut collected = Vec::with_capacity(list.len());
+        let mut idx = 0;
+        while idx < list.len() {
+            let Ok(ring) = list.get_item(idx) else {
+                break;
+            };
+            collected.push(collect_ring_points(&ring)?);
+            idx += 1;
+        }
+        return Ok(collected);
+    }
+    let mut collected = Vec::new();
+    for ring in rings.try_iter()? {
+        collected.push(collect_ring_points(&ring?)?);
     }
     Ok(collected)
 }
@@ -313,14 +416,19 @@ fn overlay_shape_contains(
 /// 200 is XML and must never reach the paint path as a broken image.
 #[pyfunction]
 fn overlay_looks_like_image(payload: &Bound<'_, PyAny>) -> bool {
-    let bytes: Vec<u8> = if let Ok(bytes) = payload.cast::<PyBytes>() {
-        bytes.as_bytes().to_vec()
+    if let Ok(bytes) = payload.cast::<PyBytes>() {
+        image_signature_bytes_match(bytes.as_bytes())
     } else if let Ok(array) = payload.cast::<PyByteArray>() {
-        array.to_vec()
+        pyo3::sync::critical_section::with_critical_section(array.as_any(), || {
+            // SAFETY: `with_critical_section` (plus the GIL on GIL-enabled builds)
+            // guards `array` against concurrent mutation, and
+            // `image_signature_bytes_match` reads at most 8 header bytes without
+            // invoking Python or mutating `array`.
+            image_signature_bytes_match(unsafe { array.as_bytes() })
+        })
     } else {
-        return false;
-    };
-    image_signature_bytes_match(&bytes)
+        false
+    }
 }
 
 /// Render a data age for display, or `""` when it is unknown.
@@ -538,5 +646,142 @@ mod tests {
             conus,
             [-100.0, f64::NAN, 35.0, 45.0]
         ));
+    }
+
+    #[test]
+    fn py_overlay_geometry_and_image_checks_match_expected_behavior() -> PyResult<()> {
+        Python::initialize();
+        Python::attach(|py| {
+            let png = PyBytes::new(py, b"\x89PNG\r\n\x1a\npayload_data");
+            let png_arr = PyByteArray::new(py, b"\x89PNG\r\n\x1a\npayload_data");
+            let xml = PyBytes::new(py, b"<ServiceException/>");
+            let xml_arr = PyByteArray::new(py, b"<ServiceException/>");
+            let empty_arr = PyByteArray::new(py, b"");
+            assert!(overlay_looks_like_image(png.as_any()));
+            assert!(overlay_looks_like_image(png_arr.as_any()));
+            assert!(!overlay_looks_like_image(xml.as_any()));
+            assert!(!overlay_looks_like_image(xml_arr.as_any()));
+            assert!(!overlay_looks_like_image(empty_arr.as_any()));
+            assert!(!overlay_looks_like_image(py.None().bind(py)));
+
+            let geom = PyDict::new(py);
+            geom.set_item("type", "Polygon")?;
+            let exterior = PyList::new(
+                py,
+                [
+                    PyList::new(py, [0.0, 0.0])?.into_any(),
+                    PyList::new(py, [0.0, 0.0])?.into_any(),
+                    PyList::new(py, [10.0])?.into_any(),
+                    py.None().into_bound(py),
+                    PyList::new(py, [10.0, 0.0])?.into_any(),
+                    PyList::new(py, [10.0, 10.0])?.into_any(),
+                    PyList::new(py, [0.0, 10.0])?.into_any(),
+                    PyList::new(py, [0.0, 0.0])?.into_any(),
+                ],
+            )?;
+            let hole = PyTuple::new(
+                py,
+                [
+                    PyTuple::new(py, [3.0, 3.0])?,
+                    PyTuple::new(py, [7.0, 3.0])?,
+                    PyTuple::new(py, [7.0, 7.0])?,
+                    PyTuple::new(py, [3.0, 7.0])?,
+                    PyTuple::new(py, [3.0, 3.0])?,
+                ],
+            )?;
+            let coords = PyList::new(py, [exterior.as_any(), hole.as_any()])?;
+            geom.set_item("coordinates", coords)?;
+
+            let groups = overlay_rings_from_geometry(py, geom.as_any())?;
+            assert_eq!(groups.len(), 1);
+            let poly = groups.get_item(0)?;
+            let bounds = overlay_bounds_of(&poly)?.unwrap();
+            assert_eq!(bounds, (0.0, 10.0, 0.0, 10.0));
+            assert!(overlay_shape_contains(&poly, bounds, 1.5, 5.0)?);
+            assert!(!overlay_shape_contains(&poly, bounds, 5.0, 5.0)?);
+            assert!(!overlay_shape_contains(&poly, bounds, 20.0, 5.0)?);
+
+            // Also cover list-of-lists input for collect_rings fast path.
+            let list_poly = PyList::new(
+                py,
+                [PyList::new(
+                    py,
+                    [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
+                )?],
+            )?;
+            assert_eq!(overlay_bounds_of(&list_poly)?, Some((0.0, 10.0, 0.0, 10.0)));
+            assert!(overlay_shape_contains(&list_poly, bounds, 5.0, 5.0)?);
+
+            // Re-entrant list mutation during `__float__` and subclass fallbacks.
+            let scope = PyDict::new(py);
+            scope.set_item("max_points", MAX_POINTS_PER_RING)?;
+            py.run(
+                c"
+class SubBytes(bytearray):
+    pass
+
+sub_png = SubBytes(b'\\x89PNG\\r\\n\\x1a\\nrest')
+sub_xml = SubBytes(b'<xml/>')
+
+reentrant_ring = []
+class AppendFourth:
+    def __float__(self):
+        reentrant_ring.append([0.0, 10.0])
+        return 0.0
+reentrant_ring.extend([[AppendFourth(), 0.0], [10.0, 0.0], [10.0, 10.0]])
+geom_grow = {'type': 'Polygon', 'coordinates': [reentrant_ring]}
+
+overflow_ring = []
+class BlowLimit:
+    def __float__(self):
+        overflow_ring.extend([[1.0, 1.0]] * (max_points + 1))
+        return 0.0
+overflow_ring.extend([[BlowLimit(), 0.0], [10.0, 0.0], [10.0, 10.0]])
+geom_overflow = {'type': 'Polygon', 'coordinates': [overflow_ring]}
+
+class CustomList(list):
+    def __iter__(self):
+        yield [0.0, 0.0]
+        yield [4.0, 0.0]
+        yield [4.0, 4.0]
+geom_sublist = {'type': 'Polygon', 'coordinates': [CustomList([[9.0, 9.0]])]}
+
+bounds_ring = []
+class AppendBound:
+    def __float__(self):
+        bounds_ring.append((25.0, 15.0))
+        return 0.0
+bounds_ring.extend([(AppendBound(), 0.0), (10.0, 0.0), (10.0, 10.0)])
+bounds_rings = [bounds_ring]
+",
+                Some(&scope),
+                Some(&scope),
+            )?;
+            assert!(overlay_looks_like_image(
+                &scope.get_item("sub_png")?.unwrap()
+            ));
+            assert!(!overlay_looks_like_image(
+                &scope.get_item("sub_xml")?.unwrap()
+            ));
+            let grown = overlay_rings_from_geometry(py, &scope.get_item("geom_grow")?.unwrap())?;
+            assert_eq!(grown.get_item(0)?.get_item(0)?.len()?, 4);
+            let overflowed =
+                overlay_rings_from_geometry(py, &scope.get_item("geom_overflow")?.unwrap())?;
+            assert_eq!(overflowed.len(), 0);
+            let sublist =
+                overlay_rings_from_geometry(py, &scope.get_item("geom_sublist")?.unwrap())?;
+            assert_eq!(
+                sublist
+                    .get_item(0)?
+                    .get_item(0)?
+                    .extract::<Vec<(f64, f64)>>()?,
+                vec![(0.0, 0.0), (4.0, 0.0), (4.0, 4.0)]
+            );
+            assert_eq!(
+                overlay_bounds_of(&scope.get_item("bounds_rings")?.unwrap())?,
+                Some((0.0, 25.0, 0.0, 15.0))
+            );
+            Ok(())
+        })
     }
 }

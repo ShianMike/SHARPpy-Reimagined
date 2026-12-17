@@ -475,7 +475,7 @@ fn push_coalesced_span(exact: &mut Vec<ByteSpan>, start: i64, end: i64) {
 }
 
 fn collapse_and_plan(
-    rows: &[(i64, i64)],
+    rows: &mut [(i64, i64)],
     max_gap: i64,
     max_overhead_ratio: f64,
 ) -> Result<Vec<ByteSpan>, TransportPlanError> {
@@ -484,7 +484,7 @@ fn collapse_and_plan(
     }
     let mut prev_start = -1i64;
     let mut strictly_sorted_valid = true;
-    for &(start, end) in rows {
+    for &(start, end) in rows.iter() {
         if start < 0 {
             return Err(TransportPlanError::InvalidRange);
         }
@@ -496,14 +496,15 @@ fn collapse_and_plan(
 
     let mut exact: Vec<ByteSpan> = Vec::with_capacity(rows.len());
     if strictly_sorted_valid {
-        for &(start, end) in rows {
+        for &(start, end) in rows.iter() {
             push_coalesced_span(&mut exact, start, end);
         }
     } else {
-        let mut sorted = rows.to_vec();
-        sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        // The caller owns the parsed rows. Put the maximum end first for
+        // each start so shorter duplicates cannot invalidate the group.
+        rows.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
         let mut last_start: Option<i64> = None;
-        for (start, end) in sorted {
+        for &(start, end) in rows.iter() {
             if last_start == Some(start) {
                 continue;
             }
@@ -537,19 +538,18 @@ fn collapse_and_plan(
     let max_gap_u128 = max_gap as u128;
 
     let mut overhead: u128 = 0;
-    let mut planned: Vec<ByteSpan> = Vec::with_capacity(exact.len());
-    for item in exact {
-        if let Some(last) = planned.last_mut() {
-            let gap = u128::from(item.start - last.end - 1);
-            if gap <= max_gap_u128 && overhead + gap <= overhead_limit {
-                overhead += gap;
-                last.end = item.end;
-                continue;
-            }
+    // dedup_by passes the removable item first and the retained span second.
+    exact.dedup_by(|item, last| {
+        let gap = u128::from(item.start - last.end - 1);
+        if gap <= max_gap_u128 && overhead + gap <= overhead_limit {
+            overhead += gap;
+            last.end = item.end;
+            true
+        } else {
+            false
         }
-        planned.push(item);
-    }
-    Ok(planned)
+    });
+    Ok(exact)
 }
 
 pub(crate) fn parallelize_spans(
@@ -717,7 +717,7 @@ fn plan_model_ranges(
         parsed_rows.push((start, end));
     }
 
-    let planned = collapse_and_plan(&parsed_rows, max_gap_val, max_overhead_ratio)
+    let planned = collapse_and_plan(&mut parsed_rows, max_gap_val, max_overhead_ratio)
         .map_err(|err| transport_error(py, err))?;
     Ok(planned.into_iter().map(|s| (s.start, s.end)).collect())
 }
@@ -844,9 +844,27 @@ mod tests {
     }
 
     #[test]
+    fn range_budget_is_cumulative_across_merges_and_rejected_gaps() {
+        // Five ten-byte spans allow five extra bytes in total. Skip the
+        // four-byte gap, then spend the remaining byte on the last gap.
+        let mut rows = [(0, 9), (12, 21), (24, 33), (38, 47), (49, 58)];
+        let expected = [
+            ByteSpan { start: 0, end: 33 },
+            ByteSpan { start: 38, end: 58 },
+        ];
+        assert_eq!(collapse_and_plan(&mut rows, 5, 0.1).unwrap(), expected);
+        rows.reverse();
+        assert_eq!(collapse_and_plan(&mut rows, 5, 0.1).unwrap(), expected);
+    }
+
+    #[test]
     fn range_collapsing_handles_duplicate_starts_and_budgets() {
-        let merged = collapse_and_plan(&[(100, 99), (100, 199), (200, 299), (400, 499)], 128, 0.5)
-            .expect("valid collapsed plan");
+        let merged = collapse_and_plan(
+            &mut [(100, 99), (100, 199), (200, 299), (400, 499)],
+            128,
+            0.5,
+        )
+        .expect("valid collapsed plan");
         assert_eq!(
             merged,
             vec![ByteSpan {
@@ -932,19 +950,19 @@ mod tests {
         assert!(greek.starts_with("(?::(?:\u{03bf}\u{03c2}):\\d+:pl:)|(?:"));
 
         assert_eq!(
-            collapse_and_plan(&[], 128, 0.5),
+            collapse_and_plan(&mut [], 128, 0.5),
             Err(TransportPlanError::EmptyRanges)
         );
         assert_eq!(
-            collapse_and_plan(&[(100, 99)], 128, 0.5),
+            collapse_and_plan(&mut [(100, 99)], 128, 0.5),
             Err(TransportPlanError::InvalidRange)
         );
         assert_eq!(
-            collapse_and_plan(&[(10, 20), (-1, 5)], 128, 0.5),
+            collapse_and_plan(&mut [(10, 20), (-1, 5)], 128, 0.5),
             Err(TransportPlanError::InvalidRange)
         );
         assert_eq!(
-            collapse_and_plan(&[(205, 250), (100, 99), (100, 199)], 0, 0.5).unwrap(),
+            collapse_and_plan(&mut [(205, 250), (100, 99), (100, 199)], 0, 0.5).unwrap(),
             vec![
                 ByteSpan {
                     start: 100,
@@ -957,7 +975,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            collapse_and_plan(&[(100, 150), (200, 250)], 128, 0.0).unwrap(),
+            collapse_and_plan(&mut [(100, 150), (200, 250)], 128, 0.0).unwrap(),
             vec![
                 ByteSpan {
                     start: 100,

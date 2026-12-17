@@ -26,6 +26,7 @@
 //! be imported); the backend surface-index validator keeps its plain
 //! ``ValueError`` contract.
 
+use crate::python_repr::push_py_str_repr;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};
@@ -240,31 +241,6 @@ fn progress_window_snapshot(
 // ---------------------------------------------------------------------------
 // Python value formatting for bridge messages
 // ---------------------------------------------------------------------------
-
-/// Python's ``repr`` for the strings that appear in bridge messages:
-/// single quotes by default, double quotes when the text already contains
-/// one, and backslash/quote escapes otherwise.
-fn push_py_str_repr(out: &mut String, text: &str) {
-    if !text.contains('\'') {
-        out.push('\'');
-        out.push_str(text);
-        out.push('\'');
-    } else if !text.contains('"') {
-        out.push('"');
-        out.push_str(text);
-        out.push('"');
-    } else {
-        out.push('\'');
-        for ch in text.chars() {
-            match ch {
-                '\\' => out.push_str("\\\\"),
-                '\'' => out.push_str("\\'"),
-                _ => out.push(ch),
-            }
-        }
-        out.push('\'');
-    }
-}
 
 fn push_py_list_repr<S: AsRef<str>>(out: &mut String, items: &[S]) {
     out.push('[');
@@ -598,9 +574,11 @@ fn sfc_index_from_string(raw: &str) -> SfcCoercion {
             return SfcCoercion::NotAnIndex;
         }
         if !overflowed {
+            // Accumulate with the sign so i64::MIN needs no positive intermediate.
+            let digit = i64::from(byte - b'0');
             match value
                 .checked_mul(10)
-                .and_then(|scaled| scaled.checked_add(i64::from(byte - b'0')))
+                .and_then(|scaled| scaled.checked_add(if negative { -digit } else { digit }))
             {
                 Some(total) => value = total,
                 None => overflowed = true,
@@ -608,7 +586,7 @@ fn sfc_index_from_string(raw: &str) -> SfcCoercion {
         }
     }
     if !overflowed {
-        return SfcCoercion::Exact(if negative { -value } else { value });
+        return SfcCoercion::Exact(value);
     }
     // Beyond i64: float(value) == float(index) holds while the magnitude
     // parses as a finite float, and fails past float range.
@@ -664,7 +642,7 @@ pub(crate) fn sfc_coercion_core(value: &Bound<'_, PyAny>) -> PyResult<SfcCoercio
             return Ok(SfcCoercion::NotAnIndex);
         }
         let truncated = number.trunc();
-        if truncated.abs() >= 9_223_372_036_854_775_808.0 {
+        if !(i64::MIN as f64..-(i64::MIN as f64)).contains(&truncated) {
             return Ok(SfcCoercion::PastI64);
         }
         return Ok(SfcCoercion::Exact(truncated as i64));
@@ -926,6 +904,23 @@ mod tests {
     }
 
     #[test]
+    fn invalid_keys_keep_python_escapes_on_both_lookup_paths() {
+        for count in [32, 33] {
+            let required: Vec<_> = (0..count).map(|i| format!("k{i}")).collect();
+            let mut present = required.clone();
+            present[0] = "a\\b\n\t\r\0\u{7f}".into();
+            present[1] = "it's\\bad".into();
+            let message = param_keys_core(&present, &required, &[]).unwrap_err();
+            assert!(
+                message.ends_with(
+                    r#"missing ['k0', 'k1'], unexpected ['a\\b\n\t\r\x00\x7f', "it's\\bad"]"#
+                ),
+                "{message:?}"
+            );
+        }
+    }
+
+    #[test]
     fn param_keys_report_missing_and_unexpected_in_python_order() {
         let result = param_keys_core(
             &["model".to_string(), "extra".to_string()],
@@ -1028,6 +1023,10 @@ mod tests {
 
         assert!(matches!(
             sfc_index_from_string("-9223372036854775808"),
+            SfcCoercion::Exact(i64::MIN)
+        ));
+        assert!(matches!(
+            sfc_index_from_string("-9_223_372_036_854_775_809"),
             SfcCoercion::PastI64
         ));
         assert!(matches!(

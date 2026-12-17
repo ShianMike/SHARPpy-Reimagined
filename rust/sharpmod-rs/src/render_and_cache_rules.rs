@@ -7,24 +7,13 @@
 //! * ``sharpmod.tools.ifs_extract``: request range validation and the
 //!   00/06/12/18 UTC cycle flooring.
 
+use crate::python_repr::push_py_str_repr;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::fmt::Write as _;
 
 fn value_error(message: String) -> PyErr {
     PyValueError::new_err(message)
-}
-
-/// Quote a string the way Python's ``repr`` does for the quoting cases an
-/// undeclared image or environment value can produce.
-fn py_repr_str(text: &str) -> String {
-    if !text.contains('\'') {
-        format!("'{text}'")
-    } else if !text.contains('"') {
-        format!("\"{text}\"")
-    } else {
-        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -175,8 +164,9 @@ pub(crate) fn normalise_png_mode_core(mode: Option<&str>) -> Result<String, Stri
         return Ok("hd".to_string());
     };
     let trimmed = raw.trim();
-    if trimmed.is_ascii() && trimmed.len() <= 21 {
-        let mut buf = [0u8; 21];
+    let mut buf = [0u8; b"ultra-high-definition".len()];
+    let folded;
+    let name = if trimmed.len() <= buf.len() && trimmed.is_ascii() {
         for (dst, &src) in buf.iter_mut().zip(trimmed.as_bytes()) {
             *dst = if src == b'_' {
                 b'-'
@@ -184,31 +174,25 @@ pub(crate) fn normalise_png_mode_core(mode: Option<&str>) -> Result<String, Stri
                 src.to_ascii_lowercase()
             };
         }
-        let canonical = match &buf[..trimmed.len()] {
-            b"hd" | b"hires" | b"hi-res" | b"high-resolution" | b"high-definition" => Some("hd"),
-            b"uhd" | b"ultra" | b"ultrahd" | b"ultra-hd" | b"ultra-high-definition" => Some("uhd"),
-            b"lossless" | b"compact" | b"original" | b"original-size" => Some("lossless"),
-            _ => None,
-        };
-        if let Some(canonical) = canonical {
-            return Ok(canonical.to_string());
-        }
-    } else if !trimmed.is_ascii() {
-        let folded = trimmed.to_lowercase().replace('_', "-");
-        let canonical = match folded.as_str() {
-            "hires" | "hi-res" | "high-resolution" | "high-definition" => "hd",
-            "ultra" | "ultrahd" | "ultra-hd" | "ultra-high-definition" => "uhd",
-            "compact" | "original" | "original-size" => "lossless",
-            _ => folded.as_str(),
-        };
-        if matches!(canonical, "hd" | "uhd" | "lossless") {
-            return Ok(canonical.to_string());
+        &buf[..trimmed.len()]
+    } else if trimmed.is_ascii() {
+        // Longer ASCII strings cannot match any alias.
+        &[]
+    } else {
+        folded = trimmed.to_lowercase().replace('_', "-");
+        folded.as_bytes()
+    };
+    match name {
+        b"hd" | b"hires" | b"hi-res" | b"high-resolution" | b"high-definition" => Ok("hd".into()),
+        b"uhd" | b"ultra" | b"ultrahd" | b"ultra-hd" | b"ultra-high-definition" => Ok("uhd".into()),
+        b"lossless" | b"compact" | b"original" | b"original-size" => Ok("lossless".into()),
+        _ => {
+            let mut message = String::from("unknown PNG image mode ");
+            push_py_str_repr(&mut message, raw);
+            message.push_str("; expected hd, uhd, lossless");
+            Err(message)
         }
     }
-    Err(format!(
-        "unknown PNG image mode {}; expected hd, uhd, lossless",
-        py_repr_str(raw)
-    ))
 }
 
 #[pyfunction]
@@ -499,6 +483,10 @@ mod tests {
 
     #[test]
     fn png_mode_rejects_unknown_with_python_repr() {
+        assert_eq!(
+            normalise_png_mode_core(Some("bad\\path\nmode")).unwrap_err(),
+            r"unknown PNG image mode 'bad\\path\nmode'; expected hd, uhd, lossless"
+        );
         // The repr quotes the original, un-normalised text.
         assert_eq!(
             normalise_png_mode_core(Some("hD_")),

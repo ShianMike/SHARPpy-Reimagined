@@ -104,6 +104,7 @@ mod profile_fingerprints;
 mod profile_input;
 mod profile_statistics;
 mod profile_statistics_bindings;
+mod python_repr;
 pub mod quality_control;
 mod radar_rules;
 pub mod radar_sampling;

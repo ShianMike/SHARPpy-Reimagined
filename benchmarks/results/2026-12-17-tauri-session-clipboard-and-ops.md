@@ -12,28 +12,28 @@
 
 | Kernel | Workload | Base Median | Opt Median | Speedup |
 | --- | --- | ---: | ---: | ---: |
-| `session_cache::scan_and_verify_tree` | `200`-file nested session directory reparse-point & file verification (`no_reparse_points`) | `4.3789 ms` | `0.2242 ms` | `19.53x` |
-| `clipboard_cache::cleanup_64_gifs` | `64` `forecast-gif-v1-*.gif` entries with 4 non-normalized protected paths (`is_protected`) | `20.2374 ms` | `2.7143 ms` | `7.46x` |
-| `commands_ipc::shared_json_30k_places` | `30,000`-place `PlaceLabels` IPC JSON serialization (`PlaceLabels::clone` vs `SharedJson<Arc<T>>`) | `6.2980 ms` | `3.6244 ms` | `1.74x` |
+| `session_cache::scan_and_verify_tree` | `200`-file nested session directory reparse-point & file verification (`no_reparse_points`) | `4.6182 ms` | `0.3977 ms` | `11.61x` |
+| `clipboard_cache::cleanup_64_gifs` | `64` `forecast-gif-v1-*.gif` entries with 4 non-normalized protected paths (`is_protected`) | `24.1043 ms` | `7.1670 ms` | `3.36x` |
+| `commands_ipc::shared_json_30k_places` | `30,000`-place `PlaceLabels` IPC JSON serialization (`PlaceLabels::clone` vs `SharedJson<T>`) | `6.2980 ms` | `3.6244 ms` | `1.74x` |
 
 ## End-to-End Module Workflows
 
 | Workflow | Workload | Base Median | Opt Median | Speedup |
 | --- | --- | ---: | ---: | ---: |
-| `session_cache::e2e_recover_mixed_directory` | `250` non-session files `recover_after(ZERO)` + `200`-file nested session tree verification | `4.3719 ms` | `0.5176 ms` | `8.45x` |
+| `session_cache::e2e_recover_mixed_directory` | `250` non-session files `recover_after(ZERO)` + `200`-file nested session tree verification | `4.6989 ms` | `0.5674 ms` | `8.28x` |
 | `commands_ipc::e2e_cached_catalogs_ipc` | Combined `PlaceLabels` (30k) + `StationCatalog` (2.5k) + `ModelCatalog` (48) IPC JSON + `cached_hours_valid` | `7.0017 ms` | `3.8148 ms` | `1.84x` |
 
 ## Raw 7-Sample Timings (ms)
 
 - `session_cache::scan_and_verify_tree`:
-  - `base`: `[7.1506, 4.1882, 4.0178, 6.1529, 4.3789, 3.9041, 4.4424]`
-  - `opt`: `[0.2804, 0.2320, 0.2237, 0.2079, 0.2242, 0.2107, 0.3003]`
+  - `base`: `[4.2846, 4.7873, 4.7154, 4.4750, 6.7839, 4.6182, 4.2806]`
+  - `opt`: `[0.3824, 0.4160, 0.4100, 0.3736, 0.4105, 0.3977, 0.3763]`
 - `session_cache::e2e_recover_mixed_directory`:
-  - `base`: `[6.2065, 4.2123, 5.2230, 4.3719, 3.8050, 3.8211, 6.4225]`
-  - `opt`: `[0.5649, 0.5114, 1.4207, 0.5762, 0.4638, 0.4667, 0.5176]`
+  - `base`: `[7.7831, 5.1371, 4.6989, 4.6375, 5.1940, 4.5881, 4.4199]`
+  - `opt`: `[0.5932, 0.5674, 0.6198, 0.5352, 0.5899, 0.5399, 0.5379]`
 - `clipboard_cache::cleanup_64_gifs`:
-  - `base`: `[20.2374, 19.7115, 19.7984, 20.3477, 24.0558, 19.5689, 22.1856]`
-  - `opt`: `[2.7384, 2.7143, 2.3271, 2.2540, 3.6542, 3.7485, 2.4600]`
+  - `base`: `[23.2225, 24.2523, 24.1043, 30.5013, 21.6515, 22.9499, 24.5657]`
+  - `opt`: `[7.1670, 6.1991, 7.0919, 6.2275, 7.6772, 8.5056, 7.6231]`
 - `commands_ipc::shared_json_30k_places`:
   - `base`: `[7.1642, 6.8336, 6.2980, 6.5487, 5.4800, 5.6360, 5.2683]`
   - `opt`: `[3.6641, 3.3823, 3.6244, 3.5327, 3.3020, 4.5174, 4.8829]`
@@ -43,6 +43,6 @@
 
 ## Memory & Allocation Tradeoffs
 
-- `commands/{map,soundings,stations}.rs`: replaces deep `T::clone(&*arc)` copies of cached `Arc<MapCatalog>`, `Arc<RadarSiteCatalogPublic>`, `Arc<ReportOptions>`, `Arc<PlaceLabels>` (up to `50,000` `Place` strings), `Arc<ModelCatalog>`, and `Arc<StationCatalog>` with `SharedJson<T>(Arc<T>)` zero-clone `serde::Serialize` forwarding across IPC commands, plus a 56-byte stack `[u64; 7]` bitset in `cached_hours_valid` (`O(R + H)` vs `O(R × H)`).
-- `python/session_cache.rs`: eliminates `format!` heap allocations in `owner_gone`, checks `DirEntry::file_name()` against `PREFIX` before allocating `PathBuf`s or issuing metadata syscalls for unrelated cache entries in `recover_after`, and uses `DirEntry::metadata()` (reusing directory enumeration metadata without following symlinks) inside `dir_no_reparse_points`.
-- `commands/clipboard/cache.rs`: uses `DirEntry::metadata()` instead of `fs::symlink_metadata(entry.path())?`, skips non-matching filenames/non-regular entries before allocating `entry.path()`, and caches canonicalized `protected` paths once per `cleanup` call in `is_protected`.
+- `commands/{mod,map,soundings,stations}.rs`: replaces deep `T::clone(&*arc)` copies of `Arc`-wrapped IPC payloads (`Arc<MapCatalog>`, `Arc<RadarSiteCatalogPublic>`, `Arc<ReportOptions>`, `Arc<PlaceLabels>` up to `50,000` `Place` strings, `Arc<ModelCatalog>`, and `Arc<StationCatalog>`) with `SharedJson<T>(Arc<T>)` zero-clone `serde::Serialize` forwarding across IPC commands, plus a 56-byte stack `[u64; 7]` bitset in `cached_hours_valid` (`O(R + H)` vs `O(R × H)`).
+- `python/session_cache.rs`: eliminates `format!` heap allocations in `owner_gone` while reusing `MAGIC`, checks `DirEntry::file_name()` against `PREFIX` before allocating `PathBuf`s or issuing metadata syscalls for unrelated cache entries in `recover_after`, and uses `DirEntry::metadata()` (reusing directory enumeration metadata without following symlinks) inside `dir_no_reparse_points`.
+- `commands/clipboard/cache.rs`: uses `DirEntry::metadata()` instead of `fs::symlink_metadata(entry.path())?`, skips non-matching filenames/non-regular entries before allocating `entry.path()`, caches canonicalized `protected` paths once per `cleanup` call in `is_protected`, and short-circuits before calling `fs::canonicalize(path)` when no `protected` entry resolves.

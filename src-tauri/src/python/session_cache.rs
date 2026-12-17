@@ -168,7 +168,8 @@ fn owner_gone(name: &str, marker: &str) -> bool {
     {
         let _ = name;
         let Some(pid) = marker
-            .strip_prefix("sharppy-bridge-session-v2\ngroup\n")
+            .strip_prefix(MAGIC)
+            .and_then(|text| text.strip_prefix("\ngroup\n"))
             .and_then(|text| text.strip_suffix('\n'))
             .and_then(|text| text.parse::<u32>().ok())
         else {
@@ -179,7 +180,8 @@ fn owner_gone(name: &str, marker: &str) -> bool {
     #[cfg(windows)]
     {
         let Some(pid) = marker
-            .strip_prefix("sharppy-bridge-session-v2\njob\n")
+            .strip_prefix(MAGIC)
+            .and_then(|text| text.strip_prefix("\njob\n"))
             .and_then(|text| text.strip_suffix('\n'))
             .and_then(|text| text.parse::<u32>().ok())
         else {

@@ -1,6 +1,6 @@
 //! Station commands.
 
-use crate::commands::map::SharedJson;
+use super::SharedJson;
 use crate::dto::stations::StationCatalog;
 use crate::error::BackendError;
 use crate::state::AppState;

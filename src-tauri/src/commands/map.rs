@@ -9,6 +9,7 @@ use sharpmod_weather::spc_outlook::forecast::{
 use sharpmod_weather::spotter_network::{fetch_positions, SpotterPositions};
 use tauri::ipc::{InvokeBody, Request};
 
+use super::SharedJson;
 use crate::backend::sounding_ops::invalid;
 use crate::dto::contours::ContourLines;
 use crate::dto::map::{
@@ -20,22 +21,7 @@ use crate::dto::surface::SurfacePlots;
 use crate::error::{BackendError, ErrorCode, ErrorContext};
 use crate::state::AppState;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SharedJson<T>(pub std::sync::Arc<T>);
-
-impl<T> std::ops::Deref for SharedJson<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T: serde::Serialize> serde::Serialize for SharedJson<T> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-
+/// Validates that `result` is a strictly ascending subset of `requested` within `0..=384`.
 pub(crate) fn cached_hours_valid(requested: &[u32], result: &[u32]) -> bool {
     let mut allowed = [0_u64; 7];
     for &hour in requested {

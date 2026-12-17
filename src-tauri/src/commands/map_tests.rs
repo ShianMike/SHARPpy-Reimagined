@@ -97,4 +97,13 @@ fn parity_shared_json_and_cached_hours_bitset() {
     }
     assert!(cached_hours_valid(&req, &[]));
     assert!(!cached_hours_valid(&[], &[0]));
+
+    let messy_req = [24, 6, 24, 0, 12, 6, 384];
+    for candidate in [vec![0, 6, 24, 384], vec![0, 18], vec![24, 6], vec![6, 6]] {
+        assert_eq!(
+            cached_hours_valid(&messy_req, &candidate),
+            ref_cached_hours_valid(&messy_req, &candidate),
+            "{candidate:?}"
+        );
+    }
 }

@@ -107,7 +107,7 @@ pub(super) fn cleanup(directory: &Path, protected: &[PathBuf], now: SystemTime) 
         other => other?,
     }
     let mut candidates = Vec::new();
-    let mut canonical_protected: Option<Vec<Option<PathBuf>>> = None;
+    let mut canonical_protected: Option<Vec<PathBuf>> = None;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -141,11 +141,7 @@ pub(super) fn cleanup(directory: &Path, protected: &[PathBuf], now: SystemTime) 
     first_error.map_or(Ok(()), Err)
 }
 
-fn is_protected(
-    protected: &[PathBuf],
-    cache: &mut Option<Vec<Option<PathBuf>>>,
-    path: &Path,
-) -> bool {
+fn is_protected(protected: &[PathBuf], cache: &mut Option<Vec<PathBuf>>, path: &Path) -> bool {
     if protected.is_empty() {
         return false;
     }
@@ -155,13 +151,16 @@ fn is_protected(
     let canon_items = cache.get_or_insert_with(|| {
         protected
             .iter()
-            .map(|item| fs::canonicalize(item).ok())
+            .filter_map(|item| fs::canonicalize(item).ok())
             .collect()
     });
+    if canon_items.is_empty() {
+        return false;
+    }
     let Ok(canon_path) = fs::canonicalize(path) else {
         return false;
     };
-    canon_items.iter().flatten().any(|cp| {
+    canon_items.iter().any(|cp| {
         if cp == &canon_path {
             return true;
         }
@@ -262,11 +261,28 @@ mod tests {
             .unwrap()
             .set_modified(previous)
             .unwrap();
-        let dot_path = dir.join(".").join(kept.path().file_name().unwrap());
-        cleanup(&dir, &[dot_path], SystemTime::now()).unwrap();
+        let file_name = kept.path().file_name().unwrap().to_string_lossy();
+        #[cfg(windows)]
+        let alt_name = file_name.replace(".gif", ".GIF");
+        #[cfg(not(windows))]
+        let alt_name = file_name.into_owned();
+        let dot_path = dir.join(".").join(alt_name);
+        cleanup(
+            &dir,
+            &[dir.join("missing.gif"), dot_path],
+            SystemTime::now(),
+        )
+        .unwrap();
         assert!(kept.path().exists());
         assert!(!stale.path().exists());
-        fs::remove_file(kept.path()).unwrap();
+
+        cleanup(
+            &dir,
+            &[dir.join("gone-a.gif"), dir.join("gone-b.gif")],
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert!(!kept.path().exists());
         fs::remove_dir(dir).unwrap();
     }
 }

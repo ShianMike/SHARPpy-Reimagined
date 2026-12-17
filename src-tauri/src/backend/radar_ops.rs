@@ -3,7 +3,7 @@
 use crate::backend::map_ops::{context, key_ok, shrf_frame, time_ok};
 use crate::backend::router::Router;
 use crate::backend::sounding_ops::{invalid, rejected};
-use crate::dto::map::{RadarFrameHeader, RadarSiteCatalogPublic, RadarSiteResult};
+use crate::dto::map::{RadarFrameHeader, RadarSiteCatalogPublic};
 use crate::dto::models::Bounds as DtoBounds;
 use crate::dto::radar::RadarTilts;
 use crate::dto::weather_alerts::alert_time;
@@ -23,7 +23,7 @@ impl Router {
         Ok(Arc::new(RadarSiteCatalogPublic {
             sites: sharpmod_weather::radar_provider::sites()
                 .await
-                .iter()
+                .into_iter()
                 .map(crate::dto::radar::RadarSite::from)
                 .collect(),
         }))
@@ -56,23 +56,18 @@ impl Router {
             .map(alert_time)
             .transpose()
             .map_err(|_| invalid(&context, "a valid radar time is required"))?;
-        if sharpmod_weather::radar_sites::sites()
+        let site = sharpmod_weather::radar_sites::sites()
             .iter()
-            .any(|candidate| {
-                candidate.id.eq_ignore_ascii_case(site)
-                    && (matches!(candidate.country.as_deref(), Some("AU" | "DE"))
-                        || candidate.provider.as_deref() == Some("MRRL"))
-            })
+            .find(|candidate| candidate.id.eq_ignore_ascii_case(site))
+            .ok_or_else(|| invalid(&context, "unknown radar site"))?;
+        if matches!(site.country.as_deref(), Some("AU" | "DE"))
+            || site.provider.as_deref() == Some("MRRL")
         {
             return Err(invalid(
                 &context,
                 "This radar does not offer selectable NEXRAD elevations.",
             ));
         }
-        let site = sharpmod_weather::radar_sites::sites()
-            .iter()
-            .find(|candidate| candidate.id.eq_ignore_ascii_case(site))
-            .ok_or_else(|| invalid(&context, "unknown radar site"))?;
         if product == "velocity" {
             return self
                 .velocity_inventory
@@ -213,54 +208,9 @@ impl Router {
     ) -> Result<Vec<u8>, BackendError> {
         let id = site.or(product).unwrap_or("default");
         let context = context(OP_RADAR_SITE, &format!("single-site radar {id}"));
-        let mut params = match (site, latitude, longitude) {
-            (Some(id), _, _) => {
-                if !key_ok(id) {
-                    return Err(invalid(&context, "site must be a radar identifier"));
-                }
-                match product {
-                    Some(key) if key_ok(key) => json!({ "product": key, "site_id": id }),
-                    Some(_) => return Err(invalid(&context, "product must be a key")),
-                    None => json!({ "site_id": id }),
-                }
-            }
-            (None, Some(lat), Some(lon)) => {
-                if !lat.is_finite()
-                    || !(-90.0..=90.0).contains(&lat)
-                    || !lon.is_finite()
-                    || !(-180.0..=180.0).contains(&lon)
-                {
-                    return Err(invalid(&context, "latitude and longitude must be in range"));
-                }
-                match product {
-                    Some(key) if key_ok(key) => {
-                        json!({ "product": key, "latitude": lat, "longitude": lon })
-                    }
-                    Some(_) => return Err(invalid(&context, "product must be a key")),
-                    None => json!({ "latitude": lat, "longitude": lon }),
-                }
-            }
-            _ => {
-                return Err(invalid(
-                    &context,
-                    "site, or latitude and longitude, must be given",
-                ));
-            }
-        };
-        if let Some(time) = valid_time {
-            if !time_ok(time) {
-                return Err(invalid(&context, "validTime must be an RFC 3339 time"));
-            }
-            params["valid_time"] = json!(time);
-        }
-        if let Some(cut) = tilt {
-            if !matches!(cut, "x" | "y" | "z" | "0" | "a" | "1" | "b" | "2" | "3") {
-                return Err(invalid(&context, "tilt must be a supported NEXRAD cut"));
-            }
-            params["tilt"] = json!(cut);
-        }
-        let native_request = serde_json::from_value(params.clone())
-            .map_err(|reason| invalid(&context, &format!("Invalid radar request: {reason}")))?;
+        let native_request = build_site_request(
+            &context, product, site, latitude, longitude, valid_time, tilt,
+        )?;
         match sharpmod_weather::radar_provider::fetch(
             native_request,
             time::OffsetDateTime::now_utc(),
@@ -275,14 +225,24 @@ impl Router {
                         "a requested scan has no actual valid_time".to_owned(),
                     ));
                 }
-                let frame: RadarSiteResult = serde_json::from_value(
-                    serde_json::to_value(frame.as_ref())
-                        .map_err(|reason| rejected(&context, "radar.site", reason.to_string()))?,
-                )
-                .map_err(|reason| rejected(&context, "radar.site", reason.to_string()))?;
-                shrf_frame(&frame.header(), &frame.png_base64)
-                    .map(|(bytes, _)| bytes)
-                    .map_err(|reason| rejected(&context, "radar.site", reason))
+                BorrowedRadarSiteHeader {
+                    elevation_angle: frame.elevation_angle,
+                    palette: frame.palette.as_ref(),
+                    legend_png_base64: frame.legend_png_base64.as_deref(),
+                    kind: "radar-site",
+                    product: &frame.product,
+                    site_id: &frame.site_id,
+                    label: &frame.label,
+                    units: &frame.units,
+                    bounds: frame.bounds,
+                    retrieved_at: Some(&frame.retrieved_at),
+                    valid_time: frame.valid_time.as_deref(),
+                    update_interval_s: frame.update_interval_s,
+                    attribution: &frame.attribution,
+                    source_url: &frame.source_url,
+                }
+                .encode_shrf(&frame.png_base64)
+                .map_err(|reason| rejected(&context, "radar.site", reason))
             }
             Ok(None) => {
                 if let Some(id) = site {
@@ -317,3 +277,88 @@ impl Router {
         }
     }
 }
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BorrowedRadarSiteHeader<'a> {
+    elevation_angle: Option<f64>,
+    palette: Option<&'a sharpmod_weather::polar_radar::Palette>,
+    legend_png_base64: Option<&'a str>,
+    kind: &'static str,
+    product: &'a str,
+    site_id: &'a str,
+    label: &'a str,
+    units: &'a str,
+    bounds: sharpmod_weather::polar_radar::Bounds,
+    retrieved_at: Option<&'a str>,
+    valid_time: Option<&'a str>,
+    update_interval_s: f64,
+    attribution: &'a str,
+    source_url: &'a str,
+}
+
+impl BorrowedRadarSiteHeader<'_> {
+    fn encode_shrf(&self, png_base64: &str) -> Result<Vec<u8>, String> {
+        let b = self.bounds;
+        let finite = [b.west, b.east, b.south, b.north, self.update_interval_s]
+            .into_iter()
+            .all(f64::is_finite)
+            && self.palette.is_none_or(|p| {
+                p.stops.iter().all(|(v, _)| v.is_finite()) && p.ticks.iter().all(|t| t.is_finite())
+            });
+        if !finite {
+            return Err("invalid type: null, expected f64".into());
+        }
+        shrf_frame(self, png_base64).map(|(bytes, _)| bytes)
+    }
+}
+
+fn build_site_request(
+    ctx: &ErrorContext,
+    product: Option<&str>,
+    site: Option<&str>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    valid_time: Option<&str>,
+    tilt: Option<&str>,
+) -> Result<sharpmod_weather::radar_provider::Request, BackendError> {
+    let (site_id, coords) = match (site, lat, lon) {
+        (Some(id), _, _) if key_ok(id) => (Some(id), None),
+        (Some(_), _, _) => return Err(invalid(ctx, "site must be a radar identifier")),
+        (None, Some(y), Some(x))
+            if (-90.0..=90.0).contains(&y) && (-180.0..=180.0).contains(&x) =>
+        {
+            (None, Some((y, x)))
+        }
+        (None, Some(_), Some(_)) => {
+            return Err(invalid(ctx, "latitude and longitude must be in range"))
+        }
+        _ => {
+            return Err(invalid(
+                ctx,
+                "site, or latitude and longitude, must be given",
+            ))
+        }
+    };
+    if product.is_some_and(|key| !key_ok(key)) {
+        return Err(invalid(ctx, "product must be a key"));
+    }
+    if valid_time.is_some_and(|t| !time_ok(t)) {
+        return Err(invalid(ctx, "validTime must be an RFC 3339 time"));
+    }
+    if tilt.is_some_and(|c| !matches!(c, "x" | "y" | "z" | "0" | "a" | "1" | "b" | "2" | "3")) {
+        return Err(invalid(ctx, "tilt must be a supported NEXRAD cut"));
+    }
+    Ok(sharpmod_weather::radar_provider::Request {
+        product: product.map(str::to_owned),
+        site_id: site_id.map(str::to_owned),
+        latitude: coords.map(|(y, _)| y),
+        longitude: coords.map(|(_, x)| x),
+        valid_time: valid_time.map(str::to_owned),
+        tilt: tilt.map(str::to_owned),
+    })
+}
+
+#[cfg(test)]
+#[path = "radar_ops_tests.rs"]
+mod tests;

@@ -368,3 +368,80 @@ async fn reqwest_rejects_non_http_urls_and_invalid_headers() {
     }
     assert!(server.requests.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn header_extraction_cancel_counts_and_timeout_edges_match_e898e956_reference() {
+    for bad in [
+        -0.0_f64,
+        0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MAX,
+    ] {
+        assert!(RangeClient::new(bad, 1.0).is_err());
+        assert!(RangeClient::new(1.0, bad).is_err());
+    }
+
+    fn ref_extract_headers(raw: &header::HeaderMap) -> HashMap<String, String> {
+        [
+            "content-range",
+            "content-length",
+            "etag",
+            "last-modified",
+            "retry-after",
+        ]
+        .into_iter()
+        .filter_map(|name| {
+            raw.get(name)?
+                .to_str()
+                .ok()
+                .map(|value| (name.to_string(), value.to_string()))
+        })
+        .collect()
+    }
+
+    let server = Server::new(|_, stream| {
+        reply(
+            stream,
+            206,
+            b"ETag: \"first\"\r\nETag: \"second\"\r\nCONTENT-RANGE: bytes 0-0/1\r\nRetry-After: \xff\r\n",
+            b"",
+        );
+    });
+    let client = RangeClient::new(2.0, 2.0).unwrap();
+    let cancel_calls = AtomicUsize::new(0);
+    let mut response = client
+        .get(&server.url, &[], || {
+            cancel_calls.fetch_add(1, Ordering::SeqCst);
+            false
+        })
+        .await
+        .unwrap();
+    // 1 pre-check in get() + 1 pre-poll in cancellable() + 1 post-poll in cancellable() = 3
+    assert_eq!(cancel_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        response.headers,
+        ref_extract_headers(response.response.headers())
+    );
+    assert_eq!(
+        response.headers.get("etag").map(String::as_str),
+        Some("\"first\"")
+    );
+    assert!(!response.headers.contains_key("retry-after"));
+
+    let chunk_calls = AtomicUsize::new(0);
+    assert_eq!(
+        response
+            .chunk(|| {
+                chunk_calls.fetch_add(1, Ordering::SeqCst);
+                false
+            })
+            .await
+            .unwrap(),
+        None
+    );
+    // 1 pre-poll + 1 post-poll on ready EOF chunk = 2
+    assert_eq!(chunk_calls.load(Ordering::SeqCst), 2);
+}

@@ -689,3 +689,57 @@ async fn mirror_batches_keep_input_order_with_four_concurrent_requests() {
     assert_eq!(peak.load(Ordering::SeqCst), 4);
     assert_eq!(active.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn range_headers_timeouts_and_identity_checks_match_e898e956_reference() {
+    for (start, end) in [
+        (0, 0),
+        (0, 65535),
+        (10, 13),
+        (0, u64::MAX),
+        (u64::MAX - 1, u64::MAX),
+        (u64::MAX, u64::MAX),
+    ] {
+        assert_eq!(
+            range_header(start, end).to_str().unwrap(),
+            format!("bytes={start}-{end}")
+        );
+    }
+
+    let server = Server::new(|_| Reply::new(200, b"ok"));
+    for bad_timeout in [
+        -0.0_f64,
+        0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        assert_eq!(
+            client()
+                .fetch(&server.url, bad_timeout, 16, None, || Ok(false))
+                .await,
+            Err(Error::Invalid("invalid model timeout".into()))
+        );
+    }
+    assert_eq!(
+        wait(async { 42usize }, Duration::MAX, &|| Ok(false)).await,
+        Err(Error::Invalid("model timeout is out of range".into()))
+    );
+    assert_eq!(
+        wait(async { 7usize }, Duration::from_millis(50), &|| Err(
+            "boom".into()
+        ))
+        .await,
+        Err(Error::Invalid("boom".into()))
+    );
+    assert_eq!(
+        wait(
+            std::future::pending::<usize>(),
+            Duration::from_nanos(1),
+            &|| Ok(false)
+        )
+        .await,
+        Err(Error::Offline("request timed out".into()))
+    );
+}

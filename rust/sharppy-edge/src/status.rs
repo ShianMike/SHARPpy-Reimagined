@@ -335,10 +335,9 @@ async fn probe_model(now: u64) -> FeedState {
         .map_or(FeedState::Unknown, |body| parse_model_listing(&body, &key))
 }
 
-fn xml_value<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
-    let (_, rest) = xml.split_once(format!("<{tag}>").as_str())?;
-    rest.split_once(format!("</{tag}>").as_str())
-        .map(|(value, _)| value)
+fn xml_value<'a>(xml: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let (_, rest) = xml.split_once(open)?;
+    rest.split_once(close).map(|(value, _)| value)
 }
 
 fn parse_model_listing(body: &[u8], expected_key: &str) -> FeedState {
@@ -361,18 +360,24 @@ fn parse_model_listing(body: &[u8], expected_key: &str) -> FeedState {
     else {
         return FeedState::Unknown;
     };
-    if xml_value(result, "Name") != Some(HRRR_BUCKET)
-        || xml_value(result, "Prefix") != Some(expected_key)
+    if xml_value(result, "<Name>", "</Name>") != Some(HRRR_BUCKET)
+        || xml_value(result, "<Prefix>", "</Prefix>") != Some(expected_key)
     {
         return FeedState::Unknown;
     }
-    match (xml_value(result, "KeyCount"), xml_value(result, "Contents")) {
-        (Some("0"), None) if xml_value(result, "IsTruncated") == Some("false") => {
+    match (
+        xml_value(result, "<KeyCount>", "</KeyCount>"),
+        xml_value(result, "<Contents>", "</Contents>"),
+    ) {
+        (Some("0"), None)
+            if xml_value(result, "<IsTruncated>", "</IsTruncated>") == Some("false") =>
+        {
             FeedState::Unavailable
         }
         (Some("1"), Some(object)) => {
-            let key = xml_value(object, "Key");
-            let size = xml_value(object, "Size").and_then(|size| size.parse::<u64>().ok());
+            let key = xml_value(object, "<Key>", "</Key>");
+            let size =
+                xml_value(object, "<Size>", "</Size>").and_then(|size| size.parse::<u64>().ok());
             if key == Some(expected_key) && size.is_some_and(|size| size > 0) {
                 FeedState::Available
             } else if key.and_then(|key| key.strip_prefix(expected_key)) == Some(".idx") {
@@ -675,5 +680,100 @@ mod tests {
         assert!(!down.stale);
         assert_eq!(down.origin.state, OriginState::Down);
         assert_eq!(down.health_code(), 503);
+    }
+
+    #[test]
+    fn model_listing_matches_e898e956_reference() {
+        fn ref_xml_value<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+            let (_, rest) = xml.split_once(format!("<{tag}>").as_str())?;
+            rest.split_once(format!("</{tag}>").as_str())
+                .map(|(value, _)| value)
+        }
+
+        fn ref_parse_model_listing(body: &[u8], expected_key: &str) -> FeedState {
+            let Some(xml) = std::str::from_utf8(body).ok().map(str::trim) else {
+                return FeedState::Unknown;
+            };
+            let root = if xml.starts_with("<?xml ") {
+                xml.split_once("?>")
+                    .map_or("", |(_, root)| root.trim_start())
+            } else {
+                xml
+            };
+            if !root.starts_with("<ListBucketResult ") && !root.starts_with("<ListBucketResult>") {
+                return FeedState::Unknown;
+            }
+            let Some((_, result)) = root
+                .strip_suffix("</ListBucketResult>")
+                .and_then(|root| root.split_once('>'))
+            else {
+                return FeedState::Unknown;
+            };
+            if ref_xml_value(result, "Name") != Some(HRRR_BUCKET)
+                || ref_xml_value(result, "Prefix") != Some(expected_key)
+            {
+                return FeedState::Unknown;
+            }
+            match (
+                ref_xml_value(result, "KeyCount"),
+                ref_xml_value(result, "Contents"),
+            ) {
+                (Some("0"), None) if ref_xml_value(result, "IsTruncated") == Some("false") => {
+                    FeedState::Unavailable
+                }
+                (Some("1"), Some(object)) => {
+                    let key = ref_xml_value(object, "Key");
+                    let size =
+                        ref_xml_value(object, "Size").and_then(|size| size.parse::<u64>().ok());
+                    if key == Some(expected_key) && size.is_some_and(|size| size > 0) {
+                        FeedState::Available
+                    } else if key.and_then(|key| key.strip_prefix(expected_key)) == Some(".idx") {
+                        FeedState::Unavailable
+                    } else {
+                        FeedState::Unknown
+                    }
+                }
+                _ => FeedState::Unknown,
+            }
+        }
+
+        let key = "hrrr.20261125/conus/hrrr.t08z.wrfsfcf00.grib2";
+        let xml_cases: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            vec![0xff, 0xfe],
+            format!(
+                "<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>0</KeyCount><Prefix>{key}</Prefix><Name>{HRRR_BUCKET}</Name></ListBucketResult>"
+            )
+            .into_bytes(),
+            format!(
+                "<?xml version=\"1.0\"?> <ListBucketResult xmlns=\"x\"><Name>{HRRR_BUCKET}</Name><Prefix>{key}</Prefix><Contents><Size>18446744073709551615</Size><Key>{key}</Key></Contents><KeyCount>1</KeyCount></ListBucketResult>"
+            )
+            .into_bytes(),
+            format!(
+                "<ListBucketResult><Name>{HRRR_BUCKET}</Name><Prefix>{key}</Prefix><KeyCount>1</KeyCount><Contents><Key>{key}</Key><Size>18446744073709551616</Size></Contents></ListBucketResult>"
+            )
+            .into_bytes(),
+            format!(
+                "<ListBucketResult><Name>{HRRR_BUCKET}</Name><Prefix>{key}</Prefix><KeyCount>1</KeyCount><Contents><Key>{key}</Key><Size>0</Size></Contents></ListBucketResult>"
+            )
+            .into_bytes(),
+            format!(
+                "<ListBucketResult><Name>{HRRR_BUCKET}</Name><Prefix>{key}</Prefix><KeyCount>1</KeyCount><Contents><Key>{key}.idx</Key><Size>0</Size></Contents></ListBucketResult>"
+            )
+            .into_bytes(),
+            format!(
+                "<ListBucketResult><Name>{HRRR_BUCKET}</Name><Name>dup</Name><Prefix>{key}</Prefix><KeyCount>1</KeyCount><Contents><Key>{key}</Key><Size>1</Size></Contents><Contents><Key>second</Key><Size>2</Size></Contents></ListBucketResult>"
+            )
+            .into_bytes(),
+            b"<ListBucketResult><Name>noaa-hrrr-bdp-pds</Name><Prefix>\xce\xb1</Prefix><KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>".to_vec(),
+        ];
+        for expected in [key, "α"] {
+            for xml in &xml_cases {
+                assert_eq!(
+                    parse_model_listing(xml, expected),
+                    ref_parse_model_listing(xml, expected)
+                );
+            }
+        }
     }
 }

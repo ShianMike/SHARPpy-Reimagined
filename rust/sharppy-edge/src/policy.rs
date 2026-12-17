@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use worker::Url;
@@ -7,9 +9,10 @@ pub const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReadRequest {
+pub struct ReadRequest<'a> {
     pub id: u64,
-    pub method: String,
+    #[serde(borrow)]
+    pub method: Cow<'a, str>,
     pub params: Map<String, Value>,
 }
 
@@ -74,16 +77,27 @@ pub fn cacheable_response(
     let mut public = false;
     let mut max_age = None;
     let mut shared_age = None;
-    for directive in cache_control.split(',') {
-        let (name, value) = directive
-            .trim()
-            .split_once('=')
-            .unwrap_or((directive.trim(), ""));
-        match name.trim().to_ascii_lowercase().as_str() {
-            "public" => public = true,
-            "private" | "no-store" | "no-cache" => return None,
-            "max-age" => max_age = Some(value.trim().trim_matches('"').parse::<u32>().ok()?),
-            "s-maxage" => shared_age = Some(value.trim().trim_matches('"').parse::<u32>().ok()?),
+    for raw_directive in cache_control.split(',') {
+        let directive = raw_directive.trim();
+        if directive.is_empty() {
+            continue;
+        }
+        let (name, value) = match directive.split_once('=') {
+            Some((name, value)) => (name.trim_end(), value),
+            None => (directive, ""),
+        };
+        match name.len() {
+            6 if name.eq_ignore_ascii_case("public") => public = true,
+            7 if name.eq_ignore_ascii_case("private") => return None,
+            7 if name.eq_ignore_ascii_case("max-age") => {
+                max_age = Some(value.trim().trim_matches('"').parse::<u32>().ok()?);
+            }
+            8 if name.eq_ignore_ascii_case("no-store") || name.eq_ignore_ascii_case("no-cache") => {
+                return None;
+            }
+            8 if name.eq_ignore_ascii_case("s-maxage") => {
+                shared_age = Some(value.trim().trim_matches('"').parse::<u32>().ok()?);
+            }
             _ => {}
         }
     }
@@ -157,6 +171,135 @@ mod tests {
             "https://operator@app.sharppyre.online",
         ] {
             assert!(origin_url(url).is_none());
+        }
+    }
+
+    #[test]
+    fn cacheable_response_and_read_request_match_e898e956_reference() {
+        #[derive(Deserialize, Serialize)]
+        #[serde(deny_unknown_fields)]
+        struct RefReadRequest {
+            id: u64,
+            method: String,
+            params: Map<String, Value>,
+        }
+
+        fn ref_cacheable_response(
+            status: u16,
+            set_cookie: bool,
+            vary: &str,
+            cache_control: &str,
+            length: Option<usize>,
+            max_ttl: u32,
+        ) -> Option<u32> {
+            if status != 200
+                || set_cookie
+                || length.is_none_or(|size| size == 0 || size > MAX_CACHE_BYTES)
+                || vary.split(',').map(str::trim).any(|header| {
+                    !header.is_empty() && !header.eq_ignore_ascii_case("Accept-Encoding")
+                })
+            {
+                return None;
+            }
+            let mut public = false;
+            let mut max_age = None;
+            let mut shared_age = None;
+            for directive in cache_control.split(',') {
+                let (name, value) = directive
+                    .trim()
+                    .split_once('=')
+                    .unwrap_or((directive.trim(), ""));
+                match name.trim().to_ascii_lowercase().as_str() {
+                    "public" => public = true,
+                    "private" | "no-store" | "no-cache" => return None,
+                    "max-age" => {
+                        max_age = Some(value.trim().trim_matches('"').parse::<u32>().ok()?)
+                    }
+                    "s-maxage" => {
+                        shared_age = Some(value.trim().trim_matches('"').parse::<u32>().ok()?)
+                    }
+                    _ => {}
+                }
+            }
+            let ttl = shared_age.or(max_age)?.min(max_ttl);
+            (public && ttl > 0).then_some(ttl)
+        }
+
+        let controls = [
+            "",
+            " , , ",
+            "public",
+            "PUBLIC, MAX-AGE=120",
+            "Public , s-maxAge = \"45\" , max-age = 300",
+            "public=1, max-age=+60",
+            "public, max-age=\"\"90\"\"",
+            "public, max-age=\" 90 \"",
+            "public, max-age=4294967295",
+            "public, max-age=4294967296",
+            "public, max-age=-0",
+            "public, max-age=0",
+            "public, s-maxage=0, max-age=120",
+            "public, max-age=bad, max-age=60",
+            "public, max-age=10, max-age=25",
+            "public, max-age=60, No-Store",
+            "public, max-age=60, NO-CACHE=set-cookie",
+            "public, max-age=60, Private",
+            "\u{00a0}public\u{00a0},\u{2003}max-age\u{00a0}=\u{00a0}30",
+            "püblic, İ, K, max-age=60",
+            "=60, public, max-age=30",
+        ];
+        let varies = [
+            "",
+            " , ",
+            "accept-encoding",
+            "Accept-Encoding, ACCEPT-ENCODING",
+            "*",
+            "Origin",
+        ];
+        let lengths = [
+            None,
+            Some(0),
+            Some(1),
+            Some(MAX_CACHE_BYTES),
+            Some(MAX_CACHE_BYTES + 1),
+        ];
+
+        for control in controls {
+            for vary in varies {
+                for length in lengths {
+                    for max_ttl in [0, 60, u32::MAX] {
+                        assert_eq!(
+                            cacheable_response(200, false, vary, control, length, max_ttl),
+                            ref_cacheable_response(200, false, vary, control, length, max_ttl),
+                            "control={control:?} vary={vary:?} length={length:?} max_ttl={max_ttl}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let payloads: [&[u8]; 8] = [
+            br#"{"id":0,"method":"get_weather_field","params":{"negZero":-0.0,"posZero":0.0}}"#,
+            br#"{"id":18446744073709551615,"method":"get_weather\u005ffield","params":{"b":1,"a":2,"b":3}}"#,
+            r#"{"id":1,"method":"🔍","params":{"u":"\uD83D\uDD0D"}}"#.as_bytes(),
+            br#"{"id":-0,"method":"get_weather_field","params":{}}"#,
+            br#"{"id":1,"method":"get_weather_field","params":{"ovf":1e999}}"#,
+            br#"{"id":1,"method":"get_weather_field","params":{},"extra":true}"#,
+            b"",
+            b"{",
+        ];
+        for raw in payloads {
+            let opt = serde_json::from_slice::<ReadRequest<'_>>(raw);
+            let reference = serde_json::from_slice::<RefReadRequest>(raw);
+            assert_eq!(opt.is_ok(), reference.is_ok());
+            if let (Ok(opt), Ok(reference)) = (opt, reference) {
+                assert_eq!(opt.id, reference.id);
+                assert_eq!(opt.method.as_ref(), reference.method.as_str());
+                assert_eq!(
+                    serde_json::to_vec(&opt).unwrap(),
+                    serde_json::to_vec(&reference).unwrap()
+                );
+            }
         }
     }
 }

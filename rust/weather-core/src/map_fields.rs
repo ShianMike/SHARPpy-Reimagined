@@ -31,7 +31,7 @@ fn parse_ascii_u64(text: &str) -> Option<u64> {
 
 /// Keep wgrib2 record order, including subfields sharing a message offset.
 pub fn parse_wgrib_inventory(text: &str) -> Vec<InventoryRow> {
-    let mut rows: Vec<InventoryRow> = Vec::with_capacity((text.len() / 48).min(65_536));
+    let mut rows: Vec<InventoryRow> = Vec::with_capacity((text.len() / 48).min(4_096));
     let mut group_start = 0usize;
     let mut prev_offset: Option<u64> = None;
     let mut monotonic = true;

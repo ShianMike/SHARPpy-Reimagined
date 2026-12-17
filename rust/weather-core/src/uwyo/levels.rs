@@ -32,8 +32,14 @@ pub(super) fn ordered_indices(columns: &[Vec<f64>; 6]) -> Result<Vec<usize>, Dec
             reported_h_count += 1;
         }
     }
-    if fast && reported_h_count >= 2 {
-        return Ok((0..n).collect());
+    if fast {
+        if reported_h_count >= 2 {
+            return Ok((0..n).collect());
+        }
+        return Err(DecodeError::Parse(
+            "UWyo sounding has fewer than two levels with decreasing pressure and increasing height"
+                .into(),
+        ));
     }
 
     let mut rows: Vec<_> = (0..n)
@@ -47,7 +53,7 @@ pub(super) fn ordered_indices(columns: &[Vec<f64>; 6]) -> Result<Vec<usize>, Dec
     };
     // At the archive's reported precision, different altitudes can have the
     // same pressure. Retain one measured row, preferring a reported height and
-    // the most complete measurements. A stable sort keeps source order on ties.
+    // the most complete measurements, breaking pressure ties by source order.
     rows.sort_unstable_by(|&a, &b| pressure[b].total_cmp(&pressure[a]).then_with(|| a.cmp(&b)));
     let mut write = 0usize;
     let mut start = 0usize;
@@ -115,14 +121,10 @@ pub(super) fn ordered_indices(columns: &[Vec<f64>; 6]) -> Result<Vec<usize>, Dec
     }
 
     let mut keep = vec![false; rows.len()];
-    let mut next = tails.last().map(|&(_, pos)| pos);
-    while let Some(pos) = next {
-        if pos == usize::MAX {
-            break;
-        }
+    let mut pos = tails.last().map_or(usize::MAX, |&(_, last_pos)| last_pos);
+    while pos != usize::MAX {
         keep[pos] = true;
-        let prev = previous[pos];
-        next = (prev != usize::MAX).then_some(prev);
+        pos = previous[pos];
     }
     let mut keep_write = 0usize;
     for pos in 0..rows.len() {

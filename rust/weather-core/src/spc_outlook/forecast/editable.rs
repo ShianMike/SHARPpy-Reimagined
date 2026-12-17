@@ -22,26 +22,24 @@ pub(super) fn points(shapes: &[IntShape]) -> Option<Vec<[f64; 2]>> {
     let mut winner: Option<Winner<'_>> = None;
     for shape in shapes {
         let (min, max) = bounds(&shape[0]);
-        if max.x - min.x >= LON_LIMIT {
+        let clip_bounds = if max.x - min.x >= LON_LIMIT {
             let center = center_longitude(&shape[0]);
             let half_span = LON_LIMIT / 2 - 1;
-            for piece in clip_to_window(shape, center - half_span, center + half_span) {
-                let area = -piece[0].area_two();
-                if winner.is_none() || area >= best_area {
-                    best_area = area;
-                    if let Some(exterior) = piece.into_iter().next() {
-                        winner = Some(Winner::Owned(exterior));
-                    }
-                }
-            }
+            Some((center - half_span, center + half_span))
         } else if min.y < -LAT_LIMIT || max.y > LAT_LIMIT {
-            for piece in clip_to_window(shape, min.x, max.x) {
-                let area = -piece[0].area_two();
+            Some((min.x, max.x))
+        } else {
+            None
+        };
+        if let Some((west, east)) = clip_bounds {
+            for piece in clip_to_window(shape, west, east) {
+                let Some(exterior) = piece.into_iter().next() else {
+                    continue;
+                };
+                let area = -exterior.area_two();
                 if winner.is_none() || area >= best_area {
                     best_area = area;
-                    if let Some(exterior) = piece.into_iter().next() {
-                        winner = Some(Winner::Owned(exterior));
-                    }
+                    winner = Some(Winner::Owned(exterior));
                 }
             }
         } else {

@@ -280,8 +280,10 @@ fn add_source_coverage<'a>(
         }
         if let Some(ring) = adjustments.remove(&(source_id, level)) {
             next = geometry::replace_envelope(ring, longitude, &higher, &next);
-            anchor = next.clone();
-            anchor_rung = rung;
+            if rung > 0 {
+                anchor = next.clone();
+                anchor_rung = rung;
+            }
         } else if let Some(points) = editable::points(&next) {
             generated.push(GeneratedContour {
                 source_id: source_id.to_owned(),
@@ -291,7 +293,6 @@ fn add_source_coverage<'a>(
         }
         if rung == 0 {
             coverage[0].extend(geometry::world_parts(next));
-            higher.clear();
         } else {
             coverage[rung].extend(geometry::world_parts(next.clone()));
             higher = next;

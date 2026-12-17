@@ -65,13 +65,6 @@ pub(super) fn validate_ring(points: &[[f64; 2]]) -> Result<IntContour, &'static 
 
     let n = ring.len();
     let mut consec_err: Option<(usize, &'static str)> = None;
-    let mut edge_boxes = [EdgeBox {
-        min_x: 0,
-        max_x: 0,
-        min_y: 0,
-        max_y: 0,
-        index: 0,
-    }; MAX_VERTICES];
     for i in 0..n {
         let a = ring[i];
         let b = ring[if i + 1 < n { i + 1 } else { 0 }];
@@ -88,15 +81,6 @@ pub(super) fn validate_ring(points: &[[f64; 2]]) -> Result<IntContour, &'static 
         if ab.cross_product(previous) == 0 && ab.dot_product(previous) > 0 {
             consec_err = Some((i, "a ring must have no backtracking edges"));
             break;
-        }
-        if n > VALIDATE_SWEEP_THRESHOLD {
-            edge_boxes[i] = EdgeBox {
-                min_x: a.x.min(b.x),
-                max_x: a.x.max(b.x),
-                min_y: a.y.min(b.y),
-                max_y: a.y.max(b.y),
-                index: i as u16,
-            };
         }
     }
 
@@ -134,6 +118,24 @@ pub(super) fn validate_ring(points: &[[f64; 2]]) -> Result<IntContour, &'static 
             }
         }
     } else {
+        let mut edge_boxes = [EdgeBox {
+            min_x: 0,
+            max_x: 0,
+            min_y: 0,
+            max_y: 0,
+            index: 0,
+        }; MAX_VERTICES];
+        for i in 0..n {
+            let a = ring[i];
+            let b = ring[if i + 1 < n { i + 1 } else { 0 }];
+            edge_boxes[i] = EdgeBox {
+                min_x: a.x.min(b.x),
+                max_x: a.x.max(b.x),
+                min_y: a.y.min(b.y),
+                max_y: a.y.max(b.y),
+                index: i as u16,
+            };
+        }
         edge_boxes[..n].sort_unstable_by_key(|edge| edge.min_x);
         for p in 0..n {
             let eb = edge_boxes[p];

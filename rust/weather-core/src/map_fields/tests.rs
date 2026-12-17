@@ -546,4 +546,21 @@ fn parse_inventory_fallback_and_sorted_unsorted_merge_match() {
         merge_map_ranges_bounded(&[(100, 100), (0, 100), (100, 50)], 0, 500).unwrap();
     assert_eq!(unsorted_groups.len(), 1);
     assert_eq!(unsorted_groups[0].members, vec![1, 0, 2]);
+
+    assert!(matches!(
+        merge_map_ranges_bounded(&[(0, 10), (10, 501)], 0, 500),
+        Err(Error::Budget)
+    ));
+    assert!(matches!(
+        merge_map_ranges_bounded(&[(10, 501), (0, 10)], 0, 500),
+        Err(Error::Budget)
+    ));
+    assert!(matches!(
+        merge_map_ranges_bounded(&[(10, 5), (u64::MAX - 2, 10)], 0, 100),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        merge_map_ranges_bounded(&[(u64::MAX - 2, 10), (10, 5)], 0, 100),
+        Err(Error::Invalid(_))
+    ));
 }

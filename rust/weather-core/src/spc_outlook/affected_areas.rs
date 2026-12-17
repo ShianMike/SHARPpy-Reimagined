@@ -60,7 +60,7 @@ const CERT_MARGIN_SQ: f64 = 1.0e-5;
 
 /// Certifies strict interior point membership away from all polygon edges for even-odd fill.
 fn contains_strict_even_odd(contours: &[Vec<[f64; 2]>], [px, py]: [f64; 2]) -> bool {
-    if !px.is_finite() || !py.is_finite() {
+    if !(-180.0..=180.0).contains(&px) || !(-90.0..=90.0).contains(&py) {
         return false;
     }
     let mut inside = false;
@@ -73,12 +73,19 @@ fn contains_strict_even_odd(contours: &[Vec<[f64; 2]>], [px, py]: [f64; 2]) -> b
         for &curr in ring {
             let [ax, ay] = prev;
             let [bx, by] = curr;
-            if !ax.is_finite() || !ay.is_finite() || !bx.is_finite() || !by.is_finite() {
+            if !(-180.0..=180.0).contains(&ax)
+                || !(-90.0..=90.0).contains(&ay)
+                || !(-180.0..=180.0).contains(&bx)
+                || !(-90.0..=90.0).contains(&by)
+            {
                 return false;
             }
             let dx = bx - ax;
             let dy = by - ay;
             let len_sq = dx * dx + dy * dy;
+            if !len_sq.is_finite() {
+                return false;
+            }
             let t = if len_sq == 0.0 {
                 0.0
             } else {
@@ -232,7 +239,62 @@ mod tests {
             &[rectangle([-100.0, -96.0, 34.0, 38.0])],
             [-98.0, 36.0]
         ));
-        let ok_box = risk(1, false, vec![rectangle([-98.5, -96.5, 34.5, 36.5])]);
-        assert_eq!(highest_risk_states(&[ok_box]), vec!["Oklahoma"]);
+
+        // Horizontal ray hitting polygon vertices (ay == py) preserves even-odd parity.
+        let diamond = vec![[-99.0, 36.0], [-98.0, 35.0], [-97.0, 36.0], [-98.0, 37.0]];
+        assert!(contains_strict_even_odd(
+            std::slice::from_ref(&diamond),
+            [-98.0, 36.0]
+        ));
+        assert!(!contains_strict_even_odd(&[diamond], [-99.5, 36.0]));
+
+        // Zero-length closing/repeated edge and out-of-range/non-finite coords are handled safely.
+        let repeated = vec![
+            [-99.0, 35.0],
+            [-99.0, 35.0],
+            [-97.0, 35.0],
+            [-97.0, 37.0],
+            [-99.0, 37.0],
+        ];
+        assert!(contains_strict_even_odd(&[repeated], [-98.0, 36.0]));
+        assert!(!contains_strict_even_odd(
+            &[vec![
+                [-1e10, -1e10],
+                [1e10, -1e10],
+                [1e10, 1e10],
+                [-1e10, 1e10]
+            ]],
+            [-98.0, 36.0]
+        ));
+        assert!(!contains_strict_even_odd(
+            &[rectangle([-100.0, -96.0, 34.0, 38.0])],
+            [f64::NAN, 36.0]
+        ));
+
+        // Line-only border contact outside the state must not trigger false state hits.
+        let wy_north = conus_state_boundaries()
+            .iter()
+            .find(|boundary| {
+                STATES
+                    .iter()
+                    .any(|&(id, name)| id == boundary.state && name == "Wyoming")
+            })
+            .unwrap()
+            .bounds[3];
+        let north_of_wyoming = risk(
+            1,
+            false,
+            vec![rectangle([-109.0, -106.0, wy_north, wy_north + 1.0])],
+        );
+        assert!(!highest_risk_states(&[north_of_wyoming]).contains(&"Wyoming"));
+
+        // Narrow sliver (< CERT_MARGIN) fails the fast certificate yet matches via i_overlay fallback.
+        let sliver_ring = rectangle([-98.0, -97.999, 35.0, 35.5]);
+        assert!(!contains_strict_even_odd(
+            std::slice::from_ref(&sliver_ring),
+            [-97.9995, 35.25]
+        ));
+        let sliver = risk(1, false, vec![sliver_ring]);
+        assert_eq!(highest_risk_states(&[sliver]), vec!["Oklahoma"]);
     }
 }

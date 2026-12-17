@@ -1052,4 +1052,38 @@ fn validate_ring_sweep_preserves_error_precedence_above_sweep_threshold() {
         super::geometry::validate_ring(&dup_ring),
         Err("a ring must be open and have distinct consecutive vertices")
     );
+
+    // Pure self-intersections with no consecutive duplicates or backtracking execute
+    // the sweep-and-prune path above VALIDATE_SWEEP_THRESHOLD (n > 16).
+    let base20: Vec<[f64; 2]> = (0..20)
+        .map(|k| {
+            let angle = (k as f64) * std::f64::consts::TAU / 20.0;
+            [-97.0 + 3.0 * angle.cos(), 35.0 + 2.0 * angle.sin()]
+        })
+        .collect();
+
+    // (a) Non-adjacent interior edge crossing via swapped vertices.
+    let mut swapped = base20.clone();
+    swapped.swap(4, 7);
+    assert_eq!(
+        super::geometry::validate_ring(&swapped),
+        Err("a ring must have no self-intersections")
+    );
+
+    // (b) Non-adjacent touching vertex (edge 9..11 meets vertex 0).
+    let mut touching = base20.clone();
+    touching[10] = touching[0];
+    assert_eq!(
+        super::geometry::validate_ring(&touching),
+        Err("a ring must have no self-intersections")
+    );
+
+    // (c) Closing edge (n - 1, 0) crossing non-adjacent edge (2, 3).
+    let mut closing = base20;
+    closing[19] = [-93.5, 36.8];
+    closing[0] = [-95.6, 36.2];
+    assert_eq!(
+        super::geometry::validate_ring(&closing),
+        Err("a ring must have no self-intersections")
+    );
 }

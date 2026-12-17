@@ -10,7 +10,7 @@
 2. **`rust/sharpmod-rs/src/wind_layers.rs` & `rust/sharpmod-rs/src/wind_layer_bindings.rs`:** Hoisted `pressure.log10()` once per pressure query via `components_at_logp`; added `WindProfile::layers` to validate and sort requested `(bottom, top)` bounds lexicographically by `(bottom.to_bits(), sample_count)` in a single `Vec`, reusing the lower-bound interpolation and one running 1-hPa pressure-weighted prefix loop per shared `bottom` (matching `profile_wind_layers`'s 10–12 bounds without redundant passes).
 3. **`rust/sharpmod-rs/src/winter.rs`, `winter/diagnostics.rs`, & `winter/precipitation.rs`:** Hoisted `t.ln()` inside liquid `vapor` and avoided duplicate `vapor(t, false)` calls for `t > 0` in `rh_and_rhi`; removed the heap `Vec` allocation in `snow_ratio`; added `fold_section_pairs` with exact `section()` coordinate validation and `-0.0_f64` sum accumulators to stream `mean`, fuse `pbl_wind` + `gust`, fuse `(0, 2000)` `mean_rh` + `mean_speed` + `max_wind` + `theta_change` (`2000 m`), fuse `dgz_wind` + `dgz_pw` per DGZ layer, stream `inversion` peak tracking, carry `a_tv` across the PBL crossing loop, and pass the single `section(0., source.z)` slice into `precipitation::phase`.
 4. **`rust/sharpmod-rs/src/chart_profiles/mod.rs`:** Merged `height_grid` into one pass with pre-sized buffers; replaced unconditional per-sample binary search in `linear_sample` with a monotonic cursor + galloping/fallback search (`advance_upper`); eliminated both intermediate `Vec<(f64, f64)>` projections and knot buffers in `streamwiseness` via joint single-pass `(u, v)` sampling; reused `u` in-place in `storm_relative_wind`; replaced `sort_by` in `kelvin` with `O(N)` `select_nth_unstable_by` median selection.
-5. **`rust/sharpmod-rs/src/regional_grids.rs`:** Cached the constant `hrdps_domain_bounds_tuple()` result in a `OnceLock<(f64, f64, f64, f64)>` (`32 B` static footprint) so repeat domain-bounds queries avoid recomputing the 513-point perimeter projection.
+5. **`rust/sharpmod-rs/src/regional_grids.rs`:** Cached the constant `hrdps_domain_bounds_tuple()` result in a `OnceLock<(f64, f64, f64, f64)>` (`40 B` static footprint on x86_64: `32 B` payload + `8 B` `Once` state/padding) so repeat domain-bounds queries avoid recomputing the 513-point perimeter projection.
 
 ## Isolated Micro-Kernels
 
@@ -20,9 +20,9 @@
 | `Display::mmp` | 180 levels, `inputs=[None, None]`, 20 calls | 1.719 | 0.780 | 2.20x | -54.6% |
 | `WindProfile::layers` | 12-layer batch, 180 levels, 40 calls | 9.810 | 6.460 | 1.52x | -34.1% |
 | `WinterProfile::diagnostics` | 160 levels, 2 DGZs, 40 calls | 1.804 | 1.070 | 1.69x | -40.7% |
-| `hrdps_domain_bounds_tuple` (warm cache hit vs uncached baseline) | 2,000 calls | 77.711 | 0.002 | 38855.30x | -99.997% |
+| `hrdps_domain_bounds_tuple` (warm cache hit vs uncached baseline) | 2,000 calls | 77.711 | 0.002 | >10,000x | -99.997% |
 
-*Note on `hrdps_domain_bounds_tuple`:* The cold first call initializes the `OnceLock` with the exact same one-time 513-point perimeter calculation as the baseline; the table reports warm repeat lookups.
+*Notes:* Speedup ratios in the tables above are computed from unrounded median durations prior to `{:.3}` ms display formatting. For `hrdps_domain_bounds_tuple`, the cold first call initializes the `OnceLock` with the exact same one-time 513-point perimeter calculation as the baseline; the table reports warm repeat lookups (where `~1 ns/call` vs OS timer granularity and a `0.122 ms` sample make exact multi-digit ratios noisy beyond `>10,000x`).
 
 ## End-to-End Pipelines
 
@@ -66,4 +66,4 @@
   - `WindProfile::layers` replaces 12 per-layer integration passes sharing `surface` / `4 km` / `ebottom` bounds with one small `entries` `Vec` (sized to `bounds.len()`).
   - `WinterProfile::snow_ratio` and `WinterProfile::diagnostics` eliminate per-call temporary `Vec<Level>` / `Vec<&Level>` heap allocations across `mean`, `pbl_wind` + `gust`, `(0, 2000)` diagnostics, DGZ wind + PW, `inversion`, and duplicate `(0, source.z)` section allocation in `precipitation::phase`.
   - `chart_profiles` eliminates two `Vec<(f64, f64)>` projections and two knot-unit temporary `Vec<f64>`s in `streamwiseness`, one output `Vec<f64>` in `storm_relative_wind`, and stable-sort merge scratch in `kelvin`.
-- **Static memory:** `hrdps_domain_bounds_tuple()` adds one `OnceLock<(f64, f64, f64, f64)>` (`32` bytes statically). All other paths add zero persistent state or caches.
+- **Static memory:** `hrdps_domain_bounds_tuple()` adds one `OnceLock<(f64, f64, f64, f64)>` (`40` bytes statically on x86_64: `32`-byte tuple plus `Once` state/alignment padding). All other paths add zero persistent state or caches.

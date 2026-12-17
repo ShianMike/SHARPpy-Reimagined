@@ -254,18 +254,77 @@ fn streaming_winter_diagnostics_match_section_reference_bit_for_bit() {
         d.inversion.map(|(a, b)| (a.to_bits(), b.to_bits())),
         ref_inv.map(|(a, b)| (a.to_bits(), b.to_bits()))
     );
-    // Snap collision at 0.0005 m is rejected by both section() and mean().
+    // Lower and upper snap collisions at 0.0005 m are rejected by both section() and mean().
     cols[1][0] = 0.0005;
     let wp_snap = WinterProfile::new(&cols, 0, -9999.).unwrap();
+    assert!(wp_snap.section(-0.0005, 1000.).is_none());
     assert!(wp_snap.mean(-0.0005, 1000., |l| l.t).is_nan());
-    // Also test positive temperatures above 0C for rh_and_rhi branch.
-    let warm_wp = profile(&[12., 4., -14., -25.], &[10., 2., -15., -26.]);
-    let warm_d = warm_wp.diagnostics(750.);
-    assert_eq!(
-        warm_d.squall.to_bits(),
-        profile(&[12., 4., -14., -25.], &[10., 2., -15., -26.])
-            .diagnostics(750.)
-            .squall
-            .to_bits()
-    );
+    assert!(wp_snap.section(0., 1000.).is_none());
+    assert!(wp_snap.mean(0., 1000., |l| l.t).is_nan());
+
+    // Direct bit-exact parity for vapor() and rh_and_rhi() across t > 0, +0.0, -0.0, t < 0, and NaN,
+    // exercising both WinterProfile::new and Level::between (via at_height).
+    fn ref_vapor(c: f64, ice: bool) -> f64 {
+        if !(-100. ..=65.).contains(&c) {
+            return f64::NAN;
+        }
+        let t = c + 273.15;
+        if ice {
+            (9.550426 - 5723.265 / t + 3.53068 * t.ln() - 0.00728332 * t).exp()
+        } else {
+            (54.842763 - 6763.22 / t - 4.210 * t.ln()
+                + 0.000367 * t
+                + (0.0415 * (t - 218.8)).tanh()
+                    * (53.878 - 1331.22 / t - 9.44523 * t.ln() + 0.014025 * t))
+                .exp()
+        }
+    }
+    let temps = [12.0, 4.0, 0.0, -0.0, -5.0, -25.0, f64::NAN];
+    let dews = [10.0, 2.0, -1.0, -1.0, -7.0, -27.0, -30.0];
+    let m = temps.len();
+    let moisture_cols = vec![
+        (0..m).map(|i| 1000. - i as f64 * 100.).collect(),
+        (0..m).map(|i| i as f64 * 1000.).collect(),
+        temps.to_vec(),
+        dews.to_vec(),
+        dews.to_vec(),
+        vec![-0.3; m],
+        vec![10.; m],
+        vec![0.; m],
+    ];
+    let moisture_wp = WinterProfile::new(&moisture_cols, 0, -9999.).unwrap();
+    for (idx, l) in moisture_wp.levels.iter().enumerate() {
+        let e = ref_vapor(l.td, false);
+        let exp_rh = 100. * e / ref_vapor(l.t, false);
+        let exp_rhi = 100. * e / ref_vapor(l.t, l.t <= 0.);
+        assert_eq!(
+            l.rh.to_bits(),
+            exp_rh.to_bits(),
+            "level rh mismatch at {idx}"
+        );
+        assert_eq!(
+            l.rhi.to_bits(),
+            exp_rhi.to_bits(),
+            "level rhi mismatch at {idx}"
+        );
+    }
+    for (idx, z) in [500., 1500., 2500., 3500., 4500., 5500.]
+        .into_iter()
+        .enumerate()
+    {
+        let l = moisture_wp.at_height(z).unwrap();
+        let e = ref_vapor(l.td, false);
+        let exp_rh = 100. * e / ref_vapor(l.t, false);
+        let exp_rhi = 100. * e / ref_vapor(l.t, l.t <= 0.);
+        assert_eq!(
+            l.rh.to_bits(),
+            exp_rh.to_bits(),
+            "interp rh mismatch at {idx}"
+        );
+        assert_eq!(
+            l.rhi.to_bits(),
+            exp_rhi.to_bits(),
+            "interp rhi mismatch at {idx}"
+        );
+    }
 }

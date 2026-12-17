@@ -189,26 +189,57 @@ fn cursor_interpolation_and_selection_median_match_reference_bit_for_bit() {
             expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
         );
     }
-    // Extreme NumPy retry pair + odd/even/-0.0 median normalization.
-    let extreme = [(0.0, 1e308), (1e-300, 1e308)];
+    // Indeterminate slope retry cases + unsorted odd/even/-0.0 median normalization.
+    let extreme_inf = [(0.0, f64::INFINITY), (1.0, f64::INFINITY)];
     assert_eq!(
-        linear_sample(&extreme, &[5e-301], false)[0].to_bits(),
-        ref_linear_sample(&extreme, &[5e-301], false)[0].to_bits()
+        linear_sample(&extreme_inf, &[0.5], false)[0].to_bits(),
+        ref_linear_sample(&extreme_inf, &[0.5], false)[0].to_bits()
     );
-    assert_eq!(
-        kelvin(vec![f64::NAN, -0.0, 0.0, f64::INFINITY])
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>(),
-        vec![
-            f64::NAN.to_bits(),
-            (-0.0_f64 + 273.15).to_bits(),
-            (0.0_f64 + 273.15).to_bits(),
-            f64::INFINITY.to_bits(),
-        ]
-    );
-    assert_eq!(kelvin(vec![]), Vec::<f64>::new());
-    assert_eq!(kelvin(vec![149.99, 150.01]), [149.99, 150.01]);
+    let extreme_overflow = [(0.0, -1e308), (1e-300, 1e308)];
+    for target in [0.0, 5e-301, 1e-300] {
+        assert_eq!(
+            linear_sample(&extreme_overflow, &[target], false)[0].to_bits(),
+            ref_linear_sample(&extreme_overflow, &[target], false)[0].to_bits()
+        );
+    }
+    fn ref_kelvin(mut values: Vec<f64>) -> Vec<f64> {
+        let mut finite: Vec<_> = values.iter().copied().filter(|v| v.is_finite()).collect();
+        finite.sort_by(f64::total_cmp);
+        if !finite.is_empty() {
+            let mid = finite.len() / 2;
+            let median = if finite.len() % 2 == 0 {
+                (finite[mid - 1] + finite[mid]) / 2.
+            } else {
+                finite[mid]
+            };
+            if median < 150. {
+                for value in &mut values {
+                    *value += 273.15;
+                }
+            }
+        }
+        values
+    }
+    for case in [
+        vec![f64::NAN, -0.0, 0.0, f64::INFINITY],
+        vec![],
+        vec![149.99, 150.01],
+        vec![42., -5., f64::NAN, 18., 42., -12., 9., 0.], // unsorted odd (7 finite)
+        vec![80., -10., 30., 10., 30., -0.0],             // unsorted even < 150 (6 finite)
+        vec![300., 149.99, -20., f64::INFINITY, 150.01, 250., 10.], // median == 150.0
+        vec![300., 149.98, -20., f64::INFINITY, 150.01, 250., 10.], // median < 150.0
+    ] {
+        assert_eq!(
+            kelvin(case.clone())
+                .into_iter()
+                .map(f64::to_bits)
+                .collect::<Vec<_>>(),
+            ref_kelvin(case)
+                .into_iter()
+                .map(f64::to_bits)
+                .collect::<Vec<_>>()
+        );
+    }
 
     // Verify `streamwiseness` and `storm_relative_wind` match independent `partition_point` projections bit-for-bit.
     let h: Vec<f64> = (0..18).map(|i| 250. + i as f64 * 450.).collect();
@@ -216,6 +247,33 @@ fn cursor_interpolation_and_selection_median_match_reference_bit_for_bit() {
     let v_in: Vec<f64> = (0..18)
         .map(|i| -6. + (i as f64 * 0.45).cos() * 14.)
         .collect();
+    let grid = height_grid(&h, 1, GridSpec::new(6000., 250.).unwrap()).unwrap();
+    let mut u_with_gap = u_in.clone();
+    u_with_gap[5] = f64::NAN;
+    let srw = storm_relative_wind(&grid, &u_with_gap, &v_in, [6.5, -2.5]).unwrap();
+    let ref_interp = |vals: &[f64]| {
+        let mut p: Vec<_> = grid
+            .agl
+            .iter()
+            .zip(&grid.valid)
+            .zip(vals)
+            .filter_map(|((&z, &ok), &val)| {
+                (ok && z.is_finite() && val.is_finite()).then_some((z, val))
+            })
+            .collect();
+        p.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        p.dedup_by(|a, b| a.0 == b.0);
+        ref_linear_sample(&p, &grid.samples, false)
+    };
+    let exp_srw: Vec<f64> = ref_interp(&u_with_gap)
+        .into_iter()
+        .zip(ref_interp(&v_in))
+        .map(|(uu, vv)| (uu * KTS_TO_MS - 6.5).hypot(vv * KTS_TO_MS + 2.5) / KTS_TO_MS)
+        .collect();
+    assert_eq!(
+        srw.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        exp_srw.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
     let spec = GridSpec::new(6000., 100.).unwrap();
     let sw = streamwiseness(&h, &u_in, &v_in, 1, [6.5, -2.5], spec).unwrap();
     let mut levels: Vec<(f64, f64, f64)> = (1..h.len())

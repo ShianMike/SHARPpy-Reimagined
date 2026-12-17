@@ -448,13 +448,13 @@ mod tests {
             ref_vals.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
         );
         // Empty advection when count <= 1.
-        let (empty_v, empty_b) = display.advection(Some(35.2), true).unwrap();
-        let _ = (empty_v, empty_b);
         let shallow_cols: Vec<Vec<f64>> = cols.iter().map(|c| c[..2].to_vec()).collect();
         let shallow = Display::new(&shallow_cols, 0, Some(-9999.)).unwrap();
+        let shallow_adv = shallow.advection(Some(40.), true).unwrap();
+        assert!(shallow_adv.0.is_empty() && shallow_adv.1.is_empty());
         assert_eq!(
-            shallow.advection(Some(40.), true),
-            ref_advection(&shallow, Some(40.), true)
+            shallow_adv,
+            ref_advection(&shallow, Some(40.), true).unwrap()
         );
         // Freezing height: earlier crossing followed by later exact +0.0 / -0.0 wins exact zero.
         let mut temps = cols[2].clone();

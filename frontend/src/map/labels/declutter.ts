@@ -47,6 +47,8 @@ export function near(a: ScreenPoint, b: ScreenPoint, distance: number): boolean 
   return Math.abs(a.x - b.x) < distance && Math.abs(a.y - b.y) < distance;
 }
 
+const MAX_FLAT_GRID_CELLS = 262_144;
+
 /**
  * The items, in the given order, inside the viewport and at least `cell` from
  * every item kept before them on one axis or the other. A kept point owns its
@@ -62,27 +64,102 @@ export function declutterPoints<T>(
   accept?: (item: T, point: ScreenPoint) => boolean,
 ): T[] {
   const size = Math.max(1, cell);
-  const offsets = [-size, 0, size];
-  const rows = new Map<number, Map<number, ScreenPoint>>();
+  const vpW = viewport.width;
+  const vpH = viewport.height;
+  if (!(vpW >= 0 && vpH >= 0 && Number.isFinite(vpW) && Number.isFinite(vpH))) {
+    return [];
+  }
+
+  const cols = Math.floor(vpW / size) + 1;
+  const rowsCount = Math.floor(vpH / size) + 1;
+  const gridCells = cols * rowsCount;
   const kept: T[] = [];
-  for (const item of items) {
+
+  if (gridCells <= MAX_FLAT_GRID_CELLS) {
+    // 0 means unoccupied; positive entries store 1-based indices into keptX/keptY.
+    const grid = new Int32Array(gridCells);
+    const keptX: number[] = [];
+    const keptY: number[] = [];
+
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item === undefined) continue;
+      const point = project(item);
+      const px = point.x;
+      const py = point.y;
+      if (!(px >= 0 && px <= vpW && py >= 0 && py <= vpH)) {
+        continue;
+      }
+
+      const gx = Math.floor(px / size);
+      const gy = Math.floor(py / size);
+      const ownCell = gy * cols + gx;
+      const ownIdx = grid[ownCell] ?? 0;
+      if (ownIdx !== 0) {
+        const ox = keptX[ownIdx - 1] ?? 0;
+        const oy = keptY[ownIdx - 1] ?? 0;
+        if (Math.abs(ox - px) < size && Math.abs(oy - py) < size) {
+          continue;
+        }
+      }
+
+      const y0 = gy > 0 ? gy - 1 : 0;
+      const y1 = gy + 1 < rowsCount ? gy + 1 : rowsCount - 1;
+      const x0 = gx > 0 ? gx - 1 : 0;
+      const x1 = gx + 1 < cols ? gx + 1 : cols - 1;
+      let crowded = false;
+      neighbors: for (let ny = y0; ny <= y1; ny += 1) {
+        const rowOffset = ny * cols;
+        for (let nx = x0; nx <= x1; nx += 1) {
+          const idx = grid[rowOffset + nx] ?? 0;
+          if (idx === 0) continue;
+          const ox = keptX[idx - 1] ?? 0;
+          const oy = keptY[idx - 1] ?? 0;
+          if (Math.abs(ox - px) < size && Math.abs(oy - py) < size) {
+            crowded = true;
+            break neighbors;
+          }
+        }
+      }
+
+      if (crowded || accept?.(item, point) === false) {
+        continue;
+      }
+      keptX.push(px);
+      keptY.push(py);
+      grid[ownCell] = keptX.length;
+      kept.push(item);
+    }
+    return kept;
+  }
+
+  // Sparse fallback for unusually dense grids (> 262,144 cells).
+  const cells = new Map<number, ScreenPoint>();
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item === undefined) continue;
     const point = project(item);
-    if (
-      !Number.isFinite(point.x) ||
-      !Number.isFinite(point.y) ||
-      point.x < 0 ||
-      point.y < 0 ||
-      point.x > viewport.width ||
-      point.y > viewport.height
-    ) {
+    const px = point.x;
+    const py = point.y;
+    if (!(px >= 0 && px <= vpW && py >= 0 && py <= vpH)) {
       continue;
     }
+    const gx = Math.floor(px / size);
+    const gy = Math.floor(py / size);
+    const ownKey = gy * cols + gx;
+    const own = cells.get(ownKey);
+    if (own !== undefined && near(own, point, size)) {
+      continue;
+    }
+    const y0 = gy > 0 ? gy - 1 : 0;
+    const y1 = gy + 1 < rowsCount ? gy + 1 : rowsCount - 1;
+    const x0 = gx > 0 ? gx - 1 : 0;
+    const x1 = gx + 1 < cols ? gx + 1 : cols - 1;
     let crowded = false;
-    neighbors: for (const dy of offsets) {
-      const row = rows.get(Math.floor((point.y + dy) / size));
-      if (row === undefined) continue;
-      for (const dx of offsets) {
-        const owner = row.get(Math.floor((point.x + dx) / size));
+    neighbors: for (let ny = y0; ny <= y1; ny += 1) {
+      const rowOffset = ny * cols;
+      for (let nx = x0; nx <= x1; nx += 1) {
+        const owner = cells.get(rowOffset + nx);
         if (owner !== undefined && near(owner, point, size)) {
           crowded = true;
           break neighbors;
@@ -92,10 +169,7 @@ export function declutterPoints<T>(
     if (crowded || accept?.(item, point) === false) {
       continue;
     }
-    const y = Math.floor(point.y / size);
-    const row = rows.get(y) ?? new Map<number, ScreenPoint>();
-    row.set(Math.floor(point.x / size), point);
-    rows.set(y, row);
+    cells.set(ownKey, point);
     kept.push(item);
   }
   return kept;

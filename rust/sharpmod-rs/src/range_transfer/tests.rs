@@ -251,3 +251,116 @@ fn run(
         metrics,
     )
 }
+
+#[test]
+fn validate_plan_matches_sorted_unsorted_duplicate_and_overflow_rules() {
+    let sorted = vec![
+        ByteRange { start: 0, end: 99 },
+        ByteRange {
+            start: 100,
+            end: 249,
+        },
+        ByteRange {
+            start: 250,
+            end: 299,
+        },
+    ];
+    assert_eq!(validate_plan(&sorted).unwrap(), 300);
+
+    let unsorted = vec![sorted[2], sorted[0], sorted[1]];
+    assert_eq!(validate_plan(&unsorted).unwrap(), 300);
+
+    let same_start_distinct = vec![
+        ByteRange { start: 0, end: 4 },
+        ByteRange { start: 0, end: 9 },
+        ByteRange { start: 20, end: 29 },
+    ];
+    assert_eq!(validate_plan(&same_start_distinct).unwrap(), 25);
+
+    let adj_dup = vec![sorted[0], sorted[0], sorted[1]];
+    assert_eq!(
+        validate_plan(&adj_dup),
+        Err(Error::Unavailable(
+            "inventory contains duplicate byte ranges".into()
+        ))
+    );
+
+    let non_adj_dup = vec![sorted[0], sorted[1], sorted[0]];
+    assert_eq!(
+        validate_plan(&non_adj_dup),
+        Err(Error::Unavailable(
+            "inventory contains duplicate byte ranges".into()
+        ))
+    );
+
+    let same_start_dup = vec![
+        ByteRange { start: 0, end: 4 },
+        ByteRange { start: 0, end: 9 },
+        ByteRange { start: 0, end: 4 },
+    ];
+    assert_eq!(
+        validate_plan(&same_start_dup),
+        Err(Error::Unavailable(
+            "inventory contains duplicate byte ranges".into()
+        ))
+    );
+
+    assert_eq!(
+        validate_plan(&[ByteRange { start: 5, end: 4 }]),
+        Err(Error::Unavailable(
+            "inventory contains an invalid byte range".into()
+        ))
+    );
+    assert_eq!(
+        validate_plan(&[ByteRange {
+            start: 0,
+            end: u64::MAX,
+        }]),
+        Err(Error::Unavailable(
+            "inventory contains an invalid byte range".into()
+        ))
+    );
+}
+
+#[test]
+fn acquire_parallel_pool_creates_isolated_pool_when_pid_changes() {
+    let parent = acquire_parallel_pool_for_pid(std::process::id()).unwrap();
+    assert!(matches!(parent, ParallelPool::Shared(_)));
+    let value = parent.install(|| 21usize * 2);
+    assert_eq!(value, 42);
+
+    let child_pid = std::process::id().wrapping_add(1).max(1);
+    let child_pid = if child_pid == std::process::id() {
+        std::process::id().wrapping_add(2)
+    } else {
+        child_pid
+    };
+    let forked = acquire_parallel_pool_for_pid(child_pid).unwrap();
+    assert!(matches!(forked, ParallelPool::Owned(_)));
+    assert_eq!(forked.install(|| 7usize * 6), 42);
+}
+
+#[test]
+fn format_and_parse_content_range_edge_cases() {
+    assert_eq!(requests::format_range_header(0, 0), "bytes=0-0");
+    assert_eq!(
+        requests::format_range_header(1234567890, u64::MAX),
+        format!("bytes=1234567890-{}", u64::MAX)
+    );
+    for (input, expected) in [
+        ("bytes 0-0/1", Some((0, 0, 1))),
+        ("BYTES 10-19/100", Some((10, 19, 100))),
+        ("bytes +0-1/2", Some((0, 1, 2))),
+        ("bytes 0-1/*", None),
+        ("bytes 2-1/5", None),
+        ("bytes 0-5/5", None),
+        ("items 0-1/2", None),
+        ("bytes  0-1/2", None),
+        ("bytes 0-1/2 ", None),
+        ("bytes 0-1/2/3", None),
+    ] {
+        let header = input.to_string();
+        assert_eq!(requests::content_range(Some(&header)), expected, "{input}");
+    }
+    assert_eq!(requests::content_range(None), None);
+}

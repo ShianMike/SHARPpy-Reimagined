@@ -17,14 +17,58 @@ impl Drop for ClosingBody {
     }
 }
 
-fn content_range(value: Option<&String>) -> Option<(u64, u64, u64)> {
-    let (unit, value) = value?.split_once(' ')?;
-    if !unit.eq_ignore_ascii_case("bytes") {
+fn write_u64_decimal(buf: &mut String, mut value: u64) {
+    let mut digits = [0u8; 20];
+    let mut pos = digits.len();
+    loop {
+        pos -= 1;
+        digits[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    buf.push_str(std::str::from_utf8(&digits[pos..]).expect("ASCII decimal digits"));
+}
+
+pub(super) fn format_range_header(start: u64, end: u64) -> String {
+    let mut header = String::with_capacity(48);
+    header.push_str("bytes=");
+    write_u64_decimal(&mut header, start);
+    header.push('-');
+    write_u64_decimal(&mut header, end);
+    header
+}
+
+fn parse_ascii_u64(bytes: &[u8]) -> Option<u64> {
+    let bytes = bytes.strip_prefix(b"+").unwrap_or(bytes);
+    if bytes.is_empty() {
         return None;
     }
-    let (span, total) = value.split_once('/')?;
-    let (start, end) = span.split_once('-')?;
-    let (start, end, total) = (start.parse().ok()?, end.parse().ok()?, total.parse().ok()?);
+    let mut value = 0u64;
+    for &byte in bytes {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(u64::from(digit))?;
+    }
+    Some(value)
+}
+
+pub(super) fn content_range(value: Option<&String>) -> Option<(u64, u64, u64)> {
+    let raw = value?.as_bytes();
+    let prefix = raw.get(..6)?;
+    if !prefix[..5].eq_ignore_ascii_case(b"bytes") || prefix[5] != b' ' {
+        return None;
+    }
+    let rest = &raw[6..];
+    let slash = rest.iter().position(|&b| b == b'/')?;
+    let span = &rest[..slash];
+    let dash = span.iter().position(|&b| b == b'-')?;
+    let start = parse_ascii_u64(&span[..dash])?;
+    let end = parse_ascii_u64(&span[dash + 1..])?;
+    let total = parse_ascii_u64(&rest[slash + 1..])?;
     (start <= end && end < total).then_some((start, end, total))
 }
 
@@ -45,15 +89,22 @@ fn response(
     if_range: Option<&str>,
     chunk_size: usize,
 ) -> Result<Response, Error> {
-    let mut headers = vec![(
-        "Range".into(),
-        format!("bytes={}-{}", range.start, range.end),
-    )];
-    if let Some(value) = if_range {
-        headers.push(("If-Range".into(), value.into()));
-    }
+    let mut headers = [
+        (
+            "Range".to_owned(),
+            format_range_header(range.start, range.end),
+        ),
+        (String::new(), String::new()),
+    ];
+    let header_count = if let Some(value) = if_range {
+        headers[1] = ("If-Range".to_owned(), value.to_owned());
+        2
+    } else {
+        1
+    };
     ctx.state.lock().unwrap().metrics.request_count += 1;
-    ctx.transport.get(worker, ctx.url, &headers, chunk_size)
+    ctx.transport
+        .get(worker, ctx.url, &headers[..header_count], chunk_size)
 }
 
 fn retry<T>(

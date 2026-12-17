@@ -77,6 +77,33 @@ fn full_response_replaces_earlier_partial_bytes_and_invalid_download_preserves_o
     assert!(download(&broken, &events, "https://test/file", &[], &output, 4, true).is_err());
     assert_eq!(std::fs::read(&output).unwrap(), b"prior invalid output");
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    std::fs::remove_file(&output).unwrap();
+
+    let local_src = root.join("local.grib2");
+    let mut local_bytes = full.clone();
+    local_bytes.extend_from_slice(b"EXTRA_TAIL");
+    std::fs::write(&local_src, &local_bytes).unwrap();
+    assert_eq!(
+        download(
+            &network,
+            &events,
+            local_src.to_str().unwrap(),
+            &[
+                ByteRange { start: 0, end: 3 },
+                ByteRange {
+                    start: 4,
+                    end: full.len() as u64 - 1,
+                },
+            ],
+            &output,
+            16 * 1024 * 1024,
+            false,
+        )
+        .unwrap(),
+        full.len() as u64
+    );
+    assert_eq!(std::fs::read(&output).unwrap(), full);
+    std::fs::remove_file(local_src).unwrap();
     std::fs::remove_file(output).unwrap();
     std::fs::remove_dir(root).unwrap();
 }

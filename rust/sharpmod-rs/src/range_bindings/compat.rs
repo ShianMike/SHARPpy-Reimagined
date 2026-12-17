@@ -15,16 +15,16 @@ fn transfer(
     timeout: (f64, f64),
     full: bool,
 ) -> PyResult<u64> {
-    let callback = |key| -> PyResult<Option<Py<PyAny>>> {
+    let callback = |key: &Bound<'_, pyo3::types::PyString>| -> PyResult<Option<Py<PyAny>>> {
         Ok(options
             .get_item(key)?
             .filter(|v| !v.is_none())
             .map(Bound::unbind))
     };
     let callbacks = Arc::new(Callbacks {
-        cancelled: callback("cancelled")?,
-        progress: callback("progress")?,
-        bytes: callback("on_bytes")?,
+        cancelled: callback(pyo3::intern!(py, "cancelled"))?,
+        progress: callback(pyo3::intern!(py, "progress"))?,
+        bytes: callback(pyo3::intern!(py, "on_bytes"))?,
         error: Mutex::new(None),
     });
     let runtime = crate::weather::runtime()?;
@@ -33,8 +33,12 @@ fn transfer(
     } else {
         // Preserve monkeypatched Session adapters used by private integrations.
         let requests = PyModule::import(py, "requests")?;
-        let factory = requests.getattr("Session")?;
-        if !factory.is(&requests.getattr("sessions")?.getattr("Session")?) {
+        let session_name = pyo3::intern!(py, "Session");
+        let factory = requests.getattr(session_name)?;
+        if !factory.is(&requests
+            .getattr(pyo3::intern!(py, "sessions"))?
+            .getattr(session_name)?)
+        {
             Box::new(sessions::Sessions::new(
                 factory.call0()?.unbind(),
                 None,
@@ -54,7 +58,7 @@ fn transfer(
         }
     };
     let chunk = options
-        .get_item("chunk_size")?
+        .get_item(pyo3::intern!(py, "chunk_size"))?
         .map(|v| v.extract::<usize>())
         .transpose()?
         .unwrap_or(256 * 1024);
@@ -80,7 +84,7 @@ fn download_herbie_compat<'py>(
     options: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let api = PyModule::import(py, "sharpmod.models.model_transport")?;
-    let source = herbie.getattr("grib")?;
+    let source = herbie.getattr(pyo3::intern!(py, "grib"))?;
     if source.is_none() || !source.is_truthy()? {
         return Err(transfer_error(
             py,
@@ -88,40 +92,55 @@ fn download_herbie_compat<'py>(
         ));
     }
     let os = PyModule::import(py, "os")?;
-    let source: String = os.call_method1("fspath", (source,))?.extract()?;
-    let pathlib = PyModule::import(py, "pathlib")?.getattr("Path")?;
-    if let Some(dir) = options.get_item("save_dir")?.filter(|v| !v.is_none()) {
+    let source: String = os
+        .call_method1(pyo3::intern!(py, "fspath"), (source,))?
+        .extract()?;
+    let pathlib = PyModule::import(py, "pathlib")?.getattr(pyo3::intern!(py, "Path"))?;
+    if let Some(dir) = options
+        .get_item(pyo3::intern!(py, "save_dir"))?
+        .filter(|v| !v.is_none())
+    {
         herbie.setattr(
-            "save_dir",
-            pathlib.call1((dir,))?.call_method0("expanduser")?,
+            pyo3::intern!(py, "save_dir"),
+            pathlib
+                .call1((dir,))?
+                .call_method0(pyo3::intern!(py, "expanduser"))?,
         )?;
     }
     let planned = (|| {
-        let inventory =
-            if let Some(value) = options.get_item("inventory")?.filter(|v| !v.is_none()) {
-                value
-            } else {
-                herbie.call_method1("inventory", (search,))?
-            }
-            .call_method0("copy")?;
-        let inventory = api.call_method1("inclusive_end_bytes", (herbie, inventory))?;
+        let inventory = if let Some(value) = options
+            .get_item(pyo3::intern!(py, "inventory"))?
+            .filter(|v| !v.is_none())
+        {
+            value
+        } else {
+            herbie.call_method1(pyo3::intern!(py, "inventory"), (search,))?
+        }
+        .call_method0(pyo3::intern!(py, "copy"))?;
+        let inventory = api.call_method1(
+            pyo3::intern!(py, "inclusive_end_bytes"),
+            (herbie, inventory),
+        )?;
         let kwargs = PyDict::new(py);
-        kwargs.set_item("max_gap", 0)?;
-        kwargs.set_item("max_overhead_ratio", 0.)?;
+        kwargs.set_item(pyo3::intern!(py, "max_gap"), 0)?;
+        kwargs.set_item(pyo3::intern!(py, "max_overhead_ratio"), 0.)?;
         let ranges = api
-            .getattr("ranges_from_inventory")?
+            .getattr(pyo3::intern!(py, "ranges_from_inventory"))?
             .call((inventory,), Some(&kwargs))?;
+        let start_attr = pyo3::intern!(py, "start");
+        let end_attr = pyo3::intern!(py, "end");
         let plan = ranges
             .try_iter()?
             .map(|r| {
                 let r = r?;
                 Ok(ByteRange {
-                    start: r.getattr("start")?.extract()?,
-                    end: r.getattr("end")?.extract()?,
+                    start: r.getattr(start_attr)?.extract()?,
+                    end: r.getattr(end_attr)?.extract()?,
                 })
             })
             .collect::<PyResult<Vec<_>>>()?;
-        let output = pathlib.call1((herbie.call_method1("get_localFilePath", (search,))?,))?;
+        let output = pathlib
+            .call1((herbie.call_method1(pyo3::intern!(py, "get_localFilePath"), (search,))?,))?;
         Ok::<_, PyErr>((plan, output))
     })()
     .map_err(|e| {
@@ -135,12 +154,12 @@ fn download_herbie_compat<'py>(
     })?;
     let (plan, output) = planned;
     let timeout = options
-        .get_item("timeout")?
+        .get_item(pyo3::intern!(py, "timeout"))?
         .map(|v| v.extract())
         .transpose()?
         .unwrap_or((10., 30.));
     let session = options
-        .get_item("session")?
+        .get_item(pyo3::intern!(py, "session"))?
         .filter(|v| !v.is_none())
         .map(Bound::unbind);
     let count = transfer(
@@ -153,7 +172,7 @@ fn download_herbie_compat<'py>(
         timeout,
         false,
     )?;
-    (output.call_method0("resolve")?, count).into_pyobject(py)
+    (output.call_method0(pyo3::intern!(py, "resolve"))?, count).into_pyobject(py)
 }
 
 #[pyfunction]
@@ -170,40 +189,53 @@ fn download_nomads_native<'py>(
 ) -> PyResult<Bound<'py, PyTuple>> {
     let api = PyModule::import(py, "sharpmod.models.model_sources")?;
     let source = herbie
-        .getattr("SOURCES")?
-        .call_method1("get", ("nomads",))?;
+        .getattr(pyo3::intern!(py, "SOURCES"))?
+        .call_method1(pyo3::intern!(py, "get"), ("nomads",))?;
     if !source.is_truthy()? {
         return Err(PyErr::from_value(
-            api.getattr("SourceRoutingUnavailable")?
+            api.getattr(pyo3::intern!(py, "SourceRoutingUnavailable"))?
                 .call1(("Herbie model has no NOMADS source",))?,
         ));
     }
     let url = api
         .call_method1(
-            "build_nomads_subset_url",
+            pyo3::intern!(py, "build_nomads_subset_url"),
             (config, source.str()?, lat, lon, fields),
         )?
         .extract::<String>()?;
-    let path = PyModule::import(py, "pathlib")?.getattr("Path")?;
-    if let Some(dir) = options.get_item("save_dir")?.filter(|v| !v.is_none()) {
-        herbie.setattr("save_dir", path.call1((dir,))?.call_method0("expanduser")?)?;
+    let path = PyModule::import(py, "pathlib")?.getattr(pyo3::intern!(py, "Path"))?;
+    if let Some(dir) = options
+        .get_item(pyo3::intern!(py, "save_dir"))?
+        .filter(|v| !v.is_none())
+    {
+        herbie.setattr(
+            pyo3::intern!(py, "save_dir"),
+            path.call1((dir,))?
+                .call_method0(pyo3::intern!(py, "expanduser"))?,
+        )?;
     }
-    let output = path.call1((herbie.call_method1("get_localFilePath", (search,))?,))?;
+    let output =
+        path.call1((herbie.call_method1(pyo3::intern!(py, "get_localFilePath"), (search,))?,))?;
     let output_path: PathBuf = output.extract()?;
     if py.detach(|| range_transfer::valid_grib(&output_path)) {
-        let count = output.call_method0("stat")?.getattr("st_size")?;
+        let count = output
+            .call_method0(pyo3::intern!(py, "stat"))?
+            .getattr(pyo3::intern!(py, "st_size"))?;
         return (output, count, url).into_pyobject(py);
     }
     if options
-        .get_item("throttle")?
+        .get_item(pyo3::intern!(py, "throttle"))?
         .map(|v| v.is_truthy())
         .transpose()?
         .unwrap_or(true)
     {
-        api.call_method1("_wait_for_nomads_slot", (options.get_item("cancelled")?,))?;
+        api.call_method1(
+            pyo3::intern!(py, "_wait_for_nomads_slot"),
+            (options.get_item(pyo3::intern!(py, "cancelled"))?,),
+        )?;
     }
     let session = options
-        .get_item("session")?
+        .get_item(pyo3::intern!(py, "session"))?
         .filter(|v| !v.is_none())
         .map(Bound::unbind);
     let count = match transfer(

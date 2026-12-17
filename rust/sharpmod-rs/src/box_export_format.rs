@@ -9,6 +9,7 @@
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
+use std::fmt::Write as _;
 
 /// One exported node: ``(hour, request_id, row, col, lat, lon, status,
 /// per-field values, matches-verdict)``.
@@ -31,6 +32,24 @@ const IDENTITY_COLUMNS: [&str; 6] = ["request_id", "row", "col", "lat", "lon", "
 // Number formatting, matching CPython ``f"{value:.6g}"``
 // ---------------------------------------------------------------------------
 
+struct StackBuf {
+    buf: [u8; 32],
+    len: usize,
+}
+
+impl std::fmt::Write for StackBuf {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        let end = self.len + bytes.len();
+        if end > self.buf.len() {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(bytes);
+        self.len = end;
+        Ok(())
+    }
+}
+
 /// Port of ``_number``: six significant digits, scientific notation with a
 /// lowercase ``e`` and a signed, zero-padded exponent below ``1e-4`` and at
 /// ``1e6`` and above, trailing zeros stripped, ``nan``/``inf``/``-inf`` spelled
@@ -51,39 +70,66 @@ fn format_g6(value: f64) -> String {
     if value.classify() == std::num::FpCategory::Zero {
         return if negative { "-0" } else { "0" }.to_string();
     }
-    let sign = if negative { "-" } else { "" };
     // Rust's ``{:.5e}`` renders the magnitude with exactly six significant,
-    // correctly rounded digits, so the whole problem reduces to presentation.
-    let scientific = format!("{:.5e}", value.abs());
-    let (mantissa, exponent_text) = scientific
-        .split_once('e')
-        .unwrap_or((scientific.as_str(), "0"));
+    // correctly rounded digits into a stack buffer with no intermediate heap
+    // allocations.
+    let mut raw = StackBuf {
+        buf: [0u8; 32],
+        len: 0,
+    };
+    write!(raw, "{:.5e}", value.abs()).expect("6-sig-fig f64 fits in 32-byte StackBuf");
+    let scientific = std::str::from_utf8(&raw.buf[..raw.len]).expect("ASCII float");
+    let (mantissa, exponent_text) = scientific.split_once('e').unwrap_or((scientific, "0"));
     let exponent: i32 = exponent_text.parse().unwrap_or(0);
-    let digits = mantissa.replace('.', "");
-    let digits = digits.trim_end_matches('0');
+    let mut digits = [0u8; 6];
+    let mut digit_count = 0usize;
+    for &byte in mantissa.as_bytes() {
+        if byte != b'.' && digit_count < digits.len() {
+            digits[digit_count] = byte;
+            digit_count += 1;
+        }
+    }
+    while digit_count > 1 && digits[digit_count - 1] == b'0' {
+        digit_count -= 1;
+    }
+
+    let mut out = String::with_capacity(18);
+    if negative {
+        out.push('-');
+    }
     // CPython picks scientific notation below 1e-4 and from the precision up.
     if !(-4..6).contains(&exponent) {
-        let significand = if digits.len() == 1 {
-            digits.to_string()
-        } else {
-            format!("{}.{}", &digits[..1], &digits[1..])
-        };
+        out.push(digits[0] as char);
+        if digit_count > 1 {
+            out.push('.');
+            out.push_str(std::str::from_utf8(&digits[1..digit_count]).expect("ASCII digits"));
+        }
         let exponent_sign = if exponent < 0 { '-' } else { '+' };
-        return format!("{sign}{significand}e{exponent_sign}{:02}", exponent.abs());
+        let _ = write!(out, "e{exponent_sign}{:02}", exponent.abs());
+        return out;
     }
     // Fixed notation: place the decimal point, padding with zeros either side.
     let point = exponent + 1;
     if point <= 0 {
-        return format!("{sign}0.{}{digits}", "0".repeat((-point) as usize));
+        out.push_str("0.");
+        for _ in 0..(-point) {
+            out.push('0');
+        }
+        out.push_str(std::str::from_utf8(&digits[..digit_count]).expect("ASCII digits"));
+        return out;
     }
-    if point as usize >= digits.len() {
-        return format!(
-            "{sign}{digits}{}",
-            "0".repeat(point as usize - digits.len())
-        );
+    let point = point as usize;
+    if point >= digit_count {
+        out.push_str(std::str::from_utf8(&digits[..digit_count]).expect("ASCII digits"));
+        for _ in digit_count..point {
+            out.push('0');
+        }
+        return out;
     }
-    let split = point as usize;
-    format!("{sign}{}.{}", &digits[..split], &digits[split..])
+    out.push_str(std::str::from_utf8(&digits[..point]).expect("ASCII digits"));
+    out.push('.');
+    out.push_str(std::str::from_utf8(&digits[point..digit_count]).expect("ASCII digits"));
+    out
 }
 
 /// Port of ``_number``: an absent field is an empty string, never a zero and
@@ -833,5 +879,15 @@ mod tests {
             vec![Some(1234.5678), None],
             None,
         )
+    }
+
+    #[test]
+    fn g6_stack_formatter_zero_padding_and_exact_powers() {
+        assert_eq!(format_g6(0.0009), "0.0009");
+        assert_eq!(format_g6(0.00009), "9e-05");
+        assert_eq!(format_g6(-0.0009), "-0.0009");
+        assert_eq!(format_g6(123400.0), "123400");
+        assert_eq!(format_g6(900_000.0), "900000");
+        assert_eq!(format_g6(-1e-323), "-9.88131e-324");
     }
 }

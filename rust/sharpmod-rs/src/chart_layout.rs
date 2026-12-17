@@ -12,6 +12,8 @@
 //! interpreter of its own.
 
 use pyo3::prelude::*;
+use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 pub(crate) type HeightSample = (String, f64, f64, f64);
 pub(crate) type PlacedMarker = (String, f64, f64, f64, f64, f64);
@@ -49,27 +51,36 @@ fn py_min(a: f64, b: f64) -> f64 {
 /// trailing zero(es) and then a trailing decimal point stripped.
 fn hodo_label_for_height_core(height_m: f64) -> String {
     let height_km = height_m / 1000.0;
-    format!("{height_km:.1}")
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_string()
+    let mut out = String::with_capacity(12);
+    let _ = write!(out, "{height_km:.1}");
+    let trimmed_len = out.trim_end_matches('0').trim_end_matches('.').len();
+    out.truncate(trimmed_len);
+    out
 }
 
-/// `np.interp` over a strictly increasing, duplicate-free height axis, using
+/// `np.interp` over a strictly increasing, duplicate-free sample slice, using
 /// numpy's exact `slope * (x - xp[j]) + fp[j]` expression so knot values come
 /// back bit-for-bit.
-fn np_interp(level: f64, heights: &[f64], values: &[f64]) -> f64 {
-    if level <= heights[0] {
-        return values[0];
+fn interp_uv_from_samples(
+    level: f64,
+    sampled: &[(f64, f64, f64)],
+    first_height: f64,
+) -> (f64, f64) {
+    if level <= first_height {
+        return (sampled[0].1, sampled[0].2);
     }
-    // Last index with heights[j] <= level, the segment numpy's binary search
-    // picks, so a level that lands on a knot interpolates from that knot.
-    let j = heights.partition_point(|&height| height <= level) - 1;
-    if j >= heights.len() - 1 {
-        return values[heights.len() - 1];
+    // Last index with sampled[j].0 <= level, matching numpy's binary search.
+    let j = sampled.partition_point(|&(height, _, _)| height <= level) - 1;
+    let last_idx = sampled.len() - 1;
+    if j >= last_idx {
+        return (sampled[last_idx].1, sampled[last_idx].2);
     }
-    let slope = (values[j + 1] - values[j]) / (heights[j + 1] - heights[j]);
-    slope * (level - heights[j]) + values[j]
+    let (h0, u0, v0) = sampled[j];
+    let (h1, u1, v1) = sampled[j + 1];
+    let dh = h1 - h0;
+    let u_slope = (u1 - u0) / dh;
+    let v_slope = (v1 - v0) / dh;
+    (u_slope * (level - h0) + u0, v_slope * (level - h0) + v0)
 }
 
 /// `hodo_levels.height_level_points`, fed with pre-extracted profile arrays:
@@ -83,47 +94,39 @@ fn prepare_height_wind_samples_core(
     target_levels: &[f64],
 ) -> Vec<HeightSample> {
     let usable = heights.len().min(u_vals.len()).min(v_vals.len());
-    let mut sampled: Vec<(f64, f64, f64)> = (0..usable)
-        .map(|index| (heights[index], u_vals[index], v_vals[index]))
-        .filter(|(height, u, v)| height.is_finite() && u.is_finite() && v.is_finite())
-        .collect();
+    let mut sampled: Vec<(f64, f64, f64)> = Vec::with_capacity(usable);
+    for ((&height, &u), &v) in heights[..usable]
+        .iter()
+        .zip(&u_vals[..usable])
+        .zip(&v_vals[..usable])
+    {
+        if height.is_finite() && u.is_finite() && v.is_finite() {
+            sampled.push((height, u, v));
+        }
+    }
     if sampled.len() < 2 {
         return Vec::new();
     }
-    sampled.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut profile: Vec<(f64, f64, f64)> = Vec::with_capacity(sampled.len());
-    for (height, u, v) in sampled {
-        if profile
-            .last()
-            .is_some_and(|&(kept_height, _, _)| kept_height == height)
-        {
-            continue;
-        }
-        profile.push((height, u, v));
+    if sampled
+        .windows(2)
+        .any(|w| w[0].0.total_cmp(&w[1].0).is_gt())
+    {
+        sampled.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
-    if profile.len() < 2 {
+    sampled.dedup_by(|next, kept| next.0 == kept.0);
+    if sampled.len() < 2 {
         return Vec::new();
     }
-    let profile_heights: Vec<f64> = profile.iter().map(|&(height, _, _)| height).collect();
-    let profile_u: Vec<f64> = profile.iter().map(|&(_, u, _)| u).collect();
-    let profile_v: Vec<f64> = profile.iter().map(|&(_, _, v)| v).collect();
+    let first = sampled[0].0;
+    let last = sampled[sampled.len() - 1].0;
 
-    let mut samples: Vec<HeightSample> = Vec::new();
+    let mut samples: Vec<HeightSample> = Vec::with_capacity(target_levels.len());
     for &level in target_levels {
-        if !level.is_finite() {
+        if !level.is_finite() || level < first || level > last {
             continue;
         }
-        let first = profile_heights[0];
-        let last = profile_heights[profile_heights.len() - 1];
-        if level < first || level > last {
-            continue;
-        }
-        samples.push((
-            hodo_label_for_height_core(level),
-            level,
-            np_interp(level, &profile_heights, &profile_u),
-            np_interp(level, &profile_heights, &profile_v),
-        ));
+        let (u, v) = interp_uv_from_samples(level, &sampled, first);
+        samples.push((hodo_label_for_height_core(level), level, u, v));
     }
     samples
 }
@@ -144,7 +147,7 @@ fn overlaps_exclusion(x: f64, y: f64, exclusion: Exclusion, radius: f64) -> bool
 /// `hodo_levels._projection_candidates`: the four positions just outside an
 /// exclusion rectangle, sorted by squared distance from the wind tip and,
 /// like Python's `candidates.index(point)`, by first occurrence on ties.
-fn projection_candidates(x: f64, y: f64, exclusion: Exclusion, radius: f64) -> Vec<(f64, f64)> {
+fn projection_candidates(x: f64, y: f64, exclusion: Exclusion, radius: f64) -> [(f64, f64); 4] {
     let (left, top, right, bottom) = exclusion;
     let clearance = radius + MARKER_GAP_PX;
     let candidates = [
@@ -153,22 +156,19 @@ fn projection_candidates(x: f64, y: f64, exclusion: Exclusion, radius: f64) -> V
         (left - clearance, y),
         (x, top - clearance),
     ];
-    let mut tagged: Vec<(f64, usize, (f64, f64))> = candidates
-        .iter()
-        .enumerate()
-        .map(|(index, &point)| {
-            let first = candidates
-                .iter()
-                .position(|other| *other == point)
-                .unwrap_or(index);
-            let dx = point.0 - x;
-            let dy = point.1 - y;
-            (dx * dx + dy * dy, first, point)
-        })
-        .collect();
+    let mut tagged: [(f64, usize, (f64, f64)); 4] = std::array::from_fn(|index| {
+        let point = candidates[index];
+        let first = candidates
+            .iter()
+            .position(|other| *other == point)
+            .unwrap_or(index);
+        let dx = point.0 - x;
+        let dy = point.1 - y;
+        (dx * dx + dy * dy, first, point)
+    });
     // A stable sort keeps the Python tuple key's tie behaviour.
     tagged.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    tagged.into_iter().map(|(_, _, point)| point).collect()
+    tagged.map(|(_, _, point)| point)
 }
 
 /// `round(value, 6)` as prescribed: ties-to-even on the scaled value.
@@ -176,10 +176,61 @@ fn round6(value: f64) -> f64 {
     (value * 1.0e6).round_ties_even() / 1.0e6
 }
 
+static RING_DIRECTIONS: LazyLock<[(f64, f64); 16]> = LazyLock::new(|| {
+    const ANGLES: [f64; 16] = [
+        0.0, 90.0, 180.0, 270.0, 45.0, 135.0, 225.0, 315.0, 30.0, 60.0, 120.0, 150.0, 210.0, 240.0,
+        300.0, 330.0,
+    ];
+    ANGLES.map(|angle| {
+        let radians = angle.to_radians();
+        (radians.cos(), radians.sin())
+    })
+});
+
+fn push_unique_rounded(unique: &mut Vec<(f64, f64)>, cx: f64, cy: f64) {
+    let rounded = (round6(cx), round6(cy));
+    if !unique.contains(&rounded) {
+        unique.push(rounded);
+    }
+}
+
+fn fill_candidate_centers(
+    x: f64,
+    y: f64,
+    exclusions: &[Exclusion],
+    minimum_separation: f64,
+    radius: f64,
+    seeds: &mut Vec<(f64, f64)>,
+    unique: &mut Vec<(f64, f64)>,
+) {
+    seeds.clear();
+    unique.clear();
+    seeds.push((x, y));
+    for &exclusion in exclusions {
+        if overlaps_exclusion(x, y, exclusion, radius) {
+            seeds.extend(projection_candidates(x, y, exclusion, radius));
+        }
+    }
+    let expected = seeds.len() * (1 + 5 * RING_DIRECTIONS.len());
+    unique.reserve(expected);
+    for &(seed_x, seed_y) in seeds.iter() {
+        push_unique_rounded(unique, seed_x, seed_y);
+    }
+    for &(seed_x, seed_y) in seeds.iter() {
+        for ring in 1..=5 {
+            let distance = minimum_separation * f64::from(ring);
+            for &(cos_a, sin_a) in RING_DIRECTIONS.iter() {
+                push_unique_rounded(unique, seed_x + cos_a * distance, seed_y + sin_a * distance);
+            }
+        }
+    }
+}
+
 /// `hodo_levels._candidate_centers`: the seed itself, the projections of any
 /// overlapping exclusion, then five rings of the 16 documented angles around
 /// every seed, with the deduplicated 6-decimal-rounded centres like
 /// `tuple(dict.fromkeys(...))`.
+#[cfg(test)]
 fn candidate_centers(
     x: f64,
     y: f64,
@@ -187,37 +238,43 @@ fn candidate_centers(
     minimum_separation: f64,
     radius: f64,
 ) -> Vec<(f64, f64)> {
-    const ANGLES: [f64; 16] = [
-        0.0, 90.0, 180.0, 270.0, 45.0, 135.0, 225.0, 315.0, 30.0, 60.0, 120.0, 150.0, 210.0, 240.0,
-        300.0, 330.0,
-    ];
-    let mut seeds: Vec<(f64, f64)> = vec![(x, y)];
-    for &exclusion in exclusions {
-        if overlaps_exclusion(x, y, exclusion, radius) {
-            seeds.extend(projection_candidates(x, y, exclusion, radius));
-        }
-    }
-    let mut candidates: Vec<(f64, f64)> = seeds.clone();
-    for &(seed_x, seed_y) in &seeds {
-        for ring in 1..=5 {
-            let distance = minimum_separation * f64::from(ring);
-            for &angle in &ANGLES {
-                let radians = angle.to_radians();
-                candidates.push((
-                    seed_x + radians.cos() * distance,
-                    seed_y + radians.sin() * distance,
-                ));
-            }
-        }
-    }
-    let mut unique: Vec<(f64, f64)> = Vec::new();
-    for (cx, cy) in candidates {
-        let rounded = (round6(cx), round6(cy));
-        if !unique.contains(&rounded) {
-            unique.push(rounded);
-        }
-    }
+    let mut seeds = Vec::with_capacity(1 + exclusions.len() * 4);
+    let mut unique = Vec::new();
+    fill_candidate_centers(
+        x,
+        y,
+        exclusions,
+        minimum_separation,
+        radius,
+        &mut seeds,
+        &mut unique,
+    );
     unique
+}
+
+fn marker_center_fits(
+    candidate_x: f64,
+    candidate_y: f64,
+    bounds: PixelBounds,
+    active_exclusions: &[Exclusion],
+    placed: &[(f64, f64)],
+    minimum_separation: f64,
+    radius: f64,
+) -> bool {
+    if !inside_marker_bounds(candidate_x, candidate_y, bounds, radius) {
+        return false;
+    }
+    if active_exclusions
+        .iter()
+        .any(|&exclusion| overlaps_exclusion(candidate_x, candidate_y, exclusion, radius))
+    {
+        return false;
+    }
+    !placed.iter().any(|&(placed_x, placed_y)| {
+        let dx = (candidate_x - placed_x).abs();
+        let dy = (candidate_y - placed_y).abs();
+        dx < minimum_separation && dy < minimum_separation && dx.hypot(dy) < minimum_separation
+    })
 }
 
 /// `hodo_levels.layout_height_level_markers`: place each numbered marker at
@@ -253,8 +310,10 @@ fn layout_height_level_markers_core(
         .collect();
     let minimum_separation = radius * 2.0 + MARKER_GAP_PX;
 
-    let mut placed: Vec<(f64, f64)> = Vec::new();
-    let mut layout: Vec<PlacedMarker> = Vec::new();
+    let mut placed: Vec<(f64, f64)> = Vec::with_capacity(points.len());
+    let mut layout: Vec<PlacedMarker> = Vec::with_capacity(points.len());
+    let mut seeds: Vec<(f64, f64)> = Vec::new();
+    let mut candidates: Vec<(f64, f64)> = Vec::new();
     for (label, height_m, source_x, source_y) in points {
         let (height_m, source_x, source_y) = (*height_m, *source_x, *source_y);
         if !source_x.is_finite() || !source_y.is_finite() {
@@ -263,32 +322,39 @@ fn layout_height_level_markers_core(
         if !inside_marker_bounds(source_x, source_y, bounds, radius) {
             continue;
         }
-        let candidates = candidate_centers(
-            source_x,
-            source_y,
+        let first_candidate = (round6(source_x), round6(source_y));
+        let center = if marker_center_fits(
+            first_candidate.0,
+            first_candidate.1,
+            bounds,
             &active_exclusions,
+            &placed,
             minimum_separation,
             radius,
-        );
-        let mut center: Option<(f64, f64)> = None;
-        for &(candidate_x, candidate_y) in &candidates {
-            if !inside_marker_bounds(candidate_x, candidate_y, bounds, radius) {
-                continue;
-            }
-            if active_exclusions
-                .iter()
-                .any(|&exclusion| overlaps_exclusion(candidate_x, candidate_y, exclusion, radius))
-            {
-                continue;
-            }
-            if placed.iter().any(|&(placed_x, placed_y)| {
-                (candidate_x - placed_x).hypot(candidate_y - placed_y) < minimum_separation
-            }) {
-                continue;
-            }
-            center = Some((candidate_x, candidate_y));
-            break;
-        }
+        ) {
+            Some(first_candidate)
+        } else {
+            fill_candidate_centers(
+                source_x,
+                source_y,
+                &active_exclusions,
+                minimum_separation,
+                radius,
+                &mut seeds,
+                &mut candidates,
+            );
+            candidates.iter().skip(1).copied().find(|&(cx, cy)| {
+                marker_center_fits(
+                    cx,
+                    cy,
+                    bounds,
+                    &active_exclusions,
+                    &placed,
+                    minimum_separation,
+                    radius,
+                )
+            })
+        };
         let Some((center_x, center_y)) = center else {
             continue;
         };
@@ -436,21 +502,22 @@ fn skewt_layout_surface_labels_core(
     prepared.sort_by(|a, b| a.center_x.total_cmp(&b.center_x));
 
     // Split rows only when the complete cluster cannot fit into one.
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    let mut row: Vec<usize> = Vec::new();
+    let mut rows: Vec<std::ops::Range<usize>> = Vec::with_capacity(prepared.len());
+    let mut row_start = 0usize;
     let mut used = 0.0;
     for (position, item) in prepared.iter().enumerate() {
-        let mut extra = item.width + if row.is_empty() { 0.0 } else { gap };
-        if !row.is_empty() && used + extra > available {
-            rows.push(std::mem::take(&mut row));
+        let empty_row = position == row_start;
+        let mut extra = item.width + if empty_row { 0.0 } else { gap };
+        if !empty_row && used + extra > available {
+            rows.push(row_start..position);
+            row_start = position;
             used = 0.0;
             extra = item.width;
         }
-        row.push(position);
         used += extra;
     }
-    if !row.is_empty() {
-        rows.push(row);
+    if row_start < prepared.len() {
+        rows.push(row_start..prepared.len());
     }
 
     let mut result: Vec<Rect> = vec![(0.0, 0.0, 0.0, 0.0); labels.len()];
@@ -475,11 +542,13 @@ fn skewt_layout_surface_labels_core(
         })
     };
 
-    let mut placed_rows: Vec<(f64, f64)> = Vec::new();
-    for (row_index, current) in rows.iter().enumerate() {
+    let mut placed_rows: Vec<(f64, f64)> = Vec::with_capacity(rows.len());
+    let mut lefts: Vec<f64> = Vec::new();
+    for (row_index, row_range) in rows.iter().cloned().enumerate() {
+        let current = &prepared[row_range];
         let row_height = current
             .iter()
-            .map(|&position| prepared[position].height)
+            .map(|item| item.height)
             .reduce(py_max)
             .unwrap_or_default();
         let row_top = if row_index == 0 {
@@ -514,7 +583,9 @@ fn skewt_layout_surface_labels_core(
                 None => {
                     // Search every remaining bounded vertical slot, nearest
                     // the preferred surface-label row first.
-                    let mut slot_candidates: Vec<f64> = vec![top_limit];
+                    let mut slot_candidates: Vec<f64> =
+                        Vec::with_capacity(1 + placed_rows.len() * 2);
+                    slot_candidates.push(top_limit);
                     for &(other_top, other_height) in &placed_rows {
                         slot_candidates.push(other_top - gap - row_height);
                         slot_candidates.push(other_top + other_height + gap);
@@ -573,42 +644,32 @@ fn skewt_layout_surface_labels_core(
 
         // Preferred left positions, then forward, backward, and forward
         // passes that keep the row inside the plot.
-        let desired: Vec<f64> = current
-            .iter()
-            .map(|&position| {
-                py_min(
-                    py_max(prepared[position].preferred.0, left_limit),
-                    right_limit - prepared[position].width,
-                )
-            })
-            .collect();
-        let mut lefts: Vec<f64> = Vec::with_capacity(current.len());
+        lefts.clear();
         let mut cursor = left_limit;
-        for (position, &item) in current.iter().enumerate() {
-            let left = py_max(desired[position], cursor);
+        for item in current {
+            let desired = py_min(
+                py_max(item.preferred.0, left_limit),
+                right_limit - item.width,
+            );
+            let left = py_max(desired, cursor);
             lefts.push(left);
-            cursor = left + prepared[item].width + gap;
+            cursor = left + item.width + gap;
         }
         let mut cursor = right_limit;
-        for position in (0..current.len()).rev() {
-            let item = current[position];
-            lefts[position] = py_min(lefts[position], cursor - prepared[item].width);
-            cursor = lefts[position] - gap;
+        for (left, item) in lefts.iter_mut().zip(current.iter()).rev() {
+            *left = py_min(*left, cursor - item.width);
+            cursor = *left - gap;
         }
         let mut cursor = left_limit;
-        for (position, &item) in current.iter().enumerate() {
-            lefts[position] = py_max(lefts[position], cursor);
-            cursor = lefts[position] + prepared[item].width + gap;
-        }
-
-        for (position, &item) in current.iter().enumerate() {
-            let label = &prepared[item];
+        for (left, item) in lefts.iter_mut().zip(current.iter()) {
+            *left = py_max(*left, cursor);
+            cursor = *left + item.width + gap;
             let mut top = row_top;
             if direction < 0.0 {
                 // Bottom-align mixed font heights within an upward row.
-                top += row_height - label.height;
+                top += row_height - item.height;
             }
-            result[label.index] = (lefts[position], top, label.width, label.height);
+            result[item.index] = (*left, top, item.width, item.height);
         }
     }
     result
@@ -1008,12 +1069,12 @@ mod tests {
         // Like Python's sorted(candidates, key=lambda point: (dist, index)).
         assert_eq!(
             projection_candidates(80.0, 50.0, (1.0, 1.0, 151.0, 97.0), 6.0),
-            vec![(80.0, 105.0), (80.0, -7.0), (159.0, 50.0), (-7.0, 50.0)]
+            [(80.0, 105.0), (80.0, -7.0), (159.0, 50.0), (-7.0, 50.0)]
         );
         // Equal distances keep the candidate's original order.
         assert_eq!(
             projection_candidates(60.0, 60.0, (10.0, 10.0, 100.0, 100.0), 6.0),
-            vec![(108.0, 60.0), (60.0, 108.0), (2.0, 60.0), (60.0, 2.0)]
+            [(108.0, 60.0), (60.0, 108.0), (2.0, 60.0), (60.0, 2.0)]
         );
     }
 
@@ -1219,5 +1280,36 @@ mod tests {
             split("5 J/kg/m"),
             Some(("5".to_string(), " J/kg/m".to_string()))
         );
+    }
+
+    #[test]
+    fn hodo_prepare_and_markers_cover_fast_paths_and_boundaries() {
+        // Ascending non-deduped input matches reversed descending input with duplicate knots.
+        let asc_h = [0.0, 1000.0, 3000.0, 6000.0];
+        let asc_u = [-0.0, 10.0, 30.0, 60.0];
+        let asc_v = [0.0, 5.0, 15.0, 30.0];
+        let desc_h = [6000.0, 3000.0, 1000.0, 1000.0, 0.0];
+        let desc_u = [60.0, 30.0, 10.0, 99.0, -0.0];
+        let desc_v = [30.0, 15.0, 5.0, 99.0, 0.0];
+        let targets = [0.0, 1000.0, 2000.0, 6000.0];
+
+        let asc = prepare_height_wind_samples_core(&asc_h, &asc_u, &asc_v, &targets);
+        let desc = prepare_height_wind_samples_core(&desc_h, &desc_u, &desc_v, &targets);
+        assert_eq!(asc, desc);
+        // First-sample fast path (level <= first_height) keeps -0.0 bit pattern verbatim.
+        assert_eq!(asc[0].2.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(asc[2], ("2".to_string(), 2000.0, 20.0, 10.0));
+
+        // Well-spaced markers pass candidate-0 fast path without changing coordinates.
+        let spaced = vec![
+            ("1".to_string(), 1000.0, 50.0, 50.0),
+            ("3".to_string(), 3000.0, 120.0, 120.0),
+            ("6".to_string(), 6000.0, 200.0, 80.0),
+        ];
+        let layout = layout_height_level_markers_core(&spaced, (0.0, 0.0, 300.0, 300.0), &[], 6.0);
+        assert_eq!(layout.len(), 3);
+        assert_eq!((layout[0].4, layout[0].5), (50.0, 50.0));
+        assert_eq!((layout[1].4, layout[1].5), (120.0, 120.0));
+        assert_eq!((layout[2].4, layout[2].5), (200.0, 80.0));
     }
 }

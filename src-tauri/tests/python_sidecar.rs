@@ -291,3 +291,80 @@ async fn real_sidecar_serves_the_bundled_catalogue_and_shuts_down_cleanly() {
     }
     let _ = std::fs::remove_dir(&working_dir);
 }
+
+#[tokio::test]
+async fn bridge_handles_late_numeric_cancel_and_preserves_threshold_metric_keys() {
+    let Ok(interpreter) = sharppy_reimagined_lib::python::interpreter::discover_from_environment(
+        &std::path::PathBuf::new(),
+    ) else {
+        return;
+    };
+    let mut child = tokio::process::Command::new(&interpreter)
+        .args(["-I", "-u", "-X", "utf8", "-m", "sharpmod.bridge"])
+        .current_dir(sharppy_reimagined_lib::python::interpreter::repo_root())
+        .env("SHARPMOD_BACKEND", "rust")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    for (id, method, params) in [
+        (1, "hello", json!({"protocol_version": 1})),
+        (2, "thresholds.metrics", json!({})),
+        (3, "cancel", json!({"id": 2})),
+        (4, "health", json!({})),
+        (5, "shutdown", json!({})),
+    ] {
+        let frame = json!({"id": id, "method": method, "params": params});
+        stdin
+            .write_all(format!("{frame}\n").as_bytes())
+            .await
+            .unwrap();
+        stdin.flush().await.unwrap();
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(30), stdout.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        let response: serde_json::Value = serde_json::from_str(&line).expect("bridge JSON");
+        assert_eq!(response["id"], id, "method={method} resp={response}");
+        assert!(
+            response.get("result").is_some(),
+            "method={method} resp={response}"
+        );
+        if method == "cancel" {
+            assert_eq!(response["result"]["ok"], true);
+        }
+    }
+    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success());
+
+    let output = tokio::process::Command::new(&interpreter)
+        .args([
+            "-I",
+            "-u",
+            "-X",
+            "utf8",
+            "-c",
+            "import json, sys; from sharpmod.bridge.public import public_result; \
+payload={'definition':{'name':'T','conditions':[{'metric':'stp_cin','label':'STP','units':'','operator':'>=','low':1.0,'high':None}]},'definition_summary':'s','requested_member_count':1,'qualifying_member_count':1,'nonqualifying_member_count':0,'not_loaded_member_count':0,'reconciles':True,'cancelled':False,'agreement':'1/1','coverage':'1/1','agreement_fraction':1.0,'members':[{'member':'p01','state':'qualifying','state_label':'qualifies','satisfied':True,'values':{'stp_cin':1.5}}]}; \
+out=public_result('evaluate_threshold', payload); \
+assert 'stp_cin' in out['members'][0]['values'], out",
+        ])
+        .current_dir(sharppy_reimagined_lib::python::interpreter::repo_root())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

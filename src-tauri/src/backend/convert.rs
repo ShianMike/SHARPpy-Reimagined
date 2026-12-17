@@ -128,25 +128,40 @@ pub(crate) fn decode_standard_base64(encoded: &str) -> Result<Vec<u8>, base64::D
     }
 }
 
-/// Decode into one binary frame; return its body offset for the caller's validation.
-pub fn shrf_frame<H: serde::Serialize>(
+fn shrf_header_prefix<H: serde::Serialize>(
     header: &H,
-    encoded: &str,
+    body_capacity: usize,
 ) -> Result<(Vec<u8>, usize), String> {
-    use base64::Engine as _;
-    let mut json = serde_json::to_vec(header).unwrap_or_default();
+    let mut json = serde_json::to_vec(header).map_err(|e| format!("header: {e}"))?;
     while !(SHRF_FIXED + json.len()).is_multiple_of(8) {
         json.push(b' ');
     }
-    let length = u32::try_from(json.len()).unwrap_or(u32::MAX);
-    let mut out =
-        Vec::with_capacity(SHRF_FIXED + json.len() + base64::decoded_len_estimate(encoded.len()));
+    let length = u32::try_from(json.len()).map_err(|_| "header too large".to_owned())?;
+    let mut out = Vec::with_capacity(SHRF_FIXED + json.len() + body_capacity);
     out.extend_from_slice(b"SHRF");
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&length.to_le_bytes());
     out.extend_from_slice(&json);
     let body_offset = out.len();
+    Ok((out, body_offset))
+}
+
+/// Encode raw bytes into one SHRF v1 binary frame with an 8-byte aligned body.
+pub fn shrf_frame_bytes<H: serde::Serialize>(header: &H, body: &[u8]) -> Result<Vec<u8>, String> {
+    let (mut out, _) = shrf_header_prefix(header, body.len())?;
+    out.extend_from_slice(body);
+    Ok(out)
+}
+
+/// Decode into one binary frame; return its body offset for the caller's validation.
+pub fn shrf_frame<H: serde::Serialize>(
+    header: &H,
+    encoded: &str,
+) -> Result<(Vec<u8>, usize), String> {
+    use base64::Engine as _;
+    let (mut out, body_offset) =
+        shrf_header_prefix(header, base64::decoded_len_estimate(encoded.len()))?;
     if base64_simd::STANDARD
         .decode_append(encoded, &mut out)
         .is_err()
@@ -250,5 +265,20 @@ mod tests {
             dropped_count: 0,
         };
         assert_eq!(catalog(result).stations.len(), 1);
+    }
+
+    #[test]
+    fn shrf_frame_bytes_aligns_every_header_length_to_8_bytes() {
+        for pad in 0..8 {
+            let header = "x".repeat(pad);
+            let frame = shrf_frame_bytes(&header, b"PNG_DATA").unwrap();
+            assert_eq!(&frame[..8], b"SHRF\x01\x00\x00\x00");
+            let len = u32::from_le_bytes([frame[8], frame[9], frame[10], frame[11]]) as usize;
+            assert!((SHRF_FIXED + len).is_multiple_of(8), "pad={pad} len={len}");
+            assert_eq!(&frame[SHRF_FIXED + len..], b"PNG_DATA");
+            let decoded: String =
+                serde_json::from_slice(&frame[SHRF_FIXED..SHRF_FIXED + len]).unwrap();
+            assert_eq!(decoded, header);
+        }
     }
 }

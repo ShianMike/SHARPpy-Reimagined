@@ -50,6 +50,11 @@ impl Router {
         }
         if matches!(cache, "outlooks" | "all") {
             sharpmod_weather::spc_outlook::client().clear();
+            sharpmod_weather::wpc_outlook::client().clear();
+            sharpmod_weather::wpc_winter_outlook::client().clear();
+        }
+        if matches!(cache, "observations" | "all") {
+            sharpmod_weather::reports::clear_cache();
         }
         Ok(result)
     }

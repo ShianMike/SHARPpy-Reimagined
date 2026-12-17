@@ -2,7 +2,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-pub use super::convert::shrf_frame;
+pub use super::convert::{shrf_frame, shrf_frame_bytes};
 pub use super::outlook_ops::{OP_OUTLOOK, OP_WPC_OUTLOOK};
 use serde_json::json;
 

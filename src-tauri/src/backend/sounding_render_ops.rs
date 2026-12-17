@@ -25,6 +25,7 @@ impl Router {
         image_mode: ImageMode,
         view: Value,
         color_style: SoundingColorStyle,
+        request_id: Option<&str>,
     ) -> Result<Value, BackendError> {
         let context = ErrorContext::new(
             "render_sounding_view",
@@ -38,14 +39,18 @@ impl Router {
             ));
         }
         let measure_wind = view.get("measureWind").and_then(Value::as_bool) == Some(true);
+        let mut params = json!({
+            "sounding_id": sounding_id, "parcel": parcel.as_str(),
+            "image_mode": image_mode.as_str(), "view": view, "color_style": color_style,
+        });
+        if let Some(id) = request_id {
+            params["request_id"] = json!(id);
+        }
         let result = self
             .call::<sharpmod_weather::bridge_cache::LiteralValue>(
                 &context,
                 "soundings.view",
-                json!({
-                    "sounding_id": sounding_id, "parcel": parcel.as_str(),
-                    "image_mode": image_mode.as_str(), "view": view, "color_style": color_style,
-                }),
+                params,
                 RENDER_TIMEOUT,
             )
             .await?

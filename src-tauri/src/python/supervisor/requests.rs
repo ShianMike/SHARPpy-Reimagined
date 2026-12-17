@@ -54,7 +54,9 @@ impl Supervisor {
         params: Value,
         limit: Duration,
     ) -> Result<Value, BridgeFailure> {
-        self.request_typed(method, params, limit).await
+        self.request_typed::<sharpmod_weather::bridge_cache::LiteralValue>(method, params, limit)
+            .await
+            .map(|value| value.0)
     }
 
     /// Sends one request and decodes its result payload directly into `T` without
@@ -230,8 +232,10 @@ impl Supervisor {
         };
         let pending = inner
             .pending
-            .remove(&id)
-            .filter(|p| p.generation == generation);
+            .get(&id)
+            .is_some_and(|p| p.generation == generation)
+            .then(|| inner.pending.remove(&id))
+            .flatten();
         let Some(pending) = pending else {
             let method = inner
                 .timed_out

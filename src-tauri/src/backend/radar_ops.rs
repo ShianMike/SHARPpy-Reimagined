@@ -1,6 +1,6 @@
 //! Radar volume/directory checks shared by both tilt pickers and preloading.
 
-use crate::backend::map_ops::{context, key_ok, shrf_frame, time_ok};
+use crate::backend::map_ops::{context, key_ok, shrf_frame, shrf_frame_bytes, time_ok};
 use crate::backend::router::Router;
 use crate::backend::sounding_ops::{invalid, rejected};
 use crate::dto::map::{RadarFrameHeader, RadarSiteCatalogPublic};
@@ -185,14 +185,8 @@ impl Router {
             attribution: frame.attribution.clone(),
             source_url: frame.source_url.clone(),
         };
-        let json = serde_json::to_vec(&header)
-            .map_err(|reason| rejected(&context, "radar.mosaic", reason.to_string()))?;
-        let mut bytes = Vec::with_capacity(12 + json.len() + frame.png_bytes.len());
-        bytes.extend_from_slice(b"SHRF\x01\x00\x00\x00");
-        bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&json);
-        bytes.extend_from_slice(&frame.png_bytes);
-        Ok(bytes)
+        shrf_frame_bytes(&header, &frame.png_bytes)
+            .map_err(|reason| rejected(&context, "radar.mosaic", reason))
     }
 
     /// One antenna's own frame, pinned by site id or served for a map point.

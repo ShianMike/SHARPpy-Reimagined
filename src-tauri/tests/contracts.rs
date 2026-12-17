@@ -1405,3 +1405,24 @@ fn direct_decode_preserves_every_padding_length_and_rejects_noncanonical_base64(
         );
     }
 }
+
+#[test]
+fn threshold_evaluation_preserves_underscored_diagnostic_keys() {
+    use sharppy_reimagined_lib::dto::thresholds::ThresholdEvaluation;
+
+    let mut raw = value("bridge/soundings/threshold.result.example.json");
+    raw["definition"]["conditions"][0]["metric"] = serde_json::json!("stp_cin");
+    let first_obj = raw["members"][0]["values"].as_object_mut().unwrap();
+    let val = first_obj.remove("mlcape").unwrap();
+    first_obj.insert("stp_cin".into(), val);
+    for m in raw["members"].as_array_mut().unwrap().iter_mut().skip(1) {
+        let obj = m["values"].as_object_mut().unwrap();
+        let v = obj.remove("mlcape").unwrap();
+        obj.insert("stp_cin".into(), v);
+    }
+    let public: ThresholdEvaluation = serde_json::from_value(raw).unwrap();
+    public.validate().unwrap();
+    assert!(public.members[0].values.contains_key("stp_cin"));
+    let serialized = serde_json::to_value(&public).unwrap();
+    assert!(serialized["members"][0]["values"].get("stp_cin").is_some());
+}

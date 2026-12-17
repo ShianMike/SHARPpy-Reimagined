@@ -38,6 +38,7 @@ async fn check(router: &Router, sample: PathBuf) -> Result<Value, BackendError> 
             ImageMode::Hd,
             json!({"mode": "winter", "edits": []}),
             SoundingColorStyle::Standard,
+            None,
         )
         .await?;
     // The interactive Winter renderer exercises the frozen QtSvg import.

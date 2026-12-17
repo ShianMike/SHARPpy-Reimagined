@@ -9,7 +9,7 @@
 
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-use crate::backend::map_ops::{context, time_ok};
+use crate::backend::map_ops::{context, shrf_frame_bytes, time_ok};
 use crate::backend::router::Router;
 use crate::backend::sounding_ops::{invalid, rejected};
 use crate::dto::models::Bounds as DtoBounds;
@@ -87,13 +87,7 @@ impl Router {
             attribution: frame.attribution,
             source_url: frame.source_url,
         };
-        let json = serde_json::to_vec(&header)
-            .map_err(|reason| rejected(&context, "satellite.goes", reason.to_string()))?;
-        let mut bytes = Vec::with_capacity(12 + json.len() + frame.png_bytes.len());
-        bytes.extend_from_slice(b"SHRF\x01\x00\x00\x00");
-        bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&json);
-        bytes.extend_from_slice(&frame.png_bytes);
-        Ok(bytes)
+        shrf_frame_bytes(&header, &frame.png_bytes)
+            .map_err(|reason| rejected(&context, "satellite.goes", reason))
     }
 }

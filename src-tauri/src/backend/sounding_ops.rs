@@ -269,6 +269,7 @@ impl Router {
     pub async fn sounding_analysis(
         &self,
         sounding_id: &str,
+        request_id: Option<&str>,
     ) -> Result<SoundingAnalysis, BackendError> {
         let context = ErrorContext::new(
             OP_ANALYSIS,
@@ -278,13 +279,12 @@ impl Router {
         if !sounding_id_ok(sounding_id) {
             return Err(invalid(&context, BAD_ID));
         }
+        let mut params = json!({ "sounding_id": sounding_id });
+        if let Some(id) = request_id {
+            params["request_id"] = json!(id);
+        }
         let analysis: SoundingAnalysis = self
-            .call(
-                &context,
-                "soundings.analysis",
-                json!({ "sounding_id": sounding_id }),
-                ANALYSIS_TIMEOUT,
-            )
+            .call(&context, "soundings.analysis", params, ANALYSIS_TIMEOUT)
             .await?;
         analysis
             .validate()

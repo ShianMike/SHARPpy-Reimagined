@@ -168,3 +168,189 @@ fn cleanup_preserves_neighboring_ids_and_refuses_unsafe_cache_ids() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn sounding_entries_lru_retention_and_errors_match_e898e956_reference() {
+    struct RefRegistry {
+        maximum: usize,
+        profiles: VecDeque<(String, usize)>,
+        retained: std::collections::HashSet<String>,
+    }
+    impl RefRegistry {
+        fn add(&mut self, id: &str, token: usize) -> Result<(), &'static str> {
+            if id.is_empty()
+                || id.len() > 64
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return Err("invalid cache-owned sounding ID");
+            }
+            if let Some(pos) = self.profiles.iter().position(|(k, _)| k == id) {
+                if self.profiles[pos].1 != token {
+                    return Err("a different sounding already owns this ID");
+                }
+                let same = self.profiles.remove(pos).unwrap();
+                self.profiles.push_back(same);
+                return Ok(());
+            }
+            if self.profiles.len() >= self.maximum
+                && self.profiles.iter().all(|(k, _)| self.retained.contains(k))
+            {
+                return Err("sounding cache is full of retained profiles");
+            }
+            self.profiles.push_back((id.to_owned(), token));
+            if self.profiles.len() > self.maximum {
+                let pos = self
+                    .profiles
+                    .iter()
+                    .position(|(k, _)| !self.retained.contains(k))
+                    .unwrap();
+                self.profiles.remove(pos);
+            }
+            Ok(())
+        }
+        fn get(&mut self, id: &str) -> Result<usize, String> {
+            let pos = self
+                .profiles
+                .iter()
+                .position(|(k, _)| k == id)
+                .ok_or_else(|| id.to_owned())?;
+            let entry = self.profiles.remove(pos).unwrap();
+            let tok = entry.1;
+            self.profiles.push_back(entry);
+            Ok(tok)
+        }
+        fn retain(&mut self, ids: Vec<String>) -> Result<(), &'static str> {
+            if ids.len() > self.maximum.min(24) {
+                return Err("too many retained sounding IDs");
+            }
+            for id in &ids {
+                if id.is_empty()
+                    || id.len() > 64
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    return Err("invalid cache-owned sounding ID");
+                }
+            }
+            self.retained = ids
+                .into_iter()
+                .filter(|id| self.profiles.iter().any(|(k, _)| k == id))
+                .collect();
+            Ok(())
+        }
+        fn ids(&self) -> Vec<String> {
+            self.profiles.iter().map(|(k, _)| k.clone()).collect()
+        }
+    }
+
+    let _guard = crate::lock_python_backend_test();
+    Python::initialize();
+    let root = std::env::temp_dir().join(format!(
+        "sounding-parity-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let renders = root.join("renders");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&renders).unwrap();
+
+    Python::attach(|py| -> PyResult<()> {
+        let cls = PyModule::from_code(
+            py,
+            c"
+class DummyEntry:
+    def __init__(self, sounding_id, token):
+        self.sounding_id = sounding_id
+        self.token = token
+",
+            c"dummy_entry.py",
+            c"dummy_entry",
+        )?
+        .getattr("DummyEntry")?;
+
+        let cache = SoundingEntries::new(root.clone(), renders.clone(), 3)?;
+        let mut reference = RefRegistry {
+            maximum: 3,
+            profiles: VecDeque::new(),
+            retained: std::collections::HashSet::new(),
+        };
+        let mut pool: std::collections::HashMap<usize, Py<PyAny>> =
+            std::collections::HashMap::new();
+        for (tok, id) in [
+            (1, "alpha"),
+            (2, "alpha"),
+            (3, "beta_2"),
+            (4, "gamma-3"),
+            (5, "delta"),
+            (6, "epsilon"),
+            (7, "bad/id"),
+            (8, ""),
+        ] {
+            pool.insert(tok, cls.call1((id, tok))?.unbind());
+        }
+
+        for tok in [1, 1, 2, 7, 8, 3, 4] {
+            let obj = pool[&tok].bind(py);
+            let id: String = obj.getattr("sounding_id")?.extract()?;
+            let r = reference.add(&id, tok);
+            let o = cache.add(py, obj);
+            match (r, o) {
+                (Ok(()), Ok(())) => {}
+                (Err(msg), Err(err)) => assert_eq!(err.value(py).to_string(), msg),
+                (lhs, rhs) => panic!("add mismatch tok={tok}: ref={lhs:?} opt={rhs:?}"),
+            }
+            assert_eq!(cache.ids(), reference.ids());
+        }
+
+        for retain_set in [
+            vec![
+                "alpha".to_string(),
+                "alpha".to_string(),
+                "ghost".to_string(),
+            ],
+            vec![
+                "alpha".to_string(),
+                "beta_2".to_string(),
+                "gamma-3".to_string(),
+            ],
+            vec!["a".into(), "b".into(), "c".into(), "d".into()],
+            vec!["alpha".to_string()],
+        ] {
+            let r = reference.retain(retain_set.clone());
+            let o = cache.retain(retain_set);
+            match (r, o) {
+                (Ok(()), Ok(())) => {}
+                (Err(msg), Err(err)) => assert_eq!(err.value(py).to_string(), msg),
+                (lhs, rhs) => panic!("retain mismatch: ref={lhs:?} opt={rhs:?}"),
+            }
+        }
+
+        for q in ["gamma-3", "gamma-3", "alpha", "missing", "beta_2"] {
+            let r = reference.get(q);
+            let o = cache.get(py, q);
+            match (r, o) {
+                (Ok(rt), Ok(obj)) => {
+                    assert_eq!(obj.bind(py).getattr("token")?.extract::<usize>()?, rt);
+                }
+                (Err(_), Err(err)) => {
+                    assert!(err.is_instance_of::<PyKeyError>(py));
+                }
+                (lhs, rhs) => panic!("get mismatch q={q}: ref={lhs:?} opt={rhs:?}"),
+            }
+            assert_eq!(cache.ids(), reference.ids());
+        }
+
+        for tok in [5, 6] {
+            let obj = pool[&tok].bind(py);
+            let id: String = obj.getattr("sounding_id")?.extract()?;
+            assert_eq!(reference.add(&id, tok).is_ok(), cache.add(py, obj).is_ok());
+            assert_eq!(cache.ids(), reference.ids());
+        }
+        Ok(())
+    })
+    .unwrap();
+    let _ = fs::remove_dir_all(root);
+}

@@ -17,6 +17,18 @@ struct Projection {
     bounds: [f64; 4],
 }
 
+#[derive(Clone, Copy)]
+struct PreparedProjection {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+    west: f64,
+    north: f64,
+    span_x: f64,
+    span_y: f64,
+}
+
 impl Projection {
     fn validate(self) -> Result<Self, &'static str> {
         if !self.rect.into_iter().chain(self.bounds).all(f64::is_finite)
@@ -28,18 +40,41 @@ impl Projection {
         Ok(self)
     }
 
-    fn point(self, lon: f64, lat: f64) -> (f64, f64) {
+    fn prepare(self) -> PreparedProjection {
         let [left, top, width, height] = self.rect;
         let [west, south, east, north] = self.bounds;
+        PreparedProjection {
+            left,
+            top,
+            width,
+            height,
+            west,
+            north,
+            span_x: east - west,
+            span_y: north - south,
+        }
+    }
+
+    #[cfg(test)]
+    fn point(self, lon: f64, lat: f64) -> (f64, f64) {
+        self.prepare().point(lon, lat)
+    }
+}
+
+impl PreparedProjection {
+    #[inline(always)]
+    fn point(self, lon: f64, lat: f64) -> (f64, f64) {
         (
-            left + (lon - west) / (east - west) * width,
-            top + (north - lat) / (north - south) * height,
+            self.left + (lon - self.west) / self.span_x * self.width,
+            self.top + (self.north - lat) / self.span_y * self.height,
         )
     }
 }
 
 struct Entry {
     projection: Projection,
+    lines_exact: bool,
+    lines_len: usize,
     lines: Py<PyTuple>,
     constructor: Py<PyAny>,
     paths: Vec<Py<PyAny>>,
@@ -51,6 +86,66 @@ struct Entry {
 struct LocatorPaths {
     entries: VecDeque<Entry>,
     points: usize,
+}
+
+#[inline(always)]
+fn extract_lon_lat(item: &Bound<'_, PyAny>) -> PyResult<(f64, f64)> {
+    if let Ok(pair) = item.cast_exact::<PyTuple>() {
+        if pair.len() == 2 {
+            let a = pair.get_item(0)?;
+            let b = pair.get_item(1)?;
+            if let (Ok(fa), Ok(fb)) = (
+                a.cast_exact::<pyo3::types::PyFloat>(),
+                b.cast_exact::<pyo3::types::PyFloat>(),
+            ) {
+                return Ok((fa.value(), fb.value()));
+            }
+        }
+    } else if let Ok(pair) = item.cast_exact::<pyo3::types::PyList>() {
+        if pair.len() == 2 {
+            let a = pair.get_item(0)?;
+            let b = pair.get_item(1)?;
+            if let (Ok(fa), Ok(fb)) = (
+                a.cast_exact::<pyo3::types::PyFloat>(),
+                b.cast_exact::<pyo3::types::PyFloat>(),
+            ) {
+                return Ok((fa.value(), fb.value()));
+            }
+        }
+    }
+    item.extract::<(f64, f64)>()
+}
+
+pub(crate) fn normalize_location_label(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(140));
+    let mut chars_written = 0_usize;
+    for word in raw.split_whitespace() {
+        if chars_written > 0 {
+            if chars_written >= 140 {
+                break;
+            }
+            out.push(' ');
+            chars_written += 1;
+        }
+        let remaining = 140 - chars_written;
+        if remaining == 0 {
+            break;
+        }
+        if word.is_ascii() {
+            let take = word.len().min(remaining);
+            out.push_str(&word[..take]);
+            chars_written += take;
+        } else {
+            for ch in word.chars().take(remaining) {
+                out.push(ch);
+                chars_written += 1;
+            }
+        }
+        if chars_written >= 140 {
+            break;
+        }
+    }
+    out
 }
 
 #[pyfunction(pass_module)]
@@ -69,32 +164,45 @@ fn draw_locator_lines(
     let py = module.py();
     let projection = Projection {
         rect: [
-            rect.call_method0("left")?.extract()?,
-            rect.call_method0("top")?.extract()?,
-            rect.call_method0("width")?.extract()?,
-            rect.call_method0("height")?.extract()?,
+            rect.call_method0(pyo3::intern!(py, "left"))?.extract()?,
+            rect.call_method0(pyo3::intern!(py, "top"))?.extract()?,
+            rect.call_method0(pyo3::intern!(py, "width"))?.extract()?,
+            rect.call_method0(pyo3::intern!(py, "height"))?.extract()?,
         ],
         bounds,
     }
     .validate()
     .map_err(PyValueError::new_err)?;
-    let pen = qtgui
-        .getattr("QPen")?
-        .call1((qtgui.getattr("QColor")?.call1((color,))?, width))?;
-    pen.call_method1("setCosmetic", (true,))?;
-    painter.call_method1("setPen", (pen,))?;
-    painter.call_method1("setBrush", (qtcore.getattr("Qt")?.getattr("NoBrush")?,))?;
-    let constructor = qtgui.getattr("QPainterPath")?;
-    let owner = module.getattr("_locator_paths")?;
+    let qpen = qtgui.getattr(pyo3::intern!(py, "QPen"))?;
+    let qcolor = qtgui
+        .getattr(pyo3::intern!(py, "QColor"))?
+        .call1((color,))?;
+    let pen = qpen.call1((qcolor, width))?;
+    pen.call_method1(pyo3::intern!(py, "setCosmetic"), (true,))?;
+    painter.call_method1(pyo3::intern!(py, "setPen"), (pen,))?;
+    let no_brush = qtcore
+        .getattr(pyo3::intern!(py, "Qt"))?
+        .getattr(pyo3::intern!(py, "NoBrush"))?;
+    painter.call_method1(pyo3::intern!(py, "setBrush"), (no_brush,))?;
+    let constructor = qtgui.getattr(pyo3::intern!(py, "QPainterPath"))?;
+    let owner = module.getattr(pyo3::intern!(py, "_locator_paths"))?;
     let mut cache = owner.cast::<LocatorPaths>()?.borrow_mut();
+    let lines_exact = lines.cast_exact::<PyTuple>().is_ok();
+    let lines_len = lines.len();
     let mut hit = None;
     for (index, entry) in cache.entries.iter().enumerate() {
-        if entry.projection == projection
-            && entry.constructor.bind(py).is(&constructor)
-            && entry.lines.bind(py).eq(lines)?
-        {
-            hit = Some(index);
-            break;
+        if entry.projection == projection && entry.constructor.bind(py).is(&constructor) {
+            let cached_lines = entry.lines.bind(py);
+            let matches = if lines_exact && entry.lines_exact {
+                entry.lines_len == lines_len
+                    && (cached_lines.is(lines) || cached_lines.eq(lines)?)
+            } else {
+                cached_lines.eq(lines)?
+            };
+            if matches {
+                hit = Some(index);
+                break;
+            }
         }
     }
     let entry = if let Some(index) = hit {
@@ -102,33 +210,64 @@ fn draw_locator_lines(
         cache.points -= entry.points;
         entry
     } else {
-        let mut paths = Vec::with_capacity(lines.len());
+        let prepared = projection.prepare();
+        let move_to_name = pyo3::intern!(py, "moveTo");
+        let line_to_name = pyo3::intern!(py, "lineTo");
+        let mut paths = Vec::with_capacity(lines_len);
         let mut points = 0;
         for line in lines.iter() {
             let path = constructor.call0()?;
-            let move_to = path.getattr("moveTo")?;
-            let line_to = path.getattr("lineTo")?;
-            for (index, point) in line.try_iter()?.enumerate() {
-                let (lon, lat): (f64, f64) = point?.extract()?;
-                let position = projection.point(lon, lat);
-                if index == 0 {
-                    move_to.call1(position)?;
-                } else {
-                    line_to.call1(position)?;
+            if let Ok(tuple_pts) = line.cast_exact::<PyTuple>() {
+                for (index, point) in tuple_pts.iter().enumerate() {
+                    let (lon, lat) = extract_lon_lat(&point)?;
+                    let position = prepared.point(lon, lat);
+                    if index == 0 {
+                        path.call_method1(move_to_name, position)?;
+                    } else {
+                        path.call_method1(line_to_name, position)?;
+                    }
+                    points += 1;
                 }
-                points += 1;
+            } else if let Ok(list_pts) = line.cast_exact::<pyo3::types::PyList>() {
+                let mut index = 0;
+                while index < list_pts.len() {
+                    let point = list_pts.get_item(index)?;
+                    let (lon, lat) = extract_lon_lat(&point)?;
+                    let position = prepared.point(lon, lat);
+                    if index == 0 {
+                        path.call_method1(move_to_name, position)?;
+                    } else {
+                        path.call_method1(line_to_name, position)?;
+                    }
+                    points += 1;
+                    index += 1;
+                }
+            } else {
+                for (index, point) in line.try_iter()?.enumerate() {
+                    let point = point?;
+                    let (lon, lat) = extract_lon_lat(&point)?;
+                    let position = prepared.point(lon, lat);
+                    if index == 0 {
+                        path.call_method1(move_to_name, position)?;
+                    } else {
+                        path.call_method1(line_to_name, position)?;
+                    }
+                    points += 1;
+                }
             }
             paths.push(path.unbind());
         }
         Entry {
             projection,
+            lines_exact,
+            lines_len,
             lines: lines.clone().unbind(),
             constructor: constructor.unbind(),
             paths,
             points,
         }
     };
-    let draw = painter.getattr("drawPath")?;
+    let draw = painter.getattr(pyo3::intern!(py, "drawPath"))?;
     for path in &entry.paths {
         draw.call1((path.bind(py),))?;
     }
@@ -150,19 +289,21 @@ fn sounding_locator_bounds<'py>(
     py: Python<'py>,
     sw: &Bound<'py, PyAny>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let hodo = sw.getattr("hodo")?;
+    let hodo = sw.getattr(pyo3::intern!(py, "hodo"))?;
     let point = PyModule::import(py, "qtpy.QtCore")?
-        .getattr("QPoint")?
+        .getattr(pyo3::intern!(py, "QPoint"))?
         .call1((0, 0))?;
-    let origin = hodo.call_method1("mapTo", (sw, point))?;
-    let root_width: f64 = sw.call_method0("width")?.extract()?;
-    let root_height: f64 = sw.call_method0("height")?.extract()?;
-    let left: f64 = origin.call_method0("x")?.extract()?;
-    let top: f64 = origin.call_method0("y")?.extract()?;
-    let width: f64 = hodo.call_method0("width")?.extract()?;
-    let height: f64 = hodo.call_method0("height")?.extract()?;
-    let frame_left: f64 = hodo.getattr("tlx")?.extract()?;
-    let frame_top: f64 = hodo.getattr("tly")?.extract()?;
+    let origin = hodo.call_method1(pyo3::intern!(py, "mapTo"), (sw, point))?;
+    let width_name = pyo3::intern!(py, "width");
+    let height_name = pyo3::intern!(py, "height");
+    let root_width: f64 = sw.call_method0(width_name)?.extract()?;
+    let root_height: f64 = sw.call_method0(height_name)?.extract()?;
+    let left: f64 = origin.call_method0(pyo3::intern!(py, "x"))?.extract()?;
+    let top: f64 = origin.call_method0(pyo3::intern!(py, "y"))?.extract()?;
+    let width: f64 = hodo.call_method0(width_name)?.extract()?;
+    let height: f64 = hodo.call_method0(height_name)?.extract()?;
+    let frame_left: f64 = hodo.getattr(pyo3::intern!(py, "tlx"))?.extract()?;
+    let frame_top: f64 = hodo.getattr(pyo3::intern!(py, "tly"))?.extract()?;
     let Some(inset) = inset_bounds(
         [left, top, width, height],
         [frame_left, frame_top],
@@ -171,30 +312,34 @@ fn sounding_locator_bounds<'py>(
         return Ok(None);
     };
     let result = PyDict::new(py);
-    for (key, value) in ["left", "top", "right", "bottom"].into_iter().zip(inset) {
+    for (key, value) in [
+        pyo3::intern!(py, "left"),
+        pyo3::intern!(py, "top"),
+        pyo3::intern!(py, "right"),
+        pyo3::intern!(py, "bottom"),
+    ]
+    .into_iter()
+    .zip(inset)
+    {
         result.set_item(key, value)?;
     }
     // The renderer has already resolved the collection's place name.
     let metadata = hodo
-        .getattr("prof_collections")?
-        .get_item(hodo.getattr("pc_idx")?)?
-        .getattr("_meta")?
+        .getattr(pyo3::intern!(py, "prof_collections"))?
+        .get_item(hodo.getattr(pyo3::intern!(py, "pc_idx"))?)?
+        .getattr(pyo3::intern!(py, "_meta"))?
         .cast_into::<PyDict>()?;
-    if let Some(location) = metadata.get_item("loc")? {
+    if let Some(location) = metadata.get_item(pyo3::intern!(py, "loc"))? {
         let model = metadata
-            .get_item("model")?
+            .get_item(pyo3::intern!(py, "model"))?
             .unwrap_or_else(|| py.None().into_bound(py));
         let needs_town = PyModule::import(py, "sharpmod.maps.place_names")?
-            .call_method1("needs_town_name", (&location, model))?
+            .call_method1(pyo3::intern!(py, "needs_town_name"), (&location, model))?
             .is_truthy()?;
         if !needs_town {
-            let name = location
-                .str()?
-                .to_str()?
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            result.set_item("location", name.chars().take(140).collect::<String>())?;
+            let loc_str = location.str()?;
+            let raw = loc_str.to_str()?;
+            result.set_item(pyo3::intern!(py, "location"), normalize_location_label(raw))?;
         }
     }
     Ok(Some(result))
@@ -252,7 +397,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{inset_bounds, Projection};
+    use super::{inset_bounds, normalize_location_label, Projection};
+    use pyo3::prelude::*;
 
     #[test]
     fn coordinates_keep_pixel_centers_and_wrapped_longitudes() {
@@ -306,5 +452,232 @@ mod tests {
         assert!(inset_bounds([0., 0., 100., 50.], [0., 0.], [200., 200.]).is_none());
         assert!(inset_bounds([150., 0., 200., 100.], [0., 0.], [200., 200.]).is_none());
         assert!(inset_bounds([f64::NAN, 0., 200., 100.], [0., 0.], [400., 400.]).is_none());
+    }
+
+    #[test]
+    fn locator_projection_dispatch_and_label_normalization_parity() {
+        fn ref_point(rect: [f64; 4], bounds: [f64; 4], lon: f64, lat: f64) -> (f64, f64) {
+            let [left, top, width, height] = rect;
+            let [west, south, east, north] = bounds;
+            (
+                left + (lon - west) / (east - west) * width,
+                top + (north - lat) / (north - south) * height,
+            )
+        }
+
+        fn ref_normalize_label(raw: &str) -> String {
+            raw.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(140)
+                .collect::<String>()
+        }
+
+        let proj = Projection {
+            rect: [-0.0, 7.25, 240.5, 150.125],
+            bounds: [-105.75, 29.125, -88.375, 43.875],
+        }
+        .validate()
+        .unwrap();
+        let prep = proj.prepare();
+        let coords = [
+            (-0.0, 0.0),
+            (0.0, -0.0),
+            (-105.75, 43.875),
+            (-88.375, 29.125),
+            (f64::NAN, 35.0),
+            (f64::INFINITY, f64::NEG_INFINITY),
+            (-97.123456789, 35.987654321),
+        ];
+        for &(lon, lat) in &coords {
+            let (rx, ry) = ref_point(proj.rect, proj.bounds, lon, lat);
+            let (ox, oy) = prep.point(lon, lat);
+            assert_eq!(rx.to_bits(), ox.to_bits());
+            assert_eq!(ry.to_bits(), oy.to_bits());
+        }
+
+        let word_139 = "A".repeat(139);
+        let unicode_long = "München\u{00A0}\u{2003}Flughafen   ".repeat(12);
+        for label in [
+            "",
+            "   \t\n\u{00A0}\u{2003}  ",
+            "Norman, OK",
+            &format!("  {word_139}   TailWord "),
+            &format!("  {}   Tail", "ä".repeat(139)),
+            &format!("  {}   Tail", "ä".repeat(140)),
+            &unicode_long,
+        ] {
+            assert_eq!(normalize_location_label(label), ref_normalize_label(label));
+        }
+
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let ext = PyModule::new(py, "_locator_test_mod")?;
+            super::register(&ext)?;
+            let mock = PyModule::from_code(
+                py,
+                c"
+class QColor:
+    def __init__(self, c): self.c = c
+class QPen:
+    def __init__(self, c, w): self.c, self.w, self.cosmetic = c, w, False
+    def setCosmetic(self, flag): self.cosmetic = flag
+class Qt:
+    NoBrush = 'NoBrush'
+class QPainterPath:
+    def __init__(self): self.ops = []
+    def moveTo(self, x, y): self.ops.append(('M', x, y))
+    def lineTo(self, x, y): self.ops.append(('L', x, y))
+class Painter:
+    def __init__(self): self.drawn = []
+    def setPen(self, pen): self.pen = pen
+    def setBrush(self, brush): self.brush = brush
+    def drawPath(self, path): self.drawn.append(list(path.ops))
+class Rect:
+    def left(self): return 5.5
+    def top(self): return 7.25
+    def width(self): return 240.0
+    def height(self): return 150.0
+class MutatingFloat:
+    def __init__(self, lst, val, extra):
+        self.lst, self.val, self.extra, self.done = lst, val, extra, False
+    def __float__(self):
+        if not self.done:
+            self.done = True
+            self.lst.append(self.extra)
+        return self.val
+class SubTuple(tuple):
+    def __eq__(self, other):
+        return len(self) == 1
+class MissingColor:
+    QPen = QPen
+",
+                c"mock_qt.py",
+                c"mock_qt",
+            )?;
+            let painter = mock.getattr("Painter")?.call0()?;
+            let rect = mock.getattr("Rect")?.call0()?;
+            let mut_list = pyo3::types::PyList::empty(py);
+            let mfloat = mock.getattr("MutatingFloat")?.call1((
+                &mut_list,
+                -97.5_f64,
+                pyo3::types::PyTuple::new(py, [-95.0_f64, 37.0])?,
+            ))?;
+            mut_list.append(pyo3::types::PyTuple::new(
+                py,
+                [mfloat.into_any(), 35.2_f64.into_pyobject(py)?.into_any()],
+            )?)?;
+            let gen = py.eval(c"((-96.5 + i * 0.5, 34.0) for i in range(2))", None, None)?;
+            let lines = pyo3::types::PyTuple::new(
+                py,
+                [
+                    pyo3::types::PyTuple::empty(py).into_any(),
+                    pyo3::types::PyTuple::new(
+                        py,
+                        [pyo3::types::PyTuple::new(py, [-97.5_f64, 35.2])?],
+                    )?
+                    .into_any(),
+                    mut_list.into_any(),
+                    gen.into_any(),
+                ],
+            )?;
+            ext.call_method1(
+                "draw_locator_lines",
+                (
+                    &painter,
+                    &lines,
+                    "#ffffff",
+                    1.0_f64,
+                    &rect,
+                    [-100.0, 30.0, -90.0, 40.0],
+                    &mock,
+                    &mock,
+                ),
+            )?;
+            let drawn: Vec<Vec<(String, f64, f64)>> = painter.getattr("drawn")?.extract()?;
+            assert_eq!(drawn.len(), 4);
+            assert!(drawn[0].is_empty());
+            assert_eq!(drawn[1].len(), 1);
+            assert_eq!(drawn[1][0].0, "M");
+            assert_eq!(drawn[2].len(), 2);
+            assert_eq!(drawn[2][1].0, "L");
+            let (ex, ey) = ref_point(
+                [5.5, 7.25, 240.0, 150.0],
+                [-100.0, 30.0, -90.0, 40.0],
+                -95.0,
+                37.0,
+            );
+            assert_eq!(drawn[2][1].1.to_bits(), ex.to_bits());
+            assert_eq!(drawn[2][1].2.to_bits(), ey.to_bits());
+            assert_eq!(drawn[3].len(), 2);
+
+            // Cache hit via exact PyTuple equality + SubTuple fallback check
+            ext.call_method1(
+                "draw_locator_lines",
+                (
+                    &painter,
+                    &lines,
+                    "#ffffff",
+                    1.0_f64,
+                    &rect,
+                    [-100.0, 30.0, -90.0, 40.0],
+                    &mock,
+                    &mock,
+                ),
+            )?;
+            let sub_lines = mock.getattr("SubTuple")?.call1((((-97.0_f64, 35.0),),))?;
+            ext.call_method1(
+                "draw_locator_lines",
+                (
+                    &painter,
+                    &sub_lines,
+                    "#ffffff",
+                    1.0_f64,
+                    &rect,
+                    [-100.0, 30.0, -90.0, 40.0],
+                    &mock,
+                    &mock,
+                ),
+            )?;
+
+            // Verify QPen is resolved before QColor
+            let no_qpen = PyModule::new(py, "empty_qtgui")?;
+            let err_qpen = ext
+                .call_method1(
+                    "draw_locator_lines",
+                    (
+                        &painter,
+                        &lines,
+                        "#ffffff",
+                        1.0_f64,
+                        &rect,
+                        [-100.0, 30.0, -90.0, 40.0],
+                        &mock,
+                        &no_qpen,
+                    ),
+                )
+                .unwrap_err();
+            assert!(err_qpen.value(py).to_string().contains("QPen"));
+            let err_qcolor = ext
+                .call_method1(
+                    "draw_locator_lines",
+                    (
+                        &painter,
+                        &lines,
+                        "#ffffff",
+                        1.0_f64,
+                        &rect,
+                        [-100.0, 30.0, -90.0, 40.0],
+                        &mock,
+                        &mock.getattr("MissingColor")?,
+                    ),
+                )
+                .unwrap_err();
+            assert!(err_qcolor.value(py).to_string().contains("QColor"));
+            Ok(())
+        })
+        .unwrap();
     }
 }

@@ -10,7 +10,7 @@
 ![Python 3.11–3.13 + Rust](https://img.shields.io/badge/Analysis-Python_+_Rust-3776AB)
 [![BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue)](LICENSE)
 
-[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3115---2026-12-17)
+[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3115---2026-12-18)
 
 If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of this GitHub page to support the project.
 
@@ -21,12 +21,18 @@ If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of
 The [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
 shows the version available to download.
 
-- **Weather maps and radar.** GOES fixed-grid HDF5 decoding, NEXRAD/polar/OPERA
-  radar rendering, precipitation reprojection, contours, and streaming GeoJSON
-  outlooks cut intermediate buffers and preserve masked/floating-point parity.
-- **Soundings, exports, and desktop bridge.** GRIB2/Zarr/MPAS/ICON extraction,
-  parcel/ECAPE/SARS calculations, winter panels, hodographs, zero-DOM Tauri bridge
-  framing, and GIF/chart exports reduce memory churn and UI latency.
+- **Weather maps, radar and satellite.** GOES satellite images, radar scans,
+  contours, reprojected forecast grids, outlooks and live reports load with less
+  copying and fewer repeated passes. Large GOES files open reliably while
+  keeping missing pixels transparent and blocking broken quality masks.
+- **Soundings and exports.** Forecast profile loading across GRIB, Zarr, MPAS,
+  ICON and box soundings is faster, and parcel, ECAPE, SARS, hodograph, Winter
+  and GIF/CSV export work reuses existing data. Simultaneous GRIB reads and
+  canceled sounding requests now stay out of each other's way.
+- **Map controls and reliability.** WPC rainfall and winter layers stay in sync
+  during playback and export, clearing the cache resets all live overlays,
+  `Escape` closes open popups without wiping map selections, and map labels and
+  glass panels recover cleanly on load and after graphics resets.
 
 **Highlights from the published 3.11.4 release**
 

@@ -1,18 +1,18 @@
 {
   "3.11.5": {
-    "summary": "Faster map rendering, sounding calculations, exports, and desktop bridge responsiveness across all 51 performance improvements.",
+    "summary": "Faster weather maps, radar, satellite and soundings, with smoother map playback and more reliable data loading.",
     "highlights": [
       {
-        "title": "Faster weather maps and radar layers",
-        "description": "GOES satellite, NEXRAD/polar radar, surface wind, precipitation reprojection, contours, and streaming GeoJSON outlooks decode and draw with fewer allocations and tighter bounds."
+        "title": "Faster maps, radar and satellite",
+        "description": "GOES satellite images, radar scans, forecast grids, contours, outlooks and live reports load with less copying and fewer repeated passes. Large GOES files open reliably while keeping blank areas transparent."
       },
       {
-        "title": "Quicker soundings, parcels, and exports",
-        "description": "GRIB/Zarr/MPAS/ICON profile extraction, parcel kinematics, ECAPE/SARS matching, winter tables, hodographs, and CSV/GIF exports cut repeated work while keeping exact scientific results."
+        "title": "Quicker soundings and exports",
+        "description": "Model soundings, box soundings, parcel and ECAPE calculations, hodographs, Winter views and GIF or CSV exports reuse more work. Simultaneous GRIB loads no longer clash, and canceled requests stop right away."
       },
       {
-        "title": "Lower overhead across desktop and edge",
-        "description": "Zero-DOM bridge framing, SHRF binary raster transfers, literal JSON decoding, and compact HTTP range/policy checks reduce memory traffic between the UI and native backends."
+        "title": "Cleaner map playback and controls",
+        "description": "WPC rainfall and winter layers stay in sync during animation and export, clearing the cache resets every live layer, and Escape closes popups without clearing your map selection."
       }
     ]
   },

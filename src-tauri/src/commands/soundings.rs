@@ -1,5 +1,6 @@
 //! Sounding and forecast-model commands.
 
+use super::SharedJson;
 use crate::dto::analysis::SoundingAnalysis;
 use crate::dto::models::{ModelCatalog, ModelStatus};
 use crate::dto::sounding_progress::SoundingProgress;
@@ -40,9 +41,8 @@ pub async fn restore_sounding_snapshot(
 #[tauri::command]
 pub async fn get_model_catalog(
     state: tauri::State<'_, AppState>,
-) -> Result<ModelCatalog, BackendError> {
-    let catalog = state.router.model_catalog().await?;
-    Ok(ModelCatalog::clone(&catalog))
+) -> Result<SharedJson<ModelCatalog>, BackendError> {
+    Ok(SharedJson(state.router.model_catalog().await?))
 }
 
 #[tauri::command]

@@ -1,5 +1,6 @@
 //! Station commands.
 
+use super::SharedJson;
 use crate::dto::stations::StationCatalog;
 use crate::error::BackendError;
 use crate::state::AppState;
@@ -8,7 +9,6 @@ use crate::state::AppState;
 #[tauri::command]
 pub async fn get_station_catalog(
     state: tauri::State<'_, AppState>,
-) -> Result<StationCatalog, BackendError> {
-    let catalog = state.router.station_catalog().await?;
-    Ok(StationCatalog::clone(&catalog))
+) -> Result<SharedJson<StationCatalog>, BackendError> {
+    Ok(SharedJson(state.router.station_catalog().await?))
 }

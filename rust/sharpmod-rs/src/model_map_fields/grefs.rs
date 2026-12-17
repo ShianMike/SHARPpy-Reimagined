@@ -111,49 +111,98 @@ fn file_url(run: OffsetDateTime, duration: u16, hour: u16) -> String {
 
 pub(super) fn catalogue(py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
     let api = PyModule::import(py, "sharpmod.providers.hrrr_products")?;
-    let field = api
-        .getattr("FieldSpec")?
-        .call1(("probability", "sfc", "PROB", "surface"))?;
-    let derive = api.getattr("_single")?.call1(("probability",))?;
-    PRODUCTS.into_iter().map(|product| {
-        let stops = if product.number == 197 { TORNADO_STOPS } else { HAIL_WIND_STOPS };
-        let palette_options = PyDict::new(py);
-        palette_options.set_item("ticks", PyTuple::new(py, stops.iter().map(|&(value, _)| value))?)?;
-        palette_options.set_item("stepped", true)?;
-        palette_options.set_item("display", "fixed")?;
-        let palette = api.getattr("Palette")?.call((PyTuple::new(py, stops.iter().copied())?, "%"), Some(&palette_options))?;
-        let options = PyDict::new(py);
-        options.set_item("key", product.key)?;
-        options.set_item("label", product.label)?;
-        options.set_item("chip", product.label.trim_start_matches("GREFS "))?;
-        options.set_item("category", "Guidance")?;
-        options.set_item("fields", (&field,))?;
-        options.set_item("derive", &derive)?;
-        options.set_item("palette", palette)?;
-        options.set_item("max_hours", product.duration)?;
-        options.set_item("description", format!(
-            "SPC calibrated {} probability for the {} hours ending at the selected valid time.",
-            product.hazard, product.duration,
-        ))?;
-        options.set_item("caveat", if product.duration == 24 {
-            "Full 12Z–12Z convective days from the same-cycle GEFS and REFS. Guidance can publish after other REFS fields."
-        } else {
-            "Uses the same-cycle GEFS and REFS. Guidance can publish after other REFS fields."
-        })?;
-        Ok(api.getattr("HrrrProduct")?.call((), Some(&options))?.unbind())
-    }).collect()
+    let field = api.getattr(pyo3::intern!(py, "FieldSpec"))?.call1((
+        "probability",
+        "sfc",
+        "PROB",
+        "surface",
+    ))?;
+    let derive = api
+        .getattr(pyo3::intern!(py, "_single"))?
+        .call1(("probability",))?;
+    let palette_cls = api.getattr(pyo3::intern!(py, "Palette"))?;
+    let product_cls = api.getattr(pyo3::intern!(py, "HrrrProduct"))?;
+    let ticks_key = pyo3::intern!(py, "ticks");
+    let stepped_key = pyo3::intern!(py, "stepped");
+    let display_key = pyo3::intern!(py, "display");
+    let key_key = pyo3::intern!(py, "key");
+    let label_key = pyo3::intern!(py, "label");
+    let chip_key = pyo3::intern!(py, "chip");
+    let category_key = pyo3::intern!(py, "category");
+    let fields_key = pyo3::intern!(py, "fields");
+    let derive_key = pyo3::intern!(py, "derive");
+    let palette_key = pyo3::intern!(py, "palette");
+    let max_hours_key = pyo3::intern!(py, "max_hours");
+    let description_key = pyo3::intern!(py, "description");
+    let caveat_key = pyo3::intern!(py, "caveat");
+
+    let build_palette =
+        |stops: &[(f64, &str)]| -> PyResult<(Bound<'_, PyTuple>, Bound<'_, PyTuple>)> {
+            Ok((
+                PyTuple::new(py, stops.iter().map(|&(value, _)| value))?,
+                PyTuple::new(py, stops.iter().copied())?,
+            ))
+        };
+    let (tor_ticks, tor_stops) = build_palette(TORNADO_STOPS)?;
+    let (hw_ticks, hw_stops) = build_palette(HAIL_WIND_STOPS)?;
+
+    PRODUCTS
+        .into_iter()
+        .map(|product| {
+            let (ticks, stops) = if product.number == 197 {
+                (&tor_ticks, &tor_stops)
+            } else {
+                (&hw_ticks, &hw_stops)
+            };
+            let palette_options = PyDict::new(py);
+            palette_options.set_item(ticks_key, ticks)?;
+            palette_options.set_item(stepped_key, true)?;
+            palette_options.set_item(display_key, "fixed")?;
+            let palette = palette_cls.call((stops, "%"), Some(&palette_options))?;
+            let options = PyDict::new(py);
+            options.set_item(key_key, product.key)?;
+            options.set_item(label_key, product.label)?;
+            options.set_item(chip_key, product.label.trim_start_matches("GREFS "))?;
+            options.set_item(category_key, "Guidance")?;
+            options.set_item(fields_key, (&field,))?;
+            options.set_item(derive_key, &derive)?;
+            options.set_item(palette_key, palette)?;
+            options.set_item(max_hours_key, product.duration)?;
+            options.set_item(
+                description_key,
+                format!(
+                    "SPC calibrated {} probability for the {} hours ending at the selected valid time.",
+                    product.hazard, product.duration,
+                ),
+            )?;
+            options.set_item(
+                caveat_key,
+                if product.duration == 24 {
+                    "Full 12Z–12Z convective days from the same-cycle GEFS and REFS. Guidance can publish after other REFS fields."
+                } else {
+                    "Uses the same-cycle GEFS and REFS. Guidance can publish after other REFS fields."
+                },
+            )?;
+            Ok(product_cls.call((), Some(&options))?.unbind())
+        })
+        .collect()
 }
 
 #[pyfunction]
-fn grefs_forecast_hours(py: Python<'_>, run: OffsetDateTime) -> PyResult<Bound<'_, PyDict>> {
+pub(super) fn grefs_forecast_hours(
+    py: Python<'_>,
+    run: OffsetDateTime,
+) -> PyResult<Bound<'_, PyDict>> {
     let out = PyDict::new(py);
     let cycle = run.to_offset(UtcOffset::UTC).hour();
+    let h4 = hours(cycle, 4);
+    let h24 = hours(cycle, 24);
     for product in PRODUCTS {
-        out.set_item(product.key, hours(cycle, product.duration))?;
+        let list = if product.duration == 4 { &h4 } else { &h24 };
+        out.set_item(product.key, list)?;
     }
     let zarr_3h = super::refs_zarr::window_step_hours(cycle, 3);
     let zarr_6h = super::refs_zarr::window_step_hours(cycle, 6);
-    let zarr_4h = hours(cycle, 4);
     let zarr_24h = super::refs_zarr::window_24h_hours(cycle);
     let zarr_48h = super::refs_zarr::window_48h_hours(cycle);
     for (key, list) in [
@@ -161,8 +210,8 @@ fn grefs_forecast_hours(py: Python<'_>, run: OffsetDateTime) -> PyResult<Bound<'
         ("qpf-6h", &zarr_6h),
         ("qpf-24h", &zarr_24h),
         ("qpf-48h", &zarr_48h),
-        ("wind-10m-4h", &zarr_4h),
-        ("refc-4h", &zarr_4h),
+        ("wind-10m-4h", &h4),
+        ("refc-4h", &h4),
         ("wind-10m-24h", &zarr_24h),
         ("refc-24h", &zarr_24h),
     ] {

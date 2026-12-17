@@ -101,7 +101,6 @@ fn poll_cancel_timer(
             return Err("__cancelled__".into());
         }
         let Some(next) = tokio::time::Instant::now().checked_add(Duration::from_millis(50)) else {
-            cx.waker().wake_by_ref();
             return Ok(false);
         };
         sleep.as_mut().reset(next);
@@ -139,9 +138,11 @@ async fn cancellable<T>(
                 let mut sleep = Box::pin(tokio::time::sleep_until(first));
                 match poll_cancel_timer(&mut sleep, cx, cancel) {
                     Ok(true) => timer = Some(sleep),
-                    Ok(false) => {}
+                    Ok(false) => cx.waker().wake_by_ref(),
                     Err(error) => return std::task::Poll::Ready(Err(error)),
                 }
+            } else if cancel() {
+                return std::task::Poll::Ready(Err("__cancelled__".into()));
             } else {
                 cx.waker().wake_by_ref();
             }

@@ -483,7 +483,7 @@ async fn header_extraction_cancel_counts_and_timeout_edges_match_e898e956_refere
 }
 
 #[tokio::test(start_paused = true)]
-async fn cancellable_timer_ticks_at_50ms_intervals_without_busy_starvation() {
+async fn cancellable_timer_ticks_at_exact_50ms_intervals() {
     let start = tokio::time::Instant::now();
     let ticks = AtomicUsize::new(0);
     let result = cancellable(

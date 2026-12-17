@@ -86,6 +86,64 @@ fn published_products(model: &str) -> &'static [Product] {
     }
 }
 
+struct CachedSteppedPalettes {
+    palette_cls: Py<PyAny>,
+    cape03: Py<PyAny>,
+    lcl: Py<PyAny>,
+}
+
+static STEPPED_PALETTES: std::sync::Mutex<Option<CachedSteppedPalettes>> =
+    std::sync::Mutex::new(None);
+
+fn cached_stepped_palette<'py>(
+    catalogue: &Bound<'py, PyModule>,
+    kind: Palette,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = catalogue.py();
+    let palette_cls = catalogue.getattr(pyo3::intern!(py, "Palette"))?;
+    {
+        let guard = STEPPED_PALETTES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            if cached.palette_cls.bind(py).is(&palette_cls) {
+                let target = match kind {
+                    Palette::Cape03 => &cached.cape03,
+                    Palette::Lcl => &cached.lcl,
+                    Palette::Shared(_) => unreachable!(),
+                };
+                return Ok(target.bind(py).clone());
+            }
+        }
+    }
+    let cape03 = stepped_palette(
+        py,
+        &palette_cls,
+        cape03_stops(),
+        &CAPE03_TICKS,
+        "J/kg",
+        Some(5.0),
+    )?;
+    let lcl = stepped_palette(py, &palette_cls, lcl_stops(), &LCL_TICKS, "m", None)?;
+    let entry = CachedSteppedPalettes {
+        palette_cls: palette_cls.unbind(),
+        cape03: cape03.clone().unbind(),
+        lcl: lcl.clone().unbind(),
+    };
+    let previous = {
+        let mut guard = STEPPED_PALETTES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.replace(entry)
+    };
+    drop(previous);
+    Ok(match kind {
+        Palette::Cape03 => cape03,
+        Palette::Lcl => lcl,
+        Palette::Shared(_) => unreachable!(),
+    })
+}
+
 pub(super) fn extend_catalogue(
     py: Python<'_>,
     model: &str,
@@ -96,30 +154,36 @@ pub(super) fn extend_catalogue(
         return Ok(());
     }
     let catalogue = PyModule::import(py, "sharpmod.providers.hrrr_products")?;
-    let field_spec = catalogue.getattr("FieldSpec")?;
-    let product_type = catalogue.getattr("HrrrProduct")?;
-    let single = catalogue.getattr("_single")?;
+    let field_spec = catalogue.getattr(pyo3::intern!(py, "FieldSpec"))?;
+    let product_type = catalogue.getattr(pyo3::intern!(py, "HrrrProduct"))?;
+    let single = catalogue.getattr(pyo3::intern!(py, "_single"))?;
+    let k_key = pyo3::intern!(py, "key");
+    let k_label = pyo3::intern!(py, "label");
+    let k_chip = pyo3::intern!(py, "chip");
+    let k_category = pyo3::intern!(py, "category");
+    let k_fields = pyo3::intern!(py, "fields");
+    let k_derive = pyo3::intern!(py, "derive");
+    let k_palette = pyo3::intern!(py, "palette");
+    let k_description = pyo3::intern!(py, "description");
+    let k_caveat = pyo3::intern!(py, "caveat");
     for product in added {
         let field = field_spec.call1((product.field, "sfc", product.variable, product.level))?;
         let palette = match product.palette {
             Palette::Shared(name) => catalogue.getattr(name)?,
-            Palette::Cape03 => {
-                stepped_palette(&catalogue, cape03_stops(), &CAPE03_TICKS, "J/kg", Some(5.0))?
-            }
-            Palette::Lcl => stepped_palette(&catalogue, lcl_stops(), &LCL_TICKS, "m", None)?,
+            Palette::Cape03 | Palette::Lcl => cached_stepped_palette(&catalogue, product.palette)?,
         };
         let options = PyDict::new(py);
-        options.set_item("key", product.key)?;
-        options.set_item("label", product.label)?;
-        options.set_item("chip", product.chip)?;
-        options.set_item("category", product.category)?;
-        options.set_item("fields", (field,))?;
-        options.set_item("derive", single.call1((product.field,))?)?;
-        options.set_item("palette", palette)?;
-        options.set_item("description", product.description)?;
+        options.set_item(k_key, product.key)?;
+        options.set_item(k_label, product.label)?;
+        options.set_item(k_chip, product.chip)?;
+        options.set_item(k_category, product.category)?;
+        options.set_item(k_fields, (field,))?;
+        options.set_item(k_derive, single.call1((product.field,))?)?;
+        options.set_item(k_palette, palette)?;
+        options.set_item(k_description, product.description)?;
         if model == "refs" {
             options.set_item(
-                "caveat",
+                k_caveat,
                 "Uses NOAA's weighted ensemble mean of surface-based CIN.",
             )?;
         }
@@ -129,20 +193,21 @@ pub(super) fn extend_catalogue(
 }
 
 fn stepped_palette<'py>(
-    catalogue: &Bound<'py, PyModule>,
+    py: Python<'py>,
+    palette_cls: &Bound<'py, PyAny>,
     stops: impl ExactSizeIterator<Item = (f64, &'static str)>,
     ticks: &[f64],
     units: &str,
     floor: Option<f64>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let py = catalogue.py();
     let options = PyDict::new(py);
-    options.set_item("stepped", true)?;
-    options.set_item("ticks", PyTuple::new(py, ticks.iter().copied())?)?;
-    options.set_item("floor", floor)?;
-    catalogue
-        .getattr("Palette")?
-        .call((PyTuple::new(py, stops)?, units), Some(&options))
+    options.set_item(pyo3::intern!(py, "stepped"), true)?;
+    options.set_item(
+        pyo3::intern!(py, "ticks"),
+        PyTuple::new(py, ticks.iter().copied())?,
+    )?;
+    options.set_item(pyo3::intern!(py, "floor"), floor)?;
+    palette_cls.call((PyTuple::new(py, stops)?, units), Some(&options))
 }
 
 #[cfg(test)]
@@ -182,5 +247,81 @@ mod tests {
                 .collect();
             assert_eq!(actual, keys, "{model}");
         }
+    }
+
+    #[test]
+    fn extend_catalogue_caches_stepped_palettes_and_invalidates_when_palette_changes() {
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let catalogue = PyModule::import(py, "sharpmod.providers.hrrr_products")?;
+            let orig_palette = catalogue.getattr("Palette")?;
+            let locals = PyDict::new(py);
+            locals.set_item("orig_palette", &orig_palette)?;
+            py.run(
+                pyo3::ffi::c_str!(
+                    r#"
+class CountingPalette:
+    def __init__(self):
+        self.calls = 0
+    def __call__(self, *args, **kwargs):
+        self.calls += 1
+        return orig_palette(*args, **kwargs)
+proxy = CountingPalette()
+"#
+                ),
+                Some(&locals),
+                Some(&locals),
+            )?;
+
+            let mut first = Vec::new();
+            extend_catalogue(py, "hrrr", &mut first)?;
+            let mut second = Vec::new();
+            extend_catalogue(py, "hrrr", &mut second)?;
+            assert_eq!(first.len(), 4);
+            assert_eq!(second.len(), 4);
+            // Both cape-0-3km (index 1) and lcl (index 3) reuse the exact cached Palette instances.
+            assert!(first[1]
+                .bind(py)
+                .getattr("palette")?
+                .is(second[1].bind(py).getattr("palette")?));
+            assert!(first[3]
+                .bind(py)
+                .getattr("palette")?
+                .is(second[3].bind(py).getattr("palette")?));
+
+            let mut refs = Vec::new();
+            extend_catalogue(py, "refs", &mut refs)?;
+            assert_eq!(refs.len(), 1);
+            assert!(refs[0]
+                .bind(py)
+                .getattr("caveat")?
+                .extract::<Option<String>>()?
+                .is_some());
+
+            let proxy = locals.get_item("proxy")?.unwrap();
+            catalogue.setattr("Palette", &proxy)?;
+            let mut third = Vec::new();
+            let call_res = extend_catalogue(py, "hrrr", &mut third);
+            let restore = catalogue.setattr("Palette", &orig_palette);
+            call_res?;
+            restore?;
+
+            assert_eq!(proxy.getattr("calls")?.extract::<usize>()?, 2);
+            assert!(!first[1]
+                .bind(py)
+                .getattr("palette")?
+                .is(third[1].bind(py).getattr("palette")?));
+            assert!(!first[3]
+                .bind(py)
+                .getattr("palette")?
+                .is(third[3].bind(py).getattr("palette")?));
+            assert!(first[1]
+                .bind(py)
+                .getattr("palette")?
+                .eq(third[1].bind(py).getattr("palette")?)?);
+            Ok(())
+        })
+        .unwrap();
     }
 }

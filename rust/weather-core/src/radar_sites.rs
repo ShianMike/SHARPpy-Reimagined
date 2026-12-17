@@ -228,6 +228,8 @@ mod tests {
         assert_eq!(opera_site_name(""), None);
         assert_eq!(opera_site_name("unknown"), None);
         assert_eq!(opera_site_name("CHALB_EXTRA_CHARS"), None);
+        assert_eq!(opera_site_name(&"A".repeat(32)), None);
+        assert_eq!(opera_site_name(&"A".repeat(33)), None);
         assert_eq!(
             opera_site_name("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_over_32_bytes"),
             None

@@ -102,9 +102,7 @@ impl<const N: usize> StackStr<N> {
     }
 
     fn as_str(&self) -> Option<&str> {
-        (self.len <= N)
-            .then(|| std::str::from_utf8(&self.buf[..self.len]).ok())
-            .flatten()
+        std::str::from_utf8(&self.buf[..self.len]).ok()
     }
 }
 
@@ -169,6 +167,10 @@ impl std::fmt::Write for FormUrlWrite<'_> {
     }
 }
 
+fn can_append_direct_query(ows_url: &str) -> bool {
+    !ows_url.contains(['?', '#']) && !ows_url.as_bytes().last().is_some_and(|&b| b <= b' ')
+}
+
 fn build_get_map_url(
     ows_url: &str,
     layer: &str,
@@ -177,7 +179,7 @@ fn build_get_map_url(
     height: usize,
     stamp: &str,
 ) -> Result<(reqwest::Url, String), Error> {
-    if !ows_url.contains(['?', '#']) {
+    if can_append_direct_query(ows_url) {
         let mut raw = String::with_capacity(ows_url.len() + layer.len() + stamp.len() + 180);
         raw.push_str(ows_url);
         raw.push_str("?service=WMS&version=1.3.0&request=GetMap&layers=");
@@ -231,7 +233,7 @@ fn build_get_map_url(
 }
 
 fn build_get_legend_url(ows_url: &str, layer: &str) -> Option<reqwest::Url> {
-    if !ows_url.contains(['?', '#']) {
+    if can_append_direct_query(ows_url) {
         let mut raw = String::with_capacity(ows_url.len() + layer.len() + 72);
         raw.push_str(ows_url);
         raw.push_str(
@@ -380,25 +382,29 @@ impl SiteWmsClient {
         let (width, height) = frame_size(bounds, pixels);
         let stamp = radar_time::stamp(selected);
         let mut key_buf = StackStr::<96>::new();
-        let owned_key;
-        let cache_key_str = if write!(
+        let owned_key = write!(
             key_buf,
             "{}:{}:{width}x{height}:{stamp}",
             product.key, site.id
         )
-        .is_ok()
+        .is_err()
+        .then(|| format!("{}:{}:{width}x{height}:{stamp}", product.key, site.id));
         {
-            key_buf.as_str().expect("StackStr only stores UTF-8")
-        } else {
-            owned_key = format!("{}:{}:{width}x{height}:{stamp}", product.key, site.id);
-            &owned_key
-        };
-        if let Some(cached) = self.cache_get(cache_key_str) {
-            return cached.map(Some).ok_or_else(|| {
-                Error::Fetch(format!("{} {} was unavailable", site.id, product.label))
-            });
+            let cache_key_str = owned_key
+                .as_deref()
+                .unwrap_or_else(|| key_buf.as_str().expect("StackStr only stores UTF-8"));
+            if let Some(cached) = self.cache_get(cache_key_str) {
+                return cached.map(Some).ok_or_else(|| {
+                    Error::Fetch(format!("{} {} was unavailable", site.id, product.label))
+                });
+            }
         }
-        let cache_key = cache_key_str.to_owned();
+        let cache_key = owned_key.unwrap_or_else(|| {
+            key_buf
+                .as_str()
+                .expect("StackStr only stores UTF-8")
+                .to_owned()
+        });
         let (url, source_url) = build_get_map_url(&ows_url, &layer, bounds, width, height, &stamp)?;
         let response = match client
             .get(url)
@@ -485,17 +491,18 @@ impl SiteWmsClient {
                 .map(|bytes| crate::base64_encode(&bytes)),
             Err(_) => None,
         };
+        self.cache_legend_result(layer, fetched.as_deref());
+        fetched
+    }
+
+    fn cache_legend_result(&self, layer: &str, fetched: Option<&str>) {
         let mut cache = self.legends.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(pos) = cache.iter().position(|(k, _)| &**k == layer) {
             cache.remove(pos);
         } else if cache.len() >= LEGEND_CACHE_MAX_ENTRIES {
             cache.pop_front();
         }
-        cache.push_back((
-            Box::<str>::from(layer),
-            fetched.as_deref().map(Box::<str>::from),
-        ));
-        fetched
+        cache.push_back((Box::<str>::from(layer), fetched.map(Box::<str>::from)));
     }
 
     fn cache_get(&self, key: &str) -> Option<Option<Arc<Frame>>> {
@@ -560,6 +567,8 @@ mod tests {
         for ows_url in [
             "https://opengeo.ncep.noaa.gov/geoserver/ktlx/ows",
             "HTTP://Example.COM:80/geoserver/KTLX/ows",
+            "https://example.com/ows ",
+            "https://example.com:80\t",
             "https://example.com/ows?existing=1",
             "https://example.com/ows#frag",
         ] {
@@ -628,6 +637,30 @@ mod tests {
             legends.push_back(("l-extra".into(), None));
             assert_eq!(legends.len(), LEGEND_CACHE_MAX_ENTRIES);
         }
+        let mut exact_key = StackStr::<96>::new();
+        assert!(exact_key.write_str(&"a".repeat(96)).is_ok());
+        assert_eq!(exact_key.as_str().map(str::len), Some(96));
+        assert!(exact_key.write_str("x").is_err());
+        assert_eq!(exact_key.as_str().map(str::len), Some(96));
+
+        let mut stack_buf = [0_u8; 16];
+        let upper16 = "A".repeat(16);
+        assert_eq!(
+            ascii_lowercase_stack(&upper16, &mut stack_buf),
+            Some("a".repeat(16).as_str())
+        );
+        let upper17 = "A".repeat(17);
+        assert_eq!(ascii_lowercase_stack(&upper17, &mut stack_buf), None);
+        let lower17 = "a".repeat(17);
+        assert_eq!(
+            ascii_lowercase_stack(&lower17, &mut stack_buf),
+            Some(lower17.as_str())
+        );
+        assert_eq!(
+            ascii_lowercase_stack("KTLX_é", &mut stack_buf),
+            Some("ktlx_é")
+        );
+
         wms.clear();
         assert!(wms.cache_get(&format!("k-{CACHE_MAX_ENTRIES}")).is_none());
         assert!(wms.legends.lock().unwrap().is_empty());
@@ -636,8 +669,8 @@ mod tests {
     #[tokio::test]
     async fn loopback_fetch_site_caches_frames_and_legends_end_to_end() {
         use std::io::{BufRead, BufReader, Write};
-        use std::net::TcpListener;
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         let png_bytes = crate::raster_png::encode(1, 1, &[10, 20, 30, 255], 4096).unwrap();
         let legend_bytes =
@@ -646,17 +679,22 @@ mod tests {
         let caps_xml = b"<?xml version=\"1.0\"?><WMS_Capabilities version=\"1.3.0\"><Capability><Layer><Layer><Name>ktlx_bdhc</Name><Dimension name=\"time\">2026-12-17T12:10:00Z</Dimension></Layer></Layer></Capability></WMS_Capabilities>";
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let stop = Arc::new(AtomicBool::new(false));
         let get_map_hits = Arc::new(AtomicUsize::new(0));
         let legend_hits = Arc::new(AtomicUsize::new(0));
+        let stop_srv = Arc::clone(&stop);
         let get_map_hits_srv = Arc::clone(&get_map_hits);
         let legend_hits_srv = Arc::clone(&legend_hits);
         let png_srv = png_bytes.clone();
         let legend_srv = legend_bytes.clone();
 
         let server = std::thread::spawn(move || {
-            for _ in 0..4 {
-                let (mut stream, _) = listener.accept().unwrap();
+            while let Ok((mut stream, _)) = listener.accept() {
+                if stop_srv.load(Ordering::Acquire) {
+                    break;
+                }
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut req_line = String::new();
                 reader.read_line(&mut req_line).unwrap();
@@ -718,7 +756,7 @@ mod tests {
         assert_eq!(get_map_hits.load(Ordering::Relaxed), 1);
         assert_eq!(legend_hits.load(Ordering::Relaxed), 1);
 
-        // Cache hit avoids both GetMap and GetLegendGraphic.
+        // Cache hit avoids both GetMap and GetLegendGraphic even if global capabilities are cleared concurrently.
         let cached = wms
             .fetch_site_at(&base, req, now, &site)
             .await
@@ -728,7 +766,7 @@ mod tests {
         assert_eq!(get_map_hits.load(Ordering::Relaxed), 1);
         assert_eq!(legend_hits.load(Ordering::Relaxed), 1);
 
-        // Direct HTTP call for remaining legend hit check + server thread join.
+        // Direct hit on the cached legend avoids HTTP.
         let legend_cached = wms
             .legend_base64(
                 wms.client.as_ref().unwrap(),
@@ -742,15 +780,161 @@ mod tests {
         );
         assert_eq!(legend_hits.load(Ordering::Relaxed), 1);
 
-        // Send a 4th request (different layer) to cleanly terminate the 4-accept loopback thread.
-        let none_legend = wms
+        // Uncached layer performs one GetLegendGraphic fetch, then shut down the loopback server.
+        let other_legend = wms
             .legend_base64(
                 wms.client.as_ref().unwrap(),
                 &format!("{base}/ktlx/ows"),
                 "ktlx_other",
             )
             .await;
-        assert!(none_legend.is_some());
+        assert!(other_legend.is_some());
+        stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(addr);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn legend_base64_caches_negative_responses_promotes_lru_and_deduplicates() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let legend_bytes =
+            crate::raster_png::encode(2, 1, &[1, 2, 3, 255, 4, 5, 6, 255], 4096).unwrap();
+        let expected_b64 = crate::base64_encode(&legend_bytes);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let http_hits = Arc::new(AtomicUsize::new(0));
+        let http_hits_srv = Arc::clone(&http_hits);
+        let legend_srv = legend_bytes;
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..36 {
+                let (mut stream, _) = listener.accept().unwrap();
+                http_hits_srv.fetch_add(1, Ordering::Relaxed);
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let (status, ctype, body): (&str, &str, &[u8]) = if req_line.contains("l-404") {
+                    ("404 Not Found", "text/plain", b"missing")
+                } else if req_line.contains("l-bad") {
+                    ("200 OK", "text/xml", b"<ServiceException/>")
+                } else {
+                    ("200 OK", "image/png", legend_srv.as_slice())
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(body).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+
+        let ows_url = format!("{base}/ktlx/ows");
+        let neg_wms = SiteWmsClient::default();
+        let neg_client = neg_wms.client.as_ref().unwrap();
+
+        // Negative None caching avoids repeat HTTP calls on both 404 and non-PNG payloads.
+        assert_eq!(
+            neg_wms.legend_base64(neg_client, &ows_url, "l-404").await,
+            None
+        );
+        assert_eq!(http_hits.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            neg_wms.legend_base64(neg_client, &ows_url, "l-404").await,
+            None
+        );
+        assert_eq!(http_hits.load(Ordering::Relaxed), 1);
+
+        assert_eq!(
+            neg_wms.legend_base64(neg_client, &ows_url, "l-bad").await,
+            None
+        );
+        assert_eq!(http_hits.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            neg_wms.legend_base64(neg_client, &ows_url, "l-bad").await,
+            None
+        );
+        assert_eq!(http_hits.load(Ordering::Relaxed), 2);
+
+        // Fresh client avoids calling global radar_time::clear_cache() while testing 32-entry LRU.
+        let lru_wms = SiteWmsClient::default();
+        let lru_client = lru_wms.client.as_ref().unwrap();
+        for i in 0..LEGEND_CACHE_MAX_ENTRIES {
+            let layer = format!("l-{i}");
+            assert_eq!(
+                lru_wms
+                    .legend_base64(lru_client, &ows_url, &layer)
+                    .await
+                    .as_deref(),
+                Some(expected_b64.as_str())
+            );
+        }
+        assert_eq!(http_hits.load(Ordering::Relaxed), 34);
+
+        assert_eq!(
+            lru_wms
+                .legend_base64(lru_client, &ows_url, "l-0")
+                .await
+                .as_deref(),
+            Some(expected_b64.as_str())
+        );
+        assert_eq!(http_hits.load(Ordering::Relaxed), 34);
+
+        assert_eq!(
+            lru_wms
+                .legend_base64(lru_client, &ows_url, "l-32")
+                .await
+                .as_deref(),
+            Some(expected_b64.as_str())
+        );
+        assert_eq!(http_hits.load(Ordering::Relaxed), 35);
+
+        // Promoted "l-0" stays cached; evicted "l-1" requires a fresh HTTP fetch.
+        assert_eq!(
+            lru_wms
+                .legend_base64(lru_client, &ows_url, "l-0")
+                .await
+                .as_deref(),
+            Some(expected_b64.as_str())
+        );
+        assert_eq!(http_hits.load(Ordering::Relaxed), 35);
+
+        assert_eq!(
+            lru_wms
+                .legend_base64(lru_client, &ows_url, "l-1")
+                .await
+                .as_deref(),
+            Some(expected_b64.as_str())
+        );
+        assert_eq!(http_hits.load(Ordering::Relaxed), 36);
+
+        // Concurrent-miss duplicate key insert updates without exceeding 32 or duplicating keys.
+        lru_wms.cache_legend_result("l-0", Some("UPDATED=="));
+        {
+            let legends = lru_wms.legends.lock().unwrap();
+            assert_eq!(legends.len(), LEGEND_CACHE_MAX_ENTRIES);
+            assert_eq!(legends.iter().filter(|(k, _)| &**k == "l-0").count(), 1);
+        }
+        assert_eq!(
+            lru_wms
+                .legend_base64(lru_client, &ows_url, "l-0")
+                .await
+                .as_deref(),
+            Some("UPDATED==")
+        );
+        assert_eq!(http_hits.load(Ordering::Relaxed), 36);
+
         server.join().unwrap();
     }
 }

@@ -31,6 +31,7 @@ fn trim_valid_token(raw: &str) -> Option<&str> {
     (!invalid).then_some(trimmed)
 }
 
+/// Shared cookie-free client factory (snapshots system proxy settings once per process).
 fn star_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
@@ -71,7 +72,7 @@ pub async fn star_repository_against(
     };
     let base = api_base.trim_end_matches('/');
     let mut url = String::with_capacity(
-        base.len() + 15 + GITHUB_REPO_OWNER.len() + 1 + GITHUB_REPO_NAME.len(),
+        base.len() + "/user/starred/".len() + GITHUB_REPO_OWNER.len() + 1 + GITHUB_REPO_NAME.len(),
     );
     url.push_str(base);
     url.push_str("/user/starred/");
@@ -183,13 +184,37 @@ mod tests {
 
     #[tokio::test]
     async fn star_repository_reuses_client_and_applies_request_timeout() {
+        assert!(std::ptr::eq(star_client().unwrap(), star_client().unwrap()));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let hold = thread::spawn(move || listener.accept().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let hold = thread::spawn(move || {
+            let stream = listener.accept().unwrap();
+            let _ = rx.recv();
+            drop(stream);
+        });
+        let started = std::time::Instant::now();
         let outcome =
-            star_repository_against(&base, "ghp_timeout_test", Duration::from_millis(60)).await;
-        assert!(matches!(outcome, StarApiOutcome::Failed(_)));
+            star_repository_against(&base, "ghp_timeout_test", Duration::from_millis(80)).await;
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(outcome, StarApiOutcome::Failed(_)),
+            "expected Failed outcome on stalled socket, got {outcome:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(50) && elapsed < Duration::from_secs(2),
+            "expected ~80ms timeout window, observed {elapsed:?}"
+        );
+        let _ = tx.send(());
         let _ = hold.join();
+
+        let (ok_base, ok_server) = serve_once("204 No Content");
+        assert_eq!(
+            star_repository_against(&ok_base, "ghp_reused_after_timeout", Duration::from_secs(2))
+                .await,
+            StarApiOutcome::Starred
+        );
+        let _ = ok_server.join().unwrap();
     }
 
     #[tokio::test]

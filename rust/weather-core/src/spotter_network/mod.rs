@@ -141,6 +141,79 @@ struct Cache {
     streamers_available: bool,
 }
 
+fn cmp_positions(left: &Position, right: &Position) -> std::cmp::Ordering {
+    right
+        .updated_at
+        .cmp(&left.updated_at)
+        .then_with(|| {
+            left.latitude
+                .partial_cmp(&right.latitude)
+                .expect("finite latitude")
+        })
+        .then_with(|| {
+            left.longitude
+                .partial_cmp(&right.longitude)
+                .expect("finite longitude")
+        })
+}
+
+fn is_strictly_ordered(positions: &[Position]) -> bool {
+    positions
+        .windows(2)
+        .all(|pair| cmp_positions(&pair[0], &pair[1]).is_lt())
+}
+
+type StampCache = Option<((time::Date, u8, u8, u8), [u8; 20])>;
+
+fn format_spotter_rfc3339(instant: OffsetDateTime, cached: &mut StampCache) -> String {
+    let utc = instant.to_offset(time::UtcOffset::UTC);
+    let date = utc.date();
+    let hour = utc.hour();
+    let minute = utc.minute();
+    let second = utc.second();
+    let key = (date, hour, minute, second);
+    if let Some((prev_key, ref bytes)) = *cached {
+        if prev_key == key {
+            return std::str::from_utf8(bytes)
+                .expect("ASCII RFC3339 timestamp")
+                .to_owned();
+        }
+    }
+    let year = utc.year();
+    if !(0..=9999).contains(&year) {
+        return format_rfc3339_utc(instant);
+    }
+    let y = year as u32;
+    let month = u8::from(date.month());
+    let day = date.day();
+    let bytes = [
+        b'0' + ((y / 1000) as u8),
+        b'0' + (((y / 100) % 10) as u8),
+        b'0' + (((y / 10) % 10) as u8),
+        b'0' + ((y % 10) as u8),
+        b'-',
+        b'0' + (month / 10),
+        b'0' + (month % 10),
+        b'-',
+        b'0' + (day / 10),
+        b'0' + (day % 10),
+        b'T',
+        b'0' + (hour / 10),
+        b'0' + (hour % 10),
+        b':',
+        b'0' + (minute / 10),
+        b'0' + (minute % 10),
+        b':',
+        b'0' + (second / 10),
+        b'0' + (second % 10),
+        b'Z',
+    ];
+    *cached = Some((key, bytes));
+    std::str::from_utf8(&bytes)
+        .expect("ASCII RFC3339 timestamp")
+        .to_owned()
+}
+
 impl Cache {
     fn snapshot(&mut self, now: OffsetDateTime) -> Result<SpotterPositions, &'static str> {
         self.general
@@ -153,25 +226,114 @@ impl Cache {
             .checked_at
             .filter(|checked_at| now - *checked_at <= MAX_AGE)
             .ok_or(UNAVAILABLE)?;
-        let mut positions = self.general.positions.clone();
-        if self.streamers_available {
-            positions.extend_from_slice(&self.video.positions);
-            sort_and_cap(&mut positions);
-        }
-        Ok(SpotterPositions {
-            checked_at: format_rfc3339_utc(checked_at),
-            streamers_available: self.streamers_available,
-            positions: positions
+        let mut stamp_cache = None;
+        let positions = if !self.streamers_available {
+            let mut out = Vec::with_capacity(self.general.positions.len());
+            for position in &self.general.positions {
+                out.push(SpotterPosition {
+                    latitude: position.latitude,
+                    longitude: position.longitude,
+                    updated_at: format_spotter_rfc3339(position.updated_at, &mut stamp_cache),
+                    chase_cam: position.chase_cam,
+                    display_name: position.display_name.clone(),
+                    motion: position.motion,
+                });
+            }
+            out
+        } else if is_strictly_ordered(&self.general.positions)
+            && is_strictly_ordered(&self.video.positions)
+        {
+            let general = &self.general.positions;
+            let video = &self.video.positions;
+            let mut out = Vec::with_capacity((general.len() + video.len()).min(MAX_POSITIONS));
+            let (mut i, mut j) = (0, 0);
+            while out.len() < MAX_POSITIONS && i < general.len() && j < video.len() {
+                match cmp_positions(&general[i], &video[j]) {
+                    std::cmp::Ordering::Less => {
+                        let p = &general[i];
+                        out.push(SpotterPosition {
+                            latitude: p.latitude,
+                            longitude: p.longitude,
+                            updated_at: format_spotter_rfc3339(p.updated_at, &mut stamp_cache),
+                            chase_cam: p.chase_cam,
+                            display_name: p.display_name.clone(),
+                            motion: p.motion,
+                        });
+                        i += 1;
+                    }
+                    std::cmp::Ordering::Greater => {
+                        let p = &video[j];
+                        out.push(SpotterPosition {
+                            latitude: p.latitude,
+                            longitude: p.longitude,
+                            updated_at: format_spotter_rfc3339(p.updated_at, &mut stamp_cache),
+                            chase_cam: p.chase_cam,
+                            display_name: p.display_name.clone(),
+                            motion: p.motion,
+                        });
+                        j += 1;
+                    }
+                    std::cmp::Ordering::Equal => {
+                        let g = &general[i];
+                        let v = &video[j];
+                        out.push(SpotterPosition {
+                            latitude: g.latitude,
+                            longitude: g.longitude,
+                            updated_at: format_spotter_rfc3339(g.updated_at, &mut stamp_cache),
+                            chase_cam: g.chase_cam | v.chase_cam,
+                            display_name: g.display_name.clone().or_else(|| v.display_name.clone()),
+                            motion: g.motion.or(v.motion),
+                        });
+                        i += 1;
+                        j += 1;
+                    }
+                }
+            }
+            while out.len() < MAX_POSITIONS && i < general.len() {
+                let p = &general[i];
+                out.push(SpotterPosition {
+                    latitude: p.latitude,
+                    longitude: p.longitude,
+                    updated_at: format_spotter_rfc3339(p.updated_at, &mut stamp_cache),
+                    chase_cam: p.chase_cam,
+                    display_name: p.display_name.clone(),
+                    motion: p.motion,
+                });
+                i += 1;
+            }
+            while out.len() < MAX_POSITIONS && j < video.len() {
+                let p = &video[j];
+                out.push(SpotterPosition {
+                    latitude: p.latitude,
+                    longitude: p.longitude,
+                    updated_at: format_spotter_rfc3339(p.updated_at, &mut stamp_cache),
+                    chase_cam: p.chase_cam,
+                    display_name: p.display_name.clone(),
+                    motion: p.motion,
+                });
+                j += 1;
+            }
+            out
+        } else {
+            let mut merged = self.general.positions.clone();
+            merged.extend_from_slice(&self.video.positions);
+            sort_and_cap(&mut merged);
+            merged
                 .into_iter()
                 .map(|position| SpotterPosition {
                     latitude: position.latitude,
                     longitude: position.longitude,
-                    updated_at: format_rfc3339_utc(position.updated_at),
+                    updated_at: format_spotter_rfc3339(position.updated_at, &mut stamp_cache),
                     chase_cam: position.chase_cam,
                     display_name: position.display_name,
                     motion: position.motion,
                 })
-                .collect(),
+                .collect()
+        };
+        Ok(SpotterPositions {
+            checked_at: format_spotter_rfc3339(checked_at, &mut stamp_cache),
+            streamers_available: self.streamers_available,
+            positions,
         })
     }
 }

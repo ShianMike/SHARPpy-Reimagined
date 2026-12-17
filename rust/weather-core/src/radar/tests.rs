@@ -434,3 +434,101 @@ async fn request_limit_is_shared_across_inventory_instances() {
     assert!((1..=3).contains(&peak.load(Ordering::SeqCst)));
     assert_eq!(active.load(Ordering::SeqCst), 0);
 }
+
+fn ref_scan_entries_e898e956(payload: &[u8]) -> Result<Vec<(OffsetDateTime, String)>, String> {
+    if payload.len() > BYTE_LIMIT {
+        return Err("velocity directory exceeded its byte budget".into());
+    }
+    let text = String::from_utf8_lossy(payload);
+    let format = time::format_description::parse_borrowed::<2>(
+        "[day]-[month repr:short case_sensitive:false]-[year] [hour]:[minute]",
+    )
+    .expect("static NOAA modification-time format");
+    let mut entries = Vec::new();
+    for entry in text.split("href=\"").skip(1) {
+        let Some((name, row)) = entry.split_once('"') else {
+            continue;
+        };
+        if name.len() != 7
+            || !name.starts_with("sn.")
+            || !name.as_bytes()[3..].iter().all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        let Some(stamp) = row
+            .lines()
+            .next()
+            .unwrap_or("")
+            .as_bytes()
+            .windows(17)
+            .find(|stamp| {
+                stamp[2] == b'-' && stamp[6] == b'-' && stamp[11] == b' ' && stamp[14] == b':'
+            })
+        else {
+            continue;
+        };
+        if let Some(date) = std::str::from_utf8(stamp)
+            .ok()
+            .and_then(|stamp| PrimitiveDateTime::parse(stamp, &format).ok())
+        {
+            entries.push((date.assume_utc(), name.to_owned()));
+        }
+    }
+    Ok(entries)
+}
+
+fn ref_scans_e898e956(payload: &[u8]) -> Result<Vec<OffsetDateTime>, String> {
+    let entries = ref_scan_entries_e898e956(payload)?;
+    let text = String::from_utf8_lossy(payload);
+    if entries.is_empty() && !text.contains("Index of /") {
+        return Err("radar scan directory was not a directory listing".into());
+    }
+    Ok(entries.into_iter().map(|(date, _)| date).collect())
+}
+
+#[test]
+fn scan_entries_and_scans_match_e898e956_across_calendar_utf8_and_budget_edges() {
+    let mut malformed_utf8 = br#"<title>Index of /radar</title>
+<a href="sn.0000">ok</a>29-Feb-2024 00:00
+<a href="sn.0001">nonleap</a>29-Feb-2026 00:00
+<a href="sn.0002">century</a>29-Feb-1900 12:00
+<a href="sn.0003">leap400</a>29-Feb-2000 23:59
+<a href="sn.0004">year0</a>01-jAn-0000 00:00
+<a href="sn.0005">year9999</a>31-DEC-9999 23:59
+<a href="sn.0006">neg</a>01-Jan--123 00:00
+<a href="sn.0007">pos</a>01-Jan-+123 00:00
+<a href="sn.0008">spacepad</a> 1-Jan-2026 00:30
+<a href="sn.0009">crlf</a>\r\n01-Jan-2026 00:30
+"#
+    .to_vec();
+    malformed_utf8.extend_from_slice(b"<a href=\"sn.0010\">barecr</a>foo\r15-mAr-2026 19:45\r\n");
+    malformed_utf8.extend_from_slice(
+        b"<a href=\"sn.0011\">dup</a>15-Mar-2026 19:45\n<a href=\"sn.0011\">dup</a>15-Mar-2026 19:45\n",
+    );
+    malformed_utf8
+        .extend_from_slice("<a href=\"sn.0012\">utf8split</a>é01-Jan-2026 00:30\n".as_bytes());
+    malformed_utf8.extend_from_slice(
+        b"<a href=\"sn.0013\">bad\xffbyte</a>01-\xffbc-2026 00:00 02-Apr-2026 04:05\r\n",
+    );
+
+    let mut over_budget = vec![b' '; BYTE_LIMIT + 1];
+    over_budget[..10].copy_from_slice(b"Index of /");
+    let mut exact_budget = vec![b' '; BYTE_LIMIT];
+    exact_budget[..10].copy_from_slice(b"Index of /");
+
+    let cases: &[&[u8]] = &[
+        b"",
+        b"<title>Index of /empty</title>",
+        b"<html>502 Bad Gateway</html>",
+        b"<a href=\"sn.0000\">singleton</a>01-Jan-2026 00:00",
+        b"<a href=\"sn.0000\">unclosed",
+        &malformed_utf8,
+        &exact_budget,
+        &over_budget,
+    ];
+
+    for case in cases {
+        assert_eq!(scan_entries(case), ref_scan_entries_e898e956(case));
+        assert_eq!(scans(case), ref_scans_e898e956(case));
+    }
+}

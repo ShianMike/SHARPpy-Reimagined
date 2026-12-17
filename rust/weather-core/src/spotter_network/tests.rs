@@ -597,3 +597,283 @@ async fn cold_failure_retries_only_after_the_cadence() {
     );
     assert_eq!(requests.get(), 2);
 }
+
+fn ref_snapshot_e898e956(
+    cache: &mut Cache,
+    now: OffsetDateTime,
+) -> Result<SpotterPositions, &'static str> {
+    cache
+        .general
+        .positions
+        .retain(|position| is_fresh(position.updated_at, now));
+    cache
+        .video
+        .positions
+        .retain(|position| is_fresh(position.updated_at, now));
+    let checked_at = cache
+        .checked_at
+        .filter(|checked_at| now - *checked_at <= MAX_AGE)
+        .ok_or(UNAVAILABLE)?;
+    let mut positions = cache.general.positions.clone();
+    if cache.streamers_available {
+        positions.extend_from_slice(&cache.video.positions);
+        sort_and_cap(&mut positions);
+    }
+    Ok(SpotterPositions {
+        checked_at: format_rfc3339_utc(checked_at),
+        streamers_available: cache.streamers_available,
+        positions: positions
+            .into_iter()
+            .map(|position| SpotterPosition {
+                latitude: position.latitude,
+                longitude: position.longitude,
+                updated_at: format_rfc3339_utc(position.updated_at),
+                chase_cam: position.chase_cam,
+                display_name: position.display_name,
+                motion: position.motion,
+            })
+            .collect(),
+    })
+}
+
+fn assert_spotter_parity(
+    opt: &Result<SpotterPositions, &'static str>,
+    r: &Result<SpotterPositions, &'static str>,
+) {
+    match (opt, r) {
+        (Err(a), Err(b)) => assert_eq!(a, b),
+        (Ok(a), Ok(b)) => {
+            assert_eq!(a.checked_at, b.checked_at);
+            assert_eq!(a.streamers_available, b.streamers_available);
+            assert_eq!(a.positions.len(), b.positions.len());
+            for (pa, pb) in a.positions.iter().zip(b.positions.iter()) {
+                assert_eq!(pa.latitude.to_bits(), pb.latitude.to_bits());
+                assert_eq!(pa.longitude.to_bits(), pb.longitude.to_bits());
+                assert_eq!(pa.updated_at, pb.updated_at);
+                assert_eq!(pa.chase_cam, pb.chase_cam);
+                assert_eq!(pa.display_name, pb.display_name);
+                assert_eq!(pa.motion, pb.motion);
+            }
+        }
+        other => panic!("snapshot result mismatch: {other:?}"),
+    }
+}
+
+#[test]
+fn snapshot_matches_e898e956_across_signed_zero_bits_overflow_cap_unicode_and_expiry() {
+    let now = instant("2026-11-20T12:00:00.987654321Z");
+    let t_same = instant("2026-11-20T11:59:30.111Z");
+    let t_older = instant("2026-11-20T11:50:00.987654321Z");
+    let t_offset = instant("2026-11-20T05:59:45-06:00");
+    let t_skew = now + CLOCK_SKEW;
+    let t_stale = now - MAX_AGE - time::Duration::nanoseconds(1);
+
+    let mut general = vec![
+        Position {
+            latitude: -0.0,
+            longitude: 0.0,
+            updated_at: t_skew,
+            chase_cam: false,
+            display_name: None,
+            motion: None,
+        },
+        Position {
+            latitude: 0.0,
+            longitude: -0.0,
+            updated_at: t_offset,
+            chase_cam: false,
+            display_name: Some("Non-UTC Offset".into()),
+            motion: None,
+        },
+        Position {
+            latitude: 0.0,
+            longitude: -0.0,
+            updated_at: t_same,
+            chase_cam: false,
+            display_name: Some("Élodie O’Connor (N0XYZ)".into()),
+            motion: Some(SpotterMotion::Stationary),
+        },
+        Position {
+            latitude: 35.0,
+            longitude: -97.0,
+            updated_at: t_stale,
+            chase_cam: false,
+            display_name: Some("Expired".into()),
+            motion: None,
+        },
+    ];
+    let mut video = vec![
+        Position {
+            latitude: 0.0,
+            longitude: -0.0,
+            updated_at: t_skew,
+            chase_cam: true,
+            display_name: Some("Streamer Fallback".into()),
+            motion: Some(SpotterMotion::Heading { degrees: 270 }),
+        },
+        Position {
+            latitude: -0.0,
+            longitude: 0.0,
+            updated_at: t_same,
+            chase_cam: true,
+            display_name: Some("Ignored Streamer".into()),
+            motion: Some(SpotterMotion::Heading { degrees: 90 }),
+        },
+    ];
+    for idx in 0..1300 {
+        general.push(Position {
+            latitude: -45.0 + (idx as f64) * 0.05,
+            longitude: -110.0 + (idx % 50) as f64 * 0.1,
+            updated_at: t_older + time::Duration::seconds((idx % 300) as i64),
+            chase_cam: false,
+            display_name: Some(format!("Spotter {idx}")),
+            motion: None,
+        });
+        video.push(Position {
+            latitude: -44.975 + (idx as f64) * 0.05,
+            longitude: -110.0 + (idx % 50) as f64 * 0.1,
+            updated_at: t_older + time::Duration::seconds((idx % 300) as i64),
+            chase_cam: true,
+            display_name: None,
+            motion: Some(SpotterMotion::Heading {
+                degrees: (idx % 360) as u16,
+            }),
+        });
+    }
+    sort_and_cap(&mut general);
+    sort_and_cap(&mut video);
+
+    for streamers_available in [false, true] {
+        for checked_at in [
+            None,
+            Some(now),
+            Some(now - MAX_AGE),
+            Some(now - MAX_AGE - time::Duration::nanoseconds(1)),
+        ] {
+            let mut c_opt = Cache {
+                next_poll: None,
+                checked_at,
+                general: Feed {
+                    positions: general.clone(),
+                    validator: None,
+                },
+                video: Feed {
+                    positions: video.clone(),
+                    validator: None,
+                },
+                streamers_available,
+            };
+            let mut c_ref = Cache {
+                next_poll: None,
+                checked_at,
+                general: Feed {
+                    positions: general.clone(),
+                    validator: None,
+                },
+                video: Feed {
+                    positions: video.clone(),
+                    validator: None,
+                },
+                streamers_available,
+            };
+            let res_opt = c_opt.snapshot(now);
+            let res_ref = ref_snapshot_e898e956(&mut c_ref, now);
+            assert_spotter_parity(&res_opt, &res_ref);
+            assert_eq!(c_opt.general.positions.len(), c_ref.general.positions.len());
+            assert_eq!(c_opt.video.positions.len(), c_ref.video.positions.len());
+        }
+    }
+
+    // Pre-1970 subsecond timestamp boundary: unix_timestamp() returns 0 for both!
+    let epoch_now = instant("1970-01-01T00:00:01Z");
+    let pre_1970 = instant("1969-12-31T23:59:59.500Z");
+    let post_1970 = instant("1970-01-01T00:00:00.500Z");
+    let epoch_positions = vec![
+        Position {
+            latitude: 35.1,
+            longitude: -97.1,
+            updated_at: post_1970,
+            chase_cam: false,
+            display_name: Some("Post".into()),
+            motion: None,
+        },
+        Position {
+            latitude: 35.0,
+            longitude: -97.0,
+            updated_at: pre_1970,
+            chase_cam: false,
+            display_name: Some("Pre".into()),
+            motion: None,
+        },
+    ];
+    let mut epoch_opt = Cache {
+        checked_at: Some(epoch_now),
+        general: Feed {
+            positions: epoch_positions.clone(),
+            validator: None,
+        },
+        ..Cache::default()
+    };
+    let mut epoch_ref = Cache {
+        checked_at: Some(epoch_now),
+        general: Feed {
+            positions: epoch_positions,
+            validator: None,
+        },
+        ..Cache::default()
+    };
+    let res_opt = epoch_opt.snapshot(epoch_now);
+    let res_ref = ref_snapshot_e898e956(&mut epoch_ref, epoch_now);
+    assert_spotter_parity(&res_opt, &res_ref);
+    let ok_epoch = res_opt.unwrap();
+    assert_eq!(ok_epoch.positions[0].updated_at, "1970-01-01T00:00:00Z");
+    assert_eq!(ok_epoch.positions[1].updated_at, "1969-12-31T23:59:59Z");
+
+    // Unsorted synthetic Feed fallback check + year 0000 boundary
+    let y0 = OffsetDateTime::parse("0000-01-01T00:10:00Z", &Rfc3339).unwrap();
+    let unsorted = vec![
+        Position {
+            latitude: 10.0,
+            longitude: 20.0,
+            updated_at: y0 - time::Duration::minutes(2),
+            chase_cam: false,
+            display_name: None,
+            motion: None,
+        },
+        Position {
+            latitude: 10.0,
+            longitude: 20.0,
+            updated_at: y0,
+            chase_cam: false,
+            display_name: Some("Newest".into()),
+            motion: None,
+        },
+    ];
+    let mut c_opt = Cache {
+        checked_at: Some(y0),
+        general: Feed {
+            positions: unsorted.clone(),
+            validator: None,
+        },
+        video: Feed {
+            positions: unsorted.clone(),
+            validator: None,
+        },
+        streamers_available: true,
+        ..Cache::default()
+    };
+    let mut c_ref = Cache {
+        checked_at: Some(y0),
+        general: Feed {
+            positions: unsorted.clone(),
+            validator: None,
+        },
+        video: Feed {
+            positions: unsorted,
+            validator: None,
+        },
+        streamers_available: true,
+        ..Cache::default()
+    };
+    assert_spotter_parity(&c_opt.snapshot(y0), &ref_snapshot_e898e956(&mut c_ref, y0));
+}

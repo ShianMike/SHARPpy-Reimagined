@@ -282,20 +282,16 @@ fn push_candidate_if_finite_point(x: f64, y: f64, placed: &mut Vec<(f64, f64)>) 
     }
 }
 
-fn push_rect_if_valid(
-    rx: f64,
-    ry: f64,
-    rw: f64,
-    rh: f64,
-    reserved: &mut Vec<(f64, f64, f64, f64)>,
-) {
-    if rx.is_finite()
-        && ry.is_finite()
-        && rw.is_finite()
-        && rh.is_finite()
-        && rw >= 0.0
-        && rh >= 0.0
-    {
+fn push_rect_from_fields(fields: [&Bound<'_, PyAny>; 4], reserved: &mut Vec<(f64, f64, f64, f64)>) {
+    let mut values = [0.0f64; 4];
+    for (slot, field) in values.iter_mut().zip(fields) {
+        match field.extract::<f64>() {
+            Ok(value) if value.is_finite() => *slot = value,
+            _ => return,
+        }
+    }
+    let [rx, ry, rw, rh] = values;
+    if rw >= 0.0 && rh >= 0.0 {
         reserved.push((rx, ry, rw, rh));
     }
 }
@@ -545,14 +541,14 @@ fn collect_candidates(candidates: &Bound<'_, PyAny>) -> PyResult<Vec<Candidate>>
     if !candidates.is_truthy()? {
         return Ok(valid);
     }
-    if let Ok(list) = candidates.cast::<PyList>() {
+    if let Ok(list) = candidates.cast_exact::<PyList>() {
         valid.reserve(list.len());
-    } else if let Ok(tuple) = candidates.cast::<PyTuple>() {
+    } else if let Ok(tuple) = candidates.cast_exact::<PyTuple>() {
         valid.reserve(tuple.len());
     }
     for entry in candidates.try_iter()? {
         let entry = entry?;
-        if let Ok(t) = entry.cast::<PyTuple>() {
+        if let Ok(t) = entry.cast_exact::<PyTuple>() {
             if t.len() == 4 {
                 push_candidate_from_four(
                     &t.get_item(0)?,
@@ -564,15 +560,13 @@ fn collect_candidates(candidates: &Bound<'_, PyAny>) -> PyResult<Vec<Candidate>>
             }
             continue;
         }
-        if let Ok(l) = entry.cast::<PyList>() {
+        if let Ok(l) = entry.cast_exact::<PyList>() {
             if l.len() == 4 {
-                push_candidate_from_four(
-                    &l.get_item(0)?,
-                    &l.get_item(1)?,
-                    &l.get_item(2)?,
-                    &l.get_item(3)?,
-                    &mut valid,
-                )?;
+                let f0 = l.get_item(0)?;
+                let f1 = l.get_item(1)?;
+                let f2 = l.get_item(2)?;
+                let f3 = l.get_item(3)?;
+                push_candidate_from_four(&f0, &f1, &f2, &f3, &mut valid)?;
             }
             continue;
         }
@@ -596,12 +590,22 @@ fn collect_widths(mapping: &Bound<'_, PyAny>, widths: &mut HashMap<String, f64>)
     }
     for entry in mapping.try_iter()? {
         let entry = entry?;
-        if let Ok(t) = entry.cast::<PyTuple>() {
+        if let Ok(t) = entry.cast_exact::<PyTuple>() {
             if t.len() == 2 {
                 if let (Ok(label), Ok(width)) = (
                     t.get_item(0)?.extract::<String>(),
                     t.get_item(1)?.extract::<f64>(),
                 ) {
+                    widths.insert(label, width);
+                }
+            }
+            continue;
+        }
+        if let Ok(l) = entry.cast_exact::<PyList>() {
+            if l.len() == 2 {
+                let k = l.get_item(0)?;
+                let v = l.get_item(1)?;
+                if let (Ok(label), Ok(width)) = (k.extract::<String>(), v.extract::<f64>()) {
                     widths.insert(label, width);
                 }
             }
@@ -830,7 +834,7 @@ fn geo_declutter_labels(
         if entries.is_truthy()? {
             for entry in entries.try_iter()? {
                 let entry = entry?;
-                if let Ok(t) = entry.cast::<PyTuple>() {
+                if let Ok(t) = entry.cast_exact::<PyTuple>() {
                     if t.len() == 2 {
                         if let (Ok(x), Ok(y)) = (
                             t.get_item(0)?.extract::<f64>(),
@@ -841,12 +845,11 @@ fn geo_declutter_labels(
                     }
                     continue;
                 }
-                if let Ok(l) = entry.cast::<PyList>() {
+                if let Ok(l) = entry.cast_exact::<PyList>() {
                     if l.len() == 2 {
-                        if let (Ok(x), Ok(y)) = (
-                            l.get_item(0)?.extract::<f64>(),
-                            l.get_item(1)?.extract::<f64>(),
-                        ) {
+                        let f0 = l.get_item(0)?;
+                        let f1 = l.get_item(1)?;
+                        if let (Ok(x), Ok(y)) = (f0.extract::<f64>(), f1.extract::<f64>()) {
                             push_candidate_if_finite_point(x, y, &mut placed);
                         }
                     }
@@ -868,44 +871,33 @@ fn geo_declutter_labels(
         if rects.is_truthy()? {
             for rect in rects.try_iter()? {
                 let rect = rect?;
-                if let Ok(t) = rect.cast::<PyTuple>() {
+                if let Ok(t) = rect.cast_exact::<PyTuple>() {
                     if t.len() >= 4 {
-                        if let (Ok(rx), Ok(ry), Ok(rw), Ok(rh)) = (
-                            t.get_item(0)?.extract::<f64>(),
-                            t.get_item(1)?.extract::<f64>(),
-                            t.get_item(2)?.extract::<f64>(),
-                            t.get_item(3)?.extract::<f64>(),
-                        ) {
-                            push_rect_if_valid(rx, ry, rw, rh, &mut reserved);
-                        }
+                        let f0 = t.get_item(0)?;
+                        let f1 = t.get_item(1)?;
+                        let f2 = t.get_item(2)?;
+                        let f3 = t.get_item(3)?;
+                        push_rect_from_fields([&f0, &f1, &f2, &f3], &mut reserved);
                     }
                     continue;
                 }
-                if let Ok(l) = rect.cast::<PyList>() {
+                if let Ok(l) = rect.cast_exact::<PyList>() {
                     if l.len() >= 4 {
-                        if let (Ok(rx), Ok(ry), Ok(rw), Ok(rh)) = (
-                            l.get_item(0)?.extract::<f64>(),
-                            l.get_item(1)?.extract::<f64>(),
-                            l.get_item(2)?.extract::<f64>(),
-                            l.get_item(3)?.extract::<f64>(),
-                        ) {
-                            push_rect_if_valid(rx, ry, rw, rh, &mut reserved);
-                        }
+                        let f0 = l.get_item(0)?;
+                        let f1 = l.get_item(1)?;
+                        let f2 = l.get_item(2)?;
+                        let f3 = l.get_item(3)?;
+                        push_rect_from_fields([&f0, &f1, &f2, &f3], &mut reserved);
                     }
                     continue;
                 }
                 let fields: Vec<Bound<'_, PyAny>> =
                     rect.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-                if fields.len() < 4 {
-                    continue;
-                }
-                if let (Ok(rx), Ok(ry), Ok(rw), Ok(rh)) = (
-                    fields[0].extract::<f64>(),
-                    fields[1].extract::<f64>(),
-                    fields[2].extract::<f64>(),
-                    fields[3].extract::<f64>(),
-                ) {
-                    push_rect_if_valid(rx, ry, rw, rh, &mut reserved);
+                if fields.len() >= 4 {
+                    push_rect_from_fields(
+                        [&fields[0], &fields[1], &fields[2], &fields[3]],
+                        &mut reserved,
+                    );
                 }
             }
         }
@@ -1480,6 +1472,17 @@ mod tests {
             (f64::NAN, 100.0),
         ];
         let rects = vec![(100.0, 100.0, 60.0, 20.0)];
+        assert!(
+            PlacedGrid::try_new(
+                &protected,
+                Some((1280.0, 720.0)),
+                24.0,
+                candidates.len(),
+                120
+            )
+            .is_some(),
+            "parity fixture must select PlacedGrid rather than linear fallback"
+        );
         let actual = declutter_core(
             candidates.clone(),
             &protected,
@@ -1604,5 +1607,222 @@ mod tests {
         }
         assert_eq!(normalise_label_density_core("\u{00a0}DeNsE\t"), "dense");
         assert_eq!(normalise_label_density_core("d\u{0130}nse"), "standard");
+    }
+
+    #[test]
+    fn declutter_preserves_subclass_iteration_list_capture_and_rect_short_circuit() {
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let locals = PyDict::new(py);
+            py.run(
+                pyo3::ffi::c_str!(
+                    r#"
+class TupleIterRow(tuple):
+    def __iter__(self):
+        return iter(reversed(tuple(tuple.__iter__(self))))
+
+class ListIterRow(list):
+    def __init__(self, stored, yielded):
+        super().__init__(stored)
+        self._yielded = yielded
+    def __iter__(self):
+        return iter(self._yielded)
+
+class WidthTuple(tuple):
+    def __iter__(self):
+        return iter(("IterLabel", 200.0))
+
+class WidthList(list):
+    def __iter__(self):
+        return iter(("ListIterLabel", 200.0))
+
+class ClearingFloat:
+    def __init__(self, row, value):
+        self._row = row
+        self._value = value
+    def __float__(self):
+        self._row.clear()
+        return self._value
+
+class AbortIfCalled:
+    def __init__(self, outer):
+        self._outer = outer
+    def __float__(self):
+        self._outer.clear()
+        raise AssertionError("later rect field must not convert after NaN")
+
+class CustomIterRect:
+    def __init__(self, outer):
+        self._outer = outer
+    def __iter__(self):
+        return iter((float("nan"), AbortIfCalled(self._outer), 20.0, 20.0))
+
+# 1. Subclass __iter__ for candidate tuples/lists, widths, protected points, and rects
+tuple_cand = TupleIterRow(("Yielded", 300.0, 300.0, 2))
+list_cand = ListIterRow([2, 10.0, 10.0, "Stored"], [2, 100.0, 100.0, "Iterated"])
+widths = [WidthTuple(("StoredLabel", 1.0)), WidthList(["StoredList", 1.0])]
+prot_sub = [
+    ListIterRow([999.0, 999.0], [100.0, 100.0]),
+    TupleIterRow((300.0, 300.0)),
+]
+rect_sub = [
+    ListIterRow([999.0, 999.0, 10.0, 10.0], [900.0, 900.0, 20.0, 20.0]),
+    TupleIterRow((20.0, 20.0, 950.0, 950.0)),
+]
+
+# 2. Protected list rows that clear themselves during first field conversion
+prot_clear_pt = []
+prot_clear_pt.extend([ClearingFloat(prot_clear_pt, 200.0), 200.0])
+
+prot_clear_rect = []
+prot_clear_rect.extend([ClearingFloat(prot_clear_rect, 400.0), 400.0, 30.0, 30.0])
+
+# 3. Rect paths short-circuit on non-finite first field across tuple, list, and iterable
+rects_tuple = []
+rects_tuple.extend([(float("nan"), AbortIfCalled(rects_tuple), 20.0, 20.0), (500.0, 500.0, 20.0, 20.0)])
+
+rects_list = []
+rects_list.extend([[float("nan"), AbortIfCalled(rects_list), 20.0, 20.0], (550.0, 550.0, 20.0, 20.0)])
+
+rects_iter = []
+rects_iter.extend([CustomIterRect(rects_iter), (600.0, 600.0, 20.0, 20.0)])
+"#
+                ),
+                Some(&locals),
+                Some(&locals),
+            )?;
+
+            // Subclass iteration keeps yielded coords/labels even before protection
+            let cands_sub = PyList::new(
+                py,
+                [
+                    &locals.get_item("list_cand")?.unwrap(),
+                    &locals.get_item("tuple_cand")?.unwrap(),
+                ],
+            )?;
+            let unblocked_sub = geo_declutter_labels(
+                &cands_sub,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            assert_eq!(
+                unblocked_sub,
+                vec![
+                    (2, 100.0, 100.0, "Iterated".to_owned()),
+                    (2, 300.0, 300.0, "Yielded".to_owned()),
+                ]
+            );
+            let kept_sub = geo_declutter_labels(
+                &cands_sub,
+                Some(&locals.get_item("prot_sub")?.unwrap()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            assert!(kept_sub.is_empty());
+
+            let kept_sub_rects = geo_declutter_labels(
+                PyList::new(
+                    py,
+                    [
+                        (2_i64, 905.0_f64, 905.0_f64, "BlockedListRectSub"),
+                        (2_i64, 955.0_f64, 955.0_f64, "BlockedTupleRectSub"),
+                    ],
+                )?
+                .as_any(),
+                None,
+                Some(&locals.get_item("rect_sub")?.unwrap()),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            assert!(kept_sub_rects.is_empty());
+
+            // Width subclass overrides key so rect overlapping at (55..263) / (355..563) blocks neighbor
+            let cands_width = PyList::new(
+                py,
+                [
+                    (2_i64, 50.0_f64, 100.0_f64, "IterLabel"),
+                    (2_i64, 150.0_f64, 100.0_f64, "BlockedLater"),
+                    (2_i64, 350.0_f64, 300.0_f64, "ListIterLabel"),
+                    (2_i64, 450.0_f64, 300.0_f64, "BlockedByListWidth"),
+                ],
+            )?;
+            let kept_w = geo_declutter_labels(
+                &cands_width,
+                None,
+                None,
+                None,
+                None,
+                Some(&locals.get_item("widths")?.unwrap()),
+                None,
+                None,
+            )?;
+            assert_eq!(
+                kept_w,
+                vec![
+                    (2, 50.0, 100.0, "IterLabel".to_owned()),
+                    (2, 350.0, 300.0, "ListIterLabel".to_owned()),
+                ]
+            );
+
+            // Clearing list entries retain captured sibling items (points & rects) without IndexError
+            let cands_clear = PyList::new(
+                py,
+                [
+                    (2_i64, 200.0_f64, 200.0_f64, "BlockedPt"),
+                    (2_i64, 405.0_f64, 405.0_f64, "BlockedRect"),
+                    (2_i64, 700.0_f64, 700.0_f64, "Allowed"),
+                ],
+            )?;
+            let prot_clear_pt = PyList::new(py, [&locals.get_item("prot_clear_pt")?.unwrap()])?;
+            let prot_clear_rect =
+                PyList::new(py, [&locals.get_item("prot_clear_rect")?.unwrap()])?;
+            let kept_clear = geo_declutter_labels(
+                cands_clear.as_any(),
+                Some(prot_clear_pt.as_any()),
+                Some(prot_clear_rect.as_any()),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            assert_eq!(kept_clear.len(), 1);
+            assert_eq!(kept_clear[0].3, "Allowed");
+
+            // Short-circuiting after NaN first coord leaves subsequent rect intact
+            for (name, x, y) in [
+                ("rects_tuple", 505.0_f64, 505.0_f64),
+                ("rects_list", 555.0_f64, 555.0_f64),
+                ("rects_iter", 605.0_f64, 605.0_f64),
+            ] {
+                let cands_rect = PyList::new(py, [(2_i64, x, y, "BlockedByNext")])?;
+                let kept_rect = geo_declutter_labels(
+                    &cands_rect,
+                    None,
+                    Some(&locals.get_item(name)?.unwrap()),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )?;
+                assert!(kept_rect.is_empty(), "{name}: second rect should block candidate");
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 }

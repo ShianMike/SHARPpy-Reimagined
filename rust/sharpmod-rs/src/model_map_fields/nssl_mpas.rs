@@ -127,11 +127,12 @@ pub(super) fn download_nssl_mpas_map_fields(
         .call0()?
         .extract()?;
     let stop = || cancelled(should_cancel.as_ref());
+    let payload = py
+        .detach(|| archive::hour_grib(model, run, hour, timeout, &stop))
+        .map_err(|error| field_error(py, error))?;
+    let _eccodes_guard = crate::grib::PyEccodesGuard::acquire(py)?;
     let data = py
-        .detach(|| {
-            let payload = archive::hour_grib(model, run, hour, timeout, &stop)?;
-            nssl_mpas_grid::decode(Path::new(&library), &payload, &records, hour, &stop)
-        })
+        .detach(|| nssl_mpas_grid::decode(Path::new(&library), &payload, &records, hour, &stop))
         .map_err(|error| field_error(py, error))?;
     if data.len() != records.len() {
         return Err(field_error(py, Error::Unavailable(404)));

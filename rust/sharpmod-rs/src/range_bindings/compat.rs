@@ -73,6 +73,9 @@ fn transfer(
             full,
         )
     });
+    if let Some(error) = callbacks.error.lock().unwrap().take() {
+        return Err(error);
+    }
     result.map_err(|e| transfer_error(py, e))
 }
 
@@ -250,17 +253,18 @@ fn download_nomads_native<'py>(
     ) {
         Ok(count) => count,
         Err(failure) => {
-            let cancelled = PyModule::import(py, "sharpmod.models.model_transport")?
-                .getattr("DownloadCancelled")?;
-            if failure.is_instance(py, &cancelled) {
-                return Err(failure);
+            let transport = PyModule::import(py, "sharpmod.models.model_transport")?;
+            let unavailable = transport.getattr("OptimizedTransportUnavailable")?;
+            let changed = transport.getattr("_ObjectChanged")?;
+            if failure.is_instance(py, &unavailable) || failure.is_instance(py, &changed) {
+                return Err(PyErr::from_value(
+                    api.getattr("SourceRoutingUnavailable")?.call1((format!(
+                        "NOMADS geographic subset failed: {}",
+                        failure.value(py)
+                    ),))?,
+                ));
             }
-            return Err(PyErr::from_value(
-                api.getattr("SourceRoutingUnavailable")?.call1((format!(
-                    "NOMADS geographic subset failed: {}",
-                    failure.value(py)
-                ),))?,
-            ));
+            return Err(failure);
         }
     };
     (output, count, url).into_pyobject(py)

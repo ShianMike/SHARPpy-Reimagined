@@ -171,8 +171,8 @@ fn shallow_shear_cell(grids: &[Vec<f32>], cell: usize) -> f32 {
             grids[base + 1][cell],
             grids[base + 2][cell],
         );
-        // Below-ground pressure levels never replace the surface anchor.
-        if upper.0 <= surface + 10.0 {
+        // Below-ground and masked pressure levels never replace the surface anchor.
+        if !upper.0.is_finite() || upper.0 <= surface + 10.0 {
             continue;
         }
         if lower.0 <= target && target <= upper.0 && upper.0 > lower.0 {
@@ -293,7 +293,7 @@ mod tests {
             for level in 0..SHEAR_LEVELS.len() {
                 let base = 3 + level * 3;
                 let upper = (big[base][cell], big[base + 1][cell], big[base + 2][cell]);
-                if upper.0 <= surface + 10.0 {
+                if !upper.0.is_finite() || upper.0 <= surface + 10.0 {
                     continue;
                 }
                 if lower.0 <= target && target <= upper.0 && upper.0 > lower.0 {
@@ -307,5 +307,27 @@ mod tests {
             }
             assert_eq!(got[cell].to_bits(), exp.to_bits(), "cell {cell}");
         }
+    }
+
+    #[test]
+    fn shallow_shear_skips_missing_pressure_level_height_without_poisoning_bracket() {
+        let mut grids = vec![vec![200.0_f32], vec![0.0_f32], vec![0.0_f32]];
+        let levels = [
+            (f32::NAN, f32::NAN, f32::NAN), // 925 mb masked
+            (1500.0, 10.0, 0.0),            // 850 mb brackets 1 km AGL (1200 m)
+            (2500.0, 15.0, 0.0),
+            (3500.0, 20.0, 0.0),
+            (4500.0, 25.0, 0.0),
+            (5500.0, 30.0, 0.0),
+        ];
+        for (h, u, v) in levels {
+            grids.extend([vec![h], vec![u], vec![v]]);
+        }
+        let got = shallow_shear(&grids)[0];
+        let expected = ((1200.0_f32 - 210.0) / (1500.0 - 210.0)) * 10.0 * 1.9438445;
+        assert!(
+            (got - expected).abs() < 1e-4,
+            "got {got}, expected {expected}"
+        );
     }
 }

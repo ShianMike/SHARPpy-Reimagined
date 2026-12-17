@@ -274,3 +274,74 @@ fn native_transport_streams_single_and_multi_chunk_bodies_with_headers() {
     }
     handle.join().unwrap();
 }
+
+#[test]
+fn compat_transfer_and_nomads_native_propagate_python_callback_exceptions() {
+    Python::initialize();
+    Python::attach(|py| {
+        let options = PyDict::new(py);
+        let boom = pyo3::types::PyCFunction::new_closure(py, None, None, |_, _| {
+            Err::<bool, _>(pyo3::exceptions::PyRuntimeError::new_err("callback boom"))
+        })
+        .unwrap();
+        options.set_item("cancelled", &boom).unwrap();
+        options.set_item("throttle", false).unwrap();
+        let err = super::transfer(
+            py,
+            "https://example.invalid/test.grib2",
+            vec![ByteRange { start: 0, end: 15 }],
+            std::env::temp_dir().join("compat_cb_err_test.grib2"),
+            None,
+            &options,
+            (1.0, 1.0),
+            false,
+        )
+        .unwrap_err();
+        assert!(err.is_instance_of::<pyo3::exceptions::PyRuntimeError>(py));
+        assert!(err.to_string().contains("callback boom"));
+
+        let locals = PyDict::new(py);
+        py.run(
+            c"
+import pathlib, tempfile
+class StubConfig:
+    key = 'hrrr'
+class StubHerbie:
+    SOURCES = {'nomads': 'https://nomads.ncep.noaa.gov/pub/data/nccf/com/hrrr/prod/hrrr.20261004/conus/hrrr.t12z.wrfprsf00.grib2'}
+    def __init__(self):
+        self.save_dir = pathlib.Path(tempfile.gettempdir())
+    def get_localFilePath(self, search):
+        return self.save_dir / 'nomads_cb_err_missing.grib2'
+",
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+        let herbie = locals
+            .get_item("StubHerbie")
+            .unwrap()
+            .unwrap()
+            .call0()
+            .unwrap();
+        let config = locals
+            .get_item("StubConfig")
+            .unwrap()
+            .unwrap()
+            .call0()
+            .unwrap();
+        let fields = pyo3::types::PyList::new(py, ["TMP"]).unwrap();
+        let err = super::download_nomads_native(
+            py,
+            &herbie,
+            &config,
+            ":TMP:2 m:",
+            &fields,
+            35.2,
+            -97.4,
+            &options,
+        )
+        .unwrap_err();
+        assert!(err.is_instance_of::<pyo3::exceptions::PyRuntimeError>(py));
+        assert!(err.to_string().contains("callback boom"));
+    });
+}

@@ -250,8 +250,7 @@ fn grefs_map_field<'py>(
         .call_method0("_eccodes_library_path")?
         .extract()?;
     // Share ecCodes' process-wide settings with the existing Python consumers.
-    let lock = PyModule::import(py, "sharpmod.backends.grib")?.getattr("_ECCODES_LOCK")?;
-    lock.call_method0("acquire")?;
+    let _eccodes_guard = crate::grib::PyEccodesGuard::acquire(py)?;
     let decoded = py.detach(|| {
         grefs_grid::decode(
             Path::new(&library),
@@ -262,7 +261,7 @@ fn grefs_map_field<'py>(
             product.number,
         )
     });
-    lock.call_method0("release")?;
+    drop(_eccodes_guard);
     let values = py
         .detach(|| {
             if stop().map_err(Error::Invalid)? {

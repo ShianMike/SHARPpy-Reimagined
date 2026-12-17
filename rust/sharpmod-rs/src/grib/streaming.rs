@@ -55,6 +55,7 @@ impl Request {
             let message = &buffer[..boundary.length];
             digest.update(message);
             // Never hold the ecCodes lock while waiting for network bytes.
+            let _py_guard = super::PyEccodesGuard::acquire_optional();
             let _guard = ECCODES_CALL_LOCK
                 .lock()
                 .map_err(|_| GribError::new("ecCodes call lock was poisoned"))?;
@@ -109,6 +110,7 @@ impl Prepared {
             }
             let suffix = &mapping[self.bytes..];
             let boundaries = scan_message_boundaries(suffix)?;
+            let _py_guard = super::PyEccodesGuard::acquire_optional();
             let _guard = ECCODES_CALL_LOCK
                 .lock()
                 .map_err(|_| GribError::new("ecCodes call lock was poisoned"))?;

@@ -122,7 +122,8 @@ impl Bounds {
                 (1, self.south, true),
                 (1, self.north, false),
             ];
-            for (pass, (axis, edge, above)) in edges.into_iter().enumerate() {
+            let mut overflowed = false;
+            'stack_clip: for (pass, (axis, edge, above)) in edges.into_iter().enumerate() {
                 if len == 0 {
                     return 0.0;
                 }
@@ -139,6 +140,10 @@ impl Bounds {
                     let previous_inside = if above { a >= edge } else { a <= edge };
                     let current_inside = if above { b >= edge } else { b <= edge };
                     if previous_inside != current_inside {
+                        if out_len == dst.len() {
+                            overflowed = true;
+                            break 'stack_clip;
+                        }
                         let ratio = (edge - a) / (b - a);
                         dst[out_len] = (
                             previous.0 + ratio * (current.0 - previous.0),
@@ -147,6 +152,10 @@ impl Bounds {
                         out_len += 1;
                     }
                     if current_inside {
+                        if out_len == dst.len() {
+                            overflowed = true;
+                            break 'stack_clip;
+                        }
                         dst[out_len] = current;
                         out_len += 1;
                     }
@@ -154,7 +163,9 @@ impl Bounds {
                 }
                 len = out_len;
             }
-            return spherical_area(&buf_a[..len], radius);
+            if !overflowed {
+                return spherical_area(&buf_a[..len], radius);
+            }
         }
 
         let mut clipped: Vec<_> = polygon
@@ -277,5 +288,20 @@ mod tests {
         ] {
             assert!(Bounds::new(values[0], values[1], values[2], values[3]).is_err());
         }
+    }
+
+    #[test]
+    fn overlap_handles_nonconvex_30_vertex_polygon_exceeding_64_clipped_vertices() {
+        let bounds = Bounds::new(0.0, 0.0, 10.0, 10.0).unwrap();
+        let mut polygon = Vec::with_capacity(30);
+        for _ in 0..10 {
+            polygon.extend_from_slice(&[(-1.0, 11.0), (5.0, -1.0), (11.0, 9.0)]);
+        }
+        let area = bounds.overlap(&polygon, RADIUS);
+        assert!(area.is_finite() && area > 0.0);
+        let mut vec_polygon = polygon.clone();
+        vec_polygon.extend_from_slice(&[(-1.0, 11.0), (5.0, -1.0), (11.0, 9.0)]);
+        let vec_area = bounds.overlap(&vec_polygon, RADIUS);
+        assert!(vec_area.is_finite() && vec_area > 0.0);
     }
 }

@@ -63,6 +63,72 @@ static ECCODES_CALL_LOCK: Mutex<()> = Mutex::new(());
 static ECCODES_API: OnceLock<EccodesApi> = OnceLock::new();
 static GRIB_INVENTORY_CACHE: OnceLock<Mutex<InventoryCache>> = OnceLock::new();
 
+/// RAII guard for Python's `sharpmod.backends.grib._ECCODES_LOCK`.
+/// Always acquire strictly before `ECCODES_CALL_LOCK` and release on drop.
+pub(crate) struct PyEccodesGuard {
+    lock: pyo3::Py<pyo3::PyAny>,
+}
+
+impl PyEccodesGuard {
+    pub(crate) fn acquire(py: pyo3::Python<'_>) -> pyo3::PyResult<Self> {
+        use pyo3::types::PyAnyMethods;
+        let lock = pyo3::types::PyModule::import(py, "sharpmod.backends.grib")?
+            .getattr(pyo3::intern!(py, "_ECCODES_LOCK"))?;
+        Self::acquire_bound(&lock)
+    }
+
+    pub(crate) fn acquire_bound(lock: &pyo3::Bound<'_, pyo3::PyAny>) -> pyo3::PyResult<Self> {
+        use pyo3::types::PyAnyMethods;
+        lock.call_method0(pyo3::intern!(lock.py(), "acquire"))?;
+        Ok(Self {
+            lock: lock.clone().unbind(),
+        })
+    }
+
+    pub(crate) fn acquire_optional() -> Option<Self> {
+        pyo3::Python::try_attach(|py| Self::acquire(py).ok()).flatten()
+    }
+
+    pub(crate) fn try_acquire_cancellable(
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, Option<pyo3::PyErr>> {
+        use pyo3::types::PyAnyMethods;
+        let lock = pyo3::Python::attach(|py| {
+            pyo3::types::PyModule::import(py, "sharpmod.backends.grib")?
+                .getattr(pyo3::intern!(py, "_ECCODES_LOCK"))
+                .map(pyo3::Bound::unbind)
+        })
+        .map_err(Some)?;
+        loop {
+            if cancelled() {
+                return Err(None);
+            }
+            let acquired = pyo3::Python::attach(|py| {
+                lock.bind(py)
+                    .call_method1(pyo3::intern!(py, "acquire"), (false,))?
+                    .is_truthy()
+            })
+            .map_err(Some)?;
+            if acquired {
+                return Ok(Self { lock });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for PyEccodesGuard {
+    fn drop(&mut self) {
+        use pyo3::types::PyAnyMethods;
+        pyo3::Python::attach(|py| {
+            let _ = self
+                .lock
+                .bind(py)
+                .call_method0(pyo3::intern!(py, "release"));
+        });
+    }
+}
+
 /// Error returned by GRIB boundary parsing, dynamic loading, or ecCodes calls.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GribError(String);
@@ -2562,5 +2628,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn py_eccodes_guard_releases_on_unwind_and_cancels_when_contended() {
+        use pyo3::types::{PyAnyMethods, PyModule};
+        pyo3::Python::initialize();
+        pyo3::Python::attach(|py| {
+            let lock = PyModule::import(py, "sharpmod.backends.grib")
+                .unwrap()
+                .getattr("_ECCODES_LOCK")
+                .unwrap()
+                .unbind();
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = PyEccodesGuard::acquire(py).unwrap();
+                panic!("simulated decoder panic");
+            }));
+            assert!(panicked.is_err());
+
+            // Verify lock returned to 0 and can be acquired from another OS thread,
+            // then verify try_acquire_cancellable exits promptly on cancellation while held.
+            let (held_tx, held_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let holder_lock = lock.clone_ref(py);
+            let holder = std::thread::spawn(move || {
+                pyo3::Python::attach(|py| {
+                    let ok: bool = holder_lock
+                        .bind(py)
+                        .call_method1("acquire", (false,))
+                        .unwrap()
+                        .is_truthy()
+                        .unwrap();
+                    assert!(ok, "_ECCODES_LOCK leaked across unwind");
+                    held_tx.send(()).unwrap();
+                    let _ = py.detach(move || release_rx.recv());
+                    holder_lock.bind(py).call_method0("release").unwrap();
+                });
+            });
+            py.detach(move || held_rx.recv().unwrap());
+            let checks = std::sync::atomic::AtomicUsize::new(0);
+            let cancel_res = py.detach(|| {
+                PyEccodesGuard::try_acquire_cancellable(&|| {
+                    checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1
+                })
+            });
+            assert!(cancel_res.is_err());
+            let _ = release_tx.send(());
+            py.detach(|| holder.join().unwrap());
+        });
     }
 }

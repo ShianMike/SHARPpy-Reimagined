@@ -382,8 +382,7 @@ fn download<'py>(
         .map_err(|error| field_error(py, error))?;
     // Other map providers use ecCodes from Python. Share their lock only
     // while decoding, so waiting on Datamart never blocks another decoder.
-    let lock = PyModule::import(py, "sharpmod.backends.grib")?.getattr("_ECCODES_LOCK")?;
-    lock.call_method0("acquire")?;
+    let _eccodes_guard = crate::grib::PyEccodesGuard::acquire(py)?;
     let decoded_tasks = py.detach(|| {
         tasks
             .into_iter()
@@ -399,7 +398,7 @@ fn download<'py>(
             })
             .collect::<Result<Vec<_>, _>>()
     });
-    lock.call_method0("release")?;
+    drop(_eccodes_guard);
     let decoded_tasks = decoded_tasks.map_err(|error| field_error(py, error))?;
     let mut values: Vec<(String, Vec<f32>)> = Vec::with_capacity(decoded_tasks.len());
     for (name, diff_prev, grid) in decoded_tasks {

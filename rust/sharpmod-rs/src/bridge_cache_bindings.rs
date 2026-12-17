@@ -256,62 +256,70 @@ fn live_cache_write(
         return Ok(());
     }
 
-    let _guard = LIVE_CACHE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(parent) = path.parent() else {
-        return Ok(());
+    let unlink_target = match unlink_cb {
+        Some(cb) => Some((
+            cb.clone().unbind(),
+            py.import("pathlib")?
+                .getattr(pyo3::intern!(py, "Path"))?
+                .unbind(),
+        )),
+        None => None,
     };
-    if fs::create_dir_all(parent).is_err() {
-        return Ok(());
-    }
-    let search_root = parent.parent().unwrap_or(parent);
-    let Ok(entries) = collect_live_cache_entries(search_root, &path) else {
-        return Ok(());
-    };
-    let mut total: u64 = entries.iter().map(|e| e.size).sum();
-    let mut count = entries.len();
-    let compressed_len = compressed.len() as u64;
-
-    let pathlib_path = if unlink_cb.is_some() {
-        Some(py.import("pathlib")?.getattr(pyo3::intern!(py, "Path"))?)
-    } else {
-        None
-    };
-    let missing_ok_key = pyo3::intern!(py, "missing_ok");
-
-    for entry in entries {
-        if count < max_entries && total + compressed_len <= max_bytes {
-            break;
-        }
-        let unlinked = match (unlink_cb, pathlib_path.as_ref()) {
-            (Some(cb), Some(path_cls)) => {
-                let Ok(py_path) = path_cls.call1((entry.path.to_string_lossy().as_ref(),)) else {
-                    continue;
-                };
-                let kwargs = PyDict::new(py);
-                let _ = kwargs.set_item(missing_ok_key, true);
-                cb.call((py_path,), Some(&kwargs)).is_ok()
-            }
-            _ => match fs::remove_file(&entry.path) {
-                Ok(()) => true,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
-                Err(_) => false,
-            },
-        };
-        if !unlinked {
-            continue;
-        }
-        count -= 1;
-        total = total.saturating_sub(entry.size);
-    }
-
-    if count >= max_entries || total + compressed_len > max_bytes {
-        return Ok(());
-    }
-
     let suffix = random_hex8()?;
-    let _ = write_bytes_atomically(&path, &compressed, &suffix);
+    py.detach(move || {
+        let _guard = LIVE_CACHE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+        let search_root = parent.parent().unwrap_or(parent);
+        let Ok(entries) = collect_live_cache_entries(search_root, &path) else {
+            return;
+        };
+        let mut total: u64 = entries.iter().map(|e| e.size).sum();
+        let mut count = entries.len();
+        let compressed_len = compressed.len() as u64;
+
+        for entry in entries {
+            if count < max_entries && total + compressed_len <= max_bytes {
+                break;
+            }
+            let unlinked = match unlink_target.as_ref() {
+                Some((cb, path_cls)) => Python::attach(|py| {
+                    let missing_ok_key = pyo3::intern!(py, "missing_ok");
+                    let Ok(py_path) = path_cls
+                        .bind(py)
+                        .call1((entry.path.to_string_lossy().as_ref(),))
+                    else {
+                        return false;
+                    };
+                    let kwargs = PyDict::new(py);
+                    let _ = kwargs.set_item(missing_ok_key, true);
+                    cb.bind(py).call((py_path,), Some(&kwargs)).is_ok()
+                }),
+                None => match fs::remove_file(&entry.path) {
+                    Ok(()) => true,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+                    Err(_) => false,
+                },
+            };
+            if !unlinked {
+                continue;
+            }
+            count -= 1;
+            total = total.saturating_sub(entry.size);
+        }
+
+        if count >= max_entries || total + compressed_len > max_bytes {
+            return;
+        }
+
+        let _ = write_bytes_atomically(&path, &compressed, &suffix);
+    });
     Ok(())
 }
 
@@ -526,5 +534,74 @@ mod tests {
             let err = live_cache_digest("radar.mosaic", raw_surr.as_any()).unwrap_err();
             assert!(err.is_instance_of::<PyTypeError>(py));
         });
+    }
+
+    #[test]
+    fn live_cache_write_does_not_deadlock_when_unlink_callback_releases_gil() {
+        Python::initialize();
+        let root =
+            std::env::temp_dir().join(format!("sharppy-live-cache-gil-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let entry_dir = root.join("radar.mosaic");
+        fs::create_dir_all(&entry_dir).unwrap();
+        for idx in 0..3 {
+            let file = entry_dir.join(format!("seed_{idx}.json.gz"));
+            fs::write(&file, b"seed").unwrap();
+        }
+        let paths = [
+            entry_dir
+                .join("new_0.json.gz")
+                .to_string_lossy()
+                .into_owned(),
+            entry_dir
+                .join("new_1.json.gz")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+
+        Python::attach(|py| {
+            let locals = PyDict::new(py);
+            py.run(
+                c"
+import time
+def slow_unlink(path, missing_ok=False):
+    time.sleep(0.02)
+    path.unlink(missing_ok=missing_ok)
+",
+                None,
+                Some(&locals),
+            )
+            .unwrap();
+            let slow_unlink = locals.get_item("slow_unlink").unwrap().unwrap().unbind();
+            let handles: Vec<_> = paths
+                .into_iter()
+                .map(|path| {
+                    let cb = slow_unlink.clone_ref(py);
+                    std::thread::spawn(move || {
+                        Python::attach(|py| {
+                            let payload = PyDict::new(py);
+                            payload.set_item("ok", true).unwrap();
+                            live_cache_write(
+                                py,
+                                PathBuf::from(&path),
+                                payload.as_any(),
+                                1,
+                                8 * 1024 * 1024,
+                                8 * 1024 * 1024,
+                                Some(cb.bind(py)),
+                            )
+                            .unwrap();
+                        });
+                    })
+                })
+                .collect();
+            py.detach(|| {
+                for handle in handles {
+                    handle.join().unwrap();
+                }
+            });
+        });
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

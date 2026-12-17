@@ -165,11 +165,11 @@ impl Transfer<'_, '_> {
         // The Python decoders and the native ecCodes context share this process.
         let library = self.library;
         let run = self.run;
-        self.lock.call_method0("acquire")?;
+        let _eccodes_guard = crate::grib::PyEccodesGuard::acquire_bound(&self.lock)?;
         let decoded = self
             .py
             .detach(|| icon_grid::decode(library, payload, run, file));
-        self.lock.call_method0("release")?;
+        drop(_eccodes_guard);
         decoded.map_err(|error| field_error(self.py, Error::Invalid(error.to_string())))
     }
 

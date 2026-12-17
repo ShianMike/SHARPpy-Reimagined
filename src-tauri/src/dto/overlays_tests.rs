@@ -138,9 +138,16 @@ fn outlook_places_and_availability_match_reference_across_edge_cases() {
     let report = AvailabilityResult {
         observation_time: "2026-05-01T12:00:00Z".into(),
         listed_ids: ids,
-        extra_stations: Vec::new(),
+        extra_stations: vec![BridgeStation {
+            id: "".into(),
+            name: "Bad".into(),
+            lat: 999.0,
+            lon: 0.0,
+            src: "raob".into(),
+        }],
         dropped_count: u32::MAX,
     }
     .into_report();
     assert_eq!(report.listed_ids, expected);
+    assert_eq!(report.dropped_count, u32::MAX);
 }

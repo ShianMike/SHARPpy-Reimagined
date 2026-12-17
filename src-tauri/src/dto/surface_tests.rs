@@ -133,7 +133,44 @@ fn parity_with_reference_across_unicode_floats_overflow_and_error_precedence() {
     nan_temp.plots[0].temperature_c = Some(f64::NAN);
     let mut bad_upper = base.clone();
     bad_upper.plots[0].upper_text = "😀😀😀😀😀".into();
-    for case in [base, dup_and_bad_counts, bad_utf8_time, nan_temp, bad_upper] {
+    let mut bad_lower_utf8 = base.clone();
+    bad_lower_utf8.plots[0].lower_text = "ééééé".into();
+    let mut bad_lat = base.clone();
+    bad_lat.plots[0].latitude = 95.0;
+    bad_lat.plots[0].longitude = f64::NAN;
+    let mut bad_avail = base.clone();
+    bad_avail.plots[0].availability = "bogus".into();
+    let mut p_stale = sample_plot("KDEN");
+    p_stale.stale = true;
+    p_stale.availability = "unavailable".into();
+    let mut p_unknown = sample_plot("KORD");
+    p_unknown.availability = "unknown".into();
+    p_unknown.wind_state = "missing".into();
+    p_unknown.staff = None;
+    let multi_status = SurfacePlots {
+        valid_time: "2026-05-01T12:00:00Z".into(),
+        counts: SurfacePlotCounts {
+            matched: 1,
+            stale: 1,
+            no_observation: 1,
+            failed: 1,
+            nearby: 3,
+            queried: 3,
+            unqueried: 0,
+        },
+        plots: vec![sample_plot("KTLX"), p_stale, p_unknown],
+    };
+    for case in [
+        base,
+        dup_and_bad_counts,
+        bad_utf8_time,
+        nan_temp,
+        bad_upper,
+        bad_lower_utf8,
+        bad_lat,
+        bad_avail,
+        multi_status,
+    ] {
         assert_eq!(
             case.validate(),
             ref_validate(&case, MAX_PLOTS, |o| (-60.0..=60.0).contains(&o))

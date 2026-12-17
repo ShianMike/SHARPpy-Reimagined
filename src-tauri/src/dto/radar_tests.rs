@@ -220,7 +220,7 @@ fn tilts_catalog_and_owned_site_conversion_match_reference() {
             });
         assert_eq!(cat.validate(), ref_res);
     }
-    for native in sharpmod_weather::radar_sites::sites().iter().take(32) {
+    for native in sharpmod_weather::radar_sites::sites() {
         assert_eq!(RadarSite::from(native.clone()), RadarSite::from(native));
     }
 }

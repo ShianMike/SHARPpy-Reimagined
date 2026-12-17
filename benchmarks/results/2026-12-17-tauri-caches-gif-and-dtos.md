@@ -18,6 +18,8 @@
 | `radar_ops::shrf_framing` | `32 × 384 KiB` single-site SHRF payloads | `6.3858 ms` | `4.7343 ms` | `1.35x` |
 | `gif::skip_blocks` *(reverted)* | `64 × 16,000` LZW sub-blocks (~4 MiB) | `3.9665 ms` | `3.9324 ms` | `1.01x` *(reverted)* |
 
+> Note: `radar_ops::shrf_framing` exhibits bimodal hybrid P/E-core scheduling spread on the i5-1235U (`4/7` pair wins, `1.35x` median, `1.10x` mean, min `3.4703 ms` opt vs `2.5089 ms` base); `radar_ops::e2e_radar_dispatch` provides the stable end-to-end signal (`7/7` pair wins, `3.33x` median, `5.01x` min).
+
 ## End-to-End Module Workflows
 
 | Workflow | Workload | Base Median | Opt Median | Speedup |
@@ -63,5 +65,5 @@
 
 ## Memory & Allocation Tradeoffs
 
-- `radar_ops.rs` (`BorrowedRadarSiteHeader`, `build_site_request`, `radar_sites`): removes per-frame `serde_json::to_value` + `from_value` + `header()` cloning of `~1 MiB` `png_base64`/`Palette` buffers and ~2,000 `String`/`Vec` clones per `radar_sites` catalogue response, using borrowed fields directly in `shrf_frame`.
-- `dto/surface.rs`, `dto/overlays.rs`, `dto/radar.rs`: replace `BTreeSet`/`HashSet` per-site heap allocations with `u8` bitmasks in `RadarTilts`/`RadarSiteCatalog`, fuse 6 scans into 1 `HashSet::with_capacity` pass in `SurfacePlots::validate_with`, validate `[f64; 2]` rings without `Option<f64>`/`String` errors, retain `AvailabilityResult::listed_ids` in-place, and skip UTF-8 `.chars().count()` scans on length-bounded ASCII text (`value.is_ascii()`). Keep `fn text_ok` file-local rather than modifying `src-tauri/src/dto/checks.rs` to preserve zero overlap with `origin/perf/bridge-protocol-zero-dom`.
+- `radar_ops.rs` (`BorrowedRadarSiteHeader`, `build_site_request`, `radar_sites`): removes `serde_json::to_value(frame.as_ref())` cloning of `~1 MiB` `png_base64`, `from_value` + `RadarSiteResult::header()` cloning of `legend_png_base64`/`Palette`, and ~2,000 `String`/`Vec` clones per `radar_sites` catalogue response, using borrowed fields directly in `shrf_frame`.
+- `dto/surface.rs`, `dto/overlays.rs`, `dto/radar.rs`: replace `BTreeSet`/`HashSet` per-site heap allocations with `u8` bitmasks in `RadarTilts`/`RadarSiteCatalog`, fuse the 5 duplicate/tally scans into 1 `HashSet::with_capacity` pass in `SurfacePlots::validate_with` (reducing 6 total scans to 2 while preserving count-before-plot error precedence), validate `[f64; 2]` rings without `Option<f64>`/`String` errors, retain `AvailabilityResult::listed_ids` in-place, and skip UTF-8 `.chars().count()` scans on length-bounded ASCII text (`value.is_ascii()`). Keep `fn text_ok` file-local rather than modifying `src-tauri/src/dto/checks.rs` to preserve zero overlap with `origin/perf/bridge-protocol-zero-dom`.

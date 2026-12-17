@@ -7,7 +7,10 @@ pub fn encode(width: u32, height: u32, pixels: &[u8], max_bytes: usize) -> Resul
     if width == 0 || height == 0 || count != Some(pixels.len()) {
         return Err("field image dimensions do not match its RGBA pixels".into());
     }
-    let mut output = Vec::new();
+    let estimated = (pixels.len() / 16)
+        .clamp(128, 256 * 1024)
+        .min(max_bytes.saturating_add(64));
+    let mut output = Vec::with_capacity(estimated);
     let mut encoder = png::Encoder::new(&mut output, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
@@ -49,5 +52,28 @@ mod tests {
         assert!(encode(1, 1, &[0; 4], 1)
             .unwrap_err()
             .contains("overlay limit"));
+        assert!(encode(1, 1, &[0; 4], usize::MAX).is_ok());
+    }
+
+    #[test]
+    fn large_rgba_overlay_preserves_pixels_across_idat_chunks() {
+        let (width, height) = (128, 128);
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                pixels.push(((x * 7 + y * 3) & 0xff) as u8);
+                pixels.push((((x * 11) ^ (y * 5)) & 0xff) as u8);
+                pixels.push(((y * 13) & 0xff) as u8);
+                pixels.push(if (x + y) % 5 == 0 { 0 } else { 255 });
+            }
+        }
+        let encoded = encode(width, height, &pixels, 1024 * 1024).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(encoded))
+            .read_info()
+            .unwrap();
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut decoded).unwrap();
+        assert_eq!((frame.width, frame.height), (width, height));
+        assert_eq!(&decoded[..frame.buffer_size()], pixels.as_slice());
     }
 }

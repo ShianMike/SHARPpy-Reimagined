@@ -1,5 +1,6 @@
 //! GitHub repository star helper for explicit user actions in desktop builds.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use reqwest::header;
@@ -17,13 +18,37 @@ pub enum StarApiOutcome {
     Failed(String),
 }
 
-/// Validates and trims a bearer token, rejecting empty, whitespace-containing, or control inputs.
-pub fn sanitize_token(raw: &str) -> Option<String> {
+fn trim_valid_token(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if trimmed.is_empty() {
         return None;
     }
-    Some(trimmed.to_owned())
+    let invalid = if trimmed.is_ascii() {
+        trimmed.bytes().any(|b| b <= b' ' || b == 0x7f)
+    } else {
+        trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    };
+    (!invalid).then_some(trimmed)
+}
+
+fn star_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            reqwest::Client::builder()
+                .user_agent("SHARPpy-Reimagined")
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Validates and trims a bearer token, rejecting empty, whitespace-containing, or control inputs.
+pub fn sanitize_token(raw: &str) -> Option<String> {
+    trim_valid_token(raw).map(str::to_owned)
 }
 
 /// Stars `ShianMike/SHARPpy-Reimagined` on GitHub using an explicit bearer credential.
@@ -37,26 +62,31 @@ pub async fn star_repository_against(
     token: &str,
     timeout: Duration,
 ) -> StarApiOutcome {
-    let Some(token) = sanitize_token(token) else {
+    let Some(token) = trim_valid_token(token) else {
         return StarApiOutcome::Unauthorized;
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = match reqwest::Client::builder()
-        .timeout(timeout)
-        .user_agent("SHARPpy-Reimagined")
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
+    let client = match star_client() {
         Ok(client) => client,
-        Err(error) => return StarApiOutcome::Failed(error.to_string()),
+        Err(error) => return StarApiOutcome::Failed(error),
     };
-    let url = format!(
-        "{}/user/starred/{GITHUB_REPO_OWNER}/{GITHUB_REPO_NAME}",
-        api_base.trim_end_matches('/')
+    let base = api_base.trim_end_matches('/');
+    let mut url = String::with_capacity(
+        base.len() + 15 + GITHUB_REPO_OWNER.len() + 1 + GITHUB_REPO_NAME.len(),
     );
+    url.push_str(base);
+    url.push_str("/user/starred/");
+    url.push_str(GITHUB_REPO_OWNER);
+    url.push('/');
+    url.push_str(GITHUB_REPO_NAME);
+
+    let mut bearer = String::with_capacity(7 + token.len());
+    bearer.push_str("Bearer ");
+    bearer.push_str(token);
+
     let response = match client
         .put(&url)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .timeout(timeout)
+        .header(header::AUTHORIZATION, bearer)
         .header(header::ACCEPT, "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .header(header::CONTENT_LENGTH, "0")
@@ -126,6 +156,40 @@ mod tests {
             sanitize_token("  ghp_valid123 \n"),
             Some("ghp_valid123".into())
         );
+        for b in 0_u8..=0x7F {
+            let candidate = format!("tok{}end", b as char);
+            let ref_valid = !candidate.trim().is_empty()
+                && !candidate
+                    .trim()
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace());
+            assert_eq!(
+                sanitize_token(&candidate).is_some(),
+                ref_valid,
+                "byte {b:#x}"
+            );
+        }
+        assert_eq!(sanitize_token(" \x0bghp_vt \x0b"), Some("ghp_vt".into()));
+        assert_eq!(sanitize_token("\u{00A0}ghp_nbsp"), Some("ghp_nbsp".into()));
+        for u in [
+            "tok\u{0085}en",
+            "tok\u{00A0}en",
+            "tok\u{2003}en",
+            "tok\u{3000}en",
+        ] {
+            assert_eq!(sanitize_token(u), None, "{u:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn star_repository_reuses_client_and_applies_request_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hold = thread::spawn(move || listener.accept().unwrap());
+        let outcome =
+            star_repository_against(&base, "ghp_timeout_test", Duration::from_millis(60)).await;
+        assert!(matches!(outcome, StarApiOutcome::Failed(_)));
+        let _ = hold.join();
     }
 
     #[tokio::test]

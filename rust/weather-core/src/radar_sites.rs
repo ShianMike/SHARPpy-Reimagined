@@ -21,24 +21,60 @@ pub struct RadarSite {
 }
 
 #[derive(serde::Deserialize)]
-struct SiteNames {
+struct NexradNames {
     nexrad: HashMap<String, String>,
+}
+
+#[derive(serde::Deserialize)]
+struct OperaNames {
     opera: HashMap<String, String>,
 }
 
-fn names() -> &'static SiteNames {
-    static NAMES: OnceLock<SiteNames> = OnceLock::new();
-    NAMES.get_or_init(|| {
-        serde_json::from_str(include_str!("../resources/radar_site_names.json"))
-            .expect("bundled radar site names")
-    })
+type OperaEntry = (Box<str>, Box<str>);
+
+fn opera_names() -> &'static [OperaEntry] {
+    static OPERA_NAMES: OnceLock<Box<[OperaEntry]>> = OnceLock::new();
+    OPERA_NAMES
+        .get_or_init(|| {
+            let parsed: OperaNames =
+                serde_json::from_str(include_str!("../resources/radar_site_names.json"))
+                    .expect("bundled radar site names");
+            let mut entries: Vec<OperaEntry> = parsed
+                .opera
+                .into_iter()
+                .map(|(code, name)| {
+                    (
+                        code.to_ascii_lowercase().into_boxed_str(),
+                        name.into_boxed_str(),
+                    )
+                })
+                .collect();
+            entries.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+            entries.dedup_by(|a, b| a.0 == b.0);
+            entries.into_boxed_slice()
+        })
+        .as_ref()
+}
+
+fn find_opera_name(lower: &[u8]) -> Option<&'static str> {
+    let entries = opera_names();
+    entries
+        .binary_search_by(|(key, _)| key.as_bytes().cmp(lower))
+        .ok()
+        .map(|idx| entries[idx].1.as_ref())
 }
 
 pub(crate) fn opera_site_name(code: &str) -> Option<&'static str> {
-    names()
-        .opera
-        .get(&code.to_ascii_lowercase())
-        .map(String::as_str)
+    if code.len() <= 32 {
+        let mut buf = [0_u8; 32];
+        let slice = &mut buf[..code.len()];
+        slice.copy_from_slice(code.as_bytes());
+        slice.make_ascii_lowercase();
+        find_opera_name(slice)
+    } else {
+        let lower = code.to_ascii_lowercase();
+        find_opera_name(lower.as_bytes())
+    }
 }
 
 pub fn sites() -> &'static [RadarSite] {
@@ -48,23 +84,31 @@ pub fn sites() -> &'static [RadarSite] {
     }
     static SITES: OnceLock<Vec<RadarSite>> = OnceLock::new();
     SITES.get_or_init(|| {
+        let mut nexrad =
+            serde_json::from_str::<NexradNames>(include_str!("../resources/radar_site_names.json"))
+                .expect("bundled radar site names")
+                .nexrad;
         let mut catalog: Catalog =
             serde_json::from_str(include_str!("../resources/radar_sites.json"))
                 .expect("bundled radar site catalogue");
         for site in &mut catalog.sites {
-            site.name = names().nexrad.get(&site.id).cloned();
+            site.name = nexrad.remove(&site.id);
         }
+        drop(nexrad);
         let australia: Catalog =
             serde_json::from_str(include_str!("../resources/australian_radar_sites.json"))
                 .expect("bundled Australian radar site catalogue");
-        catalog.sites.extend(australia.sites);
         let germany: Catalog =
             serde_json::from_str(include_str!("../resources/german_radar_sites.json"))
                 .expect("bundled German radar site catalogue");
-        catalog.sites.extend(germany.sites);
         let mrrl: Catalog =
             serde_json::from_str(include_str!("../resources/mrrl_radar_sites.json"))
                 .expect("bundled MRRL radar site catalogue");
+        catalog
+            .sites
+            .reserve(australia.sites.len() + germany.sites.len() + mrrl.sites.len());
+        catalog.sites.extend(australia.sites);
+        catalog.sites.extend(germany.sites);
         catalog.sites.extend(mrrl.sites);
         catalog.sites
     })
@@ -167,5 +211,27 @@ mod tests {
         for duplicate in ["MF40", "MF41", "MF50", "MF51", "SAPP", "CSKR"] {
             assert!(!sites().iter().any(|site| site.id == duplicate));
         }
+    }
+
+    #[test]
+    fn opera_site_name_matches_reference_lookup_across_cases_and_lengths() {
+        let raw: OperaNames =
+            serde_json::from_str(include_str!("../resources/radar_site_names.json")).unwrap();
+        for (key, expected) in &raw.opera {
+            assert_eq!(opera_site_name(key), Some(expected.as_str()));
+            assert_eq!(
+                opera_site_name(&key.to_ascii_uppercase()),
+                Some(expected.as_str())
+            );
+        }
+        assert_eq!(opera_site_name("ChAlB"), Some("Albis"));
+        assert_eq!(opera_site_name(""), None);
+        assert_eq!(opera_site_name("unknown"), None);
+        assert_eq!(opera_site_name("CHALB_EXTRA_CHARS"), None);
+        assert_eq!(
+            opera_site_name("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_over_32_bytes"),
+            None
+        );
+        assert_eq!(opera_site_name("fr_é_site"), None);
     }
 }

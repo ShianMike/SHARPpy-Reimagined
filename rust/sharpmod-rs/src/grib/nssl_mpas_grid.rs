@@ -128,6 +128,116 @@ fn pressure_wind_record(name: &str) -> Option<Record> {
 type GetDoubleArray =
     unsafe extern "C" fn(*const c_void, *const c_char, *mut f64, *mut usize) -> c_int;
 
+fn cached_get_double_array(api: &'static EccodesApi) -> Result<GetDoubleArray, GribError> {
+    static SYMBOL: std::sync::OnceLock<GetDoubleArray> = std::sync::OnceLock::new();
+    if let Some(&func) = SYMBOL.get() {
+        return Ok(func);
+    }
+    // SAFETY: the retained static library exports this documented ecCodes function.
+    let func: GetDoubleArray = unsafe { load_symbol(&api._library, b"codes_get_double_array\0")? };
+    let _ = SYMBOL.set(func);
+    Ok(func)
+}
+
+/// Fast WMO GRIB2 section-header pre-filter. Returns `false` only when every section `1..=7`
+/// is structurally well-formed and no Section 4 in `message` can match any unfulfilled request.
+/// Any structural anomaly returns `true` so ecCodes produces its exact error message.
+pub(crate) fn message_may_match_requests(
+    message: &[u8],
+    records: &[(String, Record)],
+    done: &[bool],
+) -> bool {
+    if message.len() < 20 {
+        return true;
+    }
+    let mut sections = &message[16..message.len() - 4];
+    if sections.is_empty() {
+        return true;
+    }
+    let mut prev_section = 0_u8;
+    let mut could_match = false;
+    while !sections.is_empty() {
+        if sections.len() < 5 {
+            return true;
+        }
+        let length =
+            u32::from_be_bytes([sections[0], sections[1], sections[2], sections[3]]) as usize;
+        let number = sections[4];
+        let min_len = match number {
+            1 => 21,
+            2 => 5,
+            3 => 14,
+            4 => 9,
+            5 => 11,
+            6 => 6,
+            7 => 5,
+            _ => return true,
+        };
+        if length < min_len || length > sections.len() {
+            return true;
+        }
+        let valid_order = match prev_section {
+            0 => number == 1,
+            1 => matches!(number, 2 | 3),
+            2 => matches!(number, 3 | 4),
+            3 => number == 4,
+            4 => number == 5,
+            5 => number == 6,
+            6 => number == 7,
+            7 => matches!(number, 2..=7),
+            _ => false,
+        };
+        if !valid_order {
+            return true;
+        }
+        let (section, rest) = sections.split_at(length);
+        if number == 4 {
+            let template = u16::from_be_bytes([section[7], section[8]]);
+            if matches!(template, 0 | 8) {
+                let min_pds = if template == 8 { 58 } else { 34 };
+                if section.len() < min_pds {
+                    return true;
+                }
+                if !could_match {
+                    let category = section[9];
+                    let param = match (category, section[10]) {
+                        (16, 4) => 195,
+                        (16, 5) => 196,
+                        (_, n) => n,
+                    };
+                    let first_kind = if section[22] == 200 { 10 } else { section[22] };
+                    let second_kind = match section[28] {
+                        255 => None,
+                        200 => Some(10),
+                        kind => Some(kind),
+                    };
+                    could_match = records.iter().enumerate().any(|(idx, (_, req))| {
+                        if done[idx] || req.category != category || req.number != param {
+                            return false;
+                        }
+                        let period_ok = if template == 0 {
+                            req.period == Period::Instant
+                        } else {
+                            matches!(req.period, Period::RunTotal | Period::HourMaximum)
+                        };
+                        let surface_ok = (req.first.0 == first_kind
+                            && req.second.map(|s| s.0) == second_kind)
+                            || (second_kind == Some(req.first.0)
+                                && req.second.map(|s| s.0) == Some(first_kind));
+                        period_ok && surface_ok
+                    });
+                }
+            }
+        }
+        prev_section = number;
+        sections = rest;
+    }
+    if prev_section != 7 {
+        return true;
+    }
+    could_match
+}
+
 pub(crate) fn decode(
     library: &Path,
     payload: &[u8],
@@ -139,17 +249,22 @@ pub(crate) fn decode(
     let malformed = |error: GribError| Error::Invalid(format!("NSSL MPAS GRIB2: {error}"));
     let boundaries = scan_message_boundaries(payload).map_err(malformed)?;
     let api = EccodesApi::cached(library).map_err(malformed)?;
-    // SAFETY: the retained library exports this documented ecCodes function.
-    let get_array: GetDoubleArray =
-        unsafe { load_symbol(&api._library, b"codes_get_double_array\0").map_err(malformed)? };
+    let get_array = cached_get_double_array(api).map_err(malformed)?;
     let mut fields = HashMap::with_capacity(records.len());
-    let mut values = vec![0.0; POINTS];
+    let mut done = vec![false; records.len()];
+    let mut values = Vec::new();
     for boundary in boundaries {
         if stopped().map_err(Error::Invalid)? {
             return Err(Error::Cancelled);
         }
         let message = &payload[boundary.offset..boundary.offset + boundary.length];
         if boundary.edition != 2 || message[6] != 0 {
+            continue;
+        }
+        if !records.is_empty() && !message_may_match_requests(message, records, &done) {
+            if fields.len() == records.len() {
+                return Ok(fields);
+            }
             continue;
         }
         let _lock = ECCODES_CALL_LOCK
@@ -163,44 +278,71 @@ pub(crate) fn decode(
             .map_err(malformed)?
         {
             let raw = handle.as_ptr();
-            let Some(address) = address(api, raw, hour) else {
+            let Some(address) = address_for_requests(api, raw, hour, records, &done) else {
                 continue;
             };
-            for (name, request) in records {
-                if !address.matches(*request) || fields.contains_key(name) {
+            let mut unpacked: Option<Array2<f32>> = None;
+            for (idx, (target_name, request)) in records.iter().enumerate() {
+                if done[idx] || !address.matches(*request) {
                     continue;
                 }
-                validate_grid(api, raw).map_err(malformed)?;
-                // Complex packing can encode missing grid points without a bitmap.
-                let missing = api.get_optional_double(raw, MISSING_VALUE_KEY);
-                let mut length = values.len();
-                // SAFETY: the output buffer is writable for exactly `length` f64 values.
-                let code = unsafe {
-                    get_array(
-                        raw,
-                        VALUES_KEY.as_ptr().cast(),
-                        values.as_mut_ptr(),
-                        &mut length,
+                let needed_again = || {
+                    records[idx + 1..].iter().zip(&done[idx + 1..]).any(
+                        |((later_name, later_req), &later_done)| {
+                            !later_done && later_name != target_name && address.matches(*later_req)
+                        },
                     )
                 };
-                api.check(code, "read NSSL MPAS values")
-                    .map_err(malformed)?;
-                if length != POINTS {
-                    return Err(Error::Invalid("NSSL MPAS grid length changed".into()));
+                let array = if let Some(existing) = unpacked.take() {
+                    if needed_again() {
+                        unpacked = Some(existing.clone());
+                    }
+                    existing
+                } else {
+                    validate_grid(api, raw).map_err(malformed)?;
+                    // Complex packing can encode missing grid points without a bitmap.
+                    let missing = api.get_optional_double(raw, MISSING_VALUE_KEY);
+                    if values.is_empty() {
+                        values.resize(POINTS, 0.0);
+                    }
+                    let mut length = values.len();
+                    // SAFETY: the output buffer is writable for exactly `length` f64 values.
+                    let code = unsafe {
+                        get_array(
+                            raw,
+                            VALUES_KEY.as_ptr().cast(),
+                            values.as_mut_ptr(),
+                            &mut length,
+                        )
+                    };
+                    api.check(code, "read NSSL MPAS values")
+                        .map_err(malformed)?;
+                    if length != POINTS {
+                        return Err(Error::Invalid("NSSL MPAS grid length changed".into()));
+                    }
+                    let converted: Vec<f32> = values
+                        .iter()
+                        .map(|value| {
+                            if !value.is_finite() || Some(*value) == missing {
+                                f32::NAN
+                            } else {
+                                *value as f32
+                            }
+                        })
+                        .collect();
+                    let decoded = Array2::from_shape_vec((HEIGHT, WIDTH), converted)
+                        .expect("the decoded NSSL grid has the validated shape");
+                    if needed_again() {
+                        unpacked = Some(decoded.clone());
+                    }
+                    decoded
+                };
+                for (other_idx, (other_name, _)) in records.iter().enumerate() {
+                    if other_name == target_name {
+                        done[other_idx] = true;
+                    }
                 }
-                let values = values
-                    .iter()
-                    .map(|value| {
-                        if !value.is_finite() || Some(*value) == missing {
-                            f32::NAN
-                        } else {
-                            *value as f32
-                        }
-                    })
-                    .collect();
-                let array = Array2::from_shape_vec((HEIGHT, WIDTH), values)
-                    .expect("the decoded NSSL grid has the validated shape");
-                fields.insert(name.clone(), array);
+                fields.insert(target_name.clone(), array);
             }
         }
         if fields.len() == records.len() {
@@ -220,10 +362,29 @@ impl Record {
     }
 }
 
-fn address(api: &EccodesApi, raw: *const c_void, hour: u32) -> Option<Record> {
+fn address_for_requests(
+    api: &EccodesApi,
+    raw: *const c_void,
+    hour: u32,
+    records: &[(String, Record)],
+    done: &[bool],
+) -> Option<Record> {
     let integer = |key: &'static [u8]| api.get_long_value(raw, key).ok();
-    let surface = |kind, factor, value| {
-        let kind = u8::try_from(integer(kind)?).ok()?;
+    let category = u8::try_from(integer(b"parameterCategory\0")?).ok()?;
+    let number = match (category, u8::try_from(integer(b"parameterNumber\0")?).ok()?) {
+        (16, 4) => 195,
+        (16, 5) => 196,
+        (_, number) => number,
+    };
+    if !records
+        .iter()
+        .enumerate()
+        .any(|(idx, (_, req))| !done[idx] && req.category == category && req.number == number)
+    {
+        return None;
+    }
+    let surface = |kind_raw: c_long, factor: &'static [u8], value: &'static [u8]| {
+        let kind = u8::try_from(kind_raw).ok()?;
         let scaled = match kind {
             1 | 5 | 10 | 101 | 200 => 0,
             100 | 103 | 108 => {
@@ -238,21 +399,15 @@ fn address(api: &EccodesApi, raw: *const c_void, hour: u32) -> Option<Record> {
         };
         Some(Surface(if kind == 200 { 10 } else { kind }, scaled))
     };
-    let category = u8::try_from(integer(b"parameterCategory\0")?).ok()?;
-    let number = match (category, u8::try_from(integer(b"parameterNumber\0")?).ok()?) {
-        (16, 4) => 195,
-        (16, 5) => 196,
-        (_, number) => number,
-    };
     let first = surface(
-        b"typeOfFirstFixedSurface\0",
+        integer(b"typeOfFirstFixedSurface\0")?,
         b"scaleFactorOfFirstFixedSurface\0",
         b"scaledValueOfFirstFixedSurface\0",
     )?;
     let second = match integer(b"typeOfSecondFixedSurface\0")? {
         255 => None,
-        _ => Some(surface(
-            b"typeOfSecondFixedSurface\0",
+        second_kind => Some(surface(
+            second_kind,
             b"scaleFactorOfSecondFixedSurface\0",
             b"scaledValueOfSecondFixedSurface\0",
         )?),
@@ -375,5 +530,121 @@ mod tests {
                 .any(|(&top, &bottom)| (4500.0..6500.0).contains(&(top - bottom))));
             assert!(fields["crain"].iter().any(|&value| value == 1.0));
         }
+    }
+
+    #[test]
+    fn parity_mpas_grib2_section4_prefilter() {
+        let build_msg = |pds_specs: &[(u16, u8, u8, u8, u8)]| -> Vec<u8> {
+            let mut s1 = [0_u8; 21];
+            s1[..4].copy_from_slice(&21_u32.to_be_bytes());
+            s1[4] = 1;
+            let mut body = Vec::from(s1);
+            for &(tmpl, cat, num, sfc1, sfc2) in pds_specs {
+                let mut s3 = [0_u8; 14];
+                s3[..4].copy_from_slice(&14_u32.to_be_bytes());
+                s3[4] = 3;
+                let pds_len = if tmpl == 8 { 58_usize } else { 34_usize };
+                let mut s4 = vec![0_u8; pds_len];
+                s4[..4].copy_from_slice(&(pds_len as u32).to_be_bytes());
+                s4[4] = 4;
+                s4[7..9].copy_from_slice(&tmpl.to_be_bytes());
+                s4[9] = cat;
+                s4[10] = num;
+                s4[22] = sfc1;
+                s4[28] = sfc2;
+                let mut s5 = [0_u8; 11];
+                s5[..4].copy_from_slice(&11_u32.to_be_bytes());
+                s5[4] = 5;
+                let mut s6 = [0_u8; 6];
+                s6[..4].copy_from_slice(&6_u32.to_be_bytes());
+                s6[4] = 6;
+                let mut s7 = [0_u8; 8];
+                s7[..4].copy_from_slice(&8_u32.to_be_bytes());
+                s7[4] = 7;
+                body.extend_from_slice(&s3);
+                body.extend_from_slice(&s4);
+                body.extend_from_slice(&s5);
+                body.extend_from_slice(&s6);
+                body.extend_from_slice(&s7);
+            }
+            let total = (16 + body.len() + 4) as u64;
+            let mut msg = vec![0_u8; 16];
+            msg[..4].copy_from_slice(b"GRIB");
+            msg[7] = 2;
+            msg[8..16].copy_from_slice(&total.to_be_bytes());
+            msg.extend_from_slice(&body);
+            msg.extend_from_slice(b"7777");
+            msg
+        };
+
+        let reqs = vec![
+            ("refc".to_owned(), record("refc").unwrap()),
+            ("ushr06".to_owned(), record("ushr06").unwrap()),
+            ("uh03".to_owned(), record("uh03").unwrap()),
+        ];
+        let done_none = [false, false, false];
+        let done_all = [true, true, true];
+
+        let unrequested = build_msg(&[(0, 3, 5, 100, 255)]);
+        assert!(!message_may_match_requests(&unrequested, &reqs, &done_none));
+
+        let refc_local = build_msg(&[(0, 16, 5, 200, 255)]);
+        assert!(message_may_match_requests(&refc_local, &reqs, &done_none));
+        assert!(!message_may_match_requests(
+            &refc_local,
+            &reqs,
+            &[true, false, false]
+        ));
+
+        let multi = build_msg(&[(0, 3, 5, 100, 255), (8, 7, 199, 103, 103)]);
+        assert!(message_may_match_requests(&multi, &reqs, &done_none));
+        assert!(!message_may_match_requests(&multi, &reqs, &done_all));
+
+        // Multi-field message where field #1 matches and field #2 has a truncated (<34B) Section 4
+        // must return true even when done_all is true, so ecCodes reports the structural error.
+        let mut s1 = [0_u8; 21];
+        s1[..4].copy_from_slice(&21_u32.to_be_bytes());
+        s1[4] = 1;
+        let mut trunc_body = Vec::from(s1);
+        for &pds_len in &[34_usize, 12_usize] {
+            let mut s3 = [0_u8; 14];
+            s3[..4].copy_from_slice(&14_u32.to_be_bytes());
+            s3[4] = 3;
+            let mut s4 = vec![0_u8; pds_len];
+            s4[..4].copy_from_slice(&(pds_len as u32).to_be_bytes());
+            s4[4] = 4;
+            s4[9] = 16;
+            s4[10] = 5;
+            if pds_len >= 34 {
+                s4[22] = 200;
+                s4[28] = 255;
+            }
+            let mut s5 = [0_u8; 11];
+            s5[..4].copy_from_slice(&11_u32.to_be_bytes());
+            s5[4] = 5;
+            let mut s6 = [0_u8; 6];
+            s6[..4].copy_from_slice(&6_u32.to_be_bytes());
+            s6[4] = 6;
+            let mut s7 = [0_u8; 8];
+            s7[..4].copy_from_slice(&8_u32.to_be_bytes());
+            s7[4] = 7;
+            trunc_body.extend_from_slice(&s3);
+            trunc_body.extend_from_slice(&s4);
+            trunc_body.extend_from_slice(&s5);
+            trunc_body.extend_from_slice(&s6);
+            trunc_body.extend_from_slice(&s7);
+        }
+        let trunc_total = (16 + trunc_body.len() + 4) as u64;
+        let mut trunc_multi = vec![0_u8; 16];
+        trunc_multi[..4].copy_from_slice(b"GRIB");
+        trunc_multi[7] = 2;
+        trunc_multi[8..16].copy_from_slice(&trunc_total.to_be_bytes());
+        trunc_multi.extend_from_slice(&trunc_body);
+        trunc_multi.extend_from_slice(b"7777");
+        assert!(message_may_match_requests(&trunc_multi, &reqs, &done_all));
+
+        let mut corrupt = unrequested.clone();
+        corrupt[19] = 250;
+        assert!(message_may_match_requests(&corrupt, &reqs, &done_none));
     }
 }

@@ -283,3 +283,104 @@ fn rejects_out_of_range_hours_and_preserves_missing_archive_status() {
     );
     assert_eq!(unpublished(Error::Http(410)), Error::Unavailable(410));
 }
+
+#[test]
+fn parity_catalog_and_archive_urls_match_verbatim_reference() {
+    fn parse_catalog_ref(xml: &[u8], year: i32) -> Result<Vec<(Run, OffsetDateTime)>, Error> {
+        let xml =
+            std::str::from_utf8(xml).map_err(|_| invalid("invalid THREDDS catalogue encoding"))?;
+        if !xml.contains("<catalog ") || !xml.trim_end().ends_with("</catalog>") {
+            return Err(invalid("invalid THREDDS catalogue"));
+        }
+        Ok(xml
+            .split("<dataset ")
+            .skip(1)
+            .filter_map(|entry| {
+                let (attributes, body) = entry.split_once('>')?;
+                let path = attributes.split_once(r#" urlPath=""#)?.1.split_once('"')?.0;
+                let name = path.rsplit_once('/')?.1;
+                let (stamp, tag) = name.strip_suffix(".tar")?.split_once('_')?;
+                let model = match tag {
+                    "mpasht2" => Model::Htpo,
+                    "mpasrn" => Model::Rn,
+                    _ => return None,
+                };
+                if stamp.len() != 8 || !stamp.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                let init = timestamp(
+                    u16::try_from(year).ok()?,
+                    stamp[2..4].parse().ok()?,
+                    stamp[4..6].parse().ok()?,
+                    stamp[6..8].parse().ok()?,
+                    0,
+                    0,
+                )?;
+                let run = Run::new(model, init)?;
+                let stamp_full = format!(
+                    "{:04}{:02}{:02}{:02}",
+                    run.init.year(),
+                    u8::from(run.init.month()),
+                    run.init.day(),
+                    run.init.hour()
+                );
+                let expected_path = format!(
+                    "{DIRECTORY}/{:04}/{}_{}.tar",
+                    run.init.year(),
+                    &stamp_full[2..],
+                    run.model.tag()
+                );
+                if expected_path != path {
+                    return None;
+                }
+                let modified = body
+                    .split_once(r#"<date type="modified">"#)?
+                    .1
+                    .split_once("</date>")?
+                    .0;
+                let modified = OffsetDateTime::parse(modified.trim(), &Rfc3339).ok()?;
+                (modified >= init).then_some((run, modified))
+            })
+            .collect())
+    }
+
+    let xml = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><catalog name="NSSL">"#,
+        r#"<dataset name="root">"#,
+        r#"<dataset name="ok1" urlPath="FRDD/NSSL-MPAS/2026/26022800_mpasht2.tar"><date type="modified"> 2026-02-28T04:15:09.1Z </date></dataset>"#,
+        r#"<dataset name="ok2" urlPath="FRDD/NSSL-MPAS/2026/26123112_mpasrn.tar"><date type="modified">2026-12-31T18:00:00+00:00</date></dataset>"#,
+        r#"<dataset name="no-date" urlPath="FRDD/NSSL-MPAS/2026/26112606_mpasht2.tar"></dataset>"#,
+        r#"<dataset name="ok3" urlPath="FRDD/NSSL-MPAS/2026/26112612_mpasht2.tar"><date type="modified">2026-11-26T15:30:00.123456789Z</date></dataset>"#,
+        r#"<dataset name="bad-prefix" urlPath="OTHER/FRDD/NSSL-MPAS/2026/26112618_mpasht2.tar"><date type="modified">2026-11-27T00:00:00Z</date></dataset>"#,
+        r#"<dataset name="bad-yy" urlPath="FRDD/NSSL-MPAS/2026/25112618_mpasht2.tar"><date type="modified">2026-11-27T00:00:00Z</date></dataset>"#,
+        r#"</dataset></catalog>   "#,
+        "\u{2003}"
+    );
+    for yr in [-1, 0, 7, 2025, 2026, 9999, 10_000, i32::MAX] {
+        let got = parse_catalog(xml.as_bytes(), yr)
+            .map(|cat| cat.iter().map(|p| (p.run, p.modified)).collect::<Vec<_>>());
+        assert_eq!(got, parse_catalog_ref(xml.as_bytes(), yr), "year={yr}");
+    }
+    for bad in [
+        &b"\xff\xfe"[..],
+        b"<catalog ></catalog",
+        b"<notcatalog></catalog>",
+    ] {
+        assert_eq!(
+            parse_catalog(bad, 2026).err(),
+            parse_catalog_ref(bad, 2026).err()
+        );
+    }
+
+    for yr in [0_u16, 7, 99, 2000, 2026, 9999] {
+        let r = Run::new(Model::Htpo, timestamp(yr, 1, 5, 6, 0, 0).unwrap()).unwrap();
+        let ref_stamp = r.stamp();
+        let ref_path = format!(
+            "{DIRECTORY}/{yr:04}/{}_{}.tar",
+            &ref_stamp[2..],
+            r.model.tag()
+        );
+        assert_eq!(r.archive_path(), ref_path);
+        assert_eq!(r.archive_url(), format!("{HOST}/fileServer/{ref_path}"));
+    }
+}

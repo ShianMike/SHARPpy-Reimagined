@@ -98,18 +98,29 @@ impl Run {
         )
     }
 
+    #[cfg(test)]
     fn archive_path(self) -> String {
-        let stamp = self.stamp();
+        let year = self.init.year();
         format!(
-            "{DIRECTORY}/{:04}/{}_{}.tar",
-            self.init.year(),
-            &stamp[2..],
+            "{DIRECTORY}/{year:04}/{:02}{:02}{:02}{:02}_{}.tar",
+            year % 100,
+            u8::from(self.init.month()),
+            self.init.day(),
+            self.init.hour(),
             self.model.tag()
         )
     }
 
     fn archive_url(self) -> String {
-        format!("{HOST}/fileServer/{}", self.archive_path())
+        let year = self.init.year();
+        format!(
+            "{HOST}/fileServer/{DIRECTORY}/{year:04}/{:02}{:02}{:02}{:02}_{}.tar",
+            year % 100,
+            u8::from(self.init.month()),
+            self.init.day(),
+            self.init.hour(),
+            self.model.tag()
+        )
     }
 }
 
@@ -132,40 +143,59 @@ type Catalog = Arc<[Publication]>;
 fn parse_catalog(xml: &[u8], year: i32) -> Result<Catalog, Error> {
     let xml =
         std::str::from_utf8(xml).map_err(|_| invalid("invalid THREDDS catalogue encoding"))?;
-    if !xml.contains("<catalog ") || !xml.trim_end().ends_with("</catalog>") {
+    if memchr::memmem::find(xml.as_bytes(), b"<catalog ").is_none()
+        || !xml.trim_end().ends_with("</catalog>")
+    {
         return Err(invalid("invalid THREDDS catalogue"));
+    }
+    if !(0..=9999).contains(&year) {
+        return Ok(Arc::from([]));
     }
 
     // THREDDS lists the TAR objects as flat, double-quoted dataset entries.
     // Accept only paths generated for these two models and this catalogue year.
-    Ok(xml
-        .split("<dataset ")
-        .skip(1)
-        .filter_map(|entry| {
+    const TAG: &[u8] = b"<dataset ";
+    let expected_dir = format!("{DIRECTORY}/{year:04}");
+    let expected_yy = [b'0' + ((year / 10) % 10) as u8, b'0' + (year % 10) as u8];
+    let year_u16 = year as u16;
+    let bytes = xml.as_bytes();
+    let finder = memchr::memmem::Finder::new(TAG);
+    let mut iter = finder.find_iter(bytes);
+    let Some(first) = iter.next() else {
+        return Ok(Arc::from([]));
+    };
+    let mut entries = Vec::with_capacity((bytes.len() / 220).max(16));
+    let mut entry_start = first + TAG.len();
+    loop {
+        let next_match = iter.next();
+        let entry_end = next_match.unwrap_or(bytes.len());
+        let entry = &xml[entry_start..entry_end];
+        if let Some(publication) = (|| {
             let (attributes, body) = entry.split_once('>')?;
             let path = attributes.split_once(r#" urlPath=""#)?.1.split_once('"')?.0;
-            let name = path.rsplit_once('/')?.1;
+            let (dir, name) = path.rsplit_once('/')?;
+            if dir != expected_dir {
+                return None;
+            }
             let (stamp, tag) = name.strip_suffix(".tar")?.split_once('_')?;
             let model = match tag {
                 "mpasht2" => Model::Htpo,
                 "mpasrn" => Model::Rn,
                 _ => return None,
             };
-            if stamp.len() != 8 || !stamp.bytes().all(|byte| byte.is_ascii_digit()) {
+            let s = stamp.as_bytes();
+            if s.len() != 8 || s[..2] != expected_yy || !s[2..].iter().all(u8::is_ascii_digit) {
                 return None;
             }
             let init = timestamp(
-                u16::try_from(year).ok()?,
-                stamp[2..4].parse().ok()?,
-                stamp[4..6].parse().ok()?,
-                stamp[6..8].parse().ok()?,
+                year_u16,
+                (s[2] - b'0') * 10 + (s[3] - b'0'),
+                (s[4] - b'0') * 10 + (s[5] - b'0'),
+                (s[6] - b'0') * 10 + (s[7] - b'0'),
                 0,
                 0,
             )?;
             let run = Run::new(model, init)?;
-            if run.archive_path() != path {
-                return None;
-            }
             let modified = body
                 .split_once(r#"<date type="modified">"#)?
                 .1
@@ -173,8 +203,15 @@ fn parse_catalog(xml: &[u8], year: i32) -> Result<Catalog, Error> {
                 .0;
             let modified = OffsetDateTime::parse(modified.trim(), &Rfc3339).ok()?;
             (modified >= init).then_some(Publication { run, modified })
-        })
-        .collect())
+        })() {
+            entries.push(publication);
+        }
+        let Some(pos) = next_match else {
+            break;
+        };
+        entry_start = pos + TAG.len();
+    }
+    Ok(Arc::from(entries))
 }
 
 /// Catalogue entries from the last two weeks, newest first. Member availability

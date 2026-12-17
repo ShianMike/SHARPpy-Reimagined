@@ -74,6 +74,9 @@ fn parity_alert_time_urls_and_polygons() {
         "2026-12-17T18:00:00.123456789+05:30",
         "2026-12-17T18:00:00.1234567899Z",
         "2024-02-29T23:59:59Z",
+        "0000-01-01T00:00:00Z",
+        "2026-12-17T18:00:00-00:30",
+        "2026-12-31T23:59:60Z",
         "2026-12-17t18:00:00z",
         "2026-02-29T00:00:00Z",
         "2026-12-17T18:00:60Z",
@@ -144,16 +147,64 @@ fn parity_alert_time_urls_and_polygons() {
     };
     assert_eq!(sc.validate(), ref_validate(&sc));
 
-    let bad_lat = WeatherAlerts {
-        valid_time: "2026-12-17T18:00:00Z".into(),
-        fetched_at: "2026-12-17T18:05:00Z".into(),
-        alerts: vec![make_alert(
+    for &(interior, expected_err) in &[
+        ([-97.4, f64::NAN], "latitude must be within [-90, 90]"),
+        ([-97.4, f64::INFINITY], "latitude must be within [-90, 90]"),
+        ([-97.4, 91.0], "latitude must be within [-90, 90]"),
+        ([-181.0, 35.2], "longitude must be within [-180, 180]"),
+        (
+            [f64::NEG_INFINITY, 35.2],
+            "longitude must be within [-180, 180]",
+        ),
+    ] {
+        let mut alert = make_alert(
             "a1",
             "https://api.weather.gov/alerts/1",
             "2026-12-17T17:50:00Z",
             "2026-12-17T18:45:00Z",
-            [-97.6, f64::NAN],
-        )],
+            [-97.6, 35.2],
+        );
+        alert.polygons[0][0][1] = interior;
+        let bad_coord = WeatherAlerts {
+            valid_time: "2026-12-17T18:00:00Z".into(),
+            fetched_at: "2026-12-17T18:05:00Z".into(),
+            alerts: vec![alert],
+        };
+        assert_eq!(
+            bad_coord.validate(),
+            Err(expected_err.into()),
+            "{interior:?}"
+        );
+        assert_eq!(
+            bad_coord.validate(),
+            ref_validate(&bad_coord),
+            "{interior:?}"
+        );
+    }
+
+    let dup_ids = WeatherAlerts {
+        valid_time: "2026-12-17T18:00:00Z".into(),
+        fetched_at: "2026-12-17T18:05:00Z".into(),
+        alerts: vec![
+            make_alert(
+                "dup",
+                "https://api.weather.gov/alerts/1",
+                "2026-12-17T17:50:00Z",
+                "2026-12-17T18:45:00Z",
+                [-97.6, 35.2],
+            ),
+            make_alert(
+                "dup",
+                "https://api.weather.gov/alerts/2",
+                "2026-12-17T17:50:00Z",
+                "2026-12-17T18:45:00Z",
+                [-97.6, 35.2],
+            ),
+        ],
     };
-    assert_eq!(bad_lat.validate(), ref_validate(&bad_lat));
+    assert_eq!(
+        dup_ids.validate(),
+        Err("invalid weather alert identity, kind or colour".into())
+    );
+    assert_eq!(dup_ids.validate(), ref_validate(&dup_ids));
 }

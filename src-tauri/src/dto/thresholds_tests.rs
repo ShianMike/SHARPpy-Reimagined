@@ -240,11 +240,19 @@ fn parity_threshold_validation_errors_and_precedence() {
     let inp = dup_m.definition.to_input();
     assert!(inp.validate().is_err());
 
-    // Wrong diagnostic key set (same count, different name; extra key; missing key).
+    // Wrong diagnostic key set (same count substitution, missing key, extra key).
     let mut wrong_k = e.clone();
     wrong_k.members[2].values.remove("stp");
     wrong_k.members[2].values.insert("cin".into(), Some(-50.0));
     assert_eq!(wrong_k.validate(), ref_eval(&wrong_k));
+
+    let mut missing_k = e.clone();
+    missing_k.members[2].values.remove("stp");
+    assert_eq!(missing_k.validate(), ref_eval(&missing_k));
+
+    let mut extra_k = e.clone();
+    extra_k.members[2].values.insert("cin".into(), Some(-50.0));
+    assert_eq!(extra_k.validate(), ref_eval(&extra_k));
 
     // Non-ASCII valid_time, NaN/VALUE_BOUND checks.
     e.valid_time = Some("2026-12-17T18:00:00é".into());
@@ -254,4 +262,43 @@ fn parity_threshold_validation_errors_and_precedence() {
     assert_eq!(e.validate(), ref_eval(&e));
     e.definition.conditions[0].value = -0.0;
     assert_eq!(e.validate(), ref_eval(&e));
+
+    // Exercise all 7 STATES in one payload and fused-tally error parity.
+    let mut seven = sample_eval(7);
+    let specs = [
+        ("qualifying", true, true, Some(true)),
+        ("nonqualifying", true, true, Some(false)),
+        ("unusable", true, false, None),
+        ("no_profile", true, false, None),
+        ("failed", true, false, None),
+        ("not_loaded", false, false, None),
+        ("not_evaluated", true, false, None),
+    ];
+    for (m, &(st, ld, us, sat)) in seven.members.iter_mut().zip(&specs) {
+        m.state = st.into();
+        m.loaded = ld;
+        m.usable = us;
+        m.satisfied = sat;
+    }
+    seven.loaded_member_count = 6;
+    seven.usable_member_count = 2;
+    seven.qualifying_member_count = 1;
+    seven.nonqualifying_member_count = 1;
+    seven.loaded_unusable_member_count = 4;
+    seven.not_loaded_member_count = 1;
+    seven.resolved_member_count = 6;
+    seven.not_evaluated_member_count = 1;
+    seven.agreement_fraction = Some(0.5);
+    seven.requested_coverage = Some(2.0 / 7.0);
+    assert_eq!(seven.validate(), Ok(()));
+    assert_eq!(seven.validate(), ref_eval(&seven));
+
+    let mut bad_tally = seven.clone();
+    bad_tally.loaded_unusable_member_count = 3;
+    assert_eq!(bad_tally.validate(), ref_eval(&bad_tally));
+    let mut bad_ne = seven.clone();
+    bad_ne.not_evaluated_member_count = 0;
+    assert_eq!(bad_ne.validate(), ref_eval(&bad_ne));
+    seven.members[5].loaded = true;
+    assert_eq!(seven.validate(), ref_eval(&seven));
 }

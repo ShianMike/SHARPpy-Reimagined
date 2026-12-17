@@ -56,6 +56,8 @@ fn parity_chars_within_and_record_validation_across_utf8_and_boundaries() {
         ("éééééééééé", 10, 40),
         ("2026-12-17T12:00:00Z", 20, 40),
         ("日本語テスト駅前観測所", 1, 16),
+        ("abc", usize::MAX - 1, usize::MAX),
+        ("abc", 1, usize::MAX),
     ];
     for &(s, low, high) in &cases {
         assert_eq!(
@@ -73,6 +75,10 @@ fn parity_chars_within_and_record_validation_across_utf8_and_boundaries() {
         "\x0bKOUN",
         "\u{00A0}KOUN",
         "\u{2003}X",
+        "\x00A",
+        "\x7fA",
+        "A\x7f",
+        "KOUN\u{00A0}",
         "KOUN",
         "Δθ16",
         "0123456789abcdef",

@@ -30,7 +30,7 @@
 | `analysis::e2e_analysis_validate_and_ipc` | `16 ×` 180-parameter `SoundingAnalysis` `validate()` + JSON serialize | `0.5719 ms` | `0.5454 ms` | `1.05x` |
 | `reports::e2e_reports_validate_and_ipc` | `500` `StormReports` `validate()` + camelCase IPC JSON serialization | `0.1353 ms` | `0.1342 ms` | `1.01x` |
 
-> Note: In `reports::e2e_reports_validate_and_ipc`, camelCase `serde_json::to_vec` formatting of 500 report structs dominates wall time (`~0.13 ms`), making single-shot E2E IPC speedup `1.01x` (`6/7` pairs won by opt) even though isolated validation improves `3.12x` (`7/7` pairs). Similarly, `serde_json` framing dominates `stations::e2e_catalog_validate_and_ipc` (`1.07x` E2E vs `1.67x` validation) and `analysis::e2e_analysis_validate_and_ipc` (`1.05x` E2E vs `3.85x` validation).
+> Note: In `reports::e2e_reports_validate_and_ipc`, camelCase `serde_json::to_vec` formatting of 500 report structs dominates wall time (`~0.13 ms`), making single-shot E2E IPC speedup `1.01x` (`5/7` pairs won by opt) even though isolated validation improves `3.12x` (`7/7` pairs). Similarly, `serde_json` framing dominates `stations::e2e_catalog_validate_and_ipc` (`1.07x` E2E vs `1.67x` validation) and `analysis::e2e_analysis_validate_and_ipc` (`1.05x` E2E vs `3.85x` validation).
 
 ## Raw 7-Sample Timings (ms)
 

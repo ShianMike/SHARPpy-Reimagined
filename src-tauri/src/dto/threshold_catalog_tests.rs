@@ -94,7 +94,12 @@ fn parity_catalog_and_csv_utf8_boundaries() {
     missing.default_metrics[2] = "unknown".into();
     assert_eq!(missing.validate(), ref_metrics(&missing));
 
-    // Exact 300,000-char UTF-8 CSV (600,000 bytes via 2-byte 'é') vs 300,001 chars.
+    let mut dup_def = cat.clone();
+    dup_def.default_metrics = vec!["m_00".into(), "m_30".into(), "m_00".into()];
+    assert_eq!(dup_def.validate(), ref_metrics(&dup_def));
+    assert!(dup_def.validate().is_err());
+
+    // Exact 300,000-char UTF-8 CSV (599,999 bytes via 2-byte 'é' plus 1-byte '\n') vs 300,001 chars.
     let mut csv_exact = "é\n".to_owned();
     csv_exact.push_str(&"é".repeat(MAX_CSV_CHARS - 2));
     let exact = ThresholdCsv {

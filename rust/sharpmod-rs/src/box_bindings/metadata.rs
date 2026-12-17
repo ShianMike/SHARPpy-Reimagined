@@ -68,8 +68,11 @@ pub(super) fn persist(py: Python<'_>, path: &str, metadata: &Bound<'_, PyDict>) 
     let sidecar = Path::new(path).with_extension("json");
     let temporary = Path::new(path).with_extension("json.box-tmp");
     let write = || -> Result<(), Box<dyn std::error::Error>> {
-        let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(&sidecar)?)?;
-        value["box"] = serde_json::from_str(&encoded)?;
+        let mut value: serde_json::Value =
+            sharpmod_weather::bridge_cache::deserialize_literal_json_slice(&std::fs::read(
+                &sidecar,
+            )?)?;
+        value["box"] = sharpmod_weather::bridge_cache::deserialize_literal_json_str(&encoded)?;
         std::fs::write(&temporary, serde_json::to_vec_pretty(&value)?)?;
         std::fs::rename(&temporary, &sidecar)?;
         Ok(())

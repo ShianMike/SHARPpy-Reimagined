@@ -17,7 +17,7 @@ pub async fn cancel_request(
             "requestId must be 1 to 64 letters or digits",
         ));
     }
-    let _: serde_json::Value = state
+    let _: sharpmod_weather::bridge_cache::LiteralValue = state
         .router
         .call(
             &context,

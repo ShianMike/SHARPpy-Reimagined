@@ -117,7 +117,8 @@ pub(crate) fn read_provenance_data(
     combined_path: &Path,
 ) -> Option<(Vec<String>, Vec<String>, String)> {
     let bytes = fs::read(provenance_sidecar_path(combined_path)).ok()?;
-    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    let value: Value =
+        sharpmod_weather::bridge_cache::deserialize_literal_json_slice(&bytes).ok()?;
     let obj = value.as_object()?;
     let version = obj.get("version")?;
     if version.as_i64() != Some(1) {

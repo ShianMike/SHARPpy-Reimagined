@@ -12,6 +12,33 @@ fn envelope_classes() {
     );
     let null = decode_envelope(br#"{"id":null,"error":{"code":"BRIDGE_PROTOCOL"}}"#).unwrap();
     assert!(matches!(null, Envelope::Error { id: None, .. }));
+    let literal =
+        decode_envelope(br#"{"id":7,"result":{"$serde_json::private::RawValue":"not-json"}}"#)
+            .unwrap();
+    assert_eq!(
+        literal,
+        Envelope::Result {
+            id: 7,
+            result: RawPayload::from_string(
+                r#"{"$serde_json::private::RawValue": "not-json"}"#.to_owned()
+            ),
+        }
+    );
+    let Envelope::Result {
+        result: literal_payload,
+        ..
+    } = literal
+    else {
+        panic!("expected result envelope");
+    };
+    let decoded_literal =
+        decode_payload::<sharpmod_weather::bridge_cache::LiteralValue>(literal_payload)
+            .unwrap()
+            .0;
+    assert_eq!(
+        decoded_literal,
+        serde_json::json!({"$serde_json::private::RawValue": "not-json"})
+    );
     for bad in [
         &b"not json"[..],
         br#"{}"#,
@@ -34,6 +61,7 @@ fn envelope_classes() {
         br#"{"id":1,"result":{}} trailing"#,
         b"{\"id\":1,\"result\":\"bad\xffutf8\"}",
         br#"[1]"#,
+        br#"{"$serde_json::private::RawValue":"{\"id\":7,\"result\":{}}"}"#,
         b"\xff\xfe",
     ] {
         assert!(

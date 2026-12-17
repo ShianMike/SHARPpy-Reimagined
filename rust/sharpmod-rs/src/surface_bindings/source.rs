@@ -93,7 +93,7 @@ fn response(input: &Bound<'_, PyAny>) -> PyResult<Value> {
                 "NWS API response exceeds the safety limit",
             ));
         }
-        serde_json::from_slice(&bytes).map_err(|error| {
+        sharpmod_weather::bridge_cache::deserialize_literal_json_slice(&bytes).map_err(|error| {
             PyValueError::new_err(format!("NWS API returned invalid JSON: {error}"))
         })?
     } else if let Ok(decode) = input.getattr("json") {

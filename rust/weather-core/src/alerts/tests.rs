@@ -23,7 +23,11 @@ fn feature(id: &str, sig: &str) -> Value {
         "issuance":"2026-10-04T15:45:00-05:00", "expiration":"2026-10-04T22:00:00Z",
         "ends":" ", "onset":"2026-10-05T00:00:00Z", "wfo":"KOUN",
         "url":"https://api.weather.gov/alerts/example"
-    }, "geometry":{"type":"Polygon", "coordinates":[ring()]}})
+    }, "geometry":{
+        "type":"Polygon",
+        "bbox":[-98.0, 34.0, -96.0, 36.0],
+        "coordinates":[ring()]
+    }})
 }
 
 fn colours(layer: usize) -> parse::Colours {
@@ -204,6 +208,365 @@ fn cap_check_prevents_false_all_clear_and_rejects_pagination() {
     assert!(snapshot(vec![feature("warning", "W")], vec![]).unwrap().1);
 }
 
+#[test]
+fn streaming_alert_bytes_handles_inverted_keys_error_envelopes_and_ring_error_precedence() {
+    let sc = colours(0);
+    let zc = colours(1);
+
+    // 1. ArcGIS `"error"` envelope and non-object top-level JSON are rejected cleanly.
+    assert_eq!(
+        parse::snapshot_bytes(
+            now(),
+            now(),
+            br#"{"error":{"code":500,"message":"ArcGIS error"}}"#,
+            br#"{"features":[]}"#,
+            &sc,
+            &zc,
+        )
+        .unwrap_err(),
+        "NWS did not return a usable alert collection"
+    );
+    assert!(
+        parse::snapshot_bytes(now(), now(), b"{broken", br#"{"features":[]}"#, &sc, &zc)
+            .unwrap_err()
+            .starts_with("NWS alerts could not be read:")
+    );
+
+    // 2. `"geometry"` before `"properties"` and `"coordinates"` before `"type"` succeeds on valid polygons
+    //    and enforces `MAX_ALERT_POINTS` without allocating unbounded buffers.
+    let inverted_valid = br#"{"features":[{
+        "geometry":{
+            "coordinates":[[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]],
+            "type":"Polygon"
+        },
+        "properties":{
+            "cap_id":"inv-1","sig":"W","phenom":"TO","prod_type":"Tornado Warning",
+            "issuance":"2026-10-04T20:45:00Z","expiration":"2026-10-04T22:00:00Z",
+            "wfo":"KOUN","url":"https://api.weather.gov/alerts/inv-1"
+        }
+    }]}"#;
+    let (snap, _) = parse::snapshot_bytes(
+        now(),
+        now(),
+        inverted_valid,
+        br#"{"features":[]}"#,
+        &sc,
+        &zc,
+    )
+    .unwrap();
+    assert_eq!(snap.alerts.len(), 1);
+    assert_eq!(snap.alerts[0].id, "inv-1");
+
+    // 3. When ring 0 is unclosed and ring 1 exceeds 250,000 points, ring 0's unclosed-boundary error
+    //    is reported first (preserving exact ring-by-ring error precedence).
+    let unclosed = vec![[-98.0, 34.0], [-96.0, 34.0], [-96.0, 36.0], [-97.0, 34.0]];
+    let huge = vec![[-98.0, 34.0]; 250_001];
+    let mut item = feature("warning", "W");
+    item["geometry"] = json!({"coordinates": [unclosed, huge], "type": "Polygon"});
+    assert!(snapshot(vec![item], vec![])
+        .unwrap_err()
+        .contains("unclosed alert boundary"));
+}
+
+#[test]
+fn alert_decoders_accept_rfc7946_bbox_in_both_orders_and_enforce_validated_skip_and_duplicate_keys()
+{
+    let sc = colours(0);
+    let zc = colours(1);
+
+    // 1. `bbox` and extra RFC 7946 geometry members succeed in both key orders, while missing
+    //    `type` or `coordinates` still fails.
+    let bbox_before_coords_before_type = br#"{"features":[{
+        "properties":{
+            "cap_id":"bbox-inv","sig":"W","phenom":"TO","prod_type":"Tornado Warning",
+            "issuance":"2026-10-04T20:45:00Z","expiration":"2026-10-04T22:00:00Z",
+            "wfo":"KOUN","url":"https://api.weather.gov/alerts/bbox-inv"
+        },
+        "geometry":{
+            "bbox":[-98.0,34.0,-96.0,36.0],
+            "foreign_member":{"crs":"EPSG:4326"},
+            "coordinates":[[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]],
+            "type":"Polygon"
+        }
+    }]}"#;
+    let (snap, _) = parse::snapshot_bytes(
+        now(),
+        now(),
+        bbox_before_coords_before_type,
+        br#"{"features":[]}"#,
+        &sc,
+        &zc,
+    )
+    .unwrap();
+    assert_eq!(snap.alerts.len(), 1);
+    assert_eq!(snap.alerts[0].id, "bbox-inv");
+
+    let missing_type_with_bbox = br#"{"features":[{
+        "properties":{
+            "cap_id":"no-type","sig":"W","phenom":"TO","prod_type":"Tornado Warning",
+            "issuance":"2026-10-04T20:45:00Z","expiration":"2026-10-04T22:00:00Z",
+            "wfo":"KOUN","url":"https://api.weather.gov/alerts/no-type"
+        },
+        "geometry":{
+            "bbox":[-98.0,34.0,-96.0,36.0],
+            "coordinates":[[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]]
+        }
+    }]}"#;
+    assert_eq!(
+        parse::snapshot_bytes(
+            now(),
+            now(),
+            missing_type_with_bbox,
+            br#"{"features":[]}"#,
+            &sc,
+            &zc
+        )
+        .unwrap_err(),
+        "NWS supplied an invalid alert geometry"
+    );
+
+    // 2. Duplicate keys obey last-member-wins across top-level `features`, feature `properties` &
+    //    `geometry`, geometry `type` & `coordinates`, and CAP `confirm_empty_bytes`.
+    let dup_snapshot = br#"{
+        "exceededTransferLimit": true,
+        "exceededTransferLimit": false,
+        "features": "overwritten",
+        "features": [{
+            "properties": {"sig": "W", "cap_id": ""},
+            "properties": {
+                "cap_id": "", "cap_id": "dup-ok",
+                "sig": "Y", "sig": "W",
+                "phenom": "TO",
+                "prod_type": "Tornado Warning",
+                "issuance": "2026-10-04T20:45:00Z",
+                "expiration": "2026-10-04T22:00:00Z",
+                "wfo": "KOUN",
+                "url": "https://api.weather.gov/alerts/dup-ok"
+            },
+            "geometry": {"type": "Point", "coordinates": [0, 0]},
+            "geometry": {
+                "type": "Point",
+                "coordinates": [],
+                "type": "Polygon",
+                "coordinates": [[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]]
+            }
+        }]
+    }"#;
+    let (dup_res, _) =
+        parse::snapshot_bytes(now(), now(), dup_snapshot, br#"{"features":[]}"#, &sc, &zc).unwrap();
+    assert_eq!(dup_res.alerts.len(), 1);
+    assert_eq!(dup_res.alerts[0].id, "dup-ok");
+
+    assert_eq!(
+        parse::snapshot_bytes(
+            now(),
+            now(),
+            br#"{"features":[],"features":null}"#,
+            br#"{"features":[]}"#,
+            &sc,
+            &zc,
+        )
+        .unwrap_err(),
+        "NWS returned an incomplete alert collection"
+    );
+
+    let dup_cap = br#"{
+        "pagination": {"next": "https://api.weather.gov/next"},
+        "pagination": {"next": "https://api.weather.gov/next", "next": null},
+        "features": [{"properties": {"event": "Tornado Warning", "status": "Actual", "messageType": "Alert", "expires": "2026-10-04T22:00:00Z"}}],
+        "features": [{
+            "properties": {"event": "Tornado Warning", "status": "Actual", "messageType": "Alert", "expires": "2026-10-04T22:00:00Z"},
+            "properties": {"event": "Frost Advisory"}
+        }]
+    }"#;
+    assert!(parse::confirm_empty_bytes(dup_cap, now()).is_ok());
+
+    // 3. Up-front UTF-8, lone surrogates, `1e400`, and >128 nesting depth are rejected everywhere.
+    let mut bad_utf8 = br#"{"extra":""#.to_vec();
+    bad_utf8.push(0xff);
+    bad_utf8.extend_from_slice(br#"","features":[]}"#);
+    assert!(
+        parse::snapshot_bytes(now(), now(), &bad_utf8, br#"{"features":[]}"#, &sc, &zc)
+            .unwrap_err()
+            .starts_with("NWS alerts could not be read:")
+    );
+    assert!(
+        parse::snapshot_bytes(now(), now(), br#"{"features":[]}"#, &bad_utf8, &sc, &zc)
+            .unwrap_err()
+            .starts_with("NWS alerts could not be read:")
+    );
+    assert!(parse::confirm_empty_bytes(&bad_utf8, now())
+        .unwrap_err()
+        .starts_with("NWS alerts could not be read:"));
+
+    let nested = |d: usize| format!("{}{}{}", "[".repeat(d), "0", "]".repeat(d));
+    for bad in [
+        r#"{"extra":"\uD800","features":[]}"#.to_owned(),
+        r#"{"extra":1e400,"features":[]}"#.to_owned(),
+        r#"{"features":["\uD800"],"features":[]}"#.to_owned(),
+        r#"{"features":[{"properties":{"sig":"Y"},"geometry":{"bbox":[1e400]}}]}"#.to_owned(),
+        r#"{"features":[{"properties":{"cap_id":"a","sig":"W","phenom":"TO","prod_type":"Tornado Warning","issuance":"2026-10-04T20:45:00Z","expiration":"2026-10-04T22:00:00Z","wfo":"KOUN","url":"https://api.weather.gov/alerts/a"},"geometry":{"type":"Polygon","bbox":["\uD800"],"coordinates":[[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]]}}]}"#.to_owned(),
+        format!(r#"{{"extra":{},"features":[]}}"#, nested(127)),
+        format!(
+            r#"{{"features":[{{"properties":{{"sig":"Y"}},"geometry":{}}}]}}"#,
+            nested(125)
+        ),
+    ] {
+        assert!(
+            parse::snapshot_bytes(now(), now(), bad.as_bytes(), br#"{"features":[]}"#, &sc, &zc)
+                .unwrap_err()
+                .starts_with("NWS alerts could not be read:"),
+            "snapshot should reject: {bad}"
+        );
+    }
+
+    for bad_cap in [
+        r#"{"extra":"\uD800","features":[]}"#.to_owned(),
+        r#"{"extra":1e400,"features":[]}"#.to_owned(),
+        r#"{"features":[1e400],"features":[]}"#.to_owned(),
+        format!(r#"{{"extra":{},"features":[]}}"#, nested(127)),
+    ] {
+        assert!(
+            parse::confirm_empty_bytes(bad_cap.as_bytes(), now())
+                .unwrap_err()
+                .starts_with("NWS alerts could not be read:"),
+            "CAP confirm_empty should reject: {bad_cap}"
+        );
+    }
+
+    // 127 total containers (root `{` + 126 nested arrays) succeeds.
+    let ok_127 = format!(r#"{{"extra":{},"features":[]}}"#, nested(126));
+    assert!(parse::snapshot_bytes(
+        now(),
+        now(),
+        ok_127.as_bytes(),
+        br#"{"features":[]}"#,
+        &sc,
+        &zc
+    )
+    .is_ok());
+    assert!(parse::confirm_empty_bytes(ok_127.as_bytes(), now()).is_ok());
+}
+
+#[test]
+fn bounds_empty_ring_and_polygon_retention_while_still_validating_trailing_coordinates() {
+    use crate::alerts::parse::geometry::{AlertGeometrySeed, BoundedGeomOutcome};
+    use crate::geojson_stream::skip::ROOT_DEPTH;
+    use serde::de::DeserializeSeed;
+
+    let sc = colours(0);
+    let zc = colours(1);
+    let valid_ring = "[[-98.0,34.0],[-96.0,34.0],[-96.0,36.0],[-98.0,36.0],[-98.0,34.0]]";
+    let many_empty = vec!["[]"; 10_000].join(",");
+
+    // (a) Thousands of empty `[]` rings and empty `[]` polygons retain only the valid prefix +
+    //     the first empty component, and produce the exact expected validation error kind.
+    let empty_rings_geom =
+        format!(r#"{{"type":"Polygon","coordinates":[{valid_ring},{many_empty}]}}"#);
+    let mut de = serde_json::Deserializer::from_str(&empty_rings_geom);
+    match AlertGeometrySeed::deserialize(
+        AlertGeometrySeed {
+            remaining_depth: ROOT_DEPTH,
+            max_store: 250_001,
+        },
+        &mut de,
+    )
+    .unwrap()
+    {
+        BoundedGeomOutcome::Valid(polygons) => {
+            assert_eq!(polygons.len(), 1);
+            assert_eq!(
+                polygons[0].len(),
+                2,
+                "must stop retaining past first empty ring"
+            );
+        }
+        BoundedGeomOutcome::Invalid => panic!("expected structurally valid empty rings"),
+    }
+
+    let empty_polys_geom =
+        format!(r#"{{"type":"MultiPolygon","coordinates":[[{valid_ring}],{many_empty}]}}"#);
+    let mut de = serde_json::Deserializer::from_str(&empty_polys_geom);
+    match AlertGeometrySeed::deserialize(
+        AlertGeometrySeed {
+            remaining_depth: ROOT_DEPTH,
+            max_store: 250_001,
+        },
+        &mut de,
+    )
+    .unwrap()
+    {
+        BoundedGeomOutcome::Valid(polygons) => {
+            assert_eq!(
+                polygons.len(),
+                2,
+                "must stop retaining past first empty polygon"
+            );
+        }
+        BoundedGeomOutcome::Invalid => panic!("expected structurally valid empty polygons"),
+    }
+
+    let wrap_alert = |geom_json: &str| {
+        format!(
+            r#"{{"features":[{{"properties":{{"cap_id":"emp","sig":"W","phenom":"TO","prod_type":"Tornado Warning","issuance":"2026-10-04T20:45:00Z","expiration":"2026-10-04T22:00:00Z","wfo":"KOUN","url":"https://api.weather.gov/alerts/emp"}},"geometry":{geom_json}}}]}}"#
+        )
+    };
+    assert_eq!(
+        parse::snapshot_bytes(
+            now(),
+            now(),
+            wrap_alert(&empty_rings_geom).as_bytes(),
+            br#"{"features":[]}"#,
+            &sc,
+            &zc
+        )
+        .unwrap_err(),
+        "NWS alert geometry exceeds the supported limits"
+    );
+    assert_eq!(
+        parse::snapshot_bytes(
+            now(),
+            now(),
+            wrap_alert(&empty_polys_geom).as_bytes(),
+            br#"{"features":[]}"#,
+            &sc,
+            &zc
+        )
+        .unwrap_err(),
+        "NWS supplied an empty alert polygon"
+    );
+
+    // (b) Trailing malformed coordinates after empty `[]` rings or empty `[]` polygons still
+    //     trigger invalid-geometry rejection.
+    let bad_after_empty_rings =
+        format!(r#"{{"type":"Polygon","coordinates":[{many_empty},[["bad"]]]}}"#);
+    let bad_ring_elem = format!(r#"{{"type":"Polygon","coordinates":[{many_empty},["bad"]]}}"#);
+    let bad_after_empty_polys =
+        format!(r#"{{"type":"MultiPolygon","coordinates":[{many_empty},[[["bad"]]]]}}"#);
+    let bad_poly_elem =
+        format!(r#"{{"type":"MultiPolygon","coordinates":[{many_empty},["bad"]]}}"#);
+    for bad_geom in [
+        &bad_after_empty_rings,
+        &bad_ring_elem,
+        &bad_after_empty_polys,
+        &bad_poly_elem,
+    ] {
+        assert_eq!(
+            parse::snapshot_bytes(
+                now(),
+                now(),
+                wrap_alert(bad_geom).as_bytes(),
+                br#"{"features":[]}"#,
+                &sc,
+                &zc
+            )
+            .unwrap_err(),
+            "NWS supplied an invalid alert geometry",
+            "expected invalid geometry for: {bad_geom}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn uncached_history_is_rejected_before_the_network() {
     let client = AlertsClient::default();
@@ -216,6 +579,91 @@ async fn uncached_history_is_rejected_before_the_network() {
             HISTORY_UNAVAILABLE
         );
     }
+}
+
+#[tokio::test]
+async fn colour_lookup_and_snapshot_fetch_ignore_raw_value_sentinel_keys() {
+    let storm_colours_raw = br#"{
+        "$serde_json::private::RawValue": "not-json",
+        "extra": { "$serde_json::private::RawValue": "not-json" },
+        "drawingInfo": {
+            "$serde_json::private::RawValue": "not-json",
+            "renderer": {
+                "uniqueValueGroups": [{
+                    "classes": [{
+                        "$serde_json::private::RawValue": "not-json",
+                        "symbol": {
+                            "$serde_json::private::RawValue": "not-json",
+                            "outline": { "color": [255, 0, 0, 255] }
+                        },
+                        "values": [["TO", "W"]]
+                    }]
+                }]
+            }
+        }
+    }"#;
+    let zone_colours_raw = br#"{
+        "$serde_json::private::RawValue": "not-json",
+        "drawingInfo": {
+            "renderer": {
+                "uniqueValueGroups": [{
+                    "classes": [{
+                        "$serde_json::private::RawValue": "not-json",
+                        "symbol": { "color": [255, 255, 0, 255] },
+                        "values": [["Tornado Watch"]]
+                    }]
+                }]
+            }
+        }
+    }"#;
+
+    // Sanity check: ordinary `serde_json::Value` deserialization under `features = ["raw_value"]`
+    // rejects this payload, whereas literal deserialization treats the reserved key as data.
+    assert!(serde_json::from_slice::<Value>(storm_colours_raw).is_err());
+
+    let mut responses = std::collections::HashMap::new();
+    for (layer, body) in [
+        (0usize, storm_colours_raw.as_slice()),
+        (1, zone_colours_raw.as_slice()),
+    ] {
+        let mut colour_url = Url::parse(&format!("{BASE}/{layer}")).unwrap();
+        colour_url.query_pairs_mut().append_pair("f", "json");
+        responses.insert(colour_url.into(), body.to_vec());
+
+        let mut query_url = Url::parse(&format!("{BASE}/{layer}/query")).unwrap();
+        query_url.query_pairs_mut().extend_pairs([
+            ("f", "geojson"),
+            ("where", "sig IN ('W','A')"),
+            ("outFields", "*"),
+            ("outSR", "4326"),
+            ("geometryPrecision", "6"),
+            ("resultRecordCount", "4000"),
+        ]);
+        if layer == 1 {
+            query_url
+                .query_pairs_mut()
+                .append_pair("maxAllowableOffset", "0.001");
+        }
+        let features = if layer == 0 {
+            vec![feature("warning", "W")]
+        } else {
+            vec![feature("watch", "A")]
+        };
+        responses.insert(
+            query_url.into(),
+            serde_json::to_vec(&json!({ "features": features })).unwrap(),
+        );
+    }
+
+    let client = AlertsClient {
+        client: Err("mocked".into()),
+        colours: std::array::from_fn(|_| Mutex::new(None)),
+        responses: Some(responses),
+    };
+    let result = client.fetch(now(), now()).await.unwrap();
+    assert_eq!(result.alerts.len(), 2);
+    assert_eq!(result.alerts[0].colour, "#ff0000");
+    assert_eq!(result.alerts[1].colour, "#ffff00");
 }
 
 #[tokio::test]

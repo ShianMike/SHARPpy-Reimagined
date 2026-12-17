@@ -1,14 +1,16 @@
 //! WPC Winter Weather Outlook (WSSI Day 1-3) GeoJSON & QPFHSD discussion client.
 
 use crate::format_rfc3339_utc;
+use crate::geojson_stream::skip::{MaybeStringSeed, ValidatedSkipSeed};
+use crate::geojson_stream::{stream_feature_collection, FeatureProperties};
 use crate::outlook_discussion::{parse_wpc_qpfhsd, OutlookDiscussion};
 use crate::spc_outlook::{
-    bounds_of, format_window_subtitle, rings_from_geometry, OutlookArea, OutlookLayer,
-    MAX_POINTS_PER_LAYER,
+    bounds_of, format_window_subtitle, OutlookArea, OutlookLayer, MAX_POINTS_PER_LAYER,
 };
 use reqwest::{Client, StatusCode};
-use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use serde::de::MapAccess;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
@@ -53,15 +55,19 @@ fn wssi_geojson_url(layer_id: u8) -> String {
 fn wssi_category(
     impact: &str,
 ) -> Option<(&'static str, &'static str, i64, &'static str, &'static str)> {
-    match impact.trim().to_ascii_uppercase().as_str() {
-        "WINTER WEATHER AREA" | "WWA" => {
-            Some(("WWA", "Winter Weather Area", 1, "#D2DFE7", "#7B95A8"))
-        }
-        "MINOR" => Some(("MINOR", "Minor Impacts", 2, "#FAF5A3", "#C9B428")),
-        "MODERATE" => Some(("MODERATE", "Moderate Impacts", 3, "#F7962F", "#B85A00")),
-        "MAJOR" => Some(("MAJOR", "Major Impacts", 4, "#E61F26", "#8F0E14")),
-        "EXTREME" => Some(("EXTREME", "Extreme Impacts", 5, "#7853A1", "#4A2B6E")),
-        _ => None,
+    let trimmed = impact.trim();
+    if trimmed.eq_ignore_ascii_case("WINTER WEATHER AREA") || trimmed.eq_ignore_ascii_case("WWA") {
+        Some(("WWA", "Winter Weather Area", 1, "#D2DFE7", "#7B95A8"))
+    } else if trimmed.eq_ignore_ascii_case("MINOR") {
+        Some(("MINOR", "Minor Impacts", 2, "#FAF5A3", "#C9B428"))
+    } else if trimmed.eq_ignore_ascii_case("MODERATE") {
+        Some(("MODERATE", "Moderate Impacts", 3, "#F7962F", "#B85A00"))
+    } else if trimmed.eq_ignore_ascii_case("MAJOR") {
+        Some(("MAJOR", "Major Impacts", 4, "#E61F26", "#8F0E14"))
+    } else if trimmed.eq_ignore_ascii_case("EXTREME") {
+        Some(("EXTREME", "Extreme Impacts", 5, "#7853A1", "#4A2B6E"))
+    } else {
+        None
     }
 }
 
@@ -132,92 +138,191 @@ fn outer_ring_area(rings: &[Vec<[f64; 2]>]) -> f64 {
     (sum * 0.5).abs()
 }
 
+#[derive(Default)]
+struct WssiProps {
+    start_time: Option<String>,
+    end_time: Option<String>,
+    valid_time: Option<String>,
+    issue_time: Option<String>,
+    impact: Option<String>,
+}
+
+impl<'de> FeatureProperties<'de> for WssiProps {
+    fn deserialize_from_map<A: MapAccess<'de>>(
+        mut map: A,
+        field_depth: u8,
+    ) -> Result<Self, A::Error> {
+        let mut out = Self::default();
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            match key.as_ref() {
+                "start_time" => {
+                    out.start_time = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                "end_time" => {
+                    out.end_time = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                "valid_time" => {
+                    out.valid_time = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                "issue_time" => {
+                    out.issue_time = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                "impact" => {
+                    out.impact = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                _ => {
+                    map.next_value_seed(ValidatedSkipSeed::new(field_depth))?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn wants_geometry(&self) -> bool {
+        let impact_raw = self.impact.as_deref().unwrap_or("");
+        wssi_category(impact_raw).is_some()
+    }
+}
+
+struct TierCandidate {
+    area_deg2: f64,
+    seq: usize,
+    pts: usize,
+    area: OutlookArea,
+}
+
+#[derive(Default)]
+struct TierCandidates {
+    items: Vec<TierCandidate>,
+    fast_floor: Option<(f64, usize)>,
+}
+
+impl TierCandidates {
+    fn push(&mut self, mut cand: TierCandidate) {
+        if cand.pts > MAX_POINTS_PER_LAYER {
+            cand.area.rings = Vec::new();
+        }
+        if let Some((floor_area, pts_threshold)) = self.fast_floor {
+            if cand.area_deg2.total_cmp(&floor_area).is_le() && cand.pts >= pts_threshold {
+                return;
+            }
+        }
+        let pos = self.items.partition_point(|existing| {
+            existing.area_deg2.total_cmp(&cand.area_deg2).is_gt()
+                || (existing.area_deg2.total_cmp(&cand.area_deg2).is_eq()
+                    && existing.seq < cand.seq)
+        });
+        self.items.insert(pos, cand);
+        if self.items.len() >= MAX_WSSI_SHAPES {
+            self.prune();
+        }
+    }
+
+    fn prune(&mut self) {
+        let mut smallest_pts = BinaryHeap::with_capacity(MAX_WSSI_SHAPES);
+        let mut floor_pair = None;
+        let mut kept = 0usize;
+        self.items.retain(|item| {
+            let keep = if smallest_pts.len() < MAX_WSSI_SHAPES {
+                smallest_pts.push(item.pts);
+                true
+            } else {
+                let threshold = *smallest_pts.peek().expect("non-empty heap");
+                if item.pts < threshold {
+                    smallest_pts.pop();
+                    smallest_pts.push(item.pts);
+                    true
+                } else {
+                    false
+                }
+            };
+            if keep {
+                kept += 1;
+                if kept == MAX_WSSI_SHAPES {
+                    floor_pair = Some((item.area_deg2, *smallest_pts.peek().expect("full heap")));
+                }
+            }
+            keep
+        });
+        self.fast_floor = floor_pair;
+    }
+}
+
 pub fn parse_wssi_geojson(
     payload: &[u8],
     day: u8,
     product_label: &str,
 ) -> Result<Option<OutlookLayer>, String> {
-    let text = std::str::from_utf8(payload)
-        .map_err(|error| format!("WPC WSSI payload is not UTF-8: {error}"))?;
-    let document: Value = serde_json::from_str(text)
-        .map_err(|error| format!("WPC WSSI payload is not valid JSON: {error}"))?;
-    let Some(obj) = document.as_object() else {
-        return Err("WPC WSSI payload is not a GeoJSON object".into());
-    };
-    let Some(features) = obj.get("features").and_then(Value::as_array) else {
-        return Err("WPC WSSI payload has no feature list".into());
-    };
-    if features.is_empty() {
-        return Ok(None);
-    }
-
     let mut valid_from: Option<OffsetDateTime> = None;
     let mut valid_to: Option<OffsetDateTime> = None;
     let mut issued: Option<OffsetDateTime> = None;
-    let mut by_tier: BTreeMap<i64, Vec<(f64, OutlookArea)>> = BTreeMap::new();
+    let mut by_tier: BTreeMap<i64, TierCandidates> = BTreeMap::new();
+    let mut next_seq = 0usize;
 
-    for feature in features {
-        let Some(feature_obj) = feature.as_object() else {
-            continue;
-        };
-        let props = feature_obj.get("properties").and_then(Value::as_object);
-        if let Some(props) = props {
-            if valid_from.is_none() {
-                valid_from = props
-                    .get("start_time")
-                    .and_then(Value::as_str)
-                    .and_then(parse_wssi_endpoint);
-            }
-            if valid_to.is_none() {
-                valid_to = props
-                    .get("end_time")
-                    .and_then(Value::as_str)
-                    .and_then(parse_wssi_endpoint);
-            }
-            if (valid_from.is_none() || valid_to.is_none()) && props.get("valid_time").is_some() {
-                if let Some((left, right)) = props
-                    .get("valid_time")
-                    .and_then(Value::as_str)
-                    .and_then(|s| s.split_once(" - "))
-                {
-                    valid_from = valid_from.or_else(|| parse_wssi_endpoint(left));
-                    valid_to = valid_to.or_else(|| parse_wssi_endpoint(right));
+    let outcome = stream_feature_collection::<WssiProps, _>(
+        payload,
+        "WPC WSSI payload",
+        None,
+        |properties, geom| {
+            let props = properties.as_ref();
+            if let Some(props) = props {
+                if valid_from.is_none() {
+                    valid_from = props.start_time.as_deref().and_then(parse_wssi_endpoint);
+                }
+                if valid_to.is_none() {
+                    valid_to = props.end_time.as_deref().and_then(parse_wssi_endpoint);
+                }
+                if valid_from.is_none() || valid_to.is_none() {
+                    if let Some((left, right)) = props
+                        .valid_time
+                        .as_deref()
+                        .and_then(|s| s.split_once(" - "))
+                    {
+                        valid_from = valid_from.or_else(|| parse_wssi_endpoint(left));
+                        valid_to = valid_to.or_else(|| parse_wssi_endpoint(right));
+                    }
+                }
+                if issued.is_none() {
+                    issued = props.issue_time.as_deref().and_then(parse_wssi_issue_time);
                 }
             }
-            if issued.is_none() {
-                issued = props
-                    .get("issue_time")
-                    .and_then(Value::as_str)
-                    .and_then(parse_wssi_issue_time);
+            if !geom.is_admitted() {
+                return Ok(());
             }
-        }
-        let impact_raw = props
-            .and_then(|p| p.get("impact"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let Some((code, desc, rank, fill, stroke)) = wssi_category(impact_raw) else {
-            continue;
-        };
-        for rings in rings_from_geometry(feature_obj.get("geometry")) {
-            let Some(bounds) = bounds_of(&rings) else {
-                continue;
+            let impact_raw = props.and_then(|p| p.impact.as_deref()).unwrap_or("");
+            let Some((code, desc, rank, fill, stroke)) = wssi_category(impact_raw) else {
+                return Ok(());
             };
-            let area_deg2 = outer_ring_area(&rings);
-            by_tier.entry(rank).or_default().push((
-                area_deg2,
-                OutlookArea {
-                    rings,
-                    bounds,
-                    stroke: stroke.to_owned(),
-                    fill: fill.to_owned(),
-                    label: code.to_owned(),
-                    description: desc.to_owned(),
-                    rank,
-                    hatch: false,
-                    hatch_level: 0,
-                },
-            ));
-        }
+            geom.for_each_polygon(|rings| {
+                let Some(bounds) = bounds_of(&rings) else {
+                    return true;
+                };
+                let pts: usize = rings.iter().map(Vec::len).sum();
+                let area_deg2 = outer_ring_area(&rings);
+                let seq = next_seq;
+                next_seq += 1;
+                by_tier.entry(rank).or_default().push(TierCandidate {
+                    area_deg2,
+                    seq,
+                    pts,
+                    area: OutlookArea {
+                        rings,
+                        bounds,
+                        stroke: stroke.to_owned(),
+                        fill: fill.to_owned(),
+                        label: code.to_owned(),
+                        description: desc.to_owned(),
+                        rank,
+                        hatch: false,
+                        hatch_level: 0,
+                    },
+                });
+                true
+            })
+        },
+    )?;
+    if outcome.total_count == 0 {
+        return Ok(None);
     }
 
     if !matches!((valid_from, valid_to), (Some(from), Some(to)) if from < to) {
@@ -226,15 +331,14 @@ pub fn parse_wssi_geojson(
 
     // Reserve largest polygons per tier so every active impact level remains represented,
     // then fill remaining polygon budget highest-severity first.
-    let mut prioritized: Vec<(i64, f64, OutlookArea)> = Vec::new();
-    let mut overflow: Vec<(i64, f64, OutlookArea)> = Vec::new();
-    for (rank, mut items) in by_tier {
-        items.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (idx, (score, area)) in items.into_iter().enumerate() {
+    let mut prioritized: Vec<(i64, f64, usize, OutlookArea)> = Vec::new();
+    let mut overflow: Vec<(i64, f64, usize, OutlookArea)> = Vec::new();
+    for (rank, tier) in by_tier {
+        for (idx, cand) in tier.items.into_iter().enumerate() {
             if idx < RESERVE_PER_TIER {
-                prioritized.push((rank, score, area));
+                prioritized.push((rank, cand.area_deg2, cand.pts, cand.area));
             } else {
-                overflow.push((rank, score, area));
+                overflow.push((rank, cand.area_deg2, cand.pts, cand.area));
             }
         }
     }
@@ -243,12 +347,11 @@ pub fn parse_wssi_geojson(
 
     let mut selected = Vec::with_capacity(MAX_WSSI_SHAPES);
     let mut total_points = 0usize;
-    for (_, _, area) in prioritized.into_iter().chain(overflow) {
+    for (_, _, pts, area) in prioritized.into_iter().chain(overflow) {
         if selected.len() >= MAX_WSSI_SHAPES {
             break;
         }
-        let pts: usize = area.rings.iter().map(Vec::len).sum();
-        if total_points + pts > MAX_POINTS_PER_LAYER {
+        if pts > MAX_POINTS_PER_LAYER || total_points + pts > MAX_POINTS_PER_LAYER {
             continue;
         }
         total_points += pts;
@@ -629,6 +732,110 @@ mod tests {
         assert_eq!(layer.areas.last().map(|a| a.label.as_str()), Some("MAJOR"));
         assert_eq!(layer.valid_from.as_deref(), Some("2026-11-25T00:00:00Z"));
         assert_eq!(layer.valid_to.as_deref(), Some("2026-11-26T00:00:00Z"));
+    }
+
+    #[test]
+    fn oversized_wssi_polygon_preserves_tier_reserve_slot_without_retaining_coordinates() {
+        use std::fmt::Write;
+
+        let mut tier = TierCandidates::default();
+        tier.push(TierCandidate {
+            area_deg2: 400.0,
+            seq: 0,
+            pts: MAX_POINTS_PER_LAYER + 1,
+            area: OutlookArea {
+                rings: vec![vec![[-100.0, 35.0], [-99.0, 35.0], [-99.0, 36.0]]],
+                bounds: [-100.0, -99.0, 35.0, 36.0],
+                stroke: "#8F0E14".into(),
+                fill: "#E61F26".into(),
+                label: "MAJOR".into(),
+                description: "Major Impacts".into(),
+                rank: 4,
+                hatch: false,
+                hatch_level: 0,
+            },
+        });
+        assert_eq!(tier.items.len(), 1);
+        assert!(
+            tier.items[0].area.rings.is_empty(),
+            "oversized placeholder must drop coordinate rings"
+        );
+
+        let dense_ring_json = |pts: usize| -> String {
+            let mut s = String::with_capacity(pts * 18 + 16);
+            s.push('[');
+            for i in 0..pts {
+                if i > 0 {
+                    s.push(',');
+                }
+                let x = -119.0 + (i / 2) as f64 * 0.001;
+                let y = if i % 2 == 0 { 26.0 } else { 27.0 };
+                let _ = write!(s, "[{x:.3},{y:.0}]");
+            }
+            s.push_str(",[-119.000,26]]");
+            s
+        };
+        let box_ring_json = |side: f64| -> String {
+            let x2 = -120.0 + side;
+            let y2 = 25.0 + side;
+            format!("[[-120,25],[{x2},25],[{x2},{y2}],[-120,{y2}],[-120,25]]")
+        };
+
+        let hole_85k = dense_ring_json(85_000);
+        let hole_59996 = dense_ring_json(59_996);
+
+        // 1 MAJOR polygon > 500,000 points (4 + 6 * 85,000 = 510,004 pts, side = 20 -> largest area),
+        // 8 MAJOR polygons at 60,000 points each (4 + 59,996 = 60,000 pts, sides 12..=5),
+        // 1 MINOR polygon at 60,000 points (4 + 59,996 = 60,000 pts, side = 3).
+        let mut major_polys = Vec::with_capacity(9);
+        major_polys.push(format!(
+            "[{},{},{},{},{},{},{}]",
+            box_ring_json(20.0),
+            hole_85k,
+            hole_85k,
+            hole_85k,
+            hole_85k,
+            hole_85k,
+            hole_85k
+        ));
+        for idx in 0..8 {
+            let side = 12.0 - idx as f64;
+            major_polys.push(format!("[{},{}]", box_ring_json(side), hole_59996));
+        }
+        let minor_poly = format!("[{},{}]", box_ring_json(3.0), hole_59996);
+
+        let payload = format!(
+            r#"{{"type":"FeatureCollection","features":[{{"type":"Feature","properties":{{"impact":"MAJOR","issue_time":"2026-11-25 0515Z","start_time":"00Z 11/25/26","end_time":"00Z 11/26/26"}},"geometry":{{"type":"MultiPolygon","coordinates":[{}]}}}},{{"type":"Feature","properties":{{"impact":"MINOR","issue_time":"2026-11-25 0515Z","start_time":"00Z 11/25/26","end_time":"00Z 11/26/26"}},"geometry":{{"type":"Polygon","coordinates":{minor_poly}}}}}]}}"#,
+            major_polys.join(",")
+        );
+
+        let layer = parse_wssi_geojson(payload.as_bytes(), 1, "Overall impact")
+            .unwrap()
+            .unwrap();
+        assert_eq!(layer.areas.len(), 8);
+        let minor_areas: Vec<_> = layer.areas.iter().filter(|a| a.label == "MINOR").collect();
+        let major_areas: Vec<_> = layer.areas.iter().filter(|a| a.label == "MAJOR").collect();
+        assert_eq!(minor_areas.len(), 1);
+        assert_eq!(major_areas.len(), 7);
+
+        let minor_pts: usize = minor_areas
+            .iter()
+            .flat_map(|a| &a.rings)
+            .map(Vec::len)
+            .sum();
+        let major_pts: usize = major_areas
+            .iter()
+            .flat_map(|a| &a.rings)
+            .map(Vec::len)
+            .sum();
+        assert_eq!(minor_pts, 60_000);
+        assert_eq!(major_pts, 420_000);
+        assert_eq!(minor_pts + major_pts, 480_000);
+
+        // Neither the oversized MAJOR polygon (side 20 -> max_lon -100) nor the 8th MAJOR
+        // overflow polygon (side 5 -> max_lon -115) may appear in the selected output.
+        assert!(major_areas.iter().all(|a| a.bounds[1] != -100.0));
+        assert!(major_areas.iter().all(|a| a.bounds[1] != -115.0));
     }
 
     #[test]

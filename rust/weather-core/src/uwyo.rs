@@ -67,6 +67,7 @@ fn bundled_catalog() -> &'static BundledCatalog {
     CATALOG.get_or_init(|| {
         #[derive(Deserialize)]
         struct RawCatalog {
+            #[serde(deserialize_with = "crate::bridge_cache::deserialize_literal_value_vec")]
             stations: Vec<Value>,
         }
         let parsed: RawCatalog =

@@ -159,7 +159,11 @@ pub struct ErrorPayload {
     pub code: BridgeErrorCode,
     pub message: String,
     pub retryable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "sharpmod_weather::bridge_cache::deserialize_literal_opt_json_map"
+    )]
     pub details: Option<Map<String, Value>>,
 }
 
@@ -200,8 +204,8 @@ impl PartialEq for RawPayload {
             return true;
         }
         match (
-            serde_json::from_str::<Value>(self.as_str()),
-            serde_json::from_str::<Value>(other.as_str()),
+            sharpmod_weather::bridge_cache::deserialize_literal_json_str(self.as_str()),
+            sharpmod_weather::bridge_cache::deserialize_literal_json_str(other.as_str()),
         ) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,

@@ -5,7 +5,7 @@ use super::{
     palettes::{lcl_stops, LCL_TICKS},
     pressure_product, ptype,
 };
-use crate::{numeric_grid, wind_layers::maximum_bulk_shear};
+use crate::numeric_grid;
 use pyo3::{
     exceptions::PyKeyError,
     prelude::*,
@@ -34,34 +34,59 @@ fn gust_stops() -> impl Iterator<Item = (u8, &'static str)> {
     (14..=76).zip(GUST_COLOURS.into_iter().chain([last_colour]))
 }
 
+const WW_UNCLASSIFIED: u8 = u8::MAX;
+const WW_PTYPE_OFFSET: [u8; 46] = {
+    let mut table = [WW_UNCLASSIFIED; 46];
+    let mut code = 51usize;
+    while code <= 96 {
+        table[code - 51] = match code as u8 {
+            51 | 53 | 55 | 61 | 63 | 65 | 80..=82 => 0,
+            71 | 73 | 75 | 77 | 85 | 86 => 10,
+            56 | 57 | 66 | 67 => 20,
+            68 | 69 | 79 | 83 | 84 | 95 | 96 => 30,
+            _ => WW_UNCLASSIFIED,
+        };
+        code += 1;
+    }
+    table
+};
+
+#[inline]
 fn precip_type_rate([accum_mm3h, ww]: [f64; 2]) -> f64 {
-    if !ww.is_finite() || ww.fract() != 0.0 {
+    if !(51.0..=96.0).contains(&ww) {
         return f64::NAN;
     }
-
+    let code = ww as u8;
+    if f64::from(code) != ww {
+        return f64::NAN;
+    }
     // DWD ICON Table 6.1 mixes rain/snow/ice pellets alongside thunderstorms
     // whose phase is unspecified; the legend names that fourth group Mix.
-    let offset = match ww as u8 {
-        51 | 53 | 55 | 61 | 63 | 65 | 80..=82 => 0.0,
-        71 | 73 | 75 | 77 | 85 | 86 => 10.0,
-        56 | 57 | 66 | 67 => 20.0,
-        68 | 69 | 79 | 83 | 84 | 95 | 96 => 30.0,
-        _ => return f64::NAN,
-    };
+    let offset = WW_PTYPE_OFFSET[usize::from(code - 51)];
+    if offset == WW_UNCLASSIFIED {
+        return f64::NAN;
+    }
     // The plan reduces TOT_PREC run totals to millimetres over the trailing 3 h.
-    ptype::encode_ptype_rate(accum_mm3h / (3.0 * 25.4), offset)
+    ptype::encode_ptype_rate(accum_mm3h / (3.0 * 25.4), f64::from(offset))
 }
 
+#[inline]
 fn shear_sfc_500_kt([u10, v10, u500, v500]: [f64; 4]) -> f64 {
-    maximum_bulk_shear([&[u10], &[v10]], [&[u500], &[v500]])
-        .map_or(f64::NAN, |speed| speed * MS_TO_KT)
+    let du = u500 - u10;
+    let dv = v500 - v10;
+    let magnitude = (du * du + dv * dv).sqrt();
+    if magnitude.is_finite() {
+        magnitude * MS_TO_KT
+    } else {
+        f64::NAN
+    }
 }
 
 fn derive_cells<const N: usize>(
     py: Python<'_>,
     fields: &Bound<'_, PyDict>,
     names: [&str; N],
-    evaluate: fn([f64; N]) -> f64,
+    evaluate: impl Fn([f64; N]) -> f64 + Sync,
 ) -> PyResult<Py<PyAny>> {
     let inputs = names
         .into_iter()
@@ -395,6 +420,56 @@ mod tests {
             (76, "#a05a0a"),
         ] {
             assert_eq!(stops[usize::from(mph - 14)], (mph, colour));
+        }
+    }
+
+    fn ref_precip_type_rate([accum_mm3h, ww]: [f64; 2]) -> f64 {
+        if !ww.is_finite() || ww.fract() != 0.0 {
+            return f64::NAN;
+        }
+        let offset = match ww as u8 {
+            51 | 53 | 55 | 61 | 63 | 65 | 80..=82 => 0.0,
+            71 | 73 | 75 | 77 | 85 | 86 => 10.0,
+            56 | 57 | 66 | 67 => 20.0,
+            68 | 69 | 79 | 83 | 84 | 95 | 96 => 30.0,
+            _ => return f64::NAN,
+        };
+        ptype::encode_ptype_rate(accum_mm3h / (3.0 * 25.4), offset)
+    }
+
+    #[test]
+    fn optimized_icon_kernels_match_reference_to_bits() {
+        for raw_ww in -300..=300 {
+            for delta in [0.0, 0.5, 1e-12, -1e-12] {
+                let ww = raw_ww as f64 + delta;
+                assert_eq!(
+                    precip_type_rate([10.0, ww]).to_bits(),
+                    ref_precip_type_rate([10.0, ww]).to_bits(),
+                    "ww={ww}"
+                );
+            }
+        }
+        for ww in [-0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+            assert_eq!(
+                precip_type_rate([10.0, ww]).to_bits(),
+                ref_precip_type_rate([10.0, ww]).to_bits()
+            );
+        }
+        for [u10, v10, u500, v500] in [
+            [3.0, 4.0, 6.0, 8.0],
+            [3.0, 4.0, 3.0, 4.0],
+            [-0.0, 0.0, -0.0, 0.0],
+            [0.0, 0.0, 1e200, 1e200],
+            [0.0, f64::NAN, 1.0, 2.0],
+            [0.0, f64::INFINITY, 1.0, 2.0],
+        ] {
+            let expected =
+                crate::wind_layers::maximum_bulk_shear([&[u10], &[v10]], [&[u500], &[v500]])
+                    .map_or(f64::NAN, |speed| speed * MS_TO_KT);
+            assert_eq!(
+                shear_sfc_500_kt([u10, v10, u500, v500]).to_bits(),
+                expected.to_bits()
+            );
         }
     }
 }

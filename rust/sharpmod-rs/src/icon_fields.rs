@@ -3,7 +3,8 @@
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 use sharpmod_weather::model_http::{Error, ModelClient};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
+    fmt::Write,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -230,7 +231,10 @@ impl File {
     }
 
     pub(crate) fn url(self, run: Run) -> String {
-        format!("{}PT{:03}H00M.grib2", self.directory().url(run), self.hour)
+        let mut out = String::with_capacity(128);
+        self.directory().write_url(run, &mut out);
+        let _ = write!(out, "PT{:03}H00M.grib2", self.hour);
+        out
     }
 
     pub(crate) fn parameter(self) -> (u8, u8) {
@@ -300,29 +304,61 @@ impl Reduction {
 struct Directory(&'static str, Option<u16>);
 
 impl Directory {
-    fn url(self, run: Run) -> String {
+    fn write_url(self, run: Run, out: &mut String) {
         let Self(variable, pressure) = self;
         let date = run.date;
         let (year, month, day) = (date / 10000, date / 100 % 100, date % 100);
-        let directory = match pressure {
-            Some(pressure) => format!("{variable}/lvt1/100/lv1/{}", u32::from(pressure) * 100),
-            None => variable.to_owned(),
+        let _ = match pressure {
+            Some(pressure) => write!(
+                out,
+                "{BASE_URL}/{variable}/lvt1/100/lv1/{}/r/{year:04}-{month:02}-{day:02}T{:02}%3A00/s/",
+                u32::from(pressure) * 100,
+                run.cycle
+            ),
+            None => write!(
+                out,
+                "{BASE_URL}/{variable}/r/{year:04}-{month:02}-{day:02}T{:02}%3A00/s/",
+                run.cycle
+            ),
         };
-        format!(
-            "{BASE_URL}/{directory}/r/{year:04}-{month:02}-{day:02}T{:02}%3A00/s/",
-            run.cycle
-        )
+    }
+
+    fn url(self, run: Run) -> String {
+        let mut out = String::with_capacity(112);
+        self.write_url(run, &mut out);
+        out
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HourSet([u64; 16]);
+
+impl HourSet {
+    #[inline]
+    fn insert(&mut self, hour: u16) {
+        let idx = usize::from(hour >> 6);
+        if let Some(word) = self.0.get_mut(idx) {
+            *word |= 1u64 << (hour & 63);
+        }
+    }
+
+    #[inline]
+    fn contains(&self, hour: u16) -> bool {
+        let idx = usize::from(hour >> 6);
+        self.0
+            .get(idx)
+            .is_some_and(|&word| (word & (1u64 << (hour & 63))) != 0)
     }
 }
 
 #[derive(Default)]
-pub(crate) struct Inventory(HashMap<Directory, HashSet<u16>>);
+pub(crate) struct Inventory(HashMap<Directory, HourSet>);
 
 impl Inventory {
     pub(crate) fn contains(&self, file: File) -> bool {
         self.0
             .get(&file.directory())
-            .is_some_and(|hours| hours.contains(&file.hour))
+            .is_some_and(|hours| hours.contains(file.hour))
     }
 }
 
@@ -375,7 +411,7 @@ pub(crate) async fn inventory(
                         })?;
                         listing_hours(listing)
                     }
-                    Err(Error::Unavailable(404)) => HashSet::new(),
+                    Err(Error::Unavailable(404)) => HourSet::default(),
                     Err(error) => return Err(error),
                 };
                 Ok((directory, hours))
@@ -393,18 +429,28 @@ pub(crate) async fn inventory(
     Ok(files)
 }
 
-fn listing_hours(text: &str) -> HashSet<u16> {
-    text.split("href=\"")
-        .skip(1)
-        .filter_map(|part| {
-            let (name, _) = part.split_once('"')?;
-            let hour = name.strip_prefix("PT")?.strip_suffix("H00M.grib2")?;
-            (hour.len() == 3 && hour.bytes().all(|byte| byte.is_ascii_digit()))
-                .then_some(hour)?
-                .parse()
-                .ok()
-        })
-        .collect()
+fn listing_hours(text: &str) -> HourSet {
+    let mut hours = HourSet::default();
+    for part in text.split("href=\"").skip(1) {
+        let Some((name, _)) = part.split_once('"') else {
+            continue;
+        };
+        let Some(hour) = name
+            .strip_prefix("PT")
+            .and_then(|rest| rest.strip_suffix("H00M.grib2"))
+        else {
+            continue;
+        };
+        let [b0, b1, b2] = hour.as_bytes() else {
+            continue;
+        };
+        if b0.is_ascii_digit() && b1.is_ascii_digit() && b2.is_ascii_digit() {
+            let value =
+                u16::from(b0 - b'0') * 100 + u16::from(b1 - b'0') * 10 + u16::from(b2 - b'0');
+            hours.insert(value);
+        }
+    }
+    hours
 }
 
 #[cfg(test)]
@@ -475,6 +521,47 @@ mod tests {
             "<a href=\"PT081H00M.grib2\">",
             "<a href=\"PT084H00M.grib2.html\">",
         );
-        assert_eq!(listing_hours(text), HashSet::from([79, 81]));
+        let hours = listing_hours(text);
+        for hour in 0..=1000u16 {
+            assert_eq!(hours.contains(hour), matches!(hour, 79 | 81), "hour {hour}");
+        }
+    }
+
+    #[test]
+    fn hour_set_handles_boundary_hours_and_malformed_links() {
+        let text = concat!(
+            "<a href=\"PT000H00M.grib2\">",
+            "<a href=\"PT063H00M.grib2\">",
+            "<a href=\"PT064H00M.grib2\">",
+            "<a href=\"PT180H00M.grib2\">",
+            "<a href=\"PT999H00M.grib2\">",
+            "<a href=\"PT1000H00M.grib2\">",
+            "<a href=\"PT12H00M.grib2\">",
+            "<a href=\"PT01aH00M.grib2\">",
+        );
+        let hours = listing_hours(text);
+        for hour in 0..=1023u16 {
+            assert_eq!(
+                hours.contains(hour),
+                matches!(hour, 0 | 63 | 64 | 180 | 999),
+                "hour {hour}"
+            );
+        }
+        let run = Run {
+            date: 20261123,
+            cycle: 6,
+        };
+        let file = File {
+            record: PRECIPITATION,
+            hour: 64,
+        };
+        assert_eq!(
+            file.url(run),
+            "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/TOT_PREC/r/2026-11-23T06%3A00/s/PT064H00M.grib2"
+        );
+        assert_eq!(
+            Directory("FI", Some(500)).url(run),
+            "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/FI/lvt1/100/lv1/50000/r/2026-11-23T06%3A00/s/"
+        );
     }
 }

@@ -106,21 +106,14 @@ pub(crate) fn compute_max_tevv(
         return Ok(None);
     }
     let sfc_hght = hght[sfc];
-    let mut any_valid_omeg = false;
-    let omeg_clean: Vec<f64> = omeg
-        .iter()
-        .map(|&w| {
-            if w.is_finite() && w > -9000.0 && !missing.is_some_and(|m| w == m) {
-                any_valid_omeg = true;
-                w
-            } else {
-                f64::NAN
-            }
-        })
-        .collect();
-    if !any_valid_omeg {
+    let valid_omeg = |w: f64| w.is_finite() && w > -9000.0 && !missing.is_some_and(|m| w == m);
+    if !omeg.iter().copied().any(valid_omeg) {
         return Ok(None);
     }
+    let omeg_clean: Vec<f64> = omeg
+        .iter()
+        .map(|&w| if valid_omeg(w) { w } else { f64::NAN })
+        .collect();
 
     let logp: Vec<f64> = pres
         .iter()

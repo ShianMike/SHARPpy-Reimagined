@@ -11,7 +11,7 @@ fn is_valid_sample(value: f64) -> bool {
     value.is_finite() && value > MISSING_LIMIT
 }
 
-pub(crate) fn compute_transect_column_with_logp(
+pub(super) fn compute_transect_column_with_logp(
     pres: &[f64],
     raw: &[f64],
     wspd: Option<&[f64]>,
@@ -23,6 +23,8 @@ pub(crate) fn compute_transect_column_with_logp(
     if pres.len() != raw.len() {
         return Ok(blank());
     }
+    debug_assert!(precomputed_logp.is_none_or(|(lp, _)| lp.len() == pres.len()));
+    let precomputed_logp = precomputed_logp.filter(|(lp, _)| lp.len() == pres.len());
     if is_wdir {
         let Some(speed) = wspd else {
             return Ok(blank());
@@ -50,12 +52,21 @@ pub(crate) fn compute_transect_column_with_logp(
             }
         }
         let cap = pres.len();
-        let mut coords = Vec::with_capacity(cap);
-        let mut dirs = Vec::with_capacity(cap);
-        let mut spds = Vec::with_capacity(cap);
+        let mut coords = Vec::new();
+        let mut dirs = Vec::new();
+        let mut spds = Vec::new();
         let logp_slice = precomputed_logp.map(|(s, _)| s);
         for (idx, ((&p, &d), &s)) in pres.iter().zip(raw.iter()).zip(speed.iter()).enumerate() {
             if p.is_finite() && p > 0.0 && is_valid_sample(d) && is_valid_sample(s) {
+                if coords.is_empty() {
+                    let rem = cap - idx;
+                    if rem < 2 {
+                        break;
+                    }
+                    coords.reserve(rem);
+                    dirs.reserve(rem);
+                    spds.reserve(rem);
+                }
                 coords.push(logp_slice.map_or_else(|| p.log10(), |lp| lp[idx]));
                 dirs.push(d);
                 spds.push(s);
@@ -86,11 +97,19 @@ pub(crate) fn compute_transect_column_with_logp(
             }
         }
         let cap = pres.len();
-        let mut coords = Vec::with_capacity(cap);
-        let mut vals = Vec::with_capacity(cap);
+        let mut coords = Vec::new();
+        let mut vals = Vec::new();
         let logp_slice = precomputed_logp.map(|(s, _)| s);
         for (idx, (&p, &val)) in pres.iter().zip(raw.iter()).enumerate() {
             if p.is_finite() && p > 0.0 && is_valid_sample(val) {
+                if coords.is_empty() {
+                    let rem = cap - idx;
+                    if rem < 2 {
+                        break;
+                    }
+                    coords.reserve(rem);
+                    vals.reserve(rem);
+                }
                 coords.push(logp_slice.map_or_else(|| p.log10(), |lp| lp[idx]));
                 vals.push(val);
             }

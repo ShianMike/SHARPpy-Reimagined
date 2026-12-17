@@ -66,6 +66,7 @@ fn temp_at_mixrat(w: f64, p: f64) -> f64 {
     }
 }
 
+#[cfg(test)]
 fn interpolate_log(target_log: &[f64], source_log: &[f64], values: &[f64]) -> Vec<f64> {
     // With complete descending profiles, move one bracket down the ladder
     // as target pressure decreases. Keep the exact lower-to-upper arithmetic
@@ -99,6 +100,10 @@ fn interpolate_log(target_log: &[f64], source_log: &[f64], values: &[f64]) -> Ve
             .collect();
     }
 
+    interpolate_log_sorted(target_log, source_log, values)
+}
+
+fn interpolate_log_sorted(target_log: &[f64], source_log: &[f64], values: &[f64]) -> Vec<f64> {
     let mut pairs: Vec<(f64, f64)> = source_log
         .iter()
         .zip(values.iter())
@@ -200,7 +205,7 @@ fn interpolate_member(m: &MemberInput, target_log: &[f64], target_ordered: bool)
                 return interpolate_brackets(b, values);
             }
         }
-        interpolate_log(target_log, &source_log, values)
+        interpolate_log_sorted(target_log, &source_log, values)
     };
     let sample_optional = |opt: &Option<Vec<f64>>| match opt {
         Some(col) if col.len() == n => sample(col),
@@ -745,13 +750,14 @@ mod tests {
         assert!(run_box_mean(vec![empty], None, None).is_err());
 
         // Exercise mixed fast-bracket (`tmpc`, `hght`) and fallback (`omeg` with NaN) paths,
-        // non-monotonic average height compaction preserving pre-filter `clamped_dewpoints`,
-        // and zero-allocation coordinate averaging without explicit lat/lon.
+        // non-monotonic average height compaction preserving pre-filter `clamped_dewpoints`
+        // (only the dropped `700 hPa` level is supersaturated), explicit `omeg` fallback values,
+        // direct bracket parity vs `interpolate_log`, and zero-allocation lat/lon averaging.
         let m1 = MemberInput {
             pres: vec![1000.0, 850.0, 700.0],
             hght: Some(vec![100.0, 5000.0, 3000.0]),
             tmpc: Some(vec![20.0, -5.0, -10.0]),
-            dwpc: Some(vec![25.0, -2.0, -15.0]),
+            dwpc: Some(vec![15.0, -10.0, -5.0]),
             wdir: None,
             wspd: None,
             omeg: Some(vec![-0.2, f64::NAN, -0.4]),
@@ -775,8 +781,25 @@ mod tests {
         };
         let out = run_box_mean(vec![m1, m2], None, None).unwrap();
         assert_eq!(out.pres, vec![1000.0, 850.0]);
-        assert!(out.clamped_dewpoints >= 1);
+        assert_eq!(out.clamped_dewpoints, 1);
+        assert!((out.omeg[0] - -0.3).abs() < 1e-12);
+        let m1_o_850 = -0.4
+            + (850.0_f64.log10() - 700.0_f64.log10()) * (-0.2 - -0.4)
+                / (1000.0_f64.log10() - 700.0_f64.log10());
+        assert!((out.omeg[1] - 0.5 * (m1_o_850 - 0.6)).abs() < 1e-12);
         assert!((out.lat - 35.0).abs() < 1e-9);
         assert!((out.lon - -97.0).abs() < 1e-9);
+
+        let target_log = [3.1, 3.0, 2.95, 2.8, 2.8, 2.5, 2.4];
+        let source_log = [3.0, 2.9, 2.7, 2.5];
+        let vals = [12.0, 4.0, -8.0, -20.0];
+        let brackets = build_desc_brackets(&target_log, &source_log).unwrap();
+        let got_brackets = interpolate_brackets(&brackets, &vals);
+        let expected_log = interpolate_log(&target_log, &source_log, &vals);
+        for (a, b) in got_brackets.iter().zip(expected_log.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        assert!(build_desc_brackets(&target_log, &[3.0, 3.0, 2.0]).is_none());
+        assert!(build_desc_brackets(&target_log, &[3.0, f64::NAN]).is_none());
     }
 }

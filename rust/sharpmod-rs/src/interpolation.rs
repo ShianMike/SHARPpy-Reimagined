@@ -115,11 +115,19 @@ impl PreparedInterpolation {
 
     /// SHARPpy clamps near either endpoint, including a single usable level.
     pub(crate) fn scalar_sharppy(&self, target: f64, log_output: bool) -> f64 {
-        let mut unused_hint = 0;
-        self.scalar_sharppy_hinted(target, log_output, &mut unused_hint)
+        if is_missing(target, self.missing) || self.pairs.is_empty() {
+            return f64::NAN;
+        }
+        // The last endpoint wins when both NumPy isclose checks match.
+        for &(coordinate, value) in [self.pairs.last().unwrap(), &self.pairs[0]] {
+            if (target - coordinate).abs() <= 1.0e-8 + 1.0e-5 * coordinate.abs() {
+                return finish_value(value, log_output);
+            }
+        }
+        self.scalar(target, log_output)
     }
 
-    /// Cursor-hinted [`scalar_sharppy`] variant for monotonic multi-step queries.
+    /// Cursor-hinted [`Self::scalar_sharppy`] variant for monotonic multi-step queries.
     pub(crate) fn scalar_sharppy_hinted(
         &self,
         target: f64,
@@ -139,13 +147,18 @@ impl PreparedInterpolation {
         if len < 2 || target < self.pairs[0].0 || target > self.pairs[len - 1].0 {
             return f64::NAN;
         }
-        let mut upper = (*upper_hint).min(len);
-        while upper > 0 && self.pairs[upper - 1].0 > target {
-            upper -= 1;
-        }
-        while upper < len && self.pairs[upper].0 <= target {
-            upper += 1;
-        }
+        let upper = if *upper_hint == usize::MAX {
+            upper_bound(&self.pairs, target)
+        } else {
+            let mut u = (*upper_hint).min(len);
+            while u > 0 && self.pairs[u - 1].0 > target {
+                u -= 1;
+            }
+            while u < len && self.pairs[u].0 <= target {
+                u += 1;
+            }
+            u
+        };
         *upper_hint = upper;
         finish_value(value_from_upper(&self.pairs, target, upper), log_output)
     }
@@ -246,19 +259,6 @@ fn single_target(target: f64, pairs: impl Iterator<Item = (f64, f64)>, log_outpu
     finish_value(value_from_upper(&[lower, upper], target, 1), log_output)
 }
 
-/// Linearly interpolate profile values at one or more target coordinates.
-///
-/// Coordinate/value pairs containing a non-finite value or an exact `missing`
-/// sentinel are discarded. A single target uses the same neighbors as a
-/// stable ascending sort. Duplicate coordinates are retained. An exact duplicate
-/// target resolves to the last duplicate, interpolation below the duplicate
-/// uses its first value, and interpolation above it uses its last value. This
-/// matches `numpy.interp` after a stable sort.
-///
-/// Targets outside the available range, non-finite targets, and exact missing
-/// sentinels produce NaN. If fewer than two usable pairs remain, every target
-/// produces NaN. When `log_output` is true, valid results are transformed with
-/// `10_f64.powf(result)`.
 /// Zero-allocation single-pass linear interpolation for two target coordinates.
 pub(crate) fn interpolate_pair(
     targets: [f64; 2],
@@ -311,6 +311,19 @@ pub(crate) fn interpolate_pair(
     }
 }
 
+/// Linearly interpolate profile values at one or more target coordinates.
+///
+/// Coordinate/value pairs containing a non-finite value or an exact `missing`
+/// sentinel are discarded. A single target uses the same neighbors as a
+/// stable ascending sort. Duplicate coordinates are retained. An exact duplicate
+/// target resolves to the last duplicate, interpolation below the duplicate
+/// uses its first value, and interpolation above it uses its last value. This
+/// matches `numpy.interp` after a stable sort.
+///
+/// Targets outside the available range, non-finite targets, and exact missing
+/// sentinels produce NaN. If fewer than two usable pairs remain, every target
+/// produces NaN. When `log_output` is true, valid results are transformed with
+/// `10_f64.powf(result)`.
 pub fn interpolate_1d(
     targets: &[f64],
     coordinates: &[f64],
@@ -571,17 +584,39 @@ mod tests {
         assert!(fewer_than_two[0].is_nan() && fewer_than_two[1].is_nan());
 
         let mono_x = [100.0, 50.0, 50.0, 10.0, 0.0];
-        let mono_y = [10.0, 20.0, 30.0, 40.0, 50.0];
+        let mono_y = [1.0, 2.0, 2.5, 3.0, 3.5];
         let prepared = PreparedInterpolation::new(&mono_x, &mono_y, Some(-9999.0)).unwrap();
-        for initial_hint in [0usize, 2, usize::MAX] {
-            let mut hint = initial_hint;
-            for &target in &[
-                105.0, 100.0001, 75.0, 50.0, 12.0, 0.0, -0.0000001, 80.0, -9999.0,
-            ] {
+        let targets = [
+            105.0, 100.0001, 75.0, 50.0, 12.0, 0.0, -0.0000001, 80.0, -9999.0,
+        ];
+        for log in [false, true] {
+            for initial_hint in [0usize, 2, 100, usize::MAX] {
+                let mut hint = initial_hint;
+                for &target in &targets {
+                    let expected = prepared.scalar_sharppy(target, log);
+                    let got = prepared.scalar_sharppy_hinted(target, log, &mut hint);
+                    assert_eq!(expected.to_bits(), got.to_bits());
+                    if matches!(target, 75.0 | 50.0 | 12.0) {
+                        assert_eq!(expected.to_bits(), prepared.scalar(target, log).to_bits());
+                    }
+                }
+            }
+        }
+
+        let empty_prepared = PreparedInterpolation::new(&[-9999.0], &[1.0], Some(-9999.0)).unwrap();
+        let single_prepared = PreparedInterpolation::new(&[50.0], &[2.0], Some(-9999.0)).unwrap();
+        for log in [false, true] {
+            let mut h0 = 0usize;
+            assert!(empty_prepared.scalar_sharppy(50.0, log).is_nan());
+            assert!(empty_prepared
+                .scalar_sharppy_hinted(50.0, log, &mut h0)
+                .is_nan());
+            for &t in &[50.0, 50.0 + 1.0e-7, 49.0] {
+                let mut h1 = usize::MAX;
                 assert_eq!(
-                    prepared.scalar_sharppy(target, false).to_bits(),
-                    prepared
-                        .scalar_sharppy_hinted(target, false, &mut hint)
+                    single_prepared.scalar_sharppy(t, log).to_bits(),
+                    single_prepared
+                        .scalar_sharppy_hinted(t, log, &mut h1)
                         .to_bits()
                 );
             }

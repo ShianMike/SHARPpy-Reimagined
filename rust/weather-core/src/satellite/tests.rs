@@ -4268,7 +4268,13 @@ enum TestChunkIndexLayout {
     BTreeV1,
     BTreeV1MultiLeaf,
     BTreeV2,
-    FixedArray { page_bits: u8 },
+    FixedArray {
+        page_bits: u8,
+    },
+    FixedArrayWithDeclaredEntries {
+        page_bits: u8,
+        declared_entries: u64,
+    },
 }
 
 struct TestChunkedU8Dataset<'a> {
@@ -4588,10 +4594,19 @@ fn build_filtered_goes_hdf5(
                 p.extend_from_slice(&1_u32.to_le_bytes());
                 ohdr_msg(0x08, &p)
             }
-            TestChunkIndexLayout::FixedArray { page_bits } => {
+            TestChunkIndexLayout::FixedArray { page_bits }
+            | TestChunkIndexLayout::FixedArrayWithDeclaredEntries { page_bits, .. } => {
+                let declared_override = match *mode {
+                    TestChunkIndexLayout::FixedArrayWithDeclaredEntries {
+                        declared_entries,
+                        ..
+                    } => Some(declared_entries),
+                    _ => None,
+                };
                 let n_cr = ny.div_ceil(cy as usize);
                 let n_cc = nx.div_ceil(cx as usize);
                 let num_entries = n_cr * n_cc;
+                let header_entries = declared_override.unwrap_or(num_entries as u64);
                 let is_filtered = !spec.filters.is_empty();
                 let entry_size: u8 = if is_filtered { 16 } else { 8 };
                 let client_id: u8 = u8::from(is_filtered);
@@ -4601,6 +4616,11 @@ fn build_filtered_goes_hdf5(
                     let cc = (*off_x as usize) / (cx as usize);
                     let addr = place_dedup(buf, payload);
                     slots[cr * n_cc + cc] = (addr, payload.len() as u32, *mask);
+                }
+                if let Some(decl) =
+                    declared_override.filter(|&d| d <= 16 && (d as usize) > num_entries)
+                {
+                    slots.resize(decl as usize, (u64::MAX, 0_u32, 0_u32));
                 }
                 // Reserve aligned `FAHD` (28 B) first so `FADB` can reference `fahd_addr`.
                 let fahd_addr = push_blob(buf, &[0_u8; 28]);
@@ -4647,7 +4667,7 @@ fn build_filtered_goes_hdf5(
                 fahd.push(client_id);
                 fahd.push(entry_size);
                 fahd.push(page_bits);
-                fahd.extend_from_slice(&(num_entries as u64).to_le_bytes());
+                fahd.extend_from_slice(&header_entries.to_le_bytes());
                 fahd.extend_from_slice(&fadb_addr.to_le_bytes());
                 let fahd_csum = jenkins_lookup3(&fahd);
                 fahd.extend_from_slice(&fahd_csum.to_le_bytes());
@@ -8804,6 +8824,212 @@ fn chunked_1d_axes_fixed_array_extensible_array_and_btree_v2_are_verified() {
         assert!(
             err.contains("GOES fixed-grid coordinate axis filter pipeline exceeds safety limit"),
             "unexpected error for malicious 1-D axis index: {err}"
+        );
+    }
+}
+
+#[test]
+fn fixed_array_mismatched_num_entries_enforces_2d_budgets_dqf_and_unfiltered_1d_axes() {
+    use flate2::{write::ZlibEncoder, Compression};
+    use hdf5_reader::messages::filter_pipeline::{FILTER_DEFLATE, FILTER_SHUFFLE};
+    use std::io::Write;
+
+    let ny = 32_usize;
+    let nx = 32_usize;
+    let x_axis: Vec<f64> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let y_axis: Vec<f64> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .collect();
+    let x_raw: Vec<u8> = x_axis.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let y_raw: Vec<u8> = y_axis.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let bounds = Bounds {
+        west: -78.0,
+        east: -72.0,
+        south: 30.0,
+        north: 40.0,
+    };
+
+    // 1. Unfiltered 1-D FixedArray axis (`filters = []`) with `num_entries = 2 > num_chunks = 1`
+    //    must be rejected before reading the FADB table.
+    let h5_1d_unfiltered = build_edge_case_goes_hdf5(
+        EdgeAxisSpec {
+            len: nx,
+            dtype: test_f64_dt_le(),
+            payload: x_raw,
+            filters: Vec::new(),
+            unallocated_contiguous: false,
+            index: EdgeAxisIndex::FixedArray {
+                extra_trailing_chunk: Some((vec![0_u8; 4], 4)),
+            },
+            declared_filtered_size: None,
+        },
+        EdgeAxisSpec {
+            len: ny,
+            dtype: test_f64_dt_le(),
+            payload: y_raw,
+            filters: Vec::new(),
+            unallocated_contiguous: false,
+            index: EdgeAxisIndex::Auto,
+            declared_filtered_size: None,
+        },
+        EdgeCmiSpec {
+            dtype: test_int_dt_le(2, false),
+            fill_raw: u16::MAX.to_le_bytes().to_vec(),
+            unsigned_attr: false,
+            scale: 0.001,
+            offset: 0.0,
+            payload: vec![0_u8; ny * nx * 2],
+        },
+    );
+    let err_1d = render_goes_frame(&h5_1d_unfiltered, bounds, "visible", 256).unwrap_err();
+    assert!(
+        err_1d.contains("GOES fixed-grid coordinate axis chunks are malformed"),
+        "unexpected error for unfiltered 1-D FixedArray mismatch: {err_1d}"
+    );
+
+    // 2. 2-D FixedArray `dataset_chunk_index_profile` must keep charging `call_fixed_bytes` and
+    //    `raw_full_extra_bytes` even when `FAHD.num_entries != dataset_chunks`.
+    let raw_u8 = vec![100_u8; ny * nx];
+    let h5_paged_profile = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
+            chunk_dims: (ny as u32, nx as u32),
+            filters: &[],
+            chunks: vec![(0, 0, 0, raw_u8.clone())],
+            use_single_chunk_layout: false,
+            index_layout: Some(TestChunkIndexLayout::FixedArrayWithDeclaredEntries {
+                page_bits: 1,
+                declared_entries: 1_000_000_000,
+            }),
+            fill: 255,
+            scale: 0.004,
+            offset: 0.0,
+        }),
+        None,
+        -75.0,
+    );
+    let parsed_paged = Hdf5File::from_bytes(&h5_paged_profile).unwrap();
+    let ds_paged = parsed_paged.dataset("CMI").unwrap();
+    match super::hdf5_inspect::dataset_chunk_index_profile(&parsed_paged, &ds_paged) {
+        super::hdf5_inspect::ChunkIndexProfile::Direct {
+            call_fixed_bytes, ..
+        } => {
+            assert!(
+                call_fixed_bytes > 4 * 1024 * 1024 * 1024,
+                "expected > 4 GiB call_fixed_bytes, got {call_fixed_bytes}"
+            );
+        }
+        other => panic!("expected Direct profile preserving page_bits charge, got {other:?}"),
+    }
+
+    let h5_raw_profile = build_filtered_goes_hdf5(
+        &x_axis,
+        &y_axis,
+        TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
+            chunk_dims: (ny as u32, nx as u32),
+            filters: &[],
+            chunks: vec![(0, 0, 0, raw_u8.clone())],
+            use_single_chunk_layout: false,
+            index_layout: Some(TestChunkIndexLayout::FixedArrayWithDeclaredEntries {
+                page_bits: 0,
+                declared_entries: 10_000_000,
+            }),
+            fill: 255,
+            scale: 0.004,
+            offset: 0.0,
+        }),
+        None,
+        -75.0,
+    );
+    let parsed_raw = Hdf5File::from_bytes(&h5_raw_profile).unwrap();
+    let ds_raw = parsed_raw.dataset("CMI").unwrap();
+    match super::hdf5_inspect::dataset_chunk_index_profile(&parsed_raw, &ds_raw) {
+        super::hdf5_inspect::ChunkIndexProfile::Direct {
+            raw_full_extra_bytes,
+            ..
+        } => {
+            assert!(
+                raw_full_extra_bytes > 256 * 1024 * 1024,
+                "expected > 256 MiB raw_full_extra_bytes, got {raw_full_extra_bytes}"
+            );
+        }
+        other => panic!("expected Direct profile preserving raw_full charge, got {other:?}"),
+    }
+
+    // 3. 2-D FixedArray CMI with `num_entries = 2 != expected_entries = 1` must fail closed before
+    //    reading for both unfiltered and limit-before-alloc (`FILTER_DEFLATE`) pipelines.
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&raw_u8).unwrap();
+    let z_u8 = enc.finish().unwrap();
+    for (filters, payload) in [
+        (&[][..], raw_u8),
+        (&[(FILTER_DEFLATE, &[6][..])][..], z_u8.clone()),
+    ] {
+        let h5_cmi = build_filtered_goes_hdf5(
+            &x_axis,
+            &y_axis,
+            TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
+                chunk_dims: (ny as u32, nx as u32),
+                filters,
+                chunks: vec![(0, 0, 0, payload)],
+                use_single_chunk_layout: false,
+                index_layout: Some(TestChunkIndexLayout::FixedArrayWithDeclaredEntries {
+                    page_bits: 0,
+                    declared_entries: 2,
+                }),
+                fill: 255,
+                scale: 0.004,
+                offset: 0.0,
+            }),
+            None,
+            -75.0,
+        );
+        let err = render_goes_frame(&h5_cmi, bounds, "visible", 256).unwrap_err();
+        assert!(
+            err.contains("unbounded decode scratch"),
+            "unexpected error for mismatched 2-D FixedArray CMI: {err}"
+        );
+    }
+
+    // 4. 2-D FixedArray DQF (`num_entries = 2 != expected_entries = 1`) must refuse unscreened
+    //    rendering with `DQF_ADMISSION_REFUSED_PREFIX` rather than silently omitting DQF.
+    let cmi_vals = vec![500_i16; ny * nx];
+    let dqf_bad_raw = vec![2_u8; ny * nx];
+    let mut enc_dqf = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc_dqf.write_all(&dqf_bad_raw).unwrap();
+    let dqf_bad_z = enc_dqf.finish().unwrap();
+    let shuffle_deflate = &[(FILTER_SHUFFLE, &[1][..]), (FILTER_DEFLATE, &[6][..])];
+    for (dqf_filters, dqf_payload) in [(&[][..], dqf_bad_raw), (shuffle_deflate, dqf_bad_z)] {
+        let h5_dqf = build_filtered_goes_hdf5(
+            &x_axis,
+            &y_axis,
+            TestCmiSpec::I16Contiguous {
+                values: &cmi_vals,
+                scale: 0.001,
+                offset: 0.0,
+            },
+            Some(TestChunkedU8Dataset {
+                chunk_dims: (ny as u32, nx as u32),
+                filters: dqf_filters,
+                chunks: vec![(0, 0, 0, dqf_payload)],
+                use_single_chunk_layout: false,
+                index_layout: Some(TestChunkIndexLayout::FixedArrayWithDeclaredEntries {
+                    page_bits: 0,
+                    declared_entries: 2,
+                }),
+                fill: 255,
+                scale: 1.0,
+                offset: 0.0,
+            }),
+            -75.0,
+        );
+        let err = render_goes_frame(&h5_dqf, bounds, "visible", 256).unwrap_err();
+        assert!(
+            err.starts_with(DQF_ADMISSION_REFUSED_PREFIX),
+            "expected fail-closed DQF refusal, got: {err}"
         );
     }
 }

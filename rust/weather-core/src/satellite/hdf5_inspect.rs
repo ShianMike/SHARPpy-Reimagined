@@ -369,9 +369,6 @@ fn inspect_fixed_array_2d(
     let Ok(num_entries) = usize::try_from(num_entries_u64) else {
         return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
     };
-    if num_entries != dataset_chunks {
-        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
-    }
     let entries_per_page = if page_bits == 0 {
         None
     } else {
@@ -388,7 +385,7 @@ fn inspect_fixed_array_2d(
         .saturating_mul(entry_size.saturating_add(24))
         .saturating_add(call_fixed_bytes);
     ChunkIndexProfile::Direct {
-        dataset_chunks,
+        dataset_chunks: dataset_chunks.max(num_entries),
         call_fixed_bytes,
         raw_full_extra_bytes,
     }
@@ -1138,6 +1135,25 @@ fn scan_fixed_array_linear_range(
     Ok(())
 }
 
+fn parse_checked_fixed_array(
+    storage: &dyn hdf5_reader::Storage,
+    address: u64,
+    offset_size: u8,
+    length_size: u8,
+    expected_entries: Option<usize>,
+) -> Result<Option<ParsedFixedArray>, RegionFilterInspection> {
+    let Some(expected) = expected_entries else {
+        return Err(RegionFilterInspection::ReaderUnsupported);
+    };
+    let Some(fa) = parse_fixed_array_index(storage, address, offset_size, length_size)? else {
+        return Ok(None);
+    };
+    if fa.num_entries != expected {
+        return Err(RegionFilterInspection::ReaderDecodableUnbounded);
+    }
+    Ok(Some(fa))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn inspect_fixed_array_region_filter_scratch_2d(
     storage: &dyn hdf5_reader::Storage,
@@ -1152,22 +1168,22 @@ fn inspect_fixed_array_region_filter_scratch_2d(
     filters: &[FilterDescription],
     chunk_bytes: usize,
 ) -> RegionFilterInspection {
-    let fa = match parse_fixed_array_index(storage, address, offset_size, length_size) {
+    let chunks_per_col = shape[0].div_ceil(cy);
+    let chunks_per_row = shape[1].div_ceil(cx);
+    let expected_entries = chunks_per_col
+        .checked_mul(chunks_per_row)
+        .and_then(|n| usize::try_from(n).ok());
+    let fa = match parse_checked_fixed_array(
+        storage,
+        address,
+        offset_size,
+        length_size,
+        expected_entries,
+    ) {
         Ok(Some(fa)) => fa,
         Ok(None) => return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer),
         Err(failed) => return failed,
     };
-    let chunks_per_col = shape[0].div_ceil(cy);
-    let chunks_per_row = shape[1].div_ceil(cx);
-    let Some(expected_entries) = chunks_per_col
-        .checked_mul(chunks_per_row)
-        .and_then(|n| usize::try_from(n).ok())
-    else {
-        return RegionFilterInspection::ReaderUnsupported;
-    };
-    if fa.num_entries != expected_entries {
-        return RegionFilterInspection::ReaderUnsupported;
-    }
     let Some(max_linear_u64) = last_chunk[0]
         .checked_mul(chunks_per_row)
         .and_then(|r| r.checked_add(last_chunk[1]))
@@ -1842,6 +1858,53 @@ pub(super) fn inspect_dataset_region_chunk_filter_scratch(
     let Ok(header) = file.get_or_parse_header(dataset.address()) else {
         return RegionFilterInspection::ReaderUnsupported;
     };
+    let layout = header.messages.iter().rev().find_map(|msg| match msg {
+        HdfMessage::DataLayout(dl) => Some(&dl.layout),
+        _ => None,
+    });
+    let Some(DataLayout::Chunked {
+        address,
+        chunk_indexing,
+        ..
+    }) = layout
+    else {
+        return RegionFilterInspection::ReaderUnsupported;
+    };
+
+    let sb = file.superblock();
+    if is_undefined_hdf5_offset(*address, sb.offset_size) {
+        return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer);
+    }
+
+    if y0 >= y1 || x0 >= x1 || shape.contains(&0) {
+        return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer);
+    }
+    let y0_u64 = u64::try_from(y0).unwrap_or(u64::MAX);
+    let x0_u64 = u64::try_from(x0).unwrap_or(u64::MAX);
+    let y1_u64 = u64::try_from(y1).unwrap_or(u64::MAX).min(shape[0]);
+    let x1_u64 = u64::try_from(x1).unwrap_or(u64::MAX).min(shape[1]);
+    if y0_u64 >= y1_u64 || x0_u64 >= x1_u64 {
+        return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer);
+    }
+
+    if matches!(chunk_indexing, Some(ChunkIndexing::FixedArray { .. })) {
+        let expected_entries = shape[0]
+            .div_ceil(cy_u64)
+            .checked_mul(shape[1].div_ceil(cx_u64))
+            .and_then(|n| usize::try_from(n).ok());
+        match parse_checked_fixed_array(
+            file.storage(),
+            *address,
+            sb.offset_size,
+            sb.length_size,
+            expected_entries,
+        ) {
+            Ok(Some(_)) => {}
+            Ok(None) => return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer),
+            Err(failed) => return failed,
+        }
+    }
+
     let pipeline = header.messages.iter().rev().find_map(|msg| match msg {
         HdfMessage::FilterPipeline(fp) => Some(fp.filters.as_slice()),
         _ => None,
@@ -1860,34 +1923,6 @@ pub(super) fn inspect_dataset_region_chunk_filter_scratch(
     if pipeline_enforces_limit_before_alloc
         && unmasked == ChunkMaskClassification::Bounded(ChunkFilterScratch::SingleBuffer)
     {
-        return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer);
-    }
-    if y0 >= y1 || x0 >= x1 || shape.contains(&0) {
-        return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer);
-    }
-    let y0_u64 = u64::try_from(y0).unwrap_or(u64::MAX);
-    let x0_u64 = u64::try_from(x0).unwrap_or(u64::MAX);
-    let y1_u64 = u64::try_from(y1).unwrap_or(u64::MAX).min(shape[0]);
-    let x1_u64 = u64::try_from(x1).unwrap_or(u64::MAX).min(shape[1]);
-    if y0_u64 >= y1_u64 || x0_u64 >= x1_u64 {
-        return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer);
-    }
-
-    let layout = header.messages.iter().rev().find_map(|msg| match msg {
-        HdfMessage::DataLayout(dl) => Some(&dl.layout),
-        _ => None,
-    });
-    let Some(DataLayout::Chunked {
-        address,
-        chunk_indexing,
-        ..
-    }) = layout
-    else {
-        return RegionFilterInspection::ReaderUnsupported;
-    };
-
-    let sb = file.superblock();
-    if is_undefined_hdf5_offset(*address, sb.offset_size) {
         return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer);
     }
 
@@ -2346,17 +2381,17 @@ fn inspect_fixed_array_filter_scratch_1d(
     filters: &[FilterDescription],
     chunk_bytes: usize,
 ) -> RegionFilterInspection {
-    let fa = match parse_fixed_array_index(storage, address, offset_size, length_size) {
+    let fa = match parse_checked_fixed_array(
+        storage,
+        address,
+        offset_size,
+        length_size,
+        Some(num_chunks),
+    ) {
         Ok(Some(fa)) => fa,
         Ok(None) => return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer),
         Err(failed) => return failed,
     };
-    if fa.num_entries != num_chunks {
-        return RegionFilterInspection::ReaderUnsupported;
-    }
-    if fa.num_entries > MAX_VERIFIED_BTREE_RECORDS {
-        return RegionFilterInspection::InspectionCapExceeded;
-    }
     let mut max_stored_by_mask = HashMap::<u32, usize>::new();
     let mut cached_bitmap_byte = None;
     if scan_fixed_array_linear_range(
@@ -2394,6 +2429,9 @@ pub(super) fn verify_1d_axis_filters(
     if axis_len > super::decode::MAX_AXIS_LEN as u64 {
         return Err("GOES fixed-grid coordinate axis exceeds safety limit".into());
     }
+    if axis_len == 0 {
+        return Ok(());
+    }
     let chunk_bytes = usize::try_from(chunks[0])
         .ok()
         .and_then(|n| n.checked_mul(elem_size))
@@ -2402,16 +2440,6 @@ pub(super) fn verify_1d_axis_filters(
     let header = file
         .get_or_parse_header(dataset.address())
         .map_err(|e| format!("GOES fixed-grid coordinate axis is malformed: {e}"))?;
-    let pipeline = header.messages.iter().rev().find_map(|msg| match msg {
-        HdfMessage::FilterPipeline(fp) => Some(fp.filters.as_slice()),
-        _ => None,
-    });
-    let Some(filters) = pipeline.filter(|f| !f.is_empty() && axis_len > 0) else {
-        return Ok(());
-    };
-    if filters.len() > 8 {
-        return Err("GOES fixed-grid coordinate axis filter pipeline exceeds safety limit".into());
-    }
     let layout = header.messages.iter().rev().find_map(|msg| match msg {
         HdfMessage::DataLayout(dl) => Some(&dl.layout),
         _ => None,
@@ -2434,6 +2462,29 @@ pub(super) fn verify_1d_axis_filters(
     let Ok(num_chunks) = usize::try_from(last_chunk + 1) else {
         return Err("GOES fixed-grid coordinate axis exceeds safety limit".into());
     };
+
+    let pipeline = header.messages.iter().rev().find_map(|msg| match msg {
+        HdfMessage::FilterPipeline(fp) => Some(fp.filters.as_slice()),
+        _ => None,
+    });
+    let Some(filters) = pipeline.filter(|f| !f.is_empty()) else {
+        if matches!(chunk_indexing, Some(ChunkIndexing::FixedArray { .. }))
+            && parse_checked_fixed_array(
+                file.storage(),
+                *address,
+                sb.offset_size,
+                sb.length_size,
+                Some(num_chunks),
+            )
+            .is_err()
+        {
+            return Err("GOES fixed-grid coordinate axis chunks are malformed".into());
+        }
+        return Ok(());
+    };
+    if filters.len() > 8 {
+        return Err("GOES fixed-grid coordinate axis filter pipeline exceeds safety limit".into());
+    }
 
     let inspection = match chunk_indexing {
         Some(ChunkIndexing::SingleChunk {

@@ -50,6 +50,7 @@ fn accumulate_slice(output: &mut [f64], samples: &[f64], weight: f64) {
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn accumulate_4_slices(
     output: &mut [f64],
     s0: &[f64],
@@ -226,7 +227,7 @@ pub(crate) fn smooth_grid(
                                 edge_cov.resize(band_total_rows, [0.0; 2 * MAX_KERNEL_RADIUS]);
                             }
                             let edges = &mut edge_cov[offset];
-                            for col in 0..border {
+                            for (col, edge) in edges[..border].iter_mut().enumerate() {
                                 let mut cov = 0.0;
                                 for (tap, &w) in kslice.iter().enumerate() {
                                     let idx = col + tap;
@@ -237,7 +238,7 @@ pub(crate) fn smooth_grid(
                                     };
                                     cov += valid * w;
                                 }
-                                edges[col] = cov;
+                                *edge = cov;
                             }
                             for i in 0..border {
                                 let col = width - border + i;

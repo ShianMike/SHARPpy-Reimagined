@@ -7,15 +7,26 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v3.11.5] - 2026-12-17
+
 ### Changed
 
 - Reduce temporary allocations in forecast inventory selection, byte-range
   planning, domain checks, render cache keys and bridge validation.
   See the [Rust benchmark results](benchmarks/results/2026-12-16-model-planning-domain-and-bridge-rules.md).
+- Consolidate performance optimizations across GOES satellite fixed-grid rendering,
+  NEXRAD/polar/OPERA radar decoding, bicubic precipitation reprojection, streaming
+  GeoJSON outlooks and alerts, GRIB2/Zarr/MPAS/ICON grid/profile decoding, parcel/ECAPE/SARS
+  kinematics, hodograph and winter views, map decluttering, desktop zero-DOM bridge IPC/SHRF
+  transfers, Cloudflare edge policy/range handling, and frontend GIF/chart rendering.
 
 ### Fixed
 
 - Escape backslashes and control characters in bridge key and PNG mode errors.
+- Preserve literal `$serde_json::private::RawValue` JSON decoding across crates,
+  WMO template length guards in the GREFS GRIB2 prefilter, subclass iteration and
+  rectangle short-circuiting in map decluttering, and mutex-free Python drop ordering
+  in convective map product palettes.
 
 ## [v3.11.4] - 2026-12-15
 

@@ -1,4 +1,21 @@
 {
+  "3.11.5": {
+    "summary": "Faster map rendering, sounding calculations, exports, and desktop bridge responsiveness across all 51 performance improvements.",
+    "highlights": [
+      {
+        "title": "Faster weather maps and radar layers",
+        "description": "GOES satellite, NEXRAD/polar radar, surface wind, precipitation reprojection, contours, and streaming GeoJSON outlooks decode and draw with fewer allocations and tighter bounds."
+      },
+      {
+        "title": "Quicker soundings, parcels, and exports",
+        "description": "GRIB/Zarr/MPAS/ICON profile extraction, parcel kinematics, ECAPE/SARS matching, winter tables, hodographs, and CSV/GIF exports cut repeated work while keeping exact scientific results."
+      },
+      {
+        "title": "Lower overhead across desktop and edge",
+        "description": "Zero-DOM bridge framing, SHRF binary raster transfers, literal JSON decoding, and compact HTTP range/policy checks reduce memory traffic between the UI and native backends."
+      }
+    ]
+  },
   "3.11.4": {
     "summary": "Open more HRRR soundings where a pressure level overlaps the ground.",
     "highlights": [

@@ -33,10 +33,10 @@ impl FastHasher {
 impl Hasher for FastHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks_exact(8) {
-            self.mix(u64::from_ne_bytes(chunk.try_into().unwrap()));
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            self.mix(u64::from_ne_bytes(chunk));
         }
-        let rem = bytes.chunks_exact(8).remainder();
         if !rem.is_empty() {
             let mut tail = 0u64;
             for (i, &b) in rem.iter().enumerate() {

@@ -1,6 +1,5 @@
 //! Zero-DOM stage-1 envelope validation and stage-2 typed payload decoding.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
@@ -8,7 +7,6 @@ use serde::de::{
     self, DeserializeOwned, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor,
 };
 use serde::Deserialize;
-use serde_json::value::RawValue;
 
 use super::{CorruptFrame, Envelope, RawPayload, MAX_FRAME_BYTES, MAX_REQUEST_ID};
 
@@ -53,25 +51,6 @@ fn preview_token(raw: &str) -> &str {
         end -= 1;
     }
     &raw[..end]
-}
-
-fn subslice_range(parent: &str, child: &str) -> Result<Range<usize>, CorruptFrame> {
-    let parent_range = parent.as_bytes().as_ptr_range();
-    let child_bytes = child.as_bytes();
-    let child_range = child_bytes.as_ptr_range();
-    if child_range.start < parent_range.start || child_range.end > parent_range.end {
-        return Err(CorruptFrame(
-            "payload slice lies outside frame buffer".to_owned(),
-        ));
-    }
-    let start = (child_range.start as usize) - (parent_range.start as usize);
-    let end = start + child_bytes.len();
-    if !parent.is_char_boundary(start) || !parent.is_char_boundary(end) {
-        return Err(CorruptFrame(
-            "payload slice is not on UTF-8 boundaries".to_owned(),
-        ));
-    }
-    Ok(start..end)
 }
 
 /// Validates JSON string escapes (including UTF-16 surrogate pairs), numeric
@@ -154,65 +133,70 @@ impl<'de> Visitor<'de> for ValidatedJsonSkip {
     }
 }
 
-fn validate_raw_json(slice: &str) -> Result<(), serde_json::Error> {
-    let mut de = serde_json::Deserializer::from_str(slice);
-    ValidatedJsonSkip { depth: 0 }.deserialize(&mut de)?;
-    de.end()
-}
+struct ValidatedValue;
 
-struct BorrowedEnvelope<'a> {
-    id: Option<&'a RawValue>,
-    result: Option<&'a RawValue>,
-    error: Option<&'a RawValue>,
-}
-
-impl<'de> Deserialize<'de> for BorrowedEnvelope<'de> {
+impl<'de> Deserialize<'de> for ValidatedValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = BorrowedEnvelope<'de>;
+        ValidatedJsonSkip { depth: 0 }.deserialize(deserializer)?;
+        Ok(ValidatedValue)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EnvelopeKey {
+    Id,
+    Result,
+    Error,
+}
+
+impl<'de> Deserialize<'de> for EnvelopeKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+
+        impl<'de> Visitor<'de> for KeyVisitor {
+            type Value = EnvelopeKey;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a map")
+                f.write_str("a key")
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut id: Option<&'de RawValue> = None;
-                let mut result: Option<&'de RawValue> = None;
-                let mut error: Option<&'de RawValue> = None;
-
-                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
-                    match key.as_ref() {
-                        "id" => {
-                            let raw: &'de RawValue = map.next_value()?;
-                            validate_raw_json(raw.get()).map_err(de::Error::custom)?;
-                            id = Some(raw);
-                        }
-                        "result" => {
-                            let raw: &'de RawValue = map.next_value()?;
-                            validate_raw_json(raw.get()).map_err(de::Error::custom)?;
-                            result = Some(raw);
-                        }
-                        "error" => {
-                            let raw: &'de RawValue = map.next_value()?;
-                            validate_raw_json(raw.get()).map_err(de::Error::custom)?;
-                            error = Some(raw);
-                        }
-                        other => {
-                            return Err(de::Error::custom(format!(
-                                "unexpected envelope key {other:?}"
-                            )));
-                        }
-                    }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                match v {
+                    "id" => Ok(EnvelopeKey::Id),
+                    "result" => Ok(EnvelopeKey::Result),
+                    "error" => Ok(EnvelopeKey::Error),
+                    other => Err(de::Error::custom(format!(
+                        "unexpected envelope key {other:?}"
+                    ))),
                 }
-                Ok(BorrowedEnvelope { id, result, error })
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut _seq: A) -> Result<Self::Value, A::Error> {
-                Err(de::Error::invalid_type(de::Unexpected::Seq, &self))
             }
         }
-        deserializer.deserialize_map(V)
+
+        deserializer.deserialize_str(KeyVisitor)
+    }
+}
+
+fn not_json_object(detail: impl fmt::Display) -> CorruptFrame {
+    CorruptFrame(format!("not a JSON object: {detail}"))
+}
+
+fn next_stream_token<'de, T: Deserialize<'de>>(
+    slice: &'de str,
+    label: &str,
+) -> Result<(T, usize), CorruptFrame> {
+    let mut stream = serde_json::Deserializer::from_str(slice).into_iter::<T>();
+    match stream.next() {
+        Some(Ok(val)) => Ok((val, stream.byte_offset())),
+        Some(Err(e)) => Err(not_json_object(e)),
+        None => Err(not_json_object(format_args!(
+            "EOF while parsing envelope {label}"
+        ))),
+    }
+}
+
+fn skip_json_ws(bytes: &[u8], pos: &mut usize) {
+    while matches!(bytes.get(*pos), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+        *pos += 1;
     }
 }
 
@@ -228,51 +212,116 @@ enum ValidatedSpan {
 }
 
 fn validate_envelope_str(text: &str) -> Result<ValidatedSpan, CorruptFrame> {
-    let parsed: BorrowedEnvelope<'_> =
-        serde_json::from_str(text).map_err(|e| CorruptFrame(format!("not a JSON object: {e}")))?;
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    skip_json_ws(bytes, &mut pos);
+    if bytes.get(pos) != Some(&b'{') {
+        return Err(not_json_object("expected `{`"));
+    }
+    pos += 1;
+    skip_json_ws(bytes, &mut pos);
 
-    let present = usize::from(parsed.id.is_some())
-        + usize::from(parsed.result.is_some())
-        + usize::from(parsed.error.is_some());
+    let mut id: Option<Range<usize>> = None;
+    let mut result: Option<Range<usize>> = None;
+    let mut error: Option<Range<usize>> = None;
 
-    if present != 2 || parsed.id.is_none() {
+    if bytes.get(pos) == Some(&b'}') {
+        pos += 1;
+    } else {
+        loop {
+            skip_json_ws(bytes, &mut pos);
+            if bytes.get(pos) != Some(&b'"') {
+                return Err(not_json_object(format_args!(
+                    "expected envelope key string at byte {pos}"
+                )));
+            }
+            let (key, key_len) = next_stream_token::<EnvelopeKey>(&text[pos..], "key")?;
+            pos += key_len;
+
+            skip_json_ws(bytes, &mut pos);
+            if bytes.get(pos) != Some(&b':') {
+                return Err(not_json_object(format_args!("expected `:` at byte {pos}")));
+            }
+            pos += 1;
+            skip_json_ws(bytes, &mut pos);
+            if pos >= text.len() {
+                return Err(not_json_object("EOF while parsing envelope value"));
+            }
+
+            let val_start = pos;
+            let (ValidatedValue, consumed) =
+                next_stream_token::<ValidatedValue>(&text[val_start..], "value")?;
+            if consumed == 0 || !text.is_char_boundary(val_start + consumed) {
+                return Err(not_json_object("invalid envelope value span"));
+            }
+            pos = val_start + consumed;
+            let span = val_start..pos;
+            match key {
+                EnvelopeKey::Id => id = Some(span),
+                EnvelopeKey::Result => result = Some(span),
+                EnvelopeKey::Error => error = Some(span),
+            }
+
+            skip_json_ws(bytes, &mut pos);
+            match bytes.get(pos) {
+                Some(&b',') => pos += 1,
+                Some(&b'}') => {
+                    pos += 1;
+                    break;
+                }
+                Some(_) => {
+                    return Err(not_json_object(format_args!(
+                        "expected `,` or `}}` at byte {pos}"
+                    )));
+                }
+                None => return Err(not_json_object("EOF while parsing an object")),
+            }
+        }
+    }
+
+    skip_json_ws(bytes, &mut pos);
+    if pos != text.len() {
+        return Err(not_json_object(format_args!(
+            "trailing characters at byte {pos}"
+        )));
+    }
+
+    let present =
+        usize::from(id.is_some()) + usize::from(result.is_some()) + usize::from(error.is_some());
+
+    if present != 2 || id.is_none() {
         let mut keys: Vec<&str> = Vec::with_capacity(present);
-        if parsed.error.is_some() {
+        if error.is_some() {
             keys.push("error");
         }
-        if parsed.id.is_some() {
+        if id.is_some() {
             keys.push("id");
         }
-        if parsed.result.is_some() {
+        if result.is_some() {
             keys.push("result");
         }
         return Err(CorruptFrame(format!("envelope keys are {keys:?}")));
     }
 
-    let id_raw = parsed.id.expect("checked is_some").get();
+    let id_range = id.expect("checked is_some");
+    let id_raw = &text[id_range];
 
-    if let Some(result_raw) = parsed.result {
+    if let Some(range) = result {
         let id = parse_frame_id(id_raw).ok_or_else(|| {
             CorruptFrame(format!("result frame with id {}", preview_token(id_raw)))
         })?;
-        return Ok(ValidatedSpan::Result {
-            id,
-            range: subslice_range(text, result_raw.get())?,
-        });
+        return Ok(ValidatedSpan::Result { id, range });
     }
-    if let Some(error_raw) = parsed.error {
+    if let Some(range) = error {
         if id_raw == "null" {
-            return Ok(ValidatedSpan::Error {
-                id: None,
-                range: subslice_range(text, error_raw.get())?,
-            });
+            return Ok(ValidatedSpan::Error { id: None, range });
         }
         let id = parse_frame_id(id_raw).ok_or_else(|| {
             CorruptFrame(format!("error frame with id {}", preview_token(id_raw)))
         })?;
         return Ok(ValidatedSpan::Error {
             id: Some(id),
-            range: subslice_range(text, error_raw.get())?,
+            range,
         });
     }
     Err(CorruptFrame(

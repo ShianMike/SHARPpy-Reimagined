@@ -221,12 +221,14 @@ fn an_empty_contour_set_returns_no_paths() {
     assert!(smooth_paths(&[], &[], 0, 0).is_empty());
 }
 
+type SerialSmoothPaths = (Vec<(f64, Vec<[f64; 2]>)>, u64, u64);
+
 fn reference_smooth_paths_serial(
     segments: &[(f64, Segment)],
     values: &[f64],
     height: usize,
     width: usize,
-) -> (Vec<(f64, Vec<[f64; 2]>)>, u64, u64) {
+) -> SerialSmoothPaths {
     let mut nodes = Vec::with_capacity(segments.len());
     let mut edges: Vec<(f64, [usize; 2])> = Vec::with_capacity(segments.len());
     {

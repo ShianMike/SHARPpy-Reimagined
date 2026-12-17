@@ -16,10 +16,19 @@ If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of
 
 </div>
 
-## What's new in 3.11.4
+## What's new in 3.11.5
 
 The [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
 shows the version available to download.
+
+- **Weather maps and radar.** GOES fixed-grid HDF5 decoding, NEXRAD/polar/OPERA
+  radar rendering, precipitation reprojection, contours, and streaming GeoJSON
+  outlooks cut intermediate buffers and preserve masked/floating-point parity.
+- **Soundings, exports, and desktop bridge.** GRIB2/Zarr/MPAS/ICON extraction,
+  parcel/ECAPE/SARS calculations, winter panels, hodographs, zero-DOM Tauri bridge
+  framing, and GIF/chart exports reduce memory churn and UI latency.
+
+**Highlights from the published 3.11.4 release**
 
 - **HRRR soundings.** When a near-surface pressure level overlaps the ground,
   the decoder keeps the model surface and skips the overlapping level.

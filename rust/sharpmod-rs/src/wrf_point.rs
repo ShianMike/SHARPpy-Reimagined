@@ -65,8 +65,9 @@ fn column(
         let n_levels = shape[0];
         let mut out = Vec::with_capacity(n_levels);
         if let Some(slice) = arr.is_c_contiguous().then(|| arr.as_slice().ok()).flatten() {
-            for pair in slice.chunks_exact(2) {
-                out.push(0.5 * (pair[0] + pair[1]));
+            let (pairs, _) = slice.as_chunks::<2>();
+            for &[left, right] in pairs {
+                out.push(0.5 * (left + right));
             }
         } else {
             let view = arr.as_array();

@@ -71,6 +71,7 @@ fn bracket_from_above(
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn extract_band_strict<T: Copy>(
     values: &[f64],
     width: usize,

@@ -109,6 +109,7 @@ struct Candidate {
 /// centers, and everything else returns an empty vec, as do undersized grids,
 /// length mismatches and invalid bounds. Centers come out strongest first, at
 /// most [`MAX_CENTERS`] of them.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 pub fn detect(
     values: &[f32],
     height: usize,
@@ -959,6 +960,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     fn fused_box_smooth_and_parallel_scan_match_serial_reference_bit_for_bit() {
         let ref_box_smooth = |field: &[f64], height: usize, columns: &ColumnWindows| -> Vec<f64> {
             let width = columns.width;

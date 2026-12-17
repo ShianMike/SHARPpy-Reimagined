@@ -100,7 +100,7 @@ struct CacheDirs {
     renders: PathBuf,
 }
 
-#[pyclass(module = "sharpmod_rs")]
+#[pyclass(frozen, module = "sharpmod_rs")]
 struct SoundingFiles {
     dirs: Arc<CacheDirs>,
     id: Arc<str>,
@@ -193,19 +193,23 @@ impl SoundingEntries {
             }
         }
         let cache_files_attr = pyo3::intern!(py, "_cache_files");
-        let mut created_owner: Option<Py<SoundingFiles>> = None;
-        let shared_id = match entry.getattr_opt(cache_files_attr)? {
+        let (shared_id, owner_py, created_by_us) = match entry.getattr_opt(cache_files_attr)? {
             Some(owner) => {
-                let owner = owner.extract::<PyRef<'_, SoundingFiles>>()?;
-                let same_dirs = Arc::ptr_eq(&owner.dirs, &self.dirs)
-                    || (owner.dirs.root == self.dirs.root
-                        && owner.dirs.renders == self.dirs.renders);
-                if &*owner.id != id || !same_dirs {
+                let owner_cell = owner.cast::<SoundingFiles>()?;
+                let owner_ref = owner_cell.get();
+                let same_dirs = Arc::ptr_eq(&owner_ref.dirs, &self.dirs)
+                    || (owner_ref.dirs.root == self.dirs.root
+                        && owner_ref.dirs.renders == self.dirs.renders);
+                if &*owner_ref.id != id || !same_dirs {
                     return Err(PyValueError::new_err(
                         "sounding already belongs to another cache",
                     ));
                 }
-                Arc::clone(&owner.id)
+                (
+                    Arc::clone(&owner_ref.id),
+                    owner_cell.clone().unbind(),
+                    false,
+                )
             }
             None => {
                 let shared_id: Arc<str> = Arc::from(id);
@@ -218,8 +222,7 @@ impl SoundingEntries {
                     },
                 )?;
                 entry.setattr(cache_files_attr, owner_py.bind(py))?;
-                created_owner = Some(owner_py);
-                shared_id
+                (shared_id, owner_py, true)
             }
         };
         enum Lock2Outcome {
@@ -240,6 +243,7 @@ impl SoundingEntries {
                         let same = entries.profiles.remove(position).unwrap();
                         entries.profiles.push_back(same);
                     }
+                    owner_py.get().armed.store(true, Ordering::Release);
                     Lock2Outcome::Commit(None)
                 }
             } else if entries.profiles.len() >= self.maximum
@@ -262,21 +266,19 @@ impl SoundingEntries {
                 } else {
                     None
                 };
+                owner_py.get().armed.store(true, Ordering::Release);
                 Lock2Outcome::Commit(evicted)
             }
         };
         match outcome {
             Lock2Outcome::Commit(evicted) => {
-                if let Some(owner_py) = created_owner {
-                    owner_py.borrow(py).armed.store(true, Ordering::Release);
-                }
                 // A renderer/snapshot request holds the Entry itself. Only releasing
                 // the final owner drops SoundingFiles and removes this profile's data.
                 drop(evicted);
                 Ok(())
             }
             Lock2Outcome::Reject(msg) => {
-                if let Some(owner_py) = created_owner {
+                if created_by_us && !owner_py.get().armed.load(Ordering::Acquire) {
                     if let Ok(Some(cur)) = entry.getattr_opt(cache_files_attr) {
                         if cur.is(owner_py.bind(py)) {
                             let _ = entry.delattr(cache_files_attr);

@@ -1,6 +1,9 @@
 use super::*;
 use rayon::prelude::*;
-use std::sync::OnceLock;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    OnceLock,
+};
 
 #[derive(Clone, Copy)]
 enum ValueSlot {
@@ -17,9 +20,34 @@ struct FetchTask<'a> {
     use_run_time: bool,
 }
 
+pub(super) struct SharedSlot {
+    pool: OnceLock<rayon::ThreadPool>,
+    in_use: AtomicBool,
+}
+
+impl SharedSlot {
+    const fn new() -> Self {
+        Self {
+            pool: OnceLock::new(),
+            in_use: AtomicBool::new(false),
+        }
+    }
+}
+
+pub(super) struct SharedLease {
+    slot: &'static SharedSlot,
+    pool: &'static rayon::ThreadPool,
+}
+
+impl Drop for SharedLease {
+    fn drop(&mut self) {
+        self.slot.in_use.store(false, Ordering::Release);
+    }
+}
+
 pub(super) enum GeometPool {
     InlineSingle,
-    Shared(&'static rayon::ThreadPool),
+    Shared(SharedLease),
     Owned(rayon::ThreadPool),
 }
 
@@ -27,38 +55,48 @@ impl GeometPool {
     pub(super) fn thread_pool(&self) -> Option<&rayon::ThreadPool> {
         match self {
             Self::InlineSingle => None,
-            Self::Shared(pool) => Some(pool),
+            Self::Shared(lease) => Some(lease.pool),
             Self::Owned(pool) => Some(pool),
         }
     }
 }
 
 pub(super) fn acquire_geomet_pool(workers: usize) -> PyResult<GeometPool> {
-    static POOLS: [OnceLock<rayon::ThreadPool>; 7] = [
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
+    static POOLS: [SharedSlot; 7] = [
+        SharedSlot::new(),
+        SharedSlot::new(),
+        SharedSlot::new(),
+        SharedSlot::new(),
+        SharedSlot::new(),
+        SharedSlot::new(),
+        SharedSlot::new(),
     ];
     if workers == 1 {
         return Ok(GeometPool::InlineSingle);
     }
     if (2..=8).contains(&workers) {
-        let cell = &POOLS[workers - 2];
-        if let Some(pool) = cell.get() {
-            return Ok(GeometPool::Shared(pool));
+        let slot = &POOLS[workers - 2];
+        if slot
+            .in_use
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            let pool = if let Some(pool) = slot.pool.get() {
+                pool
+            } else {
+                match rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
+                    Ok(built) => {
+                        let _ = slot.pool.set(built);
+                        slot.pool.get().expect("pool initialized above")
+                    }
+                    Err(e) => {
+                        slot.in_use.store(false, Ordering::Release);
+                        return Err(pyo3::exceptions::PyRuntimeError::new_err(e.to_string()));
+                    }
+                }
+            };
+            return Ok(GeometPool::Shared(SharedLease { slot, pool }));
         }
-        let built = rayon::ThreadPoolBuilder::new()
-            .num_threads(workers)
-            .build()
-            .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
-        let _ = cell.set(built);
-        return Ok(GeometPool::Shared(
-            cell.get().expect("pool initialized above"),
-        ));
     }
     rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
@@ -443,7 +481,13 @@ fn fetch_geomet_point<'py>(
             }
         }
     }
-    assert!(has_surface_pressure, "missing GeoMet SurfacePressure");
+    if !has_surface_pressure {
+        return Err(error(
+            &api,
+            "RetrievalError",
+            format!("{label} verified surface is missing SurfacePressure"),
+        )?);
+    }
     let mut pressure = surface_data[0];
     if pressure > 2000. {
         pressure /= 100.;

@@ -101,17 +101,6 @@ fn extract_lon_lat(item: &Bound<'_, PyAny>) -> PyResult<(f64, f64)> {
                 return Ok((fa.value(), fb.value()));
             }
         }
-    } else if let Ok(pair) = item.cast_exact::<pyo3::types::PyList>() {
-        if pair.len() == 2 {
-            let a = pair.get_item(0)?;
-            let b = pair.get_item(1)?;
-            if let (Ok(fa), Ok(fb)) = (
-                a.cast_exact::<pyo3::types::PyFloat>(),
-                b.cast_exact::<pyo3::types::PyFloat>(),
-            ) {
-                return Ok((fa.value(), fb.value()));
-            }
-        }
     }
     item.extract::<(f64, f64)>()
 }
@@ -693,6 +682,50 @@ class MissingColor:
                 5
             );
             assert_eq!(painter.getattr("drawn")?.len()?, 10);
+
+            // Mutable list points nested inside tuples must fail with TypeError while immutable tuples cache.
+            let list_pt = pyo3::types::PyList::new(py, [-97.0_f64, 35.0])?;
+            let bad_poly = pyo3::types::PyTuple::new(py, [&list_pt])?;
+            let bad_lines = pyo3::types::PyTuple::new(py, [&bad_poly])?;
+            let list_err = ext
+                .call_method1(
+                    "draw_locator_lines",
+                    (
+                        &painter,
+                        &bad_lines,
+                        "#ffffff",
+                        1.0_f64,
+                        &rect,
+                        [-100.0, 30.0, -90.0, 40.0],
+                        &mock,
+                        &mock,
+                    ),
+                )
+                .unwrap_err();
+            assert!(list_err.is_instance_of::<pyo3::exceptions::PyTypeError>(py));
+            let good_lines = pyo3::types::PyTuple::new(py, [&poly1])?;
+            for _ in 0..2 {
+                ext.call_method1(
+                    "draw_locator_lines",
+                    (
+                        &painter,
+                        &good_lines,
+                        "#ffffff",
+                        1.0_f64,
+                        &rect,
+                        [-100.0, 30.0, -90.0, 40.0],
+                        &mock,
+                        &mock,
+                    ),
+                )?;
+            }
+            assert_eq!(
+                mock.getattr("QPainterPath")?
+                    .getattr("created")?
+                    .extract::<usize>()?,
+                7
+            );
+            assert_eq!(painter.getattr("drawn")?.len()?, 12);
 
             // Verify QPen is resolved before QColor
             let no_qpen = PyModule::new(py, "empty_qtgui")?;

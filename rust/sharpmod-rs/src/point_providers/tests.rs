@@ -324,9 +324,18 @@ fn geomet_pool_acquisition_and_point_value_edge_cases() {
     ));
     let p4a = geomet::acquire_geomet_pool(4).unwrap();
     let p4b = geomet::acquire_geomet_pool(4).unwrap();
+    assert!(matches!(p4a, geomet::GeometPool::Shared(_)));
+    assert!(matches!(p4b, geomet::GeometPool::Owned(_)));
     let ptr_a = p4a.thread_pool().unwrap() as *const rayon::ThreadPool;
     let ptr_b = p4b.thread_pool().unwrap() as *const rayon::ThreadPool;
-    assert_eq!(ptr_a, ptr_b);
+    assert_ne!(ptr_a, ptr_b);
+    drop(p4a);
+    drop(p4b);
+    let p4c = geomet::acquire_geomet_pool(4).unwrap();
+    assert!(matches!(p4c, geomet::GeometPool::Shared(_)));
+    let ptr_c = p4c.thread_pool().unwrap() as *const rayon::ThreadPool;
+    assert_eq!(ptr_c, ptr_a);
+    drop(p4c);
     assert!(matches!(
         geomet::acquire_geomet_pool(9).unwrap(),
         geomet::GeometPool::Owned(_)

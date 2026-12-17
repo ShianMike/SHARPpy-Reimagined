@@ -364,6 +364,37 @@ class DummyEntry:
             assert_eq!(reference.add(&id, tok).is_ok(), cache.add(py, obj).is_ok());
             assert_eq!(cache.ids(), reference.ids());
         }
+
+        // Duplicate retained IDs must deduplicate rather than inflate retained_count.
+        let mut ref_dup = RefRegistry {
+            maximum: 3,
+            profiles: VecDeque::new(),
+            retained: std::collections::HashSet::new(),
+        };
+        let cache_dup_ret = SoundingEntries::new(root.clone(), renders.clone(), 3)?;
+        for (tok, id) in [
+            (11, "alpha"),
+            (12, "beta_2"),
+            (13, "gamma-3"),
+            (14, "delta"),
+        ] {
+            pool.insert(tok, cls.call1((id, tok))?.unbind());
+        }
+        for (tok, id) in [(11, "alpha"), (12, "beta_2"), (13, "gamma-3")] {
+            ref_dup.add(id, tok).unwrap();
+            cache_dup_ret.add(py, pool[&tok].bind(py))?;
+        }
+        let dup_ids = vec![
+            "alpha".to_string(),
+            "alpha".to_string(),
+            "beta_2".to_string(),
+        ];
+        ref_dup.retain(dup_ids.clone()).unwrap();
+        cache_dup_ret.retain(dup_ids)?;
+        ref_dup.add("delta", 14).unwrap();
+        cache_dup_ret.add(py, pool[&14].bind(py))?;
+        assert_eq!(cache_dup_ret.ids(), ref_dup.ids());
+        assert_eq!(cache_dup_ret.ids(), vec!["alpha", "beta_2", "delta"]);
         Ok(())
     })
     .unwrap();
@@ -391,6 +422,16 @@ class SimpleEntry:
     def __init__(self, sounding_id):
         self.sounding_id = sounding_id
 
+class FailingSetattrEntry:
+    def __init__(self, sounding_id, fail_once=True):
+        self.sounding_id = sounding_id
+        self._fail = fail_once
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == '_cache_files' and self._fail:
+            self._fail = False
+            raise RuntimeError('transient setattr failure')
+
 class ReentrantEntry:
     def __init__(self, sounding_id, hook):
         self.sounding_id = sounding_id
@@ -406,6 +447,7 @@ class ReentrantEntry:
             c"toctou_entry",
         )?;
         let simple = mod_py.getattr("SimpleEntry")?;
+        let failing = mod_py.getattr("FailingSetattrEntry")?;
         let reentrant = mod_py.getattr("ReentrantEntry")?;
 
         // Case 1: duplicate-ID race during _cache_files setattr
@@ -481,6 +523,72 @@ class ReentrantEntry:
         assert!(full_npz.is_file());
         drop(p0);
         drop(cache_full);
+
+        // Case 3: retry add() after __setattr__ failure must arm the pre-existing _cache_files.
+        let retry_id = "retry_armed";
+        let retry_npz = root.join(format!("{retry_id}.npz"));
+        let retry_png = renders.join(format!("{retry_id}-mu-hd.png"));
+        fs::write(&retry_npz, b"retry").unwrap();
+        fs::write(&retry_png, b"retry_png").unwrap();
+        let cache_retry = SoundingEntries::new(root.clone(), renders.clone(), 1)?;
+        let retry_entry = failing.call1((retry_id,))?;
+        assert!(cache_retry.add(py, &retry_entry).is_err());
+        assert!(retry_entry.hasattr("_cache_files")?);
+        assert!(retry_npz.is_file());
+        cache_retry.add(py, &retry_entry)?;
+        drop(retry_entry);
+        let evictor = simple.call1(("retry_evictor",))?;
+        cache_retry.add(py, &evictor)?;
+        assert!(!retry_npz.exists());
+        assert!(!retry_png.exists());
+        drop(evictor);
+        drop(cache_retry);
+
+        // Case 4: outer Lock-2 rejection must preserve armed _cache_files owned by a sibling registry.
+        let sib_id = "sibling_owned";
+        let sib_npz = root.join(format!("{sib_id}.npz"));
+        let sib_png = renders.join(format!("{sib_id}-mu-hd.png"));
+        fs::write(&sib_npz, b"sib").unwrap();
+        fs::write(&sib_png, b"sib_png").unwrap();
+        let cache_a = Py::new(py, SoundingEntries::new(root.clone(), renders.clone(), 1)?)?;
+        let cache_b = Py::new(py, SoundingEntries::new(root.clone(), renders.clone(), 2)?)?;
+        let pinned_a = simple.call1(("pinned_a",))?.unbind();
+        let sib_entry_cell: std::sync::Arc<std::sync::Mutex<Option<Py<PyAny>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let cache_a_clone = cache_a.clone_ref(py);
+        let cache_b_clone = cache_b.clone_ref(py);
+        let pinned_a_clone = pinned_a.clone_ref(py);
+        let cell_clone = std::sync::Arc::clone(&sib_entry_cell);
+        let sib_hook = Py::new(
+            py,
+            FnHook(Box::new(move || {
+                Python::attach(|py| {
+                    let ca = cache_a_clone.borrow(py);
+                    ca.add(py, pinned_a_clone.bind(py)).unwrap();
+                    ca.retain(vec!["pinned_a".to_string()]).unwrap();
+                    let guard = cell_clone.lock().unwrap();
+                    let entry_ref = guard.as_ref().unwrap().bind(py);
+                    cache_b_clone.borrow(py).add(py, entry_ref).unwrap();
+                });
+            })),
+        )?;
+        let sib_entry = reentrant.call1((sib_id, sib_hook))?;
+        *sib_entry_cell.lock().unwrap() = Some(sib_entry.clone().unbind());
+        let sib_err = cache_a.borrow(py).add(py, &sib_entry).unwrap_err();
+        *sib_entry_cell.lock().unwrap() = None;
+        assert_eq!(
+            sib_err.value(py).to_string(),
+            "sounding cache is full of retained profiles"
+        );
+        assert!(sib_entry.hasattr("_cache_files")?);
+        drop(sib_entry);
+        assert!(sib_npz.is_file());
+        assert!(sib_png.is_file());
+        drop(pinned_a);
+        drop(cache_a);
+        drop(cache_b);
+        assert!(!sib_npz.exists());
+        assert!(!sib_png.exists());
         Ok(())
     })
     .unwrap();

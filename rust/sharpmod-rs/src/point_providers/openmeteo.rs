@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write as _;
 
 pub(super) fn lookup_hourly_value(
     hourly: &Bound<'_, PyDict>,
@@ -283,10 +284,13 @@ fn fetch_openmeteo_point<'py>(
             _ => {}
         }
     }
-    assert_eq!(
-        surface_mask, 0b1_1111,
-        "missing required Open-Meteo surface variable"
-    );
+    if surface_mask != 0b1_1111 {
+        return Err(error(
+            &api,
+            "RetrievalError",
+            format!("{label} verified surface is missing required variables"),
+        )?);
+    }
     let mut pressure = surface_vals[0];
     if pressure > 2000. {
         pressure /= 100.;
@@ -312,7 +316,6 @@ fn fetch_openmeteo_point<'py>(
         let mut count = 0_usize;
         let level_int = level as i64;
         for (family, &slot) in families.iter().zip(&family_slots) {
-            use std::fmt::Write as _;
             key_scratch.clear();
             let _ = write!(key_scratch, "{family}_{level_int}hPa");
             if let Some(value) =
@@ -327,11 +330,7 @@ fn fetch_openmeteo_point<'py>(
                 break;
             }
         }
-        if families_unique && count == families.len() {
-            assert_eq!(
-                row_mask, 0b1_1111,
-                "missing required Open-Meteo pressure family"
-            );
+        if families_unique && count == families.len() && row_mask == 0b1_1111 {
             complete.push((level, row));
         }
     }

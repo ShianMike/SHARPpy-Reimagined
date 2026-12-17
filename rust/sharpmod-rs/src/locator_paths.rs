@@ -121,9 +121,6 @@ pub(crate) fn normalize_location_label(raw: &str) -> String {
     let mut chars_written = 0_usize;
     for word in raw.split_whitespace() {
         if chars_written > 0 {
-            if chars_written >= 140 {
-                break;
-            }
             out.push(' ');
             chars_written += 1;
         }
@@ -527,7 +524,10 @@ class QPen:
 class Qt:
     NoBrush = 'NoBrush'
 class QPainterPath:
-    def __init__(self): self.ops = []
+    created = 0
+    def __init__(self):
+        QPainterPath.created += 1
+        self.ops = []
     def moveTo(self, x, y): self.ops.append(('M', x, y))
     def lineTo(self, x, y): self.ops.append(('L', x, y))
 class Painter:
@@ -550,7 +550,7 @@ class MutatingFloat:
         return self.val
 class SubTuple(tuple):
     def __eq__(self, other):
-        return len(self) == 1
+        return isinstance(other, SubTuple) and len(other) == 2
 class MissingColor:
     QPen = QPen
 ",
@@ -597,6 +597,12 @@ class MissingColor:
                 ),
             )?;
             let drawn: Vec<Vec<(String, f64, f64)>> = painter.getattr("drawn")?.extract()?;
+            assert_eq!(
+                mock.getattr("QPainterPath")?
+                    .getattr("created")?
+                    .extract::<usize>()?,
+                4
+            );
             assert_eq!(drawn.len(), 4);
             assert!(drawn[0].is_empty());
             assert_eq!(drawn[1].len(), 1);
@@ -627,7 +633,21 @@ class MissingColor:
                     &mock,
                 ),
             )?;
-            let sub_lines = mock.getattr("SubTuple")?.call1((((-97.0_f64, 35.0),),))?;
+            let drawn_hit: Vec<Vec<(String, f64, f64)>> = painter.getattr("drawn")?.extract()?;
+            assert_eq!(
+                mock.getattr("QPainterPath")?
+                    .getattr("created")?
+                    .extract::<usize>()?,
+                4
+            );
+            assert_eq!(drawn_hit.len(), 8);
+            assert_eq!(drawn_hit[7].len(), 2);
+            assert_eq!(drawn_hit[7], drawn_hit[3]);
+
+            let pt1 = pyo3::types::PyTuple::new(py, [-97.0_f64, 35.0])?;
+            let poly1 = pyo3::types::PyTuple::new(py, [&pt1])?;
+            let sub_in_1 = pyo3::types::PyTuple::new(py, [&poly1])?;
+            let sub_lines = mock.getattr("SubTuple")?.call1((&sub_in_1,))?;
             ext.call_method1(
                 "draw_locator_lines",
                 (
@@ -641,6 +661,38 @@ class MissingColor:
                     &mock,
                 ),
             )?;
+            assert_eq!(
+                mock.getattr("QPainterPath")?
+                    .getattr("created")?
+                    .extract::<usize>()?,
+                5
+            );
+            assert_eq!(painter.getattr("drawn")?.len()?, 9);
+
+            let pt2 = pyo3::types::PyTuple::new(py, [-96.0_f64, 36.0])?;
+            let poly2 = pyo3::types::PyTuple::new(py, [&pt2])?;
+            let sub_in_2 = pyo3::types::PyTuple::new(py, [&poly1, &poly2])?;
+            let sub_lines_2 = mock.getattr("SubTuple")?.call1((&sub_in_2,))?;
+            ext.call_method1(
+                "draw_locator_lines",
+                (
+                    &painter,
+                    &sub_lines_2,
+                    "#ffffff",
+                    1.0_f64,
+                    &rect,
+                    [-100.0, 30.0, -90.0, 40.0],
+                    &mock,
+                    &mock,
+                ),
+            )?;
+            assert_eq!(
+                mock.getattr("QPainterPath")?
+                    .getattr("created")?
+                    .extract::<usize>()?,
+                5
+            );
+            assert_eq!(painter.getattr("drawn")?.len()?, 10);
 
             // Verify QPen is resolved before QColor
             let no_qpen = PyModule::new(py, "empty_qtgui")?;

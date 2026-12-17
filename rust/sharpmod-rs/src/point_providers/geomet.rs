@@ -2,13 +2,6 @@ use super::*;
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
-#[cfg(test)]
-fn remove_terrain_levels(rows: &mut Vec<[f64; 9]>, surface_height: f64) -> usize {
-    let fetched = rows.len();
-    rows.retain(|row| row[1] > surface_height);
-    fetched - rows.len()
-}
-
 #[derive(Clone, Copy)]
 enum ValueSlot {
     Surface(usize),
@@ -24,13 +17,23 @@ struct FetchTask<'a> {
     use_run_time: bool,
 }
 
-enum GeometPool {
+pub(super) enum GeometPool {
     InlineSingle,
     Shared(&'static rayon::ThreadPool),
     Owned(rayon::ThreadPool),
 }
 
-fn acquire_geomet_pool(workers: usize) -> PyResult<GeometPool> {
+impl GeometPool {
+    pub(super) fn thread_pool(&self) -> Option<&rayon::ThreadPool> {
+        match self {
+            Self::InlineSingle => None,
+            Self::Shared(pool) => Some(pool),
+            Self::Owned(pool) => Some(pool),
+        }
+    }
+}
+
+pub(super) fn acquire_geomet_pool(workers: usize) -> PyResult<GeometPool> {
     static POOLS: [OnceLock<rayon::ThreadPool>; 7] = [
         OnceLock::new(),
         OnceLock::new(),
@@ -133,7 +136,7 @@ fn extract_py_float(py: Python<'_>, obj: Bound<'_, PyAny>) -> PyResult<f64> {
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)] // Keep the existing provider adapter signature.
-fn geomet_point_value<'py>(
+pub(super) fn geomet_point_value<'py>(
     py: Python<'py>,
     capability: &Bound<'py, PyAny>,
     variable: &str,
@@ -364,18 +367,10 @@ fn fetch_geomet_point<'py>(
                 )
                 .map(|p| (task.slot, p.unbind()))
         };
-        let results: Vec<_> = match &pool {
-            GeometPool::InlineSingle => tasks.iter().map(|task| run_one(py, task)).collect(),
-            GeometPool::Shared(shared) => py.detach(|| {
-                shared.install(|| {
-                    tasks
-                        .par_iter()
-                        .map(|task| Python::attach(|py| run_one(py, task)))
-                        .collect()
-                })
-            }),
-            GeometPool::Owned(owned) => py.detach(|| {
-                owned.install(|| {
+        let results: Vec<_> = match pool.thread_pool() {
+            None => tasks.iter().map(|task| run_one(py, task)).collect(),
+            Some(tp) => py.detach(|| {
+                tp.install(|| {
                     tasks
                         .par_iter()
                         .map(|task| Python::attach(|py| run_one(py, task)))
@@ -592,7 +587,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::remove_terrain_levels;
+    use super::build_geomet_profile_rows;
     use crate::model_surface::{merge, GroundLevel};
     use crate::quality_control::profile_qc;
 
@@ -601,21 +596,25 @@ mod tests {
         let missing = -9999.;
         let surface = [1015.1291, 113.41721, 10., 8., 5., 0.];
         let ground = GroundLevel::verified(surface, Some(missing)).unwrap();
-        let above = [1000., 220., 9., 7., 270., 12., -0.3, 6., 0.];
-        let inverted_aloft = [975., 210., 8., 6., 270., 14., -0.4, 7., 0.];
-        let mut rows = vec![
-            [1015., 99.742554, 10., 8., 270., 10., -0.1, 5., 0.],
-            [1010., surface[1], 10., 8., 270., 10., -0.2, 5., 0.],
-            above,
-            inverted_aloft,
+        let levels = [1015_u16, 1010, 1000, 975];
+        let level_data = [
+            [99.742554, 10., 0.0068, 270., 5.14444, -0.1],
+            [surface[1], 10., 0.0068, 270., 5.14444, -0.2],
+            [220., 9., 0.0064, 270., 6.17333, -0.3],
+            [210., 8., 0.0060, 270., 7.20222, -0.4],
         ];
 
-        assert_eq!(remove_terrain_levels(&mut rows, surface[1]), 2);
-        assert_eq!(rows, [above, inverted_aloft]);
+        let (rows, terrain_removed) = build_geomet_profile_rows(&levels, &level_data, surface[1]);
+        assert_eq!(terrain_removed, 2);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], 1000.);
+        assert_eq!(rows[0][1], 220.);
+        assert_eq!(rows[1][0], 975.);
+        assert_eq!(rows[1][1], 210.);
 
         let columns = std::array::from_fn(|i| rows.iter().map(|row| row[i]).collect());
         let merged = merge(columns, ground, missing);
-        assert_eq!(merged.columns[0], [surface[0], above[0], inverted_aloft[0]]);
+        assert_eq!(merged.columns[0], [surface[0], 1000., 975.]);
         let core = std::array::from_fn(|i| merged.columns[i].as_slice());
         let qc = profile_qc(core, Some(missing), true).unwrap();
         assert_eq!(qc.issues, ["height_not_strictly_increasing"]);

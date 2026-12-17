@@ -7,7 +7,10 @@ use std::{
     collections::VecDeque,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
 };
 
 fn ordinary(path: &Path) -> io::Result<bool> {
@@ -101,10 +104,14 @@ struct CacheDirs {
 struct SoundingFiles {
     dirs: Arc<CacheDirs>,
     id: Arc<str>,
+    armed: AtomicBool,
 }
 
 impl Drop for SoundingFiles {
     fn drop(&mut self) {
+        if !self.armed.load(Ordering::Acquire) {
+            return;
+        }
         if let Err(error) = cleanup(&self.dirs.root, &self.dirs.renders, &self.id) {
             if error.kind() != io::ErrorKind::NotFound {
                 eprintln!("sounding file cleanup failed for {}: {error}", self.id);
@@ -186,6 +193,7 @@ impl SoundingEntries {
             }
         }
         let cache_files_attr = pyo3::intern!(py, "_cache_files");
+        let mut created_owner: Option<Py<SoundingFiles>> = None;
         let shared_id = match entry.getattr_opt(cache_files_attr)? {
             Some(owner) => {
                 let owner = owner.extract::<PyRef<'_, SoundingFiles>>()?;
@@ -201,20 +209,24 @@ impl SoundingEntries {
             }
             None => {
                 let shared_id: Arc<str> = Arc::from(id);
-                entry.setattr(
-                    cache_files_attr,
-                    Py::new(
-                        py,
-                        SoundingFiles {
-                            dirs: Arc::clone(&self.dirs),
-                            id: Arc::clone(&shared_id),
-                        },
-                    )?,
+                let owner_py = Py::new(
+                    py,
+                    SoundingFiles {
+                        dirs: Arc::clone(&self.dirs),
+                        id: Arc::clone(&shared_id),
+                        armed: AtomicBool::new(false),
+                    },
                 )?;
+                entry.setattr(cache_files_attr, owner_py.bind(py))?;
+                created_owner = Some(owner_py);
                 shared_id
             }
         };
-        let evicted = {
+        enum Lock2Outcome {
+            Commit(Option<CachedProfile>),
+            Reject(&'static str),
+        }
+        let outcome = {
             let mut entries = self.entries();
             if let Some(position) = entries
                 .profiles
@@ -222,43 +234,58 @@ impl SoundingEntries {
                 .rposition(|item| item.id == shared_id)
             {
                 if !entries.profiles[position].value.bind(py).is(entry) {
-                    return Err(PyValueError::new_err(
-                        "a different sounding already owns this ID",
-                    ));
+                    Lock2Outcome::Reject("a different sounding already owns this ID")
+                } else {
+                    if position + 1 != entries.profiles.len() {
+                        let same = entries.profiles.remove(position).unwrap();
+                        entries.profiles.push_back(same);
+                    }
+                    Lock2Outcome::Commit(None)
                 }
-                if position + 1 != entries.profiles.len() {
-                    let same = entries.profiles.remove(position).unwrap();
-                    entries.profiles.push_back(same);
-                }
-                return Ok(());
-            }
-            if entries.profiles.len() >= self.maximum
+            } else if entries.profiles.len() >= self.maximum
                 && entries.retained_count >= entries.profiles.len()
             {
-                return Err(PyValueError::new_err(
-                    "sounding cache is full of retained profiles",
-                ));
-            }
-            entries.profiles.push_back(CachedProfile {
-                id: shared_id,
-                value: entry.clone().unbind(),
-                retained: false,
-            });
-            if entries.profiles.len() > self.maximum {
-                let position = entries
-                    .profiles
-                    .iter()
-                    .position(|item| !item.retained)
-                    .unwrap();
-                entries.profiles.remove(position)
+                Lock2Outcome::Reject("sounding cache is full of retained profiles")
             } else {
-                None
+                entries.profiles.push_back(CachedProfile {
+                    id: shared_id,
+                    value: entry.clone().unbind(),
+                    retained: false,
+                });
+                let evicted = if entries.profiles.len() > self.maximum {
+                    let position = entries
+                        .profiles
+                        .iter()
+                        .position(|item| !item.retained)
+                        .unwrap();
+                    entries.profiles.remove(position)
+                } else {
+                    None
+                };
+                Lock2Outcome::Commit(evicted)
             }
         };
-        // A renderer/snapshot request holds the Entry itself. Only releasing
-        // the final owner drops SoundingFiles and removes this profile's data.
-        drop(evicted);
-        Ok(())
+        match outcome {
+            Lock2Outcome::Commit(evicted) => {
+                if let Some(owner_py) = created_owner {
+                    owner_py.borrow(py).armed.store(true, Ordering::Release);
+                }
+                // A renderer/snapshot request holds the Entry itself. Only releasing
+                // the final owner drops SoundingFiles and removes this profile's data.
+                drop(evicted);
+                Ok(())
+            }
+            Lock2Outcome::Reject(msg) => {
+                if let Some(owner_py) = created_owner {
+                    if let Ok(Some(cur)) = entry.getattr_opt(cache_files_attr) {
+                        if cur.is(owner_py.bind(py)) {
+                            let _ = entry.delattr(cache_files_attr);
+                        }
+                    }
+                }
+                Err(PyValueError::new_err(msg))
+            }
+        }
     }
 
     fn get(&self, py: Python<'_>, id: &str) -> PyResult<Py<PyAny>> {

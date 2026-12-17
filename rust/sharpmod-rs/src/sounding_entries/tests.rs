@@ -316,6 +316,21 @@ class DummyEntry:
                 "beta_2".to_string(),
                 "gamma-3".to_string(),
             ],
+        ] {
+            let r = reference.retain(retain_set.clone());
+            let o = cache.retain(retain_set);
+            match (r, o) {
+                (Ok(()), Ok(())) => {}
+                (Err(msg), Err(err)) => assert_eq!(err.value(py).to_string(), msg),
+                (lhs, rhs) => panic!("retain mismatch: ref={lhs:?} opt={rhs:?}"),
+            }
+        }
+        let full_ref = reference.add("delta", 5).unwrap_err();
+        let full_opt = cache.add(py, pool[&5].bind(py)).unwrap_err();
+        assert_eq!(full_opt.value(py).to_string(), full_ref);
+        assert_eq!(full_ref, "sounding cache is full of retained profiles");
+
+        for retain_set in [
             vec!["a".into(), "b".into(), "c".into(), "d".into()],
             vec!["alpha".to_string()],
         ] {
@@ -349,6 +364,123 @@ class DummyEntry:
             assert_eq!(reference.add(&id, tok).is_ok(), cache.add(py, obj).is_ok());
             assert_eq!(cache.ids(), reference.ids());
         }
+        Ok(())
+    })
+    .unwrap();
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn lock2_rejection_disarms_newly_attached_sounding_files_and_preserves_disk_files() {
+    let _guard = crate::lock_python_backend_test();
+    Python::initialize();
+    let root = std::env::temp_dir().join(format!(
+        "sounding-toctou-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let renders = root.join("renders");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&renders).unwrap();
+
+    Python::attach(|py| -> PyResult<()> {
+        let mod_py = PyModule::from_code(
+            py,
+            c"
+class SimpleEntry:
+    def __init__(self, sounding_id):
+        self.sounding_id = sounding_id
+
+class ReentrantEntry:
+    def __init__(self, sounding_id, hook):
+        self.sounding_id = sounding_id
+        self._hook = hook
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == '_cache_files' and self._hook is not None:
+            hook = self._hook
+            self._hook = None
+            hook()
+",
+            c"toctou_entry.py",
+            c"toctou_entry",
+        )?;
+        let simple = mod_py.getattr("SimpleEntry")?;
+        let reentrant = mod_py.getattr("ReentrantEntry")?;
+
+        // Case 1: duplicate-ID race during _cache_files setattr
+        let cache_dup = SoundingEntries::new(root.clone(), renders.clone(), 2)?;
+        let winner_id = "race_winner";
+        let winner_npz = root.join(format!("{winner_id}.npz"));
+        let winner_png = renders.join(format!("{winner_id}-mu-hd.png"));
+        fs::write(&winner_npz, b"winner").unwrap();
+        fs::write(&winner_png, b"winner_png").unwrap();
+
+        #[pyclass]
+        struct FnHook(Box<dyn Fn() + Send + Sync>);
+        #[pymethods]
+        impl FnHook {
+            fn __call__(&self) {
+                (self.0)();
+            }
+        }
+        let cache_dup_py = Py::new(py, cache_dup)?;
+        let winner = simple.call1((winner_id,))?.unbind();
+        let cache_dup_clone = cache_dup_py.clone_ref(py);
+        let winner_clone = winner.clone_ref(py);
+        let dup_hook = Py::new(
+            py,
+            FnHook(Box::new(move || {
+                Python::attach(|py| {
+                    cache_dup_clone
+                        .borrow(py)
+                        .add(py, winner_clone.bind(py))
+                        .unwrap();
+                });
+            })),
+        )?;
+        let loser = reentrant.call1((winner_id, dup_hook))?;
+        let dup_err = cache_dup_py.borrow(py).add(py, &loser).unwrap_err();
+        assert_eq!(
+            dup_err.value(py).to_string(),
+            "a different sounding already owns this ID"
+        );
+        assert!(!loser.hasattr("_cache_files")?);
+        drop(loser);
+        assert!(winner_npz.is_file());
+        assert!(winner_png.is_file());
+        drop(winner);
+        drop(cache_dup_py);
+
+        // Case 2: cache becomes full of retained entries during _cache_files setattr
+        let full_id = "full_loser";
+        let full_npz = root.join(format!("{full_id}.npz"));
+        fs::write(&full_npz, b"full").unwrap();
+        let cache_full = Py::new(py, SoundingEntries::new(root.clone(), renders.clone(), 1)?)?;
+        let p0 = simple.call1(("pinned0",))?.unbind();
+        let cache_full_clone = cache_full.clone_ref(py);
+        let p0_clone = p0.clone_ref(py);
+        let full_hook = Py::new(
+            py,
+            FnHook(Box::new(move || {
+                Python::attach(|py| {
+                    let c = cache_full_clone.borrow(py);
+                    c.add(py, p0_clone.bind(py)).unwrap();
+                    c.retain(vec!["pinned0".to_string()]).unwrap();
+                });
+            })),
+        )?;
+        let loser2 = reentrant.call1((full_id, full_hook))?;
+        let full_err = cache_full.borrow(py).add(py, &loser2).unwrap_err();
+        assert_eq!(
+            full_err.value(py).to_string(),
+            "sounding cache is full of retained profiles"
+        );
+        assert!(!loser2.hasattr("_cache_files")?);
+        drop(loser2);
+        assert!(full_npz.is_file());
+        drop(p0);
+        drop(cache_full);
         Ok(())
     })
     .unwrap();

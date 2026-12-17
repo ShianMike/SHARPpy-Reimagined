@@ -315,3 +315,187 @@ fn geomet_median_and_profile_rows_bit_parity_with_reference() {
         }
     }
 }
+
+#[test]
+fn geomet_pool_acquisition_and_point_value_edge_cases() {
+    assert!(matches!(
+        geomet::acquire_geomet_pool(1).unwrap(),
+        geomet::GeometPool::InlineSingle
+    ));
+    let p4a = geomet::acquire_geomet_pool(4).unwrap();
+    let p4b = geomet::acquire_geomet_pool(4).unwrap();
+    let ptr_a = p4a.thread_pool().unwrap() as *const rayon::ThreadPool;
+    let ptr_b = p4b.thread_pool().unwrap() as *const rayon::ThreadPool;
+    assert_eq!(ptr_a, ptr_b);
+    assert!(matches!(
+        geomet::acquire_geomet_pool(9).unwrap(),
+        geomet::GeometPool::Owned(_)
+    ));
+
+    let _guard = crate::lock_python_backend_test();
+    Python::initialize();
+    Python::attach(|py| -> PyResult<()> {
+        let eccc = PyModule::import(py, "sharpmod.providers.eccc_geomet")?;
+        let cap = eccc.call_method1("get_capability", ("gdps",))?;
+        let mock = PyModule::from_code(
+            py,
+            c"
+from datetime import datetime, timezone
+
+class SubFloat(float): pass
+class SubInt(int): pass
+
+class Resp:
+    status_code = 200
+    def __init__(self, payload):
+        self._payload = payload
+    def json(self):
+        return self._payload
+
+def make_get(val, lat=45.5, lon=-75.5, vtime='2026-05-01T12:00:00Z', rtime='2026-05-01T00:00:00Z'):
+    def _get(url, params=None, headers=None, timeout=None):
+        return Resp({
+            'features': [{
+                'properties': {
+                    'value': val,
+                    'time': vtime,
+                    'dim_reference_time': rtime,
+                },
+                'geometry': {'coordinates': [lon, lat]},
+            }]
+        })
+    return _get
+",
+            c"geomet_mock.py",
+            c"geomet_mock",
+        )?;
+        let make_get = mock.getattr("make_get")?;
+        let valid = "2026-05-01T12:00:00Z".into_pyobject(py)?;
+        let reference = "2026-05-01T00:00:00Z".into_pyobject(py)?;
+        let none = py.None().into_bound(py);
+
+        // PyFloat (-0.0), PyInt, SubFloat, SubInt
+        for py_val in [
+            (-0.0_f64).into_pyobject(py)?.into_any(),
+            12_i64.into_pyobject(py)?.into_any(),
+            mock.getattr("SubFloat")?.call1((-0.0_f64,))?,
+            mock.getattr("SubInt")?.call1((7_i64,))?,
+        ] {
+            let getter = make_get.call1((&py_val,))?;
+            let pt = geomet::geomet_point_value(
+                py,
+                &cap,
+                "AirTemp",
+                Some(500),
+                45.5,
+                -75.5,
+                &valid,
+                &reference,
+                &getter,
+                &none,
+            )?;
+            let got: f64 = pt.getattr("value")?.extract()?;
+            let expected: f64 = py_val.extract()?;
+            assert_eq!(got.to_bits(), expected.to_bits());
+        }
+
+        // Oversized int -> RetrievalError("GeoMet returned no usable point value for ...")
+        let big_int = py.eval(c"10**400", None, None)?;
+        let big_err = geomet::geomet_point_value(
+            py,
+            &cap,
+            "AirTemp",
+            Some(500),
+            45.5,
+            -75.5,
+            &valid,
+            &reference,
+            &make_get.call1((big_int,))?,
+            &none,
+        )
+        .unwrap_err();
+        assert!(big_err
+            .value(py)
+            .to_string()
+            .starts_with("GeoMet returned no usable point value for "));
+
+        // _as_utc failure inside parsed closure -> RetrievalError("GeoMet returned no usable point value for ...")
+        let utc_err = geomet::geomet_point_value(
+            py,
+            &cap,
+            "AirTemp",
+            Some(500),
+            45.5,
+            -75.5,
+            &valid,
+            &reference,
+            &make_get.call1((1.5_f64, 45.5, -75.5, "not-a-timestamp"))?,
+            &none,
+        )
+        .unwrap_err();
+        assert!(utc_err
+            .value(py)
+            .to_string()
+            .starts_with("GeoMet returned no usable point value for "));
+
+        // Non-finite value
+        let nan_err = geomet::geomet_point_value(
+            py,
+            &cap,
+            "AirTemp",
+            Some(500),
+            45.5,
+            -75.5,
+            &valid,
+            &reference,
+            &make_get.call1((f64::NAN,))?,
+            &none,
+        )
+        .unwrap_err();
+        assert!(nan_err
+            .value(py)
+            .to_string()
+            .starts_with("GeoMet returned a non-finite value for "));
+
+        // Invalid latitude
+        let lat_err = geomet::geomet_point_value(
+            py,
+            &cap,
+            "AirTemp",
+            Some(500),
+            45.5,
+            -75.5,
+            &valid,
+            &reference,
+            &make_get.call1((1.0_f64, 95.0_f64, -75.5_f64))?,
+            &none,
+        )
+        .unwrap_err();
+        assert_eq!(
+            lat_err.value(py).to_string(),
+            "GeoMet returned invalid point coordinates"
+        );
+
+        // Mismatched valid time
+        let time_err = geomet::geomet_point_value(
+            py,
+            &cap,
+            "AirTemp",
+            Some(500),
+            45.5,
+            -75.5,
+            &valid,
+            &reference,
+            &make_get.call1((1.0_f64, 45.5_f64, -75.5_f64, "2026-05-01T15:00:00Z"))?,
+            &none,
+        )
+        .unwrap_err();
+        assert!(time_err
+            .value(py)
+            .to_string()
+            .starts_with("GeoMet selected valid time "));
+
+        Ok(())
+    })
+    .unwrap();
+}

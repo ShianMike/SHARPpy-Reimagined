@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::checks::{check_opt_text, check_text, unique};
+use crate::dto::stations::{check_opt_text_fast, check_text_fast};
 
 pub const MAX_CONDITIONS: usize = 3;
 pub const MAX_NAME: usize = 120;
@@ -42,6 +42,26 @@ fn finite(value: f64) -> bool {
     value.is_finite() && value.abs() <= VALUE_BOUND
 }
 
+fn check_operator_and_bounds(operator: &str, value: f64, upper: Option<f64>) -> Result<(), String> {
+    check_text_fast("operator", operator, 1, 10)?;
+    if !matches!(operator, ">" | ">=" | "<" | "<=" | "==" | "between") {
+        return Err("operator must be one of >, >=, <, <=, ==, between".into());
+    }
+    if !finite(value) {
+        return Err("value must be finite".into());
+    }
+    match (operator, upper) {
+        ("between", None) => Err("between requires an upper value at least as large".into()),
+        ("between", Some(u)) if !finite(u) || u < value => {
+            Err("between requires an upper value at least as large".into())
+        }
+        (other, Some(_)) if other != "between" => {
+            Err("upper is only valid with the between operator".into())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// One condition as the form sends it. Units are filled from the registry
 /// server-side, so the frontend never carries a unit string of its own.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,24 +76,8 @@ pub struct ThresholdConditionInput {
 
 impl ThresholdConditionInput {
     pub fn validate(&self) -> Result<(), String> {
-        check_text("metric", &self.metric, 1, MAX_METRIC)?;
-        check_text("operator", &self.operator, 1, 10)?;
-        if !OPERATORS.contains(&self.operator.as_str()) {
-            return Err("operator must be one of >, >=, <, <=, ==, between".into());
-        }
-        if !finite(self.value) {
-            return Err("value must be finite".into());
-        }
-        match (self.operator.as_str(), self.upper) {
-            ("between", None) => Err("between requires an upper value at least as large".into()),
-            ("between", Some(upper)) if !finite(upper) || upper < self.value => {
-                Err("between requires an upper value at least as large".into())
-            }
-            (other, Some(_)) if other != "between" => {
-                Err("upper is only valid with the between operator".into())
-            }
-            _ => Ok(()),
-        }
+        check_text_fast("metric", &self.metric, 1, MAX_METRIC)?;
+        check_operator_and_bounds(&self.operator, self.value, self.upper)
     }
 }
 
@@ -87,15 +91,22 @@ pub struct ThresholdDefinitionInput {
 
 impl ThresholdDefinitionInput {
     pub fn validate(&self) -> Result<(), String> {
-        check_text("name", &self.name, 1, MAX_NAME)?;
+        check_text_fast("name", &self.name, 1, MAX_NAME)?;
         if !(1..=MAX_CONDITIONS).contains(&self.conditions.len()) {
             return Err("conditions must hold 1 to 3 conditions".into());
         }
         for condition in &self.conditions {
             condition.validate()?;
         }
-        let metrics: Vec<String> = self.conditions.iter().map(|c| c.metric.clone()).collect();
-        unique(&metrics, "definition metrics")
+        for i in 1..self.conditions.len() {
+            let m = &self.conditions[i].metric;
+            if self.conditions[..i].iter().any(|p| p.metric == *m) {
+                return Err(format!(
+                    "definition metrics must be unique; {m:?} appears twice"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The definition as snake_case bridge parameters (units filled there).
@@ -129,15 +140,9 @@ pub struct ThresholdCondition {
 
 impl ThresholdCondition {
     pub fn validate(&self) -> Result<(), String> {
-        check_text("metric", &self.metric, 1, MAX_METRIC)?;
-        check_text("units", &self.units, 0, 40)?;
-        ThresholdConditionInput {
-            metric: self.metric.clone(),
-            operator: self.operator.clone(),
-            value: self.value,
-            upper: self.upper,
-        }
-        .validate()
+        check_text_fast("metric", &self.metric, 1, MAX_METRIC)?;
+        check_text_fast("units", &self.units, 0, 40)?;
+        check_operator_and_bounds(&self.operator, self.value, self.upper)
     }
 }
 
@@ -154,15 +159,22 @@ pub struct ThresholdDefinition {
 
 impl ThresholdDefinition {
     pub fn validate(&self) -> Result<(), String> {
-        check_text("name", &self.name, 1, MAX_NAME)?;
+        check_text_fast("name", &self.name, 1, MAX_NAME)?;
         if !(1..=MAX_CONDITIONS).contains(&self.conditions.len()) {
             return Err("conditions must hold 1 to 3 conditions".into());
         }
         for condition in &self.conditions {
             condition.validate()?;
         }
-        let metrics: Vec<String> = self.conditions.iter().map(|c| c.metric.clone()).collect();
-        unique(&metrics, "definition metrics")
+        for i in 1..self.conditions.len() {
+            let m = &self.conditions[i].metric;
+            if self.conditions[..i].iter().any(|p| p.metric == *m) {
+                return Err(format!(
+                    "definition metrics must be unique; {m:?} appears twice"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The same rule as the form sends it: the server-filled units dropped.
@@ -202,13 +214,14 @@ pub struct ThresholdMember {
 
 impl ThresholdMember {
     fn validate(&self) -> Result<(), String> {
-        check_text("member", &self.member, 1, 16)?;
-        check_text("stateLabel", &self.state_label, 1, 80)?;
-        check_opt_text("reason", self.reason.as_ref(), 300)?;
-        if !STATES.contains(&self.state.as_str()) {
-            return Err("state must be one of the seven member states".into());
-        }
-        let verdict = matches!(self.state.as_str(), "qualifying" | "nonqualifying");
+        check_text_fast("member", &self.member, 1, 16)?;
+        check_text_fast("stateLabel", &self.state_label, 1, 80)?;
+        check_opt_text_fast("reason", self.reason.as_ref(), 300)?;
+        let verdict = match self.state.as_str() {
+            "qualifying" | "nonqualifying" => true,
+            "unusable" | "no_profile" | "failed" | "not_loaded" | "not_evaluated" => false,
+            _ => return Err("state must be one of the seven member states".into()),
+        };
         if self.usable != verdict {
             return Err("only a qualifying or nonqualifying member is usable".into());
         }
@@ -219,7 +232,7 @@ impl ThresholdMember {
             return Err("a member that never loaded reports neither".into());
         }
         for (key, value) in &self.values {
-            check_text("values key", key, 1, MAX_METRIC)?;
+            check_text_fast("values key", key, 1, MAX_METRIC)?;
             if value.is_some_and(|v| !v.is_finite()) {
                 return Err("a member value must be finite when present".into());
             }
@@ -262,15 +275,15 @@ pub struct ThresholdEvaluation {
 impl ThresholdEvaluation {
     pub fn validate(&self) -> Result<(), String> {
         self.definition.validate()?;
-        check_text("definitionSummary", &self.definition_summary, 1, 300)?;
+        check_text_fast("definitionSummary", &self.definition_summary, 1, 300)?;
         match &self.valid_time {
             None => {}
-            Some(text) if (10..=40).contains(&text.chars().count()) && text.is_ascii() => {}
+            Some(text) if text.is_ascii() && (10..=40).contains(&text.len()) => {}
             Some(_) => return Err("validTime must be an RFC 3339 time".into()),
         }
-        check_text("agreement", &self.agreement, 1, 40)?;
-        check_text("coverage", &self.coverage, 1, 40)?;
-        check_text("label", &self.label, 1, 120)?;
+        check_text_fast("agreement", &self.agreement, 1, 40)?;
+        check_text_fast("coverage", &self.coverage, 1, 40)?;
+        check_text_fast("label", &self.label, 1, 120)?;
         if !self.reconciles {
             return Err("the reported counts must reconcile".into());
         }
@@ -280,23 +293,31 @@ impl ThresholdEvaluation {
         if self.members.len() != self.requested_member_count as usize {
             return Err("every requested member keeps one row".into());
         }
-        let labels: Vec<String> = self.members.iter().map(|m| m.member.clone()).collect();
-        unique(&labels, "members")?;
+        let mut seen = [""; MAX_MEMBERS];
+        for (idx, m) in self.members.iter().enumerate() {
+            let id = m.member.as_str();
+            if seen[..idx].contains(&id) {
+                return Err(format!("members must be unique; {id:?} appears twice"));
+            }
+            seen[idx] = id;
+        }
+        let mut loaded = 0_u32;
+        let mut usable = 0_u32;
+        let mut qualifying = 0_u32;
+        let mut nonqualifying = 0_u32;
+        let mut loaded_unusable = 0_u32;
+        let mut not_loaded = 0_u32;
+        let mut not_evaluated = 0_u32;
         for member in &self.members {
             member.validate()?;
+            loaded += u32::from(member.loaded);
+            usable += u32::from(member.usable);
+            qualifying += u32::from(member.satisfied == Some(true));
+            nonqualifying += u32::from(member.satisfied == Some(false));
+            loaded_unusable += u32::from(member.loaded && !member.usable);
+            not_loaded += u32::from(member.state == "not_loaded");
+            not_evaluated += u32::from(member.state == "not_evaluated");
         }
-        // The counts are the member rows' own tallies, and the four terminal
-        // groups partition the request (the engine's `reconciles` claim).
-        let count = |f: fn(&ThresholdMember) -> bool| -> u32 {
-            self.members.iter().filter(|m| f(m)).count() as u32
-        };
-        let loaded = count(|m| m.loaded);
-        let usable = count(|m| m.usable);
-        let qualifying = count(|m| m.satisfied == Some(true));
-        let nonqualifying = count(|m| m.satisfied == Some(false));
-        let loaded_unusable = count(|m| m.loaded && !m.usable);
-        let not_loaded = count(|m| m.state == "not_loaded");
-        let not_evaluated = count(|m| m.state == "not_evaluated");
         if self.loaded_member_count != loaded
             || self.usable_member_count != usable
             || self.qualifying_member_count != qualifying
@@ -341,19 +362,28 @@ impl ThresholdEvaluation {
             return Err("a coverage must lie within [0, 1]".into());
         }
         // Each member reports the definition's diagnostics and nothing else.
-        let wanted: std::collections::BTreeSet<&str> = self
-            .definition
-            .conditions
-            .iter()
-            .map(|c| c.metric.as_str())
-            .collect();
+        let mut buf = [""; MAX_CONDITIONS];
+        let count = self.definition.conditions.len();
+        for (slot, c) in buf[..count].iter_mut().zip(&self.definition.conditions) {
+            *slot = c.metric.as_str();
+        }
+        let wanted = &mut buf[..count];
+        wanted.sort_unstable();
         for member in &self.members {
-            let got: std::collections::BTreeSet<&str> =
-                member.values.keys().map(String::as_str).collect();
-            if got != wanted {
+            if member.values.len() != wanted.len()
+                || !member
+                    .values
+                    .keys()
+                    .map(String::as_str)
+                    .eq(wanted.iter().copied())
+            {
                 return Err("a member row carries the definition's diagnostics".into());
             }
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "thresholds_tests.rs"]
+mod tests;

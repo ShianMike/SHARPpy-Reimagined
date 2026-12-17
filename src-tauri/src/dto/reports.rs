@@ -4,7 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::checks::{check_lat_lon, check_text};
+use crate::dto::checks::check_lat_lon;
+use crate::dto::stations::check_text_fast;
 
 pub const MAX_REPORTS: usize = 500;
 
@@ -85,21 +86,29 @@ pub struct ReportFilter {
 }
 
 fn colour_ok(text: &str) -> bool {
-    text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    let [b'#', r1, r2, g1, g2, b1, b2] = *text.as_bytes() else {
+        return false;
+    };
+    r1.is_ascii_hexdigit()
+        && r2.is_ascii_hexdigit()
+        && g1.is_ascii_hexdigit()
+        && g2.is_ascii_hexdigit()
+        && b1.is_ascii_hexdigit()
+        && b2.is_ascii_hexdigit()
 }
 
 fn time_ok(value: &Option<String>) -> Result<(), String> {
     match value {
         None => Ok(()),
-        Some(text) if (10..=40).contains(&text.chars().count()) && text.is_ascii() => Ok(()),
+        Some(text) if text.is_ascii() && (10..=40).contains(&text.len()) => Ok(()),
         Some(_) => Err("a report time must be an RFC 3339 time".into()),
     }
 }
 
 impl ReportPoint {
     fn validate(&self) -> Result<(), String> {
-        check_text("label", &self.label, 1, 120)?;
-        check_text("symbol", &self.symbol, 1, 16)?;
+        check_text_fast("label", &self.label, 1, 120)?;
+        check_text_fast("symbol", &self.symbol, 1, 16)?;
         check_lat_lon(Some(self.lat), Some(self.lon))?;
         time_ok(&self.valid)?;
         if !colour_ok(&self.stroke) || self.fill.as_deref().is_some_and(|c| !colour_ok(c)) {
@@ -114,8 +123,8 @@ impl ReportPoint {
 
 impl StormReports {
     pub fn validate(&self) -> Result<(), String> {
-        check_text("validTime", &self.valid_time, 10, 40)?;
-        check_text("hazardFilter", &self.hazard_filter, 1, 24)?;
+        check_text_fast("validTime", &self.valid_time, 10, 40)?;
+        check_text_fast("hazardFilter", &self.hazard_filter, 1, 24)?;
         time_ok(&self.valid_from)?;
         time_ok(&self.valid_to)?;
         if self.reports.len() > MAX_REPORTS {
@@ -134,15 +143,19 @@ impl ReportOptions {
             return Err("report options are out of range".into());
         }
         for window in &self.windows {
-            check_text("window label", &window.label, 1, 24)?;
+            check_text_fast("window label", &window.label, 1, 24)?;
             if window.seconds == 0 {
                 return Err("a report window must have a span".into());
             }
         }
         for filter in &self.filters {
-            check_text("filter key", &filter.key, 1, 24)?;
-            check_text("filter label", &filter.label, 1, 60)?;
+            check_text_fast("filter key", &filter.key, 1, 24)?;
+            check_text_fast("filter label", &filter.label, 1, 60)?;
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "reports_tests.rs"]
+mod tests;

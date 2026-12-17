@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::checks::{check_opt_text, check_text};
+use crate::dto::stations::{check_opt_text_fast, check_text_fast};
 
 pub const MAX_GROUPS: usize = 32;
 pub const MAX_PARAMETERS: usize = 256;
@@ -81,9 +81,9 @@ pub struct SoundingAnalysis {
 }
 
 fn check_label_set(key: &str, label: &str, units: &str, decimals: u8) -> Result<(), String> {
-    check_text("key", key, 1, 40)?;
-    check_text("label", label, 1, 80)?;
-    check_text("units", units, 0, 20)?;
+    check_text_fast("key", key, 1, 40)?;
+    check_text_fast("label", label, 1, 80)?;
+    check_text_fast("units", units, 0, 20)?;
     if decimals > 6 {
         return Err(format!("{key}: decimals must be at most 6"));
     }
@@ -92,7 +92,7 @@ fn check_label_set(key: &str, label: &str, units: &str, decimals: u8) -> Result<
 
 impl DataTable {
     fn validate(&self) -> Result<(), String> {
-        check_text("table title", &self.title, 1, 80)?;
+        check_text_fast("table title", &self.title, 1, 80)?;
         if self.columns.len() > MAX_COLUMNS || self.rows.len() > MAX_ROWS {
             return Err("the table is too large".into());
         }
@@ -100,9 +100,9 @@ impl DataTable {
             check_label_set(&c.key, &c.label, &c.units, c.decimals)?;
         }
         for r in &self.rows {
-            check_text("row key", &r.key, 1, 40)?;
-            check_text("row label", &r.label, 1, 80)?;
-            check_text("row short label", &r.short, 0, 12)?;
+            check_text_fast("row key", &r.key, 1, 40)?;
+            check_text_fast("row label", &r.label, 1, 80)?;
+            check_text_fast("row short label", &r.short, 0, 12)?;
             if r.values.len() != self.columns.len() {
                 return Err(format!(
                     "row {} has {} values for {} columns",
@@ -118,10 +118,10 @@ impl DataTable {
 
 impl SoundingAnalysis {
     pub fn validate(&self) -> Result<(), String> {
-        check_text("soundingId", &self.sounding_id, 1, 64)?;
-        check_text("hazard", &self.hazard, 1, 60)?;
-        check_opt_text("watchType", self.watch_type.as_ref(), 60)?;
-        check_opt_text("validTime", self.valid_time.as_ref(), 40)?;
+        check_text_fast("soundingId", &self.sounding_id, 1, 64)?;
+        check_text_fast("hazard", &self.hazard, 1, 60)?;
+        check_opt_text_fast("watchType", self.watch_type.as_ref(), 60)?;
+        check_opt_text_fast("validTime", self.valid_time.as_ref(), 40)?;
         self.parcel_table.validate()?;
         self.motion_table.validate()?;
         if self.groups.len() > MAX_GROUPS {
@@ -132,7 +132,7 @@ impl SoundingAnalysis {
             return Err("too many parameters".into());
         }
         for group in &self.groups {
-            check_text("group name", &group.name, 1, 80)?;
+            check_text_fast("group name", &group.name, 1, 80)?;
             for p in &group.parameters {
                 check_label_set(&p.key, &p.label, &p.units, p.decimals)?;
             }
@@ -140,3 +140,7 @@ impl SoundingAnalysis {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "analysis_tests.rs"]
+mod tests;

@@ -8,12 +8,413 @@ pub(crate) const SPACING: f64 = 0.125;
 
 const LEAF_SIZE: usize = 16;
 const PARALLEL_BUILD_MIN_POINTS: usize = 32 * 1024;
+const DENSE_THRESHOLD: usize = 1_000_000;
+const VALIDATE_CHUNK: usize = 65_536;
+const NUM_STRIPS: usize = 16;
+const DENSE_ROW_BAND: usize = 16;
+
+type PoleSpan = (f32, usize, f32, usize);
+type CoordErr = (usize, f32, f32);
+
+fn validate_and_poles(lats: &[f32], lons: &[f32]) -> Result<(usize, usize), String> {
+    if lats.len() < VALIDATE_CHUNK * 2 {
+        let mut north = 0usize;
+        let mut south = 0usize;
+        for (index, (&lat, &lon)) in lats.iter().zip(lons).enumerate() {
+            if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+                return Err(format!(
+                    "invalid ICON coordinates at cell {index} ({lat}, {lon})"
+                ));
+            }
+            if lat > lats[north] {
+                north = index;
+            }
+            if lat < lats[south] {
+                south = index;
+            }
+        }
+        return Ok((north, south));
+    }
+
+    let chunks: Vec<Result<PoleSpan, CoordErr>> = lats
+        .par_chunks(VALIDATE_CHUNK)
+        .zip(lons.par_chunks(VALIDATE_CHUNK))
+        .enumerate()
+        .map(|(chunk_idx, (lat_chunk, lon_chunk))| {
+            let base = chunk_idx * VALIDATE_CHUNK;
+            let mut max_lat = lat_chunk[0];
+            let mut north = base;
+            let mut min_lat = lat_chunk[0];
+            let mut south = base;
+            for (offset, (&lat, &lon)) in lat_chunk.iter().zip(lon_chunk).enumerate() {
+                if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+                    return Err((base + offset, lat, lon));
+                }
+                if lat > max_lat {
+                    max_lat = lat;
+                    north = base + offset;
+                }
+                if lat < min_lat {
+                    min_lat = lat;
+                    south = base + offset;
+                }
+            }
+            Ok((max_lat, north, min_lat, south))
+        })
+        .collect();
+
+    reduce_pole_chunks(chunks)
+}
+
+fn reduce_pole_chunks(chunks: Vec<Result<PoleSpan, CoordErr>>) -> Result<(usize, usize), String> {
+    let mut max_lat = f32::NEG_INFINITY;
+    let mut north = 0usize;
+    let mut min_lat = f32::INFINITY;
+    let mut south = 0usize;
+    for item in chunks {
+        match item {
+            Err((index, lat, lon)) => {
+                return Err(format!(
+                    "invalid ICON coordinates at cell {index} ({lat}, {lon})"
+                ));
+            }
+            Ok((c_max, c_north, c_min, c_south)) => {
+                if c_max > max_lat {
+                    max_lat = c_max;
+                    north = c_north;
+                }
+                if c_min < min_lat {
+                    min_lat = c_min;
+                    south = c_south;
+                }
+            }
+        }
+    }
+    Ok((north, south))
+}
+
+/// Validate coordinates, locate polar cells, and build CSR row bands in-place
+/// inside a single `Vec<Cell>` so peak memory stays below the pre-existing
+/// `Vec<Cell>` + `Vec<Vec<(u16, u32)>>` layout and KD-tree fallback reuses the
+/// same allocation without copying.
+fn build_dense_bands(
+    lats: &[f32],
+    lons: &[f32],
+) -> Result<(usize, usize, Vec<Cell>, Vec<usize>), String> {
+    let mut rows_of_cell = Vec::new();
+    rows_of_cell
+        .try_reserve_exact(lats.len())
+        .map_err(|err| format!("cannot allocate ICON row index ({err})"))?;
+    rows_of_cell.resize(lats.len(), 0u16);
+
+    let chunk_meta: Vec<Result<(PoleSpan, Vec<u32>), CoordErr>> = lats
+        .par_chunks(VALIDATE_CHUNK)
+        .zip(lons.par_chunks(VALIDATE_CHUNK))
+        .zip(rows_of_cell.par_chunks_mut(VALIDATE_CHUNK))
+        .enumerate()
+        .map(|(chunk_idx, ((lat_chunk, lon_chunk), row_chunk))| {
+            let base = chunk_idx * VALIDATE_CHUNK;
+            let mut max_lat = lat_chunk[0];
+            let mut north = base;
+            let mut min_lat = lat_chunk[0];
+            let mut south = base;
+            let mut counts = vec![0u32; HEIGHT];
+            for (offset, ((&lat, &lon), row_dst)) in lat_chunk
+                .iter()
+                .zip(lon_chunk)
+                .zip(row_chunk.iter_mut())
+                .enumerate()
+            {
+                if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+                    return Err((base + offset, lat, lon));
+                }
+                if lat > max_lat {
+                    max_lat = lat;
+                    north = base + offset;
+                }
+                if lat < min_lat {
+                    min_lat = lat;
+                    south = base + offset;
+                }
+                let row = ((90.0 - f64::from(lat)) / SPACING).round() as usize;
+                *row_dst = row as u16;
+                counts[row] += 1;
+            }
+            Ok(((max_lat, north, min_lat, south), counts))
+        })
+        .collect();
+
+    let mut band_offsets = vec![0usize; HEIGHT + 1];
+    let mut pole_chunks = Vec::with_capacity(chunk_meta.len());
+    for item in chunk_meta {
+        match item {
+            Err(err) => {
+                pole_chunks.push(Err(err));
+                break;
+            }
+            Ok((poles, counts)) => {
+                pole_chunks.push(Ok(poles));
+                for (row, &c) in counts.iter().enumerate() {
+                    band_offsets[row + 1] += c as usize;
+                }
+            }
+        }
+    }
+    let (north, south) = reduce_pole_chunks(pole_chunks)?;
+
+    for row in 0..HEIGHT {
+        band_offsets[row + 1] += band_offsets[row];
+    }
+
+    let mut cells = Vec::new();
+    cells
+        .try_reserve_exact(lats.len())
+        .map_err(|err| format!("cannot allocate ICON cell tree ({err})"))?;
+    cells.resize(
+        lats.len(),
+        Cell {
+            point: [0.0; 3],
+            index: 0,
+            col: 0,
+            split_axis: 0,
+        },
+    );
+
+    // Partition rows into balanced cell-count strips so polar and equatorial
+    // strips perform equal `sin_cos` work while writing to disjoint slices.
+    let mut strip_ranges = Vec::with_capacity(NUM_STRIPS);
+    let mut start_row = 0usize;
+    for s in 0..NUM_STRIPS {
+        if start_row >= HEIGHT {
+            break;
+        }
+        let remaining_strips = NUM_STRIPS - s;
+        let remaining_cells = lats.len() - band_offsets[start_row];
+        let target_offset = band_offsets[start_row] + remaining_cells.div_ceil(remaining_strips);
+        let mut end_row = start_row + 1;
+        while end_row < HEIGHT && band_offsets[end_row] < target_offset {
+            end_row += 1;
+        }
+        strip_ranges.push((start_row, end_row));
+        start_row = end_row;
+    }
+    if start_row < HEIGHT {
+        if let Some(last) = strip_ranges.last_mut() {
+            last.1 = HEIGHT;
+        }
+    }
+
+    let mut strip_slices: Vec<(usize, usize, &mut [Cell])> = Vec::with_capacity(strip_ranges.len());
+    let mut remaining = cells.as_mut_slice();
+    for (s_row, e_row) in strip_ranges {
+        let len = band_offsets[e_row] - band_offsets[s_row];
+        let (head, tail) = remaining.split_at_mut(len);
+        strip_slices.push((s_row, e_row, head));
+        remaining = tail;
+    }
+
+    strip_slices
+        .into_par_iter()
+        .for_each(|(s_row, e_row, dst_strip)| {
+            if dst_strip.is_empty() {
+                return;
+            }
+            let strip_base = band_offsets[s_row];
+            let mut heads: Vec<usize> = band_offsets[s_row..e_row]
+                .iter()
+                .map(|&off| off - strip_base)
+                .collect();
+            let start_u16 = s_row as u16;
+            let span_u16 = (e_row - s_row) as u16;
+            for (index, &row_u16) in rows_of_cell.iter().enumerate() {
+                let local = row_u16.wrapping_sub(start_u16);
+                if local < span_u16 {
+                    let local_row = usize::from(local);
+                    let lat_d = f64::from(lats[index]);
+                    let lon_d = f64::from(lons[index]);
+                    let col = ((180.0 + lon_d) / SPACING).round() as usize % WIDTH;
+                    let pos = heads[local_row];
+                    dst_strip[pos] = Cell {
+                        point: point_from_degrees(lat_d, lon_d),
+                        index: index as u32,
+                        col: col as u16,
+                        split_axis: 0,
+                    };
+                    heads[local_row] = pos + 1;
+                }
+            }
+        });
+
+    drop(rows_of_cell);
+    Ok((north, south, cells, band_offsets))
+}
+
+#[inline]
+fn consider_slice(
+    best_dist: &mut [f64],
+    best_idx: &mut [u32],
+    targets_x: &[f64],
+    targets_y: &[f64],
+    [cx, cy]: [f64; 2],
+    dz2: f64,
+    cell_index: u32,
+) {
+    for ((d_slot, i_slot), (&tx, &ty)) in best_dist
+        .iter_mut()
+        .zip(best_idx.iter_mut())
+        .zip(targets_x.iter().zip(targets_y))
+    {
+        let dx = tx - cx;
+        let dy = ty - cy;
+        let d2 = dx * dx + dy * dy + dz2;
+        if d2 <= *d_slot && (d2 < *d_slot || cell_index < *i_slot) {
+            *d_slot = d2;
+            *i_slot = cell_index;
+        }
+    }
+}
+
+fn fill_dense_rows_csr(
+    band_cells: &[Cell],
+    band_offsets: &[usize],
+    longitudes: &[(f64, f64)],
+    rows: &mut [u32],
+    first_row: usize,
+) -> bool {
+    // In radians, a skipped band is at least 1.5 steps away in latitude.
+    // For a longitude gap d <= pi/2, chord distance is at least
+    // cos(lat) * sin(d) >= cos(lat) * 2d/pi (distance to the meridian).
+    // Beyond pi/2 it is at least cos(lat), even in the last non-polar row.
+    // Use 1.6 > pi/2 for the column span and accept only distances below
+    // 0.99 steps, leaving room for roundoff and all possible ties.
+    let cutoff = (0.99 * SPACING.to_radians()).powi(2);
+    rows.par_chunks_mut(WIDTH * DENSE_ROW_BAND)
+        .enumerate()
+        .all(|(band_idx, row_band)| {
+            let band_first_row = first_row + band_idx * DENSE_ROW_BAND;
+            let mut targets_x = [0.0_f64; WIDTH];
+            let mut targets_y = [0.0_f64; WIDTH];
+            let mut best_dist = [f64::INFINITY; WIDTH];
+            let mut best_idx = [u32::MAX; WIDTH];
+            for (sub, row) in row_band.as_chunks_mut::<WIDTH>().0.iter_mut().enumerate() {
+                let i = band_first_row + sub;
+                let lat = 90.0 - i as f64 * SPACING;
+                let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
+                let radius = (1.6 / cos_lat).ceil() as usize;
+                for ((tx, ty), &(s, c)) in targets_x
+                    .iter_mut()
+                    .zip(targets_y.iter_mut())
+                    .zip(longitudes)
+                {
+                    *tx = cos_lat * c;
+                    *ty = cos_lat * s;
+                }
+                best_dist.fill(f64::INFINITY);
+                best_idx.fill(u32::MAX);
+
+                let window_cells = &band_cells[band_offsets[i - 1]..band_offsets[i + 2]];
+                if 2 * radius + 1 >= WIDTH {
+                    for cell in window_cells {
+                        let [cx, cy, cz] = cell.point;
+                        let dz = sin_lat - cz;
+                        consider_slice(
+                            &mut best_dist,
+                            &mut best_idx,
+                            &targets_x,
+                            &targets_y,
+                            [cx, cy],
+                            dz * dz,
+                            cell.index,
+                        );
+                    }
+                } else {
+                    for cell in window_cells {
+                        let [cx, cy, cz] = cell.point;
+                        let dz = sin_lat - cz;
+                        let dz2 = dz * dz;
+                        let col = usize::from(cell.col);
+                        if col >= radius && col + radius < WIDTH {
+                            let lo = col - radius;
+                            let hi = col + radius + 1;
+                            consider_slice(
+                                &mut best_dist[lo..hi],
+                                &mut best_idx[lo..hi],
+                                &targets_x[lo..hi],
+                                &targets_y[lo..hi],
+                                [cx, cy],
+                                dz2,
+                                cell.index,
+                            );
+                        } else if col < radius {
+                            let wrap_lo = WIDTH + col - radius;
+                            let head_hi = col + radius + 1;
+                            consider_slice(
+                                &mut best_dist[wrap_lo..WIDTH],
+                                &mut best_idx[wrap_lo..WIDTH],
+                                &targets_x[wrap_lo..WIDTH],
+                                &targets_y[wrap_lo..WIDTH],
+                                [cx, cy],
+                                dz2,
+                                cell.index,
+                            );
+                            consider_slice(
+                                &mut best_dist[..head_hi],
+                                &mut best_idx[..head_hi],
+                                &targets_x[..head_hi],
+                                &targets_y[..head_hi],
+                                [cx, cy],
+                                dz2,
+                                cell.index,
+                            );
+                        } else {
+                            let tail_lo = col - radius;
+                            let wrap_hi = col + radius + 1 - WIDTH;
+                            consider_slice(
+                                &mut best_dist[tail_lo..WIDTH],
+                                &mut best_idx[tail_lo..WIDTH],
+                                &targets_x[tail_lo..WIDTH],
+                                &targets_y[tail_lo..WIDTH],
+                                [cx, cy],
+                                dz2,
+                                cell.index,
+                            );
+                            consider_slice(
+                                &mut best_dist[..wrap_hi],
+                                &mut best_idx[..wrap_hi],
+                                &targets_x[..wrap_hi],
+                                &targets_y[..wrap_hi],
+                                [cx, cy],
+                                dz2,
+                                cell.index,
+                            );
+                        }
+                    }
+                }
+
+                for ((dest, &d2), &winner_idx) in row.iter_mut().zip(&best_dist).zip(&best_idx) {
+                    if d2 >= cutoff {
+                        return false;
+                    }
+                    *dest = winner_idx;
+                }
+            }
+            true
+        })
+}
 
 /// Return native cell indices for the 0.125° grid in row-major order. Latitude
 /// decreases from 90° to -90° and longitude increases from -180° to 179.875°.
 /// Input coordinates are degrees in [-90, 90] and [-180, 180], respectively.
 /// Equal distances select the lowest original cell index.
 pub(crate) fn nearest_indices(lats: &[f32], lons: &[f32]) -> Result<Vec<u32>, String> {
+    nearest_indices_with_threshold(lats, lons, DENSE_THRESHOLD)
+}
+
+fn nearest_indices_with_threshold(
+    lats: &[f32],
+    lons: &[f32],
+    dense_threshold: usize,
+) -> Result<Vec<u32>, String> {
     if lats.is_empty() || lats.len() != lons.len() {
         return Err("ICON cell latitudes and longitudes must have matching nonzero lengths".into());
     }
@@ -21,44 +422,39 @@ pub(crate) fn nearest_indices(lats: &[f32], lons: &[f32]) -> Result<Vec<u32>, St
         return Err("ICON cell indices exceed the u32 range".into());
     }
 
-    let mut north = 0;
-    let mut south = 0;
-    for (index, (&lat, &lon)) in lats.iter().zip(lons).enumerate() {
-        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
-            return Err(format!(
-                "invalid ICON coordinates at cell {index} ({lat}, {lon})"
-            ));
-        }
-        if lat > lats[north] {
-            north = index;
-        }
-        if lat < lats[south] {
-            south = index;
-        }
-    }
-
-    let mut cells = Vec::new();
-    cells
-        .try_reserve_exact(lats.len())
-        .map_err(|err| format!("cannot allocate ICON cell tree ({err})"))?;
-    lats.par_iter()
-        .zip(lons)
-        .enumerate()
-        .map(|(index, (&lat, &lon))| Cell::from_degrees(lat.into(), lon.into(), index as u32))
-        .collect_into_vec(&mut cells);
-
     let longitudes: Vec<_> = (0..WIDTH)
         .map(|column| longitude_sin_cos(-180.0 + column as f64 * SPACING))
         .collect();
-    let mut indices = vec![0; WIDTH * HEIGHT];
+
+    // Avoid building a second index on coarse meshes. The normal
+    // 2,949,120-cell ICON grid has more than one million sources.
+    let (north, south, mut cells, band_offsets) = if lats.len() >= dense_threshold {
+        let (north, south, cells, band_offsets) = build_dense_bands(lats, lons)?;
+        (north, south, cells, Some(band_offsets))
+    } else {
+        let (north, south) = validate_and_poles(lats, lons)?;
+        let mut cells = Vec::new();
+        cells
+            .try_reserve_exact(lats.len())
+            .map_err(|err| format!("cannot allocate ICON cell tree ({err})"))?;
+        lats.par_iter()
+            .zip(lons)
+            .enumerate()
+            .map(|(index, (&lat, &lon))| Cell::from_degrees(lat.into(), lon.into(), index as u32))
+            .collect_into_vec(&mut cells);
+        (north, south, cells, None)
+    };
+
+    let mut indices = vec![0u32; WIDTH * HEIGHT];
     // Distance to a pole depends only on latitude. The first native
     // cell at the extreme latitude wins regardless of longitude.
     indices[..WIDTH].fill(north as u32);
     indices[(HEIGHT - 1) * WIDTH..].fill(south as u32);
     let rows = &mut indices[WIDTH..(HEIGHT - 1) * WIDTH];
-    // Avoid building a second index on coarse meshes. The normal
-    // 2,949,120-cell ICON grid has more than one million sources.
-    if cells.len() >= 1_000_000 && fill_dense_rows(&cells, lats, lons, &longitudes, rows) {
+
+    if band_offsets
+        .is_some_and(|offsets| fill_dense_rows_csr(&cells, &offsets, &longitudes, rows, 1))
+    {
         return Ok(indices);
     }
 
@@ -78,6 +474,7 @@ pub(crate) fn nearest_indices(lats: &[f32], lons: &[f32]) -> Result<Vec<u32>, St
 /// Try the dense global mesh first. A sparse or incomplete mesh can leave
 /// targets outside the search radius. In that case the tree overwrites
 /// all interior rows, including any already filled here.
+#[cfg(test)]
 fn fill_dense_rows(
     cells: &[Cell],
     lats: &[f32],
@@ -85,60 +482,43 @@ fn fill_dense_rows(
     longitudes: &[(f64, f64)],
     rows: &mut [u32],
 ) -> bool {
-    // Bucket by the nearest target row and column before tree construction
-    // reorders the cells. Both the latitude and longitude steps are exact
-    // multiples of 1/8 degree. The two dateline aliases share column zero.
-    let mut bands = vec![Vec::new(); HEIGHT];
+    let mut counts = vec![0usize; HEIGHT];
+    for cell in cells {
+        let i = cell.index as usize;
+        let row = ((90.0 - f64::from(lats[i])) / SPACING).round() as usize;
+        counts[row] += 1;
+    }
+    let mut band_offsets = vec![0usize; HEIGHT + 1];
+    for r in 0..HEIGHT {
+        band_offsets[r + 1] = band_offsets[r] + counts[r];
+    }
+    let mut heads = band_offsets[..HEIGHT].to_vec();
+    let mut band_cells = vec![
+        Cell {
+            point: [0.0; 3],
+            index: 0,
+            col: 0,
+            split_axis: 0,
+        };
+        cells.len()
+    ];
     for cell in cells {
         let i = cell.index as usize;
         let row = ((90.0 - f64::from(lats[i])) / SPACING).round() as usize;
         let col = ((180.0 + f64::from(lons[i])) / SPACING).round() as usize % WIDTH;
-        bands[row].push((col as u16, cell.index));
+        let pos = heads[row];
+        band_cells[pos] = Cell {
+            point: cell.point,
+            index: cell.index,
+            col: col as u16,
+            split_axis: 0,
+        };
+        heads[row] = pos + 1;
     }
-
-    // In radians, a skipped band is at least 1.5 steps away in latitude.
-    // For a longitude gap d <= pi/2, chord distance is at least
-    // cos(lat) * sin(d) >= cos(lat) * 2d/pi (distance to the meridian).
-    // Beyond pi/2 it is at least cos(lat), even in the last non-polar row.
-    // Use 1.6 > pi/2 for the column span and accept only distances below
-    // 0.99 steps, leaving room for roundoff and all possible ties.
-    let cutoff = (0.99 * SPACING.to_radians()).powi(2);
-    rows.par_chunks_mut(WIDTH).enumerate().all(|(offset, row)| {
-        let i = offset + 1;
-        let lat = 90.0 - i as f64 * SPACING;
-        let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
-        let radius = (1.6 / cos_lat).ceil() as usize;
-        let targets: Vec<_> = longitudes
-            .iter()
-            .map(|&(s, c)| [cos_lat * c, cos_lat * s, sin_lat])
-            .collect();
-        let mut best: Vec<_> = (0..WIDTH)
-            .map(|_| Nearest {
-                distance_squared: f64::INFINITY,
-                index: u32::MAX,
-            })
-            .collect();
-
-        for band in &bands[i - 1..=i + 1] {
-            for &(column, index) in band {
-                let center = WIDTH + usize::from(column);
-                let cell = &cells[index as usize];
-                for x in center - radius..=center + radius {
-                    let j = x % WIDTH;
-                    best[j].consider(cell, &targets[j]);
-                }
-            }
-        }
-        for (dest, winner) in row.iter_mut().zip(&best) {
-            if winner.distance_squared >= cutoff {
-                return false;
-            }
-            *dest = winner.index;
-        }
-        true
-    })
+    fill_dense_rows_csr(&band_cells, &band_offsets, longitudes, rows, 1)
 }
 
+#[inline]
 fn longitude_sin_cos(lon: f64) -> (f64, f64) {
     if lon.abs() == 180.0 {
         (0.0, -1.0)
@@ -147,24 +527,34 @@ fn longitude_sin_cos(lon: f64) -> (f64, f64) {
     }
 }
 
+#[inline]
+fn point_from_degrees(lat: f64, lon: f64) -> [f64; 3] {
+    if lat.abs() == 90.0 {
+        [0.0, 0.0, lat.signum()]
+    } else {
+        let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
+        let (sin_lon, cos_lon) = longitude_sin_cos(lon);
+        [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]
+    }
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug))]
 struct Cell {
     point: [f64; 3],
     index: u32,
+    col: u16,
     split_axis: u8,
 }
 
+const _: () = assert!(std::mem::size_of::<Cell>() == 32);
+
 impl Cell {
     fn from_degrees(lat: f64, lon: f64, index: u32) -> Self {
-        let point = if lat.abs() == 90.0 {
-            [0.0, 0.0, lat.signum()]
-        } else {
-            let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
-            let (sin_lon, cos_lon) = longitude_sin_cos(lon);
-            [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]
-        };
         Self {
-            point,
+            point: point_from_degrees(lat, lon),
             index,
+            col: 0,
             split_axis: 0,
         }
     }
@@ -393,5 +783,110 @@ mod tests {
         assert!(nearest_indices(&[0.0], &[f32::INFINITY]).is_err());
         assert!(nearest_indices(&[90.125], &[0.0]).is_err());
         assert!(nearest_indices(&[0.0], &[-180.125]).is_err());
+    }
+
+    #[test]
+    fn parallel_validation_and_dense_bands_preserve_ties_errors_and_wraparound() {
+        // Multi-chunk (>= 2 * VALIDATE_CHUNK) pole tie-breaking and earliest-index error reporting.
+        let n = VALIDATE_CHUNK * 3 + 19;
+        let mut lats = vec![12.5_f32; n];
+        let lons = vec![-45.0_f32; n];
+        lats[17] = 89.5;
+        lats[VALIDATE_CHUNK + 5] = 89.5; // tied north pole in later chunk
+        lats[VALIDATE_CHUNK + 9] = -88.25;
+        lats[VALIDATE_CHUNK * 2 + 3] = -88.25; // tied south pole in later chunk
+        assert_eq!(
+            validate_and_poles(&lats, &lons).unwrap(),
+            (17, VALIDATE_CHUNK + 9)
+        );
+        let (b_north, b_south, _, _) = build_dense_bands(&lats, &lons).unwrap();
+        assert_eq!((b_north, b_south), (17, VALIDATE_CHUNK + 9));
+
+        // Multiple invalid cells across chunks must report the lowest cell index.
+        let mut bad_lats = lats.clone();
+        bad_lats[VALIDATE_CHUNK * 2 + 1] = f32::NAN;
+        bad_lats[VALIDATE_CHUNK + 11] = 91.0;
+        let err = validate_and_poles(&bad_lats, &lons).unwrap_err();
+        assert!(
+            err.contains(&format!("at cell {}", VALIDATE_CHUNK + 11)),
+            "unexpected error: {err}"
+        );
+        let dense_err = build_dense_bands(&bad_lats, &lons).unwrap_err();
+        assert_eq!(dense_err, err);
+
+        // Production CSR band search across left (< radius), interior, and right (+ radius >= WIDTH)
+        // columns and across a 16-row `DENSE_ROW_BAND` boundary (rows 353..=368 and 369..=370,
+        // around 45N where 2 * radius + 1 < WIDTH) must return true and match the KD-tree bit-for-bit.
+        let first_row = 353;
+        let end_row = 370;
+        assert_eq!(first_row + DENSE_ROW_BAND - 1, 368);
+        let mut synth_lats = Vec::new();
+        let mut synth_lons = Vec::new();
+        for r in (first_row - 1)..=(end_row + 1) {
+            let lat = (90.0 - r as f64 * SPACING) as f32;
+            for c in (0..WIDTH).step_by(2) {
+                let lon = (-180.0 + c as f64 * SPACING + 0.03) as f32;
+                synth_lats.push(lat);
+                synth_lons.push(lon);
+            }
+            // Off-center cells near the north/south edges of band `r` so neighboring CSR bands
+            // (`i - 1` and `i + 1`) win on odd columns.
+            synth_lats.push((90.0 - (r as f64 + 0.48) * SPACING) as f32);
+            synth_lons.push((-180.0 + ((r * 173 + 1) % WIDTH) as f64 * SPACING) as f32);
+            synth_lats.push((90.0 - (r as f64 - 0.48) * SPACING) as f32);
+            synth_lons.push((-180.0 + ((r * 173 + 3) % WIDTH) as f64 * SPACING) as f32);
+            // Add dateline boundary aliases at +180 and -180 to test tie-breaking & wraparound.
+            synth_lats.push(lat);
+            synth_lons.push(180.0);
+            synth_lats.push(lat);
+            synth_lons.push(-180.0);
+        }
+        let (_, _, mut band_cells, band_offsets) =
+            build_dense_bands(&synth_lats, &synth_lons).unwrap();
+        let longitudes: Vec<_> = (0..WIDTH)
+            .map(|column| longitude_sin_cos(-180.0 + column as f64 * SPACING))
+            .collect();
+        let row_count = end_row - first_row + 1;
+        let mut csr_rows = vec![u32::MAX; row_count * WIDTH];
+        assert!(fill_dense_rows_csr(
+            &band_cells,
+            &band_offsets,
+            &longitudes,
+            &mut csr_rows,
+            first_row,
+        ));
+
+        build_tree(&mut band_cells);
+        let mut expected_rows = vec![0u32; row_count * WIDTH];
+        for (offset, r) in (first_row..=end_row).enumerate() {
+            let lat = 90.0 - r as f64 * SPACING;
+            let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
+            let radius = (1.6 / cos_lat).ceil() as usize;
+            assert!(2 * radius + 1 < WIDTH);
+            let row_slice = &mut expected_rows[offset * WIDTH..(offset + 1) * WIDTH];
+            for (j, &(sin_lon, cos_lon)) in longitudes.iter().enumerate() {
+                row_slice[j] =
+                    nearest_index(&band_cells, [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]);
+            }
+        }
+        assert_eq!(csr_rows, expected_rows);
+
+        // Dense-branch incomplete regional mesh (including a fully covered first interior row
+        // written before fallback) reuses the output buffer cleanly and matches the direct KD-tree.
+        let mut reg_lats = Vec::with_capacity(265);
+        let mut reg_lons = Vec::with_capacity(265);
+        for lon in [180.0_f32, -180., -135., -90., -45., 0., 45., 90., 135.] {
+            reg_lats.push(89.875);
+            reg_lons.push(lon);
+        }
+        for r in 0..16 {
+            for c in 0..16 {
+                reg_lats.push(25.0 + r as f32 * 2.0);
+                reg_lons.push(-125.0 + c as f32 * 3.5);
+            }
+        }
+        let via_fallback = nearest_indices_with_threshold(&reg_lats, &reg_lons, 128).unwrap();
+        let via_direct_tree = nearest_indices_with_threshold(&reg_lats, &reg_lons, 1024).unwrap();
+        assert_eq!(via_fallback, via_direct_tree);
     }
 }

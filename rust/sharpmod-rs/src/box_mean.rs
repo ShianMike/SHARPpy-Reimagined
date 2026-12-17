@@ -66,6 +66,7 @@ fn temp_at_mixrat(w: f64, p: f64) -> f64 {
     }
 }
 
+#[cfg(test)]
 fn interpolate_log(target_log: &[f64], source_log: &[f64], values: &[f64]) -> Vec<f64> {
     // With complete descending profiles, move one bracket down the ladder
     // as target pressure decreases. Keep the exact lower-to-upper arithmetic
@@ -99,6 +100,10 @@ fn interpolate_log(target_log: &[f64], source_log: &[f64], values: &[f64]) -> Ve
             .collect();
     }
 
+    interpolate_log_sorted(target_log, source_log, values)
+}
+
+fn interpolate_log_sorted(target_log: &[f64], source_log: &[f64], values: &[f64]) -> Vec<f64> {
     let mut pairs: Vec<(f64, f64)> = source_log
         .iter()
         .zip(values.iter())
@@ -133,10 +138,75 @@ fn interpolate_log(target_log: &[f64], source_log: &[f64], values: &[f64]) -> Ve
         .collect()
 }
 
-fn interpolate_member(m: &MemberInput, target_log: &[f64]) -> [Vec<f64>; 6] {
+enum LogBracket {
+    Nan,
+    First,
+    Lerp { idx: usize, dt: f64, dx: f64 },
+}
+
+fn interpolate_brackets(brackets: &[LogBracket], values: &[f64]) -> Vec<f64> {
+    brackets
+        .iter()
+        .map(|bracket| match *bracket {
+            LogBracket::Nan => f64::NAN,
+            LogBracket::First => values[0],
+            LogBracket::Lerp { idx, dt, dx } => {
+                let y0 = values[idx];
+                let y1 = values[idx - 1];
+                y0 + dt * (y1 - y0) / dx
+            }
+        })
+        .collect()
+}
+
+fn build_desc_brackets(target_log: &[f64], source_log: &[f64]) -> Option<Vec<LogBracket>> {
+    let n = source_log.len();
+    if n < 2
+        || !source_log[0].is_finite()
+        || !source_log[n - 1].is_finite()
+        || !source_log.windows(2).all(|w| w[0] > w[1])
+    {
+        return None;
+    }
+    let mut i = 0;
+    let mut brackets = Vec::with_capacity(target_log.len());
+    for &t in target_log {
+        if t > source_log[0] || t < source_log[n - 1] {
+            brackets.push(LogBracket::Nan);
+            continue;
+        }
+        while source_log[i] > t {
+            i += 1;
+        }
+        if i == 0 {
+            brackets.push(LogBracket::First);
+        } else {
+            brackets.push(LogBracket::Lerp {
+                idx: i,
+                dt: t - source_log[i],
+                dx: source_log[i - 1] - source_log[i],
+            });
+        }
+    }
+    Some(brackets)
+}
+
+fn interpolate_member(m: &MemberInput, target_log: &[f64], target_ordered: bool) -> [Vec<f64>; 6] {
     let source_log: Vec<f64> = m.pres.iter().map(|p| p.log10()).collect();
     let n = m.pres.len();
-    let sample = |values: &[f64]| interpolate_log(target_log, &source_log, values);
+    let brackets = if target_ordered {
+        build_desc_brackets(target_log, &source_log)
+    } else {
+        None
+    };
+    let sample = |values: &[f64]| -> Vec<f64> {
+        if let Some(ref b) = brackets {
+            if values.iter().all(|v| v.is_finite()) {
+                return interpolate_brackets(b, values);
+            }
+        }
+        interpolate_log_sorted(target_log, &source_log, values)
+    };
     let sample_optional = |opt: &Option<Vec<f64>>| match opt {
         Some(col) if col.len() == n => sample(col),
         _ => vec![f64::NAN; target_log.len()],
@@ -145,16 +215,18 @@ fn interpolate_member(m: &MemberInput, target_log: &[f64]) -> [Vec<f64>; 6] {
     let tmpc = sample_optional(&m.tmpc);
     let omeg = sample_optional(&m.omeg);
 
-    let mixr_col: Vec<f64> = match &m.dwpc {
-        Some(dwpc) if dwpc.len() == n => m
-            .pres
-            .iter()
-            .zip(dwpc.iter())
-            .map(|(&p, &td)| mixratio(p, td))
-            .collect(),
-        _ => vec![f64::NAN; n],
+    let mixr = match &m.dwpc {
+        Some(dwpc) if dwpc.len() == n => {
+            let mixr_col: Vec<f64> = m
+                .pres
+                .iter()
+                .zip(dwpc.iter())
+                .map(|(&p, &td)| mixratio(p, td))
+                .collect();
+            sample(&mixr_col)
+        }
+        _ => vec![f64::NAN; target_log.len()],
     };
-    let mixr = sample(&mixr_col);
 
     let (u, v) = match (&m.uwnd, &m.vwnd) {
         (Some(u), Some(v)) if u.len() == n && v.len() == n => (sample(u), sample(v)),
@@ -178,25 +250,58 @@ fn interpolate_member(m: &MemberInput, target_log: &[f64]) -> [Vec<f64>; 6] {
     [hght, tmpc, mixr, omeg, u, v]
 }
 
-fn nanmean_stack(stack: &[[Vec<f64>; 6]], index: usize, len: usize) -> (Vec<f64>, Vec<i64>) {
-    let mut means = vec![f64::NAN; len];
-    let mut counts = vec![0_i64; len];
-    for i in 0..len {
-        let mut sum = 0.0;
-        let mut count = 0_i64;
-        for row in stack {
-            let v = row[index][i];
-            if v.is_finite() {
-                sum += v;
-                count += 1;
-            }
+#[inline]
+fn mean_if_any(sum: f64, count: i64) -> f64 {
+    if count > 0 {
+        sum / (count as f64)
+    } else {
+        f64::NAN
+    }
+}
+
+fn level_ht_means(stack: &[[Vec<f64>; 6]], level: usize) -> Option<(f64, f64, i64)> {
+    let mut h_sum = 0.0;
+    let mut h_cnt = 0_i64;
+    let mut t_sum = 0.0;
+    let mut t_cnt = 0_i64;
+    for row in stack {
+        let h = row[0][level];
+        if h.is_finite() {
+            h_sum += h;
+            h_cnt += 1;
         }
-        if count > 0 {
-            means[i] = sum / (count as f64);
-            counts[i] = count;
+        let t = row[1][level];
+        if t.is_finite() {
+            t_sum += t;
+            t_cnt += 1;
         }
     }
-    (means, counts)
+    if h_cnt <= 0 || t_cnt <= 0 {
+        return None;
+    }
+    let h_mean = h_sum / (h_cnt as f64);
+    let t_mean = t_sum / (t_cnt as f64);
+    (h_mean.is_finite() && t_mean.is_finite()).then_some((h_mean, t_mean, t_cnt.max(h_cnt)))
+}
+
+fn level_remaining_means(stack: &[[Vec<f64>; 6]], level: usize) -> [f64; 4] {
+    let mut sums = [0.0; 4];
+    let mut cnts = [0_i64; 4];
+    for row in stack {
+        for field in 0..4 {
+            let v = row[field + 2][level];
+            if v.is_finite() {
+                sums[field] += v;
+                cnts[field] += 1;
+            }
+        }
+    }
+    [
+        mean_if_any(sums[0], cnts[0]),
+        mean_if_any(sums[1], cnts[1]),
+        mean_if_any(sums[2], cnts[2]),
+        mean_if_any(sums[3], cnts[3]),
+    ]
 }
 
 fn or_missing(v: f64) -> f64 {
@@ -323,6 +428,11 @@ fn run_box_mean(
     if members.is_empty() {
         return Err("no members".into());
     }
+    if members.iter().any(|m| m.pres.is_empty()) {
+        return Err(
+            "these soundings share fewer than two pressure levels; the box spans too much terrain to average as one column".into(),
+        );
+    }
     let scale = lat.map(|v| v.to_radians().cos()).unwrap_or(1.0);
     let ref_idx = members
         .iter()
@@ -352,10 +462,10 @@ fn run_box_mean(
         .fold(f64::INFINITY, f64::min);
     let ceiling = members
         .iter()
-        .map(|m| *m.pres.last().expect("at least 2 levels"))
+        .map(|m| *m.pres.last().expect("at least 1 level"))
         .fold(f64::NEG_INFINITY, f64::max);
 
-    let mut ladder = Vec::new();
+    let mut ladder = Vec::with_capacity(full_ladder.len());
     let mut trimmed_below = 0;
     let mut trimmed_above = 0;
     for &p in full_ladder {
@@ -374,59 +484,50 @@ fn run_box_mean(
     }
 
     let target_log: Vec<f64> = ladder.iter().map(|p| p.log10()).collect();
+    let target_ordered = target_log.windows(2).all(|w| w[0] >= w[1])
+        && target_log.first().is_some_and(|t| !t.is_nan());
     // Indexed collection preserves member order for the floating-point sums.
     let columns: Vec<_> = members
         .par_iter()
         .with_min_len(8)
-        .map(|m| interpolate_member(m, &target_log))
+        .map(|m| interpolate_member(m, &target_log, target_ordered))
         .collect();
 
-    let [(h_mean, h_cnt), (t_mean, t_cnt), (w_mean, _), (o_mean, _), (u_mean, _), (v_mean, _)] =
-        std::array::from_fn(|index| nanmean_stack(&columns, index, ladder.len()));
+    let cap = ladder.len();
+    let mut keep_p = Vec::with_capacity(cap);
+    let mut keep_h = Vec::with_capacity(cap);
+    let mut keep_t = Vec::with_capacity(cap);
+    let mut keep_td = Vec::with_capacity(cap);
+    let mut keep_o = Vec::with_capacity(cap);
+    let mut keep_u = Vec::with_capacity(cap);
+    let mut keep_v = Vec::with_capacity(cap);
+    let mut keep_cnt = Vec::with_capacity(cap);
+    let mut clamped_dewpoints = 0;
 
-    let mut keep_p = Vec::new();
-    let mut keep_h = Vec::new();
-    let mut keep_t = Vec::new();
-    let mut keep_w = Vec::new();
-    let mut keep_o = Vec::new();
-    let mut keep_u = Vec::new();
-    let mut keep_v = Vec::new();
-    let mut keep_cnt = Vec::new();
-    for i in 0..ladder.len() {
-        if h_mean[i].is_finite() && t_mean[i].is_finite() && h_cnt[i] > 0 && t_cnt[i] > 0 {
-            keep_p.push(ladder[i]);
-            keep_h.push(h_mean[i]);
-            keep_t.push(t_mean[i]);
-            keep_w.push(w_mean[i]);
-            keep_o.push(o_mean[i]);
-            keep_u.push(u_mean[i]);
-            keep_v.push(v_mean[i]);
-            keep_cnt.push(t_cnt[i].max(h_cnt[i]));
+    for (i, &p) in ladder.iter().enumerate() {
+        let Some((h_mean, t_mean, cnt)) = level_ht_means(&columns, i) else {
+            continue;
+        };
+        let [w_mean, o_mean, u_mean, v_mean] = level_remaining_means(&columns, i);
+        let mut td = temp_at_mixrat(w_mean, p);
+        if td.is_finite() && td > t_mean {
+            td = t_mean;
+            clamped_dewpoints += 1;
         }
+        keep_p.push(p);
+        keep_h.push(h_mean);
+        keep_t.push(t_mean);
+        keep_td.push(td);
+        keep_o.push(o_mean);
+        keep_u.push(u_mean);
+        keep_v.push(v_mean);
+        keep_cnt.push(cnt);
     }
     if keep_p.len() < 2 {
         return Err("the averaged column has fewer than two usable levels".into());
     }
 
-    let mut clamped_dewpoints = 0;
-    let mut keep_td = Vec::with_capacity(keep_p.len());
-    for i in 0..keep_p.len() {
-        let mut td = temp_at_mixrat(keep_w[i], keep_p[i]);
-        if td.is_finite() && keep_t[i].is_finite() && td > keep_t[i] {
-            td = keep_t[i];
-            clamped_dewpoints += 1;
-        }
-        keep_td.push(td);
-    }
-
-    let mut final_p = Vec::new();
-    let mut final_h = Vec::new();
-    let mut final_t = Vec::new();
-    let mut final_td = Vec::new();
-    let mut final_o = Vec::new();
-    let mut final_u = Vec::new();
-    let mut final_v = Vec::new();
-    let mut final_cnt = Vec::new();
+    let mut write = 0usize;
     let mut last_p: Option<f64> = None;
     let mut last_h: Option<f64> = None;
     for i in 0..keep_p.len() {
@@ -439,24 +540,33 @@ fn run_box_mean(
         }
         last_p = Some(p);
         last_h = Some(h);
-        final_p.push(p);
-        final_h.push(h);
-        final_t.push(or_missing(keep_t[i]));
-        final_td.push(or_missing(keep_td[i]));
-        final_o.push(or_missing(keep_o[i]));
-        final_u.push(keep_u[i]);
-        final_v.push(keep_v[i]);
-        final_cnt.push(keep_cnt[i]);
+        keep_p[write] = p;
+        keep_h[write] = h;
+        keep_t[write] = or_missing(keep_t[i]);
+        keep_td[write] = or_missing(keep_td[i]);
+        keep_o[write] = or_missing(keep_o[i]);
+        keep_u[write] = keep_u[i];
+        keep_v[write] = keep_v[i];
+        keep_cnt[write] = keep_cnt[i];
+        write += 1;
     }
-    if final_p.len() < 2 {
+    if write < 2 {
         return Err("the averaged column is not vertically ordered after averaging".into());
     }
+    keep_p.truncate(write);
+    keep_h.truncate(write);
+    keep_t.truncate(write);
+    keep_td.truncate(write);
+    keep_o.truncate(write);
+    keep_u.truncate(write);
+    keep_v.truncate(write);
+    keep_cnt.truncate(write);
 
-    let mut final_wdir = Vec::with_capacity(final_u.len());
-    let mut final_wspd = Vec::with_capacity(final_u.len());
-    for i in 0..final_u.len() {
-        let u = final_u[i];
-        let v = final_v[i];
+    let mut final_wdir = Vec::with_capacity(write);
+    let mut final_wspd = Vec::with_capacity(write);
+    for i in 0..write {
+        let u = keep_u[i];
+        let v = keep_v[i];
         if u.is_finite() && v.is_finite() {
             let speed = u.hypot(v);
             let dir = if speed < 1e-6 {
@@ -470,39 +580,52 @@ fn run_box_mean(
             final_wspd.push(MISSING);
             final_wdir.push(MISSING);
         }
-        final_u[i] = or_missing(u);
-        final_v[i] = or_missing(v);
+        keep_u[i] = or_missing(u);
+        keep_v[i] = or_missing(v);
     }
 
     let (centre_lat, centre_lon) = match (lat, lon) {
         (Some(la), Some(lo)) => (la, lo),
         _ => {
-            let lats: Vec<f64> = members.iter().filter_map(|m| m.lat).collect();
-            let lons: Vec<f64> = members.iter().filter_map(|m| m.lon).collect();
-            if lats.is_empty() || lons.is_empty() {
+            let mut lat_sum = -0.0_f64;
+            let mut lat_cnt = 0usize;
+            let mut sin_sum = -0.0_f64;
+            let mut cos_sum = -0.0_f64;
+            let mut lon_cnt = 0usize;
+            for m in &members {
+                if let Some(la) = m.lat {
+                    lat_sum += la;
+                    lat_cnt += 1;
+                }
+                if let Some(lo) = m.lon {
+                    let rad = lo.to_radians();
+                    sin_sum += rad.sin();
+                    cos_sum += rad.cos();
+                    lon_cnt += 1;
+                }
+            }
+            if lat_cnt == 0 || lon_cnt == 0 {
                 return Err(
                     "these soundings carry no coordinates, so the centre of the averaged area is unknown; pass lat and lon".into(),
                 );
             }
-            let mean_lat = lats.iter().sum::<f64>() / (lats.len() as f64);
-            let sin_sum: f64 = lons.iter().map(|l| l.to_radians().sin()).sum();
-            let cos_sum: f64 = lons.iter().map(|l| l.to_radians().cos()).sum();
+            let mean_lat = lat_sum / (lat_cnt as f64);
             let mean_lon = (sin_sum.atan2(cos_sum).to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
             (mean_lat, mean_lon)
         }
     };
 
     Ok(ComputedMean {
-        pres: final_p,
-        hght: final_h,
-        tmpc: final_t,
-        dwpc: final_td,
+        pres: keep_p,
+        hght: keep_h,
+        tmpc: keep_t,
+        dwpc: keep_td,
         wdir: final_wdir,
         wspd: final_wspd,
-        omeg: final_o,
-        uwnd: final_u,
-        vwnd: final_v,
-        counts: final_cnt,
+        omeg: keep_o,
+        uwnd: keep_u,
+        vwnd: keep_v,
+        counts: keep_cnt,
         trimmed_below,
         trimmed_above,
         clamped_dewpoints,
@@ -607,5 +730,131 @@ mod tests {
         assert_eq!(out.pres, vec![1000.0, 500.0]);
         assert!(out.wdir[0] < 0.5 || out.wdir[0] > 359.5);
         assert!((out.lat - 35.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn box_mean_handles_empty_member_nan_fallback_and_dewpoint_clamping() {
+        let empty = MemberInput {
+            pres: vec![],
+            hght: None,
+            tmpc: None,
+            dwpc: None,
+            wdir: None,
+            wspd: None,
+            omeg: None,
+            uwnd: None,
+            vwnd: None,
+            lat: Some(35.0),
+            lon: Some(-97.0),
+        };
+        assert!(run_box_mean(vec![empty], None, None).is_err());
+
+        // Exercise mixed fast-bracket (`tmpc`, `hght`) and fallback (`omeg` with NaN) paths,
+        // non-monotonic average height compaction preserving pre-filter `clamped_dewpoints`
+        // (only the dropped `700 hPa` level is supersaturated), explicit `omeg` fallback values,
+        // direct bracket parity vs `interpolate_log`, and zero-allocation lat/lon averaging.
+        let m1 = MemberInput {
+            pres: vec![1000.0, 850.0, 700.0],
+            hght: Some(vec![100.0, 5000.0, 3000.0]),
+            tmpc: Some(vec![20.0, -5.0, -10.0]),
+            dwpc: Some(vec![15.0, -10.0, -5.0]),
+            wdir: None,
+            wspd: None,
+            omeg: Some(vec![-0.2, f64::NAN, -0.4]),
+            uwnd: Some(vec![5.0, 10.0, 15.0]),
+            vwnd: Some(vec![0.0, 5.0, 10.0]),
+            lat: Some(34.0),
+            lon: Some(-98.0),
+        };
+        let m2 = MemberInput {
+            pres: vec![1000.0, 850.0, 700.0],
+            hght: Some(vec![100.0, 5000.0, 3000.0]),
+            tmpc: Some(vec![20.0, -5.0, -10.0]),
+            dwpc: None,
+            wdir: None,
+            wspd: None,
+            omeg: Some(vec![-0.4, -0.6, -0.8]),
+            uwnd: Some(vec![5.0, 10.0, 15.0]),
+            vwnd: Some(vec![0.0, 5.0, 10.0]),
+            lat: Some(36.0),
+            lon: Some(-96.0),
+        };
+        let out = run_box_mean(vec![m1, m2], None, None).unwrap();
+        assert_eq!(out.pres, vec![1000.0, 850.0]);
+        assert_eq!(out.clamped_dewpoints, 1);
+        assert!((out.omeg[0] - -0.3).abs() < 1e-12);
+        let m1_o_850 = -0.4
+            + (850.0_f64.log10() - 700.0_f64.log10()) * (-0.2 - -0.4)
+                / (1000.0_f64.log10() - 700.0_f64.log10());
+        assert!((out.omeg[1] - 0.5 * (m1_o_850 - 0.6)).abs() < 1e-12);
+        assert!((out.lat - 35.0).abs() < 1e-9);
+        assert!((out.lon - -97.0).abs() < 1e-9);
+
+        let neg_zero = (-0.0_f64).to_bits();
+        let make_coord_member = |lat: Option<f64>, lon: Option<f64>| MemberInput {
+            pres: vec![1000.0, 500.0],
+            hght: Some(vec![100.0, 5500.0]),
+            tmpc: Some(vec![20.0, -15.0]),
+            dwpc: None,
+            wdir: None,
+            wspd: None,
+            omeg: None,
+            uwnd: Some(vec![5.0, 10.0]),
+            vwnd: Some(vec![0.0, 5.0]),
+            lat,
+            lon,
+        };
+        let all_neg = run_box_mean(
+            vec![
+                make_coord_member(Some(-0.0), Some(-98.0)),
+                make_coord_member(Some(-0.0), Some(-96.0)),
+            ],
+            None,
+            None,
+        )
+        .unwrap();
+        let ref_all_neg: f64 = [-0.0_f64, -0.0_f64].into_iter().sum::<f64>() / 2.0;
+        assert_eq!(all_neg.lat.to_bits(), neg_zero);
+        assert_eq!(all_neg.lat.to_bits(), ref_all_neg.to_bits());
+
+        let one_neg = run_box_mean(
+            vec![
+                make_coord_member(Some(-0.0), Some(-0.0)),
+                make_coord_member(None, Some(-0.0)),
+            ],
+            None,
+            None,
+        )
+        .unwrap();
+        let (ref_lat, ref_lon) =
+            crate::box_mean_rules::circular_centre_core(&[-0.0], &[-0.0, -0.0]).unwrap();
+        assert_eq!(one_neg.lat.to_bits(), neg_zero);
+        assert_eq!(one_neg.lat.to_bits(), ref_lat.to_bits());
+        assert_eq!(one_neg.lon.to_bits(), ref_lon.to_bits());
+
+        let mixed_zero = run_box_mean(
+            vec![
+                make_coord_member(Some(-0.0), Some(-98.0)),
+                make_coord_member(Some(0.0), Some(-96.0)),
+            ],
+            None,
+            None,
+        )
+        .unwrap();
+        let ref_mixed: f64 = [-0.0_f64, 0.0_f64].into_iter().sum::<f64>() / 2.0;
+        assert_eq!(mixed_zero.lat.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(mixed_zero.lat.to_bits(), ref_mixed.to_bits());
+
+        let target_log = [3.1, 3.0, 2.95, 2.8, 2.8, 2.5, 2.4];
+        let source_log = [3.0, 2.9, 2.7, 2.5];
+        let vals = [12.0, 4.0, -8.0, -20.0];
+        let brackets = build_desc_brackets(&target_log, &source_log).unwrap();
+        let got_brackets = interpolate_brackets(&brackets, &vals);
+        let expected_log = interpolate_log(&target_log, &source_log, &vals);
+        for (a, b) in got_brackets.iter().zip(expected_log.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        assert!(build_desc_brackets(&target_log, &[3.0, 3.0, 2.0]).is_none());
+        assert!(build_desc_brackets(&target_log, &[3.0, f64::NAN]).is_none());
     }
 }

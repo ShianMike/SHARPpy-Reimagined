@@ -31,13 +31,13 @@ use pyo3::prelude::*;
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-/// Copy one profile column out of Python.
-///
-/// Non-contiguous ``PyReadonlyArray1`` inputs have no shared slice, so the
-/// elements are collected through the array view; this accepts every NumPy
-/// layout the boundary can receive.
-fn column_values(arr: &PyReadonlyArray1<'_, f64>) -> Vec<f64> {
-    arr.as_array().iter().copied().collect()
+/// Borrow contiguous NumPy profile columns without copying, falling back to an
+/// element-wise gather only on strided views.
+fn column_slice<'a>(arr: &'a PyReadonlyArray1<'_, f64>) -> std::borrow::Cow<'a, [f64]> {
+    match arr.as_slice() {
+        Ok(slice) => std::borrow::Cow::Borrowed(slice),
+        Err(_) => std::borrow::Cow::Owned(arr.as_array().iter().copied().collect()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -115,10 +115,8 @@ pub(crate) fn lapse_rate_agl_core(
     }
     let low_msl = lower_agl + sfc_h;
     let high_msl = upper_agl + sfc_h;
-    let temps =
-        crate::interpolation::interpolate_1d(&[low_msl, high_msl], hght, tmpc, None, false)?;
-    let t_lower = temps[0];
-    let t_upper = temps[1];
+    let [t_lower, t_upper] =
+        crate::interpolation::interpolate_pair([low_msl, high_msl], hght, tmpc, None, false)?;
     if !t_lower.is_finite() || !t_upper.is_finite() {
         return Ok(None);
     }
@@ -153,9 +151,9 @@ fn sharptab_lapse_rate_agl(
     lower_agl: f64,
     upper_agl: f64,
 ) -> PyResult<Option<f64>> {
-    let hght_vec = column_values(&hght);
-    let tmpc_vec = column_values(&tmpc);
-    lapse_rate_agl_core(&hght_vec, &tmpc_vec, sfc, lower_agl, upper_agl)
+    let hght_slice = column_slice(&hght);
+    let tmpc_slice = column_slice(&tmpc);
+    lapse_rate_agl_core(&hght_slice, &tmpc_slice, sfc, lower_agl, upper_agl)
         .map_err(PyValueError::new_err)
 }
 
@@ -188,8 +186,8 @@ pub(crate) fn lapse_rate_pres_core(
         return Ok(None);
     }
     let targets = [lower_p.log10(), upper_p.log10()];
-    let temps = crate::interpolation::interpolate_1d(&targets, logp, tmpc, None, false)?;
-    let heights = crate::interpolation::interpolate_1d(&targets, logp, hght, None, false)?;
+    let temps = crate::interpolation::interpolate_pair(targets, logp, tmpc, None, false)?;
+    let heights = crate::interpolation::interpolate_pair(targets, logp, hght, None, false)?;
     Ok(lapse_rate_from_bounds_core(
         Some(temps[0]),
         Some(temps[1]),
@@ -222,10 +220,10 @@ fn sharptab_lapse_rate_pres(
     lower_p: f64,
     upper_p: f64,
 ) -> PyResult<Option<f64>> {
-    let logp_vec = column_values(&logp);
-    let hght_vec = column_values(&hght);
-    let tmpc_vec = column_values(&tmpc);
-    lapse_rate_pres_core(&logp_vec, &hght_vec, &tmpc_vec, lower_p, upper_p)
+    let logp_slice = column_slice(&logp);
+    let hght_slice = column_slice(&hght);
+    let tmpc_slice = column_slice(&tmpc);
+    lapse_rate_pres_core(&logp_slice, &hght_slice, &tmpc_slice, lower_p, upper_p)
         .map_err(PyValueError::new_err)
 }
 
@@ -256,19 +254,25 @@ fn strip_drive_prefix(component: &str) -> &str {
 /// component at all (``""``, ``"."``, ``".."``, ``"/"``, ``"C:"``) or a
 /// final ``..`` component.
 pub(crate) fn validate_filename_core(raw_path: &str) -> Option<String> {
-    let mut components: Vec<&str> = raw_path
+    let mut first_seen = false;
+    let mut last: Option<&str> = None;
+    for component in raw_path
         .split(['/', '\\'])
         .filter(|component| !component.is_empty() && *component != ".")
-        .collect();
-    if let Some(first) = components.first_mut() {
-        let stripped = strip_drive_prefix(first);
-        if stripped.is_empty() {
-            components.remove(0);
+    {
+        let clean = if !first_seen {
+            first_seen = true;
+            let stripped = strip_drive_prefix(component);
+            if stripped.is_empty() {
+                continue;
+            }
+            stripped
         } else {
-            *first = stripped;
-        }
+            component
+        };
+        last = Some(clean);
     }
-    let name = components.last().copied()?;
+    let name = last?;
     if name.is_empty() || name == "." || name == ".." {
         return None;
     }
@@ -760,5 +764,24 @@ mod tests {
         std::fs::write(&blocked, b"not a directory").unwrap();
         assert!(probe_writable_dir_core(&blocked).is_err());
         let _ = std::fs::remove_file(&blocked);
+    }
+
+    #[test]
+    fn validate_filename_handles_drive_prefix_edge_cases() {
+        assert_eq!(validate_filename_core("C:"), None);
+        assert_eq!(validate_filename_core("C:."), None);
+        assert_eq!(validate_filename_core("C:.."), None);
+        assert_eq!(validate_filename_core("./C:"), None);
+        assert_eq!(validate_filename_core("/C:"), None);
+        assert_eq!(validate_filename_core("C:\\dir\\.."), None);
+        assert_eq!(validate_filename_core("C:./bar").as_deref(), Some("bar"));
+        assert_eq!(
+            validate_filename_core("C:\\dir\\D:file.png").as_deref(),
+            Some("D:file.png")
+        );
+        assert_eq!(
+            validate_filename_core("C:relative.csv").as_deref(),
+            Some("relative.csv")
+        );
     }
 }

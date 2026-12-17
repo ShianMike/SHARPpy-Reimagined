@@ -15,57 +15,91 @@ fn qc_number(value: f64, missing: Option<f64>) -> bool {
     !is_missing(value, missing) && value != -9999.0
 }
 
-fn arange_desc_1hpa(pbot: f64, ptop: f64) -> Option<Vec<f64>> {
+/// Stream 1-hPa descending wind averages without allocating pressure or component Vecs.
+fn mean_wind_1hpa_desc(
+    pbot: f64,
+    ptop: f64,
+    weighted: bool,
+    logp_to_u: &PreparedInterpolation,
+    logp_to_v: &PreparedInterpolation,
+    missing: Option<f64>,
+) -> Option<(f64, f64)> {
     if !pbot.is_finite() || !ptop.is_finite() {
         return None;
     }
     let stop = ptop - 1.0;
     let raw_count = (stop - pbot) / -1.0;
-    if !raw_count.is_finite() || raw_count <= 0.0 {
-        return Some(Vec::new());
-    }
-    let count = raw_count.ceil() as usize;
-    if count > MAX_ARANGE_SAMPLES {
+    if !raw_count.is_finite() || raw_count <= 0.0 || raw_count > MAX_ARANGE_SAMPLES as f64 {
         return None;
     }
-    let mut ps = Vec::with_capacity(count);
-    for idx in 0..count {
-        ps.push(pbot - idx as f64);
+    let count = raw_count.ceil() as usize;
+    if count == 0 || count > MAX_ARANGE_SAMPLES {
+        return None;
     }
-    Some(ps)
-}
 
-fn masked_weighted_mean(values: &[f64], weights: Option<&[f64]>, missing: Option<f64>) -> f64 {
-    let mut num = 0.0;
-    let mut den = 0.0;
-    let mut count = 0usize;
-    for (idx, &val) in values.iter().enumerate() {
-        if is_missing(val, missing) {
-            continue;
-        }
-        if let Some(w) = weights {
-            let weight = w[idx];
-            if !weight.is_finite() {
-                continue;
-            }
-            num += val * weight;
-            den += weight;
+    let mut hint_u = usize::MAX;
+    let mut hint_v = usize::MAX;
+    let mut num_u = 0.0;
+    let mut den_u = 0.0;
+    let mut cnt_u = 0usize;
+    let mut num_v = 0.0;
+    let mut den_v = 0.0;
+    let mut cnt_v = 0usize;
+
+    for idx in 0..count {
+        let p = pbot - idx as f64;
+        let (ui, vi) = if !p.is_finite() || p <= 0.0 {
+            (f64::NAN, f64::NAN)
         } else {
-            num += val;
-            count += 1;
+            let lp = p.log10();
+            (
+                logp_to_u.scalar_sharppy_hinted(lp, false, &mut hint_u),
+                logp_to_v.scalar_sharppy_hinted(lp, false, &mut hint_v),
+            )
+        };
+        if !is_missing(ui, missing) {
+            if weighted {
+                num_u += ui * p;
+                den_u += p;
+            } else {
+                num_u += ui;
+                cnt_u += 1;
+            }
+        }
+        if !is_missing(vi, missing) {
+            if weighted {
+                num_v += vi * p;
+                den_v += p;
+            } else {
+                num_v += vi;
+                cnt_v += 1;
+            }
         }
     }
-    if weights.is_some() {
-        if den == 0.0 || !den.is_finite() {
+
+    let mnu = if weighted {
+        if den_u == 0.0 || !den_u.is_finite() {
             f64::NAN
         } else {
-            num / den
+            num_u / den_u
         }
-    } else if count == 0 {
+    } else if cnt_u == 0 {
         f64::NAN
     } else {
-        num / count as f64
-    }
+        num_u / cnt_u as f64
+    };
+    let mnv = if weighted {
+        if den_v == 0.0 || !den_v.is_finite() {
+            f64::NAN
+        } else {
+            num_v / den_v
+        }
+    } else if cnt_v == 0 {
+        f64::NAN
+    } else {
+        num_v / cnt_v as f64
+    };
+    Some((mnu, mnv))
 }
 
 fn stp_cin_value(mlcape: f64, esrh: f64, ebwd_ms: f64, mllcl: f64, mlcinh: f64) -> f64 {
@@ -151,6 +185,14 @@ pub(crate) fn compute_fast_effective_stp_cin(
         return Ok(None);
     }
 
+    let valid_winds = u
+        .iter()
+        .zip(v.iter())
+        .any(|(&ui, &vi)| !is_missing(ui, missing) && !is_missing(vi, missing));
+    if !valid_winds {
+        return Ok(None);
+    }
+
     let logp: Vec<f64> = pres
         .iter()
         .map(|&p| {
@@ -165,14 +207,6 @@ pub(crate) fn compute_fast_effective_stp_cin(
     let logp_to_u = PreparedInterpolation::new(&logp, u, missing)?;
     let logp_to_v = PreparedInterpolation::new(&logp, v, missing)?;
     let hght_to_logp = PreparedInterpolation::new(hght, &logp, missing)?;
-
-    let valid_winds = u
-        .iter()
-        .zip(v.iter())
-        .any(|(&ui, &vi)| !is_missing(ui, missing) && !is_missing(vi, missing));
-    if !valid_winds {
-        return Ok(None);
-    }
 
     let interp_hght = |p: f64| -> f64 {
         if !p.is_finite() || p <= 0.0 {
@@ -212,21 +246,16 @@ pub(crate) fn compute_fast_effective_stp_cin(
         if !qc_number(effective_bottom, missing) || !qc_number(ptop, missing) {
             return Ok(None);
         }
-        let Some(ps) = arange_desc_1hpa(effective_bottom, ptop) else {
+        let Some((mnu, mnv)) = mean_wind_1hpa_desc(
+            effective_bottom,
+            ptop,
+            true,
+            &logp_to_u,
+            &logp_to_v,
+            missing,
+        ) else {
             return Ok(None);
         };
-        if ps.is_empty() {
-            return Ok(None);
-        }
-        let mut us = Vec::with_capacity(ps.len());
-        let mut vs = Vec::with_capacity(ps.len());
-        for &p in &ps {
-            let (ui, vi) = interp_comp(p);
-            us.push(ui);
-            vs.push(vi);
-        }
-        let mnu = masked_weighted_mean(&us, Some(&ps), missing);
-        let mnv = masked_weighted_mean(&vs, Some(&ps), missing);
         let (ubot, vbot) = interp_comp(effective_bottom);
         let (utop, vtop) = interp_comp(ptop);
         let sru = utop - ubot;
@@ -243,21 +272,11 @@ pub(crate) fn compute_fast_effective_stp_cin(
         if !qc_number(sfc_pres, missing) || !qc_number(p6km, missing) {
             return Ok(None);
         }
-        let Some(ps) = arange_desc_1hpa(sfc_pres, p6km) else {
+        let Some((mnu6, mnv6)) =
+            mean_wind_1hpa_desc(sfc_pres, p6km, false, &logp_to_u, &logp_to_v, missing)
+        else {
             return Ok(None);
         };
-        if ps.is_empty() {
-            return Ok(None);
-        }
-        let mut us = Vec::with_capacity(ps.len());
-        let mut vs = Vec::with_capacity(ps.len());
-        for &p in &ps {
-            let (ui, vi) = interp_comp(p);
-            us.push(ui);
-            vs.push(vi);
-        }
-        let mnu6 = masked_weighted_mean(&us, None, missing);
-        let mnv6 = masked_weighted_mean(&vs, None, missing);
         let (ubot, vbot) = interp_comp(sfc_pres);
         let (utop, vtop) = interp_comp(p6km);
         let shru = utop - ubot;
@@ -315,18 +334,19 @@ pub(crate) fn compute_fast_effective_stp_cin(
         if !plower.is_finite() || !pupper.is_finite() {
             return Ok(None);
         }
-        let ind1 = pres
-            .iter()
-            .enumerate()
-            .filter(|(_, &p)| !is_missing(p, missing) && plower >= p)
-            .map(|(i, _)| i)
-            .min();
-        let ind2 = pres
-            .iter()
-            .enumerate()
-            .filter(|(_, &p)| !is_missing(p, missing) && pupper <= p)
-            .map(|(i, _)| i)
-            .max();
+        let mut ind1: Option<usize> = None;
+        let mut ind2: Option<usize> = None;
+        for (i, &p) in pres.iter().enumerate() {
+            if is_missing(p, missing) {
+                continue;
+            }
+            if ind1.is_none() && plower >= p {
+                ind1 = Some(i);
+            }
+            if pupper <= p {
+                ind2 = Some(i);
+            }
+        }
         let (Some(ind1), Some(ind2)) = (ind1, ind2) else {
             return Ok(None);
         };
@@ -338,27 +358,21 @@ pub(crate) fn compute_fast_effective_stp_cin(
         if ![u1, v1, u2, v2].iter().all(|x| x.is_finite()) {
             return Ok(None);
         }
-        let mut layer_u = Vec::with_capacity(ind2 - ind1 + 3);
-        let mut layer_v = Vec::with_capacity(ind2 - ind1 + 3);
-        layer_u.push(u1);
-        layer_v.push(v1);
+        let mut sru0 = (u1 - stu) * SHARPPY_KTS2MS;
+        let mut srv0 = (v1 - stv) * SHARPPY_KTS2MS;
+        let mut total = 0.0;
         for idx in ind1..=ind2 {
             if !is_missing(u[idx], missing) && !is_missing(v[idx], missing) {
-                layer_u.push(u[idx]);
-                layer_v.push(v[idx]);
+                let sru1 = (u[idx] - stu) * SHARPPY_KTS2MS;
+                let srv1 = (v[idx] - stv) * SHARPPY_KTS2MS;
+                total += sru1 * srv0 - sru0 * srv1;
+                sru0 = sru1;
+                srv0 = srv1;
             }
         }
-        layer_u.push(u2);
-        layer_v.push(v2);
-
-        let mut total = 0.0;
-        for idx in 0..layer_u.len() - 1 {
-            let sru0 = (layer_u[idx] - stu) * SHARPPY_KTS2MS;
-            let srv0 = (layer_v[idx] - stv) * SHARPPY_KTS2MS;
-            let sru1 = (layer_u[idx + 1] - stu) * SHARPPY_KTS2MS;
-            let srv1 = (layer_v[idx + 1] - stv) * SHARPPY_KTS2MS;
-            total += sru1 * srv0 - sru0 * srv1;
-        }
+        let sru_end = (u2 - stu) * SHARPPY_KTS2MS;
+        let srv_end = (v2 - stv) * SHARPPY_KTS2MS;
+        total += sru_end * srv0 - sru0 * srv_end;
         total
     };
 

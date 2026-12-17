@@ -72,3 +72,69 @@ fn statistics_and_circular_envelope_wrap_correctly() {
     assert!((env.2[0].unwrap() - 360.0).abs() < 1e-9);
     assert!((env.4[0].unwrap() - 370.0).abs() < 1e-9);
 }
+
+#[test]
+fn statistics_envelope_and_transect_edge_cases_match_direct_path() {
+    use super::transect::compute_transect_column_with_logp;
+
+    assert!(compute_field_statistics(&[], true).is_none());
+    let zero_tie = compute_field_statistics(&[0.0, -0.0, 2.0], false).unwrap();
+    assert_eq!(zero_tie.0, 3);
+    assert_eq!(zero_tie.7, 0);
+
+    // Reusable buffer in compute_envelope_stats handles empty middle levels cleanly.
+    let sparse_cols = vec![
+        vec![Some(10.0), None, Some(350.0)],
+        vec![Some(20.0), None, Some(10.0)],
+    ];
+    let env = compute_envelope_stats(&sparse_cols, 3, 25.0, 75.0, true);
+    assert_eq!(env.5, vec![2, 0, 2]);
+    assert!(env.0[1].is_none() && env.2[1].is_none() && env.4[1].is_none());
+
+    // Precomputed shared log_pres matches compute_transect_column on valid & partial-missing rows.
+    let pres = [1000.0_f64, 850.0, -9999.0, 700.0];
+    let wspd = [10.0, 20.0, 25.0, 30.0];
+    let wdir = [350.0, 10.0, 180.0, 20.0];
+    let ladder = [800.0_f64.log10()];
+    let mut all_valid = true;
+    let logp: Vec<f64> = pres
+        .iter()
+        .map(|&p| {
+            if p.is_finite() && p > 0.0 {
+                p.log10()
+            } else {
+                all_valid = false;
+                f64::NAN
+            }
+        })
+        .collect();
+    assert!(!all_valid);
+    assert_eq!(
+        compute_transect_column(&pres, &wdir, Some(&wspd), &ladder, true).unwrap(),
+        compute_transect_column_with_logp(
+            &pres,
+            &wdir,
+            Some(&wspd),
+            &ladder,
+            true,
+            Some((&logp, all_valid))
+        )
+        .unwrap()
+    );
+
+    let clean_p = [1000.0_f64, 850.0, 700.0];
+    let clean_logp: Vec<f64> = clean_p.iter().map(|p| p.log10()).collect();
+    let clean_t = [20.0, 10.0, 0.0];
+    assert_eq!(
+        compute_transect_column(&clean_p, &clean_t, None, &ladder, false).unwrap(),
+        compute_transect_column_with_logp(
+            &clean_p,
+            &clean_t,
+            None,
+            &ladder,
+            false,
+            Some((&clean_logp, true))
+        )
+        .unwrap()
+    );
+}

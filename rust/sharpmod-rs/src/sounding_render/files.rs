@@ -24,7 +24,13 @@ impl Image {
     pub(super) fn read(path: &Path, limit: usize) -> Result<Self, ReadError> {
         // A bounded read also catches a file growing after its metadata was read.
         let file = File::open(path).map_err(ReadError::Io)?;
-        let mut data = Vec::new();
+        let hint = file
+            .metadata()
+            .ok()
+            .and_then(|meta| usize::try_from(meta.len()).ok())
+            .unwrap_or(0)
+            .min(limit.saturating_add(1));
+        let mut data = Vec::with_capacity(hint.saturating_add(32));
         file.take(limit as u64 + 1)
             .read_to_end(&mut data)
             .map_err(ReadError::Io)?;

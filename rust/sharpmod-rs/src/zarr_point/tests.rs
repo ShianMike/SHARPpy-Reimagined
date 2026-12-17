@@ -66,3 +66,61 @@ fn archive_failures_allow_grib_fallback_but_cancellation_stops() {
     })
     .unwrap();
 }
+
+#[test]
+fn zarr_planning_decode_and_normalization_cover_f32_edge_and_surface_fast_paths() {
+    Python::initialize();
+    Python::attach(|py| -> PyResult<()> {
+        use pyo3::types::PyBytes;
+
+        let metadata = PyDict::new(py);
+        let chunk_meta = |order: &str, dtype: &str| -> PyResult<Bound<'_, PyDict>> {
+            let d = PyDict::new(py);
+            d.set_item("shape", [5, 7])?;
+            d.set_item("chunks", [3, 4])?;
+            d.set_item("dtype", dtype)?;
+            d.set_item("order", order)?;
+            d.set_item("compressor", py.None())?;
+            d.set_item("filters", Vec::<Py<PyAny>>::new())?;
+            Ok(d)
+        };
+        for mb in [1000, 850, 500] {
+            for var in ["HGT", "TMP", "UGRD", "VGRD", "RH", "VVEL"] {
+                metadata.set_item(
+                    format!("{mb}mb/{var}/{mb}mb/{var}/.zarray"),
+                    chunk_meta("C", "<f8")?,
+                )?;
+            }
+            metadata.set_item(
+                format!("{mb}mb/EXTRA/{mb}mb/.zarray"),
+                chunk_meta("C", "<f8")?,
+            )?;
+        }
+        let plan = hrrr_pressure_plan(py, &metadata)?;
+        assert_eq!(
+            plan.getattr("levels")?.extract::<Vec<f64>>()?,
+            [1000., 850., 500.]
+        );
+
+        let mut f32_bytes = Vec::with_capacity(6 * 4);
+        for v in [10.0f32, 20.0, 30.0, 40.0, 50.0, 60.0] {
+            f32_bytes.extend_from_slice(&v.to_ne_bytes());
+        }
+        let edge_meta = chunk_meta("C", "<f4")?;
+        let val =
+            decode_hrrr_zarr_point(py, PyBytes::new(py, &f32_bytes).as_any(), &edge_meta, 4, 6)?;
+        assert_eq!(val, 60.0);
+
+        let f_order_meta = chunk_meta("F", "<f4")?;
+        let val_f = decode_hrrr_zarr_point(
+            py,
+            PyBytes::new(py, &f32_bytes).as_any(),
+            &f_order_meta,
+            4,
+            5,
+        )?;
+        assert_eq!(val_f, 40.0);
+        Ok(())
+    })
+    .unwrap();
+}

@@ -106,3 +106,56 @@ fn selected_wrf_column_matches_mass_level_conventions_and_preserves_masks() {
     })
     .unwrap();
 }
+
+#[test]
+fn wrf_stagger_handles_fortran_contiguous_and_c_contiguous_2d_arrays() {
+    let _guard = crate::lock_python_backend_test();
+    Python::initialize();
+    Python::attach(|py| -> PyResult<()> {
+        let scope = PyDict::new(py);
+        py.run(
+            &CString::new(
+                r#"
+import numpy as np
+from types import SimpleNamespace
+from sharpmod.tests.test_wrf_workflow import _wrf_dataset
+
+ds = _wrf_dataset()
+class FortranVar:
+    def __init__(self, inner, vals):
+        self._inner = inner
+        self.dims = inner.dims
+        self._vals = vals
+    def isel(self, *args, **kwargs):
+        sel = self._inner.isel(*args, **kwargs)
+        vals = np.asfortranarray(sel.values) if sel.values.ndim >= 2 else sel.values
+        return SimpleNamespace(values=vals)
+
+u_f = FortranVar(ds['U'], ds['U'].values)
+ds_f = {k: ds[k] for k in ds.data_vars}
+ds_f['U'] = u_f
+ds_f['XLAT'] = ds['XLAT']
+ds_f['XLONG'] = ds['XLONG']
+ds_f['Times'] = ds['Times']
+class MapWrap(dict):
+    pass
+"#,
+            )
+            .unwrap(),
+            Some(&scope),
+            Some(&scope),
+        )?;
+        let numpy = PyModule::import(py, "numpy")?;
+        let npy = Npy {
+            float64: numpy.getattr(pyo3::intern!(py, "float64"))?,
+            numpy,
+        };
+        let ds = scope.get_item("ds")?.unwrap();
+        let ds_f = scope.get_item("ds_f")?.unwrap();
+        let c_u = column(&npy, &ds, pyo3::intern!(py, "U"), 0, 1, 1, Some("x"))?.unwrap();
+        let f_u = column(&npy, &ds_f, pyo3::intern!(py, "U"), 0, 1, 1, Some("x"))?.unwrap();
+        assert_eq!(c_u, f_u);
+        Ok(())
+    })
+    .unwrap();
+}

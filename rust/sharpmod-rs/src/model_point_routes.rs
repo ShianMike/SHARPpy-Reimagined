@@ -1,7 +1,7 @@
 //! Point-subset routing uses observed work and the existing NOMADS queue.
 use pyo3::{
     prelude::*,
-    types::{PyDict, PyTuple},
+    types::{PyDict, PyString, PyTuple},
 };
 use std::{
     cell::Cell,
@@ -71,18 +71,21 @@ struct Subsets {
     times: Mutex<HashMap<String, (usize, f64)>>,
 }
 impl Subsets {
-    fn observe(&self, model: String, seconds: f64) {
+    fn observe(&self, model: &str, seconds: f64) {
         let mut times = self.times.lock().unwrap();
-        if !times.contains_key(&model) && times.len() >= 64 {
+        if let Some(value) = times.get_mut(model) {
+            value.1 = if value.0 == 0 {
+                seconds
+            } else {
+                0.75 * value.1 + 0.25 * seconds
+            };
+            value.0 = value.0.saturating_add(1);
+            return;
+        }
+        if times.len() >= 64 {
             times.clear();
         }
-        let value = times.entry(model).or_default();
-        value.1 = if value.0 == 0 {
-            seconds
-        } else {
-            0.75 * value.1 + 0.25 * seconds
-        };
-        value.0 = value.0.saturating_add(1);
+        times.insert(model.to_owned(), (1, seconds));
     }
     fn seconds(&self, model: &str) -> Option<f64> {
         self.times
@@ -113,12 +116,12 @@ fn prefer(bytes: u64, queue: f64, subset: Option<f64>, direct: Option<f64>) -> b
 fn prefer_model_point_subset(
     expected_bytes: u64,
     model: &str,
-    source_url: Option<String>,
+    source_url: Option<&str>,
 ) -> PyResult<bool> {
     let queue = slots().remaining(Duration::from_secs(10)).as_secs_f64();
     let policy = sharpmod_weather::transfer_policy::shared();
     let direct = source_url
-        .and_then(|url| policy.seconds(&url, expected_bytes))
+        .and_then(|url| policy.seconds(url, expected_bytes))
         .map(|network| network + policy.decode_seconds(expected_bytes).unwrap_or(0.));
     Ok(prefer(
         expected_bytes,
@@ -148,8 +151,10 @@ impl ModelPointSubset {
         REQUEST_STARTED.with(|started| started.set(None));
         let result = self.fetch.bind(py).call(args, kwargs)?;
         if let Some(started) = REQUEST_STARTED.with(Cell::take) {
-            let model: String = args.get_item(1)?.getattr("key")?.extract()?;
-            subsets().observe(model, started.elapsed().as_secs_f64());
+            let elapsed = started.elapsed().as_secs_f64();
+            let key_obj = args.get_item(1)?.getattr(pyo3::intern!(py, "key"))?;
+            let model = key_obj.cast::<PyString>()?.to_str()?;
+            subsets().observe(model, elapsed);
         }
         Ok(result)
     }
@@ -178,9 +183,9 @@ mod tests {
     #[test]
     fn warm_cached_subsets_and_single_samples_do_not_claim_network_cost() {
         let history = Subsets::default();
-        history.observe("gfs".into(), 2.);
+        history.observe("gfs", 2.);
         assert!(history.seconds("gfs").is_none());
-        history.observe("gfs".into(), 4.);
+        history.observe("gfs", 4.);
         assert_eq!(history.seconds("gfs"), Some(2.5));
         assert!(history.seconds("hrrr").is_none());
     }

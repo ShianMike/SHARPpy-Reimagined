@@ -11,24 +11,49 @@ const TARGET_VERTICES: usize = 12;
 const MAX_EDIT_ERROR_KM: f64 = 20.0;
 
 pub(super) fn points(shapes: &[IntShape]) -> Option<Vec<[f64; 2]>> {
+    enum Winner<'a> {
+        Borrowed(&'a IntContour),
+        Owned(IntContour),
+    }
+
     // Use one continuous exterior before the display geometry is cut at ±180°.
     // Very wide envelopes still need a seed within the authored longitude limit.
-    let shape = shapes
-        .iter()
-        .flat_map(|shape| {
-            let (min, max) = bounds(&shape[0]);
-            if max.x - min.x >= LON_LIMIT {
-                let center = center_longitude(&shape[0]);
-                let half_span = LON_LIMIT / 2 - 1;
-                clip_to_window(shape, center - half_span, center + half_span)
-            } else if min.y < -LAT_LIMIT || max.y > LAT_LIMIT {
-                clip_to_window(shape, min.x, max.x)
-            } else {
-                vec![shape.clone()]
+    let mut best_area = i64::MIN;
+    let mut winner: Option<Winner<'_>> = None;
+    for shape in shapes {
+        let (min, max) = bounds(&shape[0]);
+        let clip_bounds = if max.x - min.x >= LON_LIMIT {
+            let center = center_longitude(&shape[0]);
+            let half_span = LON_LIMIT / 2 - 1;
+            Some((center - half_span, center + half_span))
+        } else if min.y < -LAT_LIMIT || max.y > LAT_LIMIT {
+            Some((min.x, max.x))
+        } else {
+            None
+        };
+        if let Some((west, east)) = clip_bounds {
+            for piece in clip_to_window(shape, west, east) {
+                let Some(exterior) = piece.into_iter().next() else {
+                    continue;
+                };
+                let area = -exterior.area_two();
+                if winner.is_none() || area >= best_area {
+                    best_area = area;
+                    winner = Some(Winner::Owned(exterior));
+                }
             }
-        })
-        .max_by_key(|shape| -shape[0].area_two())?;
-    let mut ring = shape.into_iter().next()?;
+        } else {
+            let area = -shape[0].area_two();
+            if winner.is_none() || area >= best_area {
+                best_area = area;
+                winner = Some(Winner::Borrowed(&shape[0]));
+            }
+        }
+    }
+    let mut ring = match winner? {
+        Winner::Borrowed(contour) => contour.clone(),
+        Winner::Owned(contour) => contour,
+    };
     let start = (0..ring.len()).min_by_key(|&i| (ring[i].x, ring[i].y))?;
     ring.rotate_left(start);
 

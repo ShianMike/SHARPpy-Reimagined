@@ -7724,13 +7724,25 @@ fn fetch_selects_in_tolerance_runner_up_on_dqf_admission_refusal_without_mislabe
     );
 }
 
+#[derive(Clone, Default)]
+enum EdgeAxisIndex {
+    #[default]
+    Auto,
+    BTreeV1,
+    FixedArray {
+        extra_trailing_chunk: Option<(Vec<u8>, u64)>,
+    },
+    ExtensibleArray,
+    BTreeV2,
+}
+
 struct EdgeAxisSpec {
     len: usize,
     dtype: Vec<u8>,
     payload: Vec<u8>,
     filters: Vec<(u16, Vec<u32>)>,
     unallocated_contiguous: bool,
-    btree_v1: bool,
+    index: EdgeAxisIndex,
     declared_filtered_size: Option<u64>,
 }
 
@@ -7866,51 +7878,211 @@ fn build_edge_case_goes_hdf5(x: EdgeAxisSpec, y: EdgeAxisSpec, cmi: EdgeCmiSpec)
         ];
         if spec.unallocated_contiguous {
             msgs.push(layout_contig(u64::MAX, 0));
-        } else if spec.btree_v1 {
-            let chunk_addr = push_blob(buf, &spec.payload);
-            let stored_len = spec
-                .declared_filtered_size
-                .unwrap_or(spec.payload.len() as u64);
-            let elem_size = u32::from_le_bytes(spec.dtype[4..8].try_into().unwrap());
-            let mut tree = Vec::with_capacity(8 + 16 + 24 + 8 + 24);
-            tree.extend_from_slice(b"TREE");
-            tree.push(1);
-            tree.push(0);
-            tree.extend_from_slice(&1_u16.to_le_bytes());
-            tree.extend_from_slice(&u64::MAX.to_le_bytes());
-            tree.extend_from_slice(&u64::MAX.to_le_bytes());
-            tree.extend_from_slice(&(stored_len as u32).to_le_bytes());
-            tree.extend_from_slice(&0_u32.to_le_bytes());
-            tree.extend_from_slice(&0_u64.to_le_bytes());
-            tree.extend_from_slice(&0_u64.to_le_bytes());
-            tree.extend_from_slice(&chunk_addr.to_le_bytes());
-            tree.extend_from_slice(&[0_u8; 24]);
-            let tree_addr = push_blob(buf, &tree);
-
-            let mut p = vec![3, 2, 2];
-            p.extend_from_slice(&tree_addr.to_le_bytes());
-            p.extend_from_slice(&(spec.len as u32).to_le_bytes());
-            p.extend_from_slice(&elem_size.to_le_bytes());
-            msgs.push(ohdr_msg(0x08, &p));
-            if !spec.filters.is_empty() {
-                msgs.push(filter_pipeline_msg(&spec.filters));
-            }
-        } else if !spec.filters.is_empty() {
-            let chunk_addr = push_blob(buf, &spec.payload);
-            let stored_len = spec
-                .declared_filtered_size
-                .unwrap_or(spec.payload.len() as u64);
-            let mut p = vec![4, 2, 0x02, 1, 4];
-            p.extend_from_slice(&(spec.len as u32).to_le_bytes());
-            p.push(1);
-            p.extend_from_slice(&stored_len.to_le_bytes());
-            p.extend_from_slice(&0_u32.to_le_bytes());
-            p.extend_from_slice(&chunk_addr.to_le_bytes());
-            msgs.push(ohdr_msg(0x08, &p));
-            msgs.push(filter_pipeline_msg(&spec.filters));
         } else {
-            let addr = push_blob(buf, &spec.payload);
-            msgs.push(layout_contig(addr, spec.payload.len()));
+            let stored_len = spec
+                .declared_filtered_size
+                .unwrap_or(spec.payload.len() as u64);
+            match &spec.index {
+                EdgeAxisIndex::BTreeV1 => {
+                    let chunk_addr = push_blob(buf, &spec.payload);
+                    let elem_size = u32::from_le_bytes(spec.dtype[4..8].try_into().unwrap());
+                    let mut tree = Vec::with_capacity(8 + 16 + 24 + 8 + 24);
+                    tree.extend_from_slice(b"TREE");
+                    tree.push(1);
+                    tree.push(0);
+                    tree.extend_from_slice(&1_u16.to_le_bytes());
+                    tree.extend_from_slice(&u64::MAX.to_le_bytes());
+                    tree.extend_from_slice(&u64::MAX.to_le_bytes());
+                    tree.extend_from_slice(&(stored_len as u32).to_le_bytes());
+                    tree.extend_from_slice(&0_u32.to_le_bytes());
+                    tree.extend_from_slice(&0_u64.to_le_bytes());
+                    tree.extend_from_slice(&0_u64.to_le_bytes());
+                    tree.extend_from_slice(&chunk_addr.to_le_bytes());
+                    tree.extend_from_slice(&[0_u8; 24]);
+                    let tree_addr = push_blob(buf, &tree);
+
+                    let mut p = vec![3, 2, 2];
+                    p.extend_from_slice(&tree_addr.to_le_bytes());
+                    p.extend_from_slice(&(spec.len as u32).to_le_bytes());
+                    p.extend_from_slice(&elem_size.to_le_bytes());
+                    msgs.push(ohdr_msg(0x08, &p));
+                    if !spec.filters.is_empty() {
+                        msgs.push(filter_pipeline_msg(&spec.filters));
+                    }
+                }
+                EdgeAxisIndex::FixedArray {
+                    extra_trailing_chunk,
+                } => {
+                    let is_filtered = !spec.filters.is_empty();
+                    let entry_size: u8 = if is_filtered { 16 } else { 8 };
+                    let client_id: u8 = u8::from(is_filtered);
+                    let entries = if let Some((extra_payload, extra_sz)) = extra_trailing_chunk {
+                        let extra_addr = push_blob(buf, extra_payload);
+                        vec![
+                            (u64::MAX, 0_u32, 0_u32),
+                            (extra_addr, *extra_sz as u32, 0_u32),
+                        ]
+                    } else {
+                        let chunk_addr = push_blob(buf, &spec.payload);
+                        vec![(chunk_addr, stored_len as u32, 0_u32)]
+                    };
+                    let fahd_addr = push_blob(buf, &[0_u8; 28]);
+                    let mut fadb = Vec::new();
+                    fadb.extend_from_slice(b"FADB");
+                    fadb.push(0);
+                    fadb.push(client_id);
+                    fadb.extend_from_slice(&fahd_addr.to_le_bytes());
+                    for (addr, sz, mask) in &entries {
+                        fadb.extend_from_slice(&addr.to_le_bytes());
+                        if is_filtered {
+                            fadb.extend_from_slice(&sz.to_le_bytes());
+                            fadb.extend_from_slice(&mask.to_le_bytes());
+                        }
+                    }
+                    let fadb_csum = jenkins_lookup3(&fadb);
+                    fadb.extend_from_slice(&fadb_csum.to_le_bytes());
+                    let fadb_addr = push_blob(buf, &fadb);
+
+                    let mut fahd = Vec::with_capacity(28);
+                    fahd.extend_from_slice(b"FAHD");
+                    fahd.push(0);
+                    fahd.push(client_id);
+                    fahd.push(entry_size);
+                    fahd.push(0);
+                    fahd.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+                    fahd.extend_from_slice(&fadb_addr.to_le_bytes());
+                    let fahd_csum = jenkins_lookup3(&fahd);
+                    fahd.extend_from_slice(&fahd_csum.to_le_bytes());
+                    let fahd_off = fahd_addr as usize;
+                    buf[fahd_off..fahd_off + 28].copy_from_slice(&fahd);
+
+                    let mut p = vec![4, 2, 0, 1, 4];
+                    p.extend_from_slice(&(spec.len as u32).to_le_bytes());
+                    p.push(3);
+                    p.push(0);
+                    p.extend_from_slice(&fahd_addr.to_le_bytes());
+                    msgs.push(ohdr_msg(0x08, &p));
+                    if is_filtered {
+                        msgs.push(filter_pipeline_msg(&spec.filters));
+                    }
+                }
+                EdgeAxisIndex::ExtensibleArray => {
+                    let is_filtered = !spec.filters.is_empty();
+                    let entry_size: u8 = if is_filtered { 16 } else { 8 };
+                    let client_id: u8 = u8::from(is_filtered);
+                    let chunk_addr = push_blob(buf, &spec.payload);
+                    let eahd_len = 12 + 6 * 8 + 8 + 4;
+                    let eahd_addr = push_blob(buf, &vec![0_u8; eahd_len]);
+
+                    let mut eaib = Vec::new();
+                    eaib.extend_from_slice(b"EAIB");
+                    eaib.push(0);
+                    eaib.push(client_id);
+                    eaib.extend_from_slice(&eahd_addr.to_le_bytes());
+                    eaib.extend_from_slice(&chunk_addr.to_le_bytes());
+                    if is_filtered {
+                        eaib.extend_from_slice(&(stored_len as u32).to_le_bytes());
+                        eaib.extend_from_slice(&0_u32.to_le_bytes());
+                    }
+                    for _ in 0..4 {
+                        eaib.extend_from_slice(&u64::MAX.to_le_bytes());
+                    }
+                    let eaib_csum = jenkins_lookup3(&eaib);
+                    eaib.extend_from_slice(&eaib_csum.to_le_bytes());
+                    let eaib_addr = push_blob(buf, &eaib);
+
+                    let mut eahd = Vec::with_capacity(eahd_len);
+                    eahd.extend_from_slice(b"EAHD");
+                    eahd.push(0);
+                    eahd.push(client_id);
+                    eahd.push(entry_size);
+                    eahd.push(4);
+                    eahd.push(1);
+                    eahd.push(2);
+                    eahd.push(2);
+                    eahd.push(2);
+                    for stat in [0_u64, 0, 0, 0, 0, 1] {
+                        eahd.extend_from_slice(&stat.to_le_bytes());
+                    }
+                    eahd.extend_from_slice(&eaib_addr.to_le_bytes());
+                    let eahd_csum = jenkins_lookup3(&eahd);
+                    eahd.extend_from_slice(&eahd_csum.to_le_bytes());
+                    let eahd_off = eahd_addr as usize;
+                    buf[eahd_off..eahd_off + eahd_len].copy_from_slice(&eahd);
+
+                    let mut p = vec![4, 2, 0, 1, 4];
+                    p.extend_from_slice(&(spec.len as u32).to_le_bytes());
+                    p.extend_from_slice(&[4, 4, 1, 2, 2, 2]);
+                    p.extend_from_slice(&eahd_addr.to_le_bytes());
+                    msgs.push(ohdr_msg(0x08, &p));
+                    if is_filtered {
+                        msgs.push(filter_pipeline_msg(&spec.filters));
+                    }
+                }
+                EdgeAxisIndex::BTreeV2 => {
+                    let is_filtered = !spec.filters.is_empty();
+                    let btree_type: u8 = if is_filtered { 11 } else { 10 };
+                    let record_size: usize = if is_filtered { 24 } else { 16 };
+                    let node_size: usize = 512;
+                    let chunk_addr = push_blob(buf, &spec.payload);
+
+                    let mut btlf = Vec::with_capacity(node_size);
+                    btlf.extend_from_slice(b"BTLF");
+                    btlf.push(0);
+                    btlf.push(btree_type);
+                    btlf.extend_from_slice(&chunk_addr.to_le_bytes());
+                    if is_filtered {
+                        btlf.extend_from_slice(&(stored_len as u32).to_le_bytes());
+                        btlf.extend_from_slice(&0_u32.to_le_bytes());
+                    }
+                    btlf.extend_from_slice(&0_u64.to_le_bytes());
+                    let btlf_csum = jenkins_lookup3(&btlf);
+                    btlf.extend_from_slice(&btlf_csum.to_le_bytes());
+                    btlf.resize(node_size, 0);
+                    let btlf_addr = push_blob(buf, &btlf);
+
+                    let mut bthd = Vec::with_capacity(38);
+                    bthd.extend_from_slice(b"BTHD");
+                    bthd.push(0);
+                    bthd.push(btree_type);
+                    bthd.extend_from_slice(&(node_size as u32).to_le_bytes());
+                    bthd.extend_from_slice(&(record_size as u16).to_le_bytes());
+                    bthd.extend_from_slice(&0_u16.to_le_bytes());
+                    bthd.push(100);
+                    bthd.push(40);
+                    bthd.extend_from_slice(&btlf_addr.to_le_bytes());
+                    bthd.extend_from_slice(&1_u16.to_le_bytes());
+                    bthd.extend_from_slice(&1_u64.to_le_bytes());
+                    let bthd_csum = jenkins_lookup3(&bthd);
+                    bthd.extend_from_slice(&bthd_csum.to_le_bytes());
+                    let bthd_addr = push_blob(buf, &bthd);
+
+                    let mut p = vec![4, 2, 0, 1, 4];
+                    p.extend_from_slice(&(spec.len as u32).to_le_bytes());
+                    p.push(5);
+                    p.extend_from_slice(&[0_u8; 6]);
+                    p.extend_from_slice(&bthd_addr.to_le_bytes());
+                    msgs.push(ohdr_msg(0x08, &p));
+                    if is_filtered {
+                        msgs.push(filter_pipeline_msg(&spec.filters));
+                    }
+                }
+                EdgeAxisIndex::Auto if !spec.filters.is_empty() => {
+                    let chunk_addr = push_blob(buf, &spec.payload);
+                    let mut p = vec![4, 2, 0x02, 1, 4];
+                    p.extend_from_slice(&(spec.len as u32).to_le_bytes());
+                    p.push(1);
+                    p.extend_from_slice(&stored_len.to_le_bytes());
+                    p.extend_from_slice(&0_u32.to_le_bytes());
+                    p.extend_from_slice(&chunk_addr.to_le_bytes());
+                    msgs.push(ohdr_msg(0x08, &p));
+                    msgs.push(filter_pipeline_msg(&spec.filters));
+                }
+                EdgeAxisIndex::Auto => {
+                    let addr = push_blob(buf, &spec.payload);
+                    msgs.push(layout_contig(addr, spec.payload.len()));
+                }
+            }
         }
         let ohdr = build_ohdr(&msgs);
         push_blob(buf, &ohdr)
@@ -8042,7 +8214,7 @@ fn unsigned_cmi_fill_value_renders_transparent_without_dqf() {
             payload: x_raw.clone(),
             filters: Vec::new(),
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeAxisSpec {
@@ -8051,7 +8223,7 @@ fn unsigned_cmi_fill_value_renders_transparent_without_dqf() {
             payload: y_raw.clone(),
             filters: Vec::new(),
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeCmiSpec {
@@ -8090,7 +8262,7 @@ fn unsigned_cmi_fill_value_renders_transparent_without_dqf() {
             payload: x_raw,
             filters: Vec::new(),
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeAxisSpec {
@@ -8099,7 +8271,7 @@ fn unsigned_cmi_fill_value_renders_transparent_without_dqf() {
             payload: y_raw,
             filters: Vec::new(),
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeCmiSpec {
@@ -8131,7 +8303,7 @@ fn unallocated_giant_contiguous_axis_rejected_before_allocation() {
             payload: Vec::new(),
             filters: Vec::new(),
             unallocated_contiguous: true,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeAxisSpec {
@@ -8140,7 +8312,7 @@ fn unallocated_giant_contiguous_axis_rejected_before_allocation() {
             payload: Vec::new(),
             filters: Vec::new(),
             unallocated_contiguous: true,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeCmiSpec {
@@ -8197,7 +8369,7 @@ fn chunked_1d_axis_with_szip_deflate_chain_rejected_before_read() {
                 (FILTER_NBIT, vec![]),
             ],
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeAxisSpec {
@@ -8206,7 +8378,7 @@ fn chunked_1d_axis_with_szip_deflate_chain_rejected_before_read() {
             payload: y_raw.clone(),
             filters: Vec::new(),
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeCmiSpec {
@@ -8236,7 +8408,7 @@ fn chunked_1d_axis_with_szip_deflate_chain_rejected_before_read() {
                 (FILTER_DEFLATE, vec![6]),
             ],
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeAxisSpec {
@@ -8245,7 +8417,7 @@ fn chunked_1d_axis_with_szip_deflate_chain_rejected_before_read() {
             payload: y_raw,
             filters: Vec::new(),
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeCmiSpec {
@@ -8322,7 +8494,7 @@ fn large_goes_file_with_shuffled_1d_axes_renders_cleanly() {
             payload: x_z.clone(),
             filters: filters.clone(),
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeAxisSpec {
@@ -8331,7 +8503,7 @@ fn large_goes_file_with_shuffled_1d_axes_renders_cleanly() {
             payload: y_z.clone(),
             filters: filters.clone(),
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeCmiSpec {
@@ -8356,7 +8528,7 @@ fn large_goes_file_with_shuffled_1d_axes_renders_cleanly() {
             payload: x_z,
             filters: filters.clone(),
             unallocated_contiguous: false,
-            btree_v1: true,
+            index: EdgeAxisIndex::BTreeV1,
             declared_filtered_size: None,
         },
         EdgeAxisSpec {
@@ -8365,7 +8537,7 @@ fn large_goes_file_with_shuffled_1d_axes_renders_cleanly() {
             payload: y_z,
             filters,
             unallocated_contiguous: false,
-            btree_v1: true,
+            index: EdgeAxisIndex::BTreeV1,
             declared_filtered_size: None,
         },
         EdgeCmiSpec {
@@ -8389,7 +8561,7 @@ fn large_goes_file_with_shuffled_1d_axes_renders_cleanly() {
             payload: vec![0_u8; 4],
             filters: vec![(FILTER_SHUFFLE, vec![8])],
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: Some((16 * 1024 * 1024 + 1) as u64),
         },
         EdgeAxisSpec {
@@ -8398,7 +8570,7 @@ fn large_goes_file_with_shuffled_1d_axes_renders_cleanly() {
             payload: y_raw,
             filters: Vec::new(),
             unallocated_contiguous: false,
-            btree_v1: false,
+            index: EdgeAxisIndex::Auto,
             declared_filtered_size: None,
         },
         EdgeCmiSpec {
@@ -8416,4 +8588,222 @@ fn large_goes_file_with_shuffled_1d_axes_renders_cleanly() {
         err.contains("GOES fixed-grid coordinate axis filter exceeds safety limit"),
         "unexpected error for oversized shuffle chunk: {err}"
     );
+}
+
+#[test]
+fn chunked_1d_axes_fixed_array_extensible_array_and_btree_v2_are_verified() {
+    use flate2::{write::ZlibEncoder, Compression};
+    use hdf5_reader::checksum::jenkins_lookup3;
+    use hdf5_reader::messages::filter_pipeline::{
+        FILTER_DEFLATE, FILTER_NBIT, FILTER_SHUFFLE, FILTER_SZIP,
+    };
+    use std::io::Write;
+
+    let shuffle_and_deflate = |raw: &[u8], elem_size: usize| -> Vec<u8> {
+        let n_elems = raw.len() / elem_size;
+        let mut shuffled = vec![0_u8; raw.len()];
+        for byte_idx in 0..elem_size {
+            let dst = byte_idx * n_elems;
+            for elem in 0..n_elems {
+                shuffled[dst + elem] = raw[elem * elem_size + byte_idx];
+            }
+        }
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&shuffled).unwrap();
+        encoder.finish().unwrap()
+    };
+    let pad_hdf5_eof = |h5: &mut Vec<u8>, target_len: usize| {
+        if h5.len() < target_len {
+            h5.resize(target_len, 0);
+            let eof = h5.len() as u64;
+            h5[28..36].copy_from_slice(&eof.to_le_bytes());
+            let csum = jenkins_lookup3(&h5[..44]);
+            h5[44..48].copy_from_slice(&csum.to_le_bytes());
+        }
+    };
+
+    let ny = 32_usize;
+    let nx = 32_usize;
+    let x_raw: Vec<u8> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    let y_raw: Vec<u8> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    let x_z = shuffle_and_deflate(&x_raw, 8);
+    let y_z = shuffle_and_deflate(&y_raw, 8);
+    let filters = vec![(FILTER_SHUFFLE, vec![8]), (FILTER_DEFLATE, vec![6])];
+    let cmi_payload: Vec<u8> = (0..ny * nx).flat_map(|_| 500_i16.to_le_bytes()).collect();
+    let bounds = Bounds {
+        west: -78.0,
+        east: -72.0,
+        south: 30.0,
+        north: 40.0,
+    };
+
+    let mut h5_ref = build_edge_case_goes_hdf5(
+        EdgeAxisSpec {
+            len: nx,
+            dtype: test_f64_dt_le(),
+            payload: x_z.clone(),
+            filters: filters.clone(),
+            unallocated_contiguous: false,
+            index: EdgeAxisIndex::Auto,
+            declared_filtered_size: None,
+        },
+        EdgeAxisSpec {
+            len: ny,
+            dtype: test_f64_dt_le(),
+            payload: y_z.clone(),
+            filters: filters.clone(),
+            unallocated_contiguous: false,
+            index: EdgeAxisIndex::Auto,
+            declared_filtered_size: None,
+        },
+        EdgeCmiSpec {
+            dtype: test_int_dt_le(2, false),
+            fill_raw: u16::MAX.to_le_bytes().to_vec(),
+            unsigned_attr: false,
+            scale: 0.001,
+            offset: 0.0,
+            payload: cmi_payload.clone(),
+        },
+    );
+    pad_hdf5_eof(&mut h5_ref, 17 * 1024 * 1024 + 64);
+    let (png_ref, cov_ref, _) = render_goes_frame(&h5_ref, bounds, "visible", 256).unwrap();
+
+    for index in [
+        EdgeAxisIndex::FixedArray {
+            extra_trailing_chunk: None,
+        },
+        EdgeAxisIndex::ExtensibleArray,
+        EdgeAxisIndex::BTreeV2,
+    ] {
+        let mut h5 = build_edge_case_goes_hdf5(
+            EdgeAxisSpec {
+                len: nx,
+                dtype: test_f64_dt_le(),
+                payload: x_z.clone(),
+                filters: filters.clone(),
+                unallocated_contiguous: false,
+                index: index.clone(),
+                declared_filtered_size: None,
+            },
+            EdgeAxisSpec {
+                len: ny,
+                dtype: test_f64_dt_le(),
+                payload: y_z.clone(),
+                filters: filters.clone(),
+                unallocated_contiguous: false,
+                index,
+                declared_filtered_size: None,
+            },
+            EdgeCmiSpec {
+                dtype: test_int_dt_le(2, false),
+                fill_raw: u16::MAX.to_le_bytes().to_vec(),
+                unsigned_attr: false,
+                scale: 0.001,
+                offset: 0.0,
+                payload: cmi_payload.clone(),
+            },
+        );
+        pad_hdf5_eof(&mut h5, 17 * 1024 * 1024 + 64);
+        let (png, cov, _) = render_goes_frame(&h5, bounds, "visible", 256).unwrap();
+        assert_eq!(png, png_ref);
+        assert!((cov - cov_ref).abs() < 1e-6);
+    }
+
+    // FixedArray bypass regression: `num_entries = 2 > num_chunks = 1` with an undefined slot 0
+    // and an uninspected trailing slot 1 (`FILTER_SZIP + FILTER_NBIT` or oversized `FILTER_SHUFFLE`)
+    // must be rejected before decode.
+    for (bad_filters, extra_sz) in [
+        (
+            vec![
+                (FILTER_SZIP, vec![128 | 8, 16, 8, 16]),
+                (FILTER_NBIT, vec![]),
+            ],
+            4_u64,
+        ),
+        (
+            vec![(FILTER_SHUFFLE, vec![8])],
+            (16 * 1024 * 1024 + 1) as u64,
+        ),
+    ] {
+        let h5_fa_bypass = build_edge_case_goes_hdf5(
+            EdgeAxisSpec {
+                len: nx,
+                dtype: test_int_dt_le(1, false),
+                payload: Vec::new(),
+                filters: bad_filters,
+                unallocated_contiguous: false,
+                index: EdgeAxisIndex::FixedArray {
+                    extra_trailing_chunk: Some((vec![0_u8; 4], extra_sz)),
+                },
+                declared_filtered_size: None,
+            },
+            EdgeAxisSpec {
+                len: ny,
+                dtype: test_f64_dt_le(),
+                payload: y_raw.clone(),
+                filters: Vec::new(),
+                unallocated_contiguous: false,
+                index: EdgeAxisIndex::Auto,
+                declared_filtered_size: None,
+            },
+            EdgeCmiSpec {
+                dtype: test_int_dt_le(2, false),
+                fill_raw: u16::MAX.to_le_bytes().to_vec(),
+                unsigned_attr: false,
+                scale: 0.001,
+                offset: 0.0,
+                payload: cmi_payload.clone(),
+            },
+        );
+        let err = render_goes_frame(&h5_fa_bypass, bounds, "visible", 256).unwrap_err();
+        assert!(
+            err.contains("GOES fixed-grid coordinate axis filter pipeline exceeds safety limit"),
+            "unexpected error for FixedArray extra-entry bypass: {err}"
+        );
+    }
+
+    for bad_index in [EdgeAxisIndex::ExtensibleArray, EdgeAxisIndex::BTreeV2] {
+        let h5_bad = build_edge_case_goes_hdf5(
+            EdgeAxisSpec {
+                len: nx,
+                dtype: test_int_dt_le(1, false),
+                payload: vec![0_u8; 4],
+                filters: vec![
+                    (FILTER_SZIP, vec![128 | 8, 16, 8, 16]),
+                    (FILTER_NBIT, vec![]),
+                ],
+                unallocated_contiguous: false,
+                index: bad_index,
+                declared_filtered_size: None,
+            },
+            EdgeAxisSpec {
+                len: ny,
+                dtype: test_f64_dt_le(),
+                payload: y_raw.clone(),
+                filters: Vec::new(),
+                unallocated_contiguous: false,
+                index: EdgeAxisIndex::Auto,
+                declared_filtered_size: None,
+            },
+            EdgeCmiSpec {
+                dtype: test_int_dt_le(2, false),
+                fill_raw: u16::MAX.to_le_bytes().to_vec(),
+                unsigned_attr: false,
+                scale: 0.001,
+                offset: 0.0,
+                payload: cmi_payload.clone(),
+            },
+        );
+        let err = render_goes_frame(&h5_bad, bounds, "visible", 256).unwrap_err();
+        assert!(
+            err.contains("GOES fixed-grid coordinate axis filter pipeline exceeds safety limit"),
+            "unexpected error for malicious 1-D axis index: {err}"
+        );
+    }
 }

@@ -369,6 +369,9 @@ fn inspect_fixed_array_2d(
     let Ok(num_entries) = usize::try_from(num_entries_u64) else {
         return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
     };
+    if num_entries != dataset_chunks {
+        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
+    }
     let entries_per_page = if page_bits == 0 {
         None
     } else {
@@ -1079,11 +1082,12 @@ fn scan_fixed_array_linear_range(
         while cur < end_idx {
             let page_idx = cur / per_page;
             let within_start = cur % per_page;
-            let entries_in_page = if page_idx + 1 == num_pages && fa.num_entries % per_page != 0 {
-                fa.num_entries % per_page
-            } else {
-                per_page
-            };
+            let entries_in_page =
+                if page_idx + 1 == num_pages && !fa.num_entries.is_multiple_of(per_page) {
+                    fa.num_entries % per_page
+                } else {
+                    per_page
+                };
             let take = (end_idx - cur)
                 .min(entries_in_page - within_start)
                 .min(MAX_SLICE_ENTRIES);
@@ -1141,6 +1145,7 @@ fn inspect_fixed_array_region_filter_scratch_2d(
     offset_size: u8,
     length_size: u8,
     shape: &[u64],
+    cy: u64,
     cx: u64,
     first_chunk: [u64; 2],
     last_chunk: [u64; 2],
@@ -1152,7 +1157,17 @@ fn inspect_fixed_array_region_filter_scratch_2d(
         Ok(None) => return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer),
         Err(failed) => return failed,
     };
+    let chunks_per_col = shape[0].div_ceil(cy);
     let chunks_per_row = shape[1].div_ceil(cx);
+    let Some(expected_entries) = chunks_per_col
+        .checked_mul(chunks_per_row)
+        .and_then(|n| usize::try_from(n).ok())
+    else {
+        return RegionFilterInspection::ReaderUnsupported;
+    };
+    if fa.num_entries != expected_entries {
+        return RegionFilterInspection::ReaderUnsupported;
+    }
     let Some(max_linear_u64) = last_chunk[0]
         .checked_mul(chunks_per_row)
         .and_then(|r| r.checked_add(last_chunk[1]))
@@ -1934,6 +1949,7 @@ pub(super) fn inspect_dataset_region_chunk_filter_scratch(
                     sb.offset_size,
                     sb.length_size,
                     shape,
+                    cy_u64,
                     cx_u64,
                     first_chunk,
                     last_chunk,
@@ -2335,7 +2351,7 @@ fn inspect_fixed_array_filter_scratch_1d(
         Ok(None) => return RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer),
         Err(failed) => return failed,
     };
-    if fa.num_entries < num_chunks {
+    if fa.num_entries != num_chunks {
         return RegionFilterInspection::ReaderUnsupported;
     }
     if fa.num_entries > MAX_VERIFIED_BTREE_RECORDS {
@@ -2481,7 +2497,7 @@ pub(super) fn verify_1d_axis_filters(
                         *address,
                         sb.offset_size,
                         sb.length_size,
-                        &shape,
+                        shape,
                         dataset.max_dims(),
                         &chunks,
                         Some((&[0_u64], &[last_chunk])),

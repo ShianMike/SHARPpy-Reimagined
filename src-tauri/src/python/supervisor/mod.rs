@@ -29,7 +29,8 @@ use crate::error::{BackendError, BridgeFailure, RequestPhase};
 use crate::events::StatusSink;
 use crate::python::launcher::ProcessLauncher;
 use crate::python::protocol::{
-    decode_payload, encode_request, Envelope, ErrorPayload, HelloResult, PROTOCOL_VERSION,
+    decode_payload, encode_request_ref, Envelope, ErrorPayload, HelloResult, RawPayload,
+    PROTOCOL_VERSION,
 };
 
 /// Timeouts and restart policy. `default()` holds the production values.
@@ -82,7 +83,7 @@ enum ChildEvent {
     PingFailed,
 }
 
-type Reply = Result<Value, BridgeFailure>;
+type Reply = Result<RawPayload, BridgeFailure>;
 
 struct Pending {
     tx: oneshot::Sender<Reply>,

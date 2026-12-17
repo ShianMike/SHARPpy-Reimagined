@@ -5,7 +5,6 @@
 //! Rust is the trust boundary in front of the webview: every payload is
 //! checked with `validate` before it is returned.
 
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 use crate::dto::checks::{check_lat_lon, check_opt_text, check_text};
@@ -131,8 +130,8 @@ impl OpenSoundingRequest {
                 check_text("fileName", file_name, 1, 255)?;
                 if content_base64.is_empty()
                     || content_base64.len() > MAX_UPLOAD_BASE64
-                    || base64::engine::general_purpose::STANDARD
-                        .decode(content_base64)
+                    || base64_simd::STANDARD
+                        .decode_to_vec(content_base64)
                         .map_or(true, |data| data.len() > 5 * 1024 * 1024)
                 {
                     return Err("the file must be 1 byte to 5 MiB".into());
@@ -373,6 +372,20 @@ pub struct RenderResult {
     pub height: u32,
     pub byte_length: u64,
     pub png_base64: String,
+}
+
+/// Borrowed view of [`RenderResult`] that avoids copying `png_base64` before base64 decoding.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BorrowedRenderResult<'a> {
+    pub sounding_id: String,
+    pub parcel: RenderParcel,
+    pub image_mode: ImageMode,
+    pub width: u32,
+    pub height: u32,
+    pub byte_length: u64,
+    #[serde(borrow)]
+    pub png_base64: std::borrow::Cow<'a, str>,
 }
 
 #[cfg(test)]

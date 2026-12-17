@@ -118,6 +118,16 @@ pub fn health(
 
 const SHRF_FIXED: usize = 12;
 
+/// Decodes canonical standard base64 with SIMD acceleration, falling back to
+/// `base64` only on malformed input to preserve byte-offset error diagnostics.
+pub(crate) fn decode_standard_base64(encoded: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    use base64::Engine as _;
+    match base64_simd::STANDARD.decode_to_vec(encoded) {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => base64::engine::general_purpose::STANDARD.decode(encoded),
+    }
+}
+
 /// Decode into one binary frame; return its body offset for the caller's validation.
 pub fn shrf_frame<H: serde::Serialize>(
     header: &H,
@@ -174,7 +184,22 @@ mod tests {
                     shrf_frame(&"雷", &invalid).unwrap_err(),
                     format!("base64: {expected}")
                 );
+                assert_eq!(decode_standard_base64(&invalid).unwrap_err(), expected);
             }
+        }
+        for len in 0..=131 {
+            let slice = &data[..len];
+            let encoded = STANDARD.encode(slice);
+            assert_eq!(decode_standard_base64(&encoded).unwrap(), slice);
+        }
+        for noncanonical in [
+            "!", "A", "AQ", "AQI", "AQ===", "AQ==AA==", "AA=A", "AB==", "AAB=", "AQID\n",
+        ] {
+            assert_eq!(
+                decode_standard_base64(noncanonical).unwrap_err(),
+                STANDARD.decode(noncanonical).unwrap_err(),
+                "{noncanonical:?}"
+            );
         }
     }
 

@@ -11,7 +11,7 @@
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
+pub use super::sounding_render_ops::OP_RENDER;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
@@ -20,16 +20,14 @@ use crate::dto::analysis::SoundingAnalysis;
 use crate::dto::checks::check_text;
 use crate::dto::models::{ModelCatalog, ModelStatus};
 use crate::dto::sounding_progress::SoundingProgress;
-use crate::dto::soundings::{
-    ImageMode, OpenSoundingRequest, RenderParcel, RenderResult, SoundingColorStyle, SoundingSummary,
-};
+use crate::dto::soundings::{OpenSoundingRequest, SoundingSummary};
 use crate::dto::wrf::WrfFile;
 use crate::error::{BackendError, BridgeFailure, ErrorCode, ErrorContext, PYTHON_PROVIDER};
+use crate::python::protocol::{decode_payload_borrowed, RawPayload};
 
 pub const OP_MODELS: &str = "get_model_catalog";
 pub const OP_OPEN: &str = "open_sounding";
 pub const OP_ANALYSIS: &str = "get_sounding_analysis";
-pub const OP_RENDER: &str = "render_sounding";
 
 const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
 const MODELS_TTL: Duration = Duration::from_secs(600);
@@ -37,8 +35,6 @@ const OPEN_OBSERVED_TIMEOUT: Duration = Duration::from_secs(90);
 const OPEN_MODEL_TIMEOUT: Duration = Duration::from_secs(300);
 const OPEN_FILE_TIMEOUT: Duration = Duration::from_secs(60);
 const ANALYSIS_TIMEOUT: Duration = Duration::from_secs(60);
-const RENDER_TIMEOUT: Duration = Duration::from_secs(200);
-const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 pub(crate) fn invalid(context: &ErrorContext, reason: &str) -> BackendError {
     BackendError {
@@ -64,18 +60,19 @@ pub(crate) fn sounding_id_ok(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-const BAD_ID: &str = "soundingId must be 1 to 64 letters or digits";
+pub(super) const BAD_ID: &str = "soundingId must be 1 to 64 letters or digits";
 
 impl Router {
-    pub(crate) async fn call<T: DeserializeOwned>(
+    pub(crate) async fn call_with<R>(
         &self,
         context: &ErrorContext,
         method: &str,
         params: Value,
         limit: Duration,
-    ) -> Result<T, BackendError> {
+        decode: impl FnOnce(&RawPayload) -> Result<R, String>,
+    ) -> Result<R, BackendError> {
         self.supervisor()
-            .request_typed::<T>(method, params, limit)
+            .request_with(method, params, limit, decode)
             .await
             .map_err(|failure| {
                 let error = failure.into_backend_error(context);
@@ -98,6 +95,19 @@ impl Router {
                 );
                 error
             })
+    }
+
+    pub(crate) async fn call<T: DeserializeOwned>(
+        &self,
+        context: &ErrorContext,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<T, BackendError> {
+        self.call_with(context, method, params, limit, |raw| {
+            decode_payload_borrowed(raw)
+        })
+        .await
     }
 
     /// The forecast models that can produce a point sounding, with recent runs.
@@ -280,103 +290,5 @@ impl Router {
             .validate()
             .map_err(|reason| rejected(&context, "soundings.analysis", reason))?;
         Ok(analysis)
-    }
-
-    /// The edited PNG and hit targets, or a wind measurement for animation.
-    pub async fn render_sounding_view(
-        &self,
-        sounding_id: &str,
-        parcel: RenderParcel,
-        image_mode: ImageMode,
-        view: Value,
-        color_style: SoundingColorStyle,
-    ) -> Result<Value, BackendError> {
-        let context = ErrorContext::new(
-            "render_sounding_view",
-            Some(PYTHON_PROVIDER),
-            Some("sounding image"),
-        );
-        if !sounding_id_ok(sounding_id) || !view.is_object() {
-            return Err(invalid(
-                &context,
-                "A sounding id and view object are required",
-            ));
-        }
-        let measure_wind = view.get("measureWind").and_then(Value::as_bool) == Some(true);
-        let result: Value = self
-            .call(
-                &context,
-                "soundings.view",
-                json!({
-                    "sounding_id": sounding_id, "parcel": parcel.as_str(),
-                    "image_mode": image_mode.as_str(), "view": view, "color_style": color_style,
-                }),
-                RENDER_TIMEOUT,
-            )
-            .await?;
-        if measure_wind {
-            return Ok(result);
-        }
-        let image = result.get("image").and_then(Value::as_str).unwrap_or("");
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(image)
-            .map_err(|e| rejected(&context, "soundings.view", e.to_string()))?;
-        if !bytes.starts_with(PNG_SIGNATURE) {
-            return Err(rejected(
-                &context,
-                "soundings.view",
-                "Expected a PNG".to_owned(),
-            ));
-        }
-        Ok(result)
-    }
-
-    /// The sounding image as PNG bytes, drawn by sharpmod's renderer.
-    pub async fn render_sounding(
-        &self,
-        sounding_id: &str,
-        parcel: RenderParcel,
-        image_mode: ImageMode,
-        color_style: SoundingColorStyle,
-    ) -> Result<Vec<u8>, BackendError> {
-        let context = ErrorContext::new(OP_RENDER, Some(PYTHON_PROVIDER), Some("sounding image"));
-        if !sounding_id_ok(sounding_id) {
-            return Err(invalid(&context, BAD_ID));
-        }
-        let result: RenderResult = self
-            .call(
-                &context,
-                "soundings.render",
-                json!({
-                    "sounding_id": sounding_id,
-                    "parcel": parcel.as_str(),
-                    "image_mode": image_mode.as_str(),
-                    "color_style": color_style,
-                }),
-                RENDER_TIMEOUT,
-            )
-            .await?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(result.png_base64.as_bytes())
-            .map_err(|e| rejected(&context, "soundings.render", format!("png_base64: {e}")))?;
-        if !bytes.starts_with(PNG_SIGNATURE)
-            || u64::try_from(bytes.len()).ok() != Some(result.byte_length)
-            || result.sounding_id != sounding_id
-        {
-            return Err(rejected(
-                &context,
-                "soundings.render",
-                "the image is not the PNG that was described".to_owned(),
-            ));
-        }
-        log::info!(
-            "{OP_RENDER}: {sounding_id} {} {} -> {}x{}, {} bytes",
-            result.parcel.as_str(),
-            result.image_mode.as_str(),
-            result.width,
-            result.height,
-            bytes.len()
-        );
-        Ok(bytes)
     }
 }

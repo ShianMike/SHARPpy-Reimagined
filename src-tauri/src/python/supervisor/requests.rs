@@ -4,8 +4,8 @@
 use super::*;
 
 impl Supervisor {
-    /// Sends one request and waits for its reply, within `limit` from now.
-    pub async fn request(&self, method: &str, params: Value, limit: Duration) -> Reply {
+    /// Sends one request and waits for its validated raw JSON reply slice, within `limit` from now.
+    async fn request_raw(&self, method: &str, params: Value, limit: Duration) -> Reply {
         let deadline = Instant::now() + limit;
         let mut gate = self.shared.gate.subscribe();
         loop {
@@ -13,7 +13,7 @@ impl Supervisor {
             match current {
                 Gate::Closed(error) => return Err(BridgeFailure::Reported(Box::new(error))),
                 Gate::Up(generation) => {
-                    if let Some((id, rx)) = self.send_on_child(generation, method, params.clone()) {
+                    if let Some((id, rx)) = self.send_on_child(generation, method, &params) {
                         return match timeout_at(deadline, rx).await {
                             Ok(Ok(reply)) => reply,
                             Ok(Err(_)) => Err(BridgeFailure::Crashed {
@@ -47,16 +47,42 @@ impl Supervisor {
         }
     }
 
-    /// [`Supervisor::request`] plus the typed decode of the result payload. A
-    /// payload that does not decode fails this request alone with `BRIDGE_PROTOCOL`.
+    /// Sends one request and waits for its reply, within `limit` from now.
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value, BridgeFailure> {
+        self.request_typed(method, params, limit).await
+    }
+
+    /// Sends one request and decodes its result payload directly into `T` without
+    /// an intermediate `serde_json::Value` tree. A payload that does not decode
+    /// fails this request alone with `BRIDGE_PROTOCOL`.
     pub async fn request_typed<T: DeserializeOwned>(
         &self,
         method: &str,
         params: Value,
         limit: Duration,
     ) -> Result<T, BridgeFailure> {
-        let value = self.request(method, params, limit).await?;
-        decode_payload(value).map_err(|reason| {
+        self.request_with(method, params, limit, |raw| {
+            crate::python::protocol::decode_payload_borrowed(raw)
+        })
+        .await
+    }
+
+    /// Sends one request and runs `decode` against the borrowed [`RawPayload`] slice
+    /// before releasing the underlying frame buffer.
+    pub async fn request_with<R>(
+        &self,
+        method: &str,
+        params: Value,
+        limit: Duration,
+        decode: impl FnOnce(&RawPayload) -> Result<R, String>,
+    ) -> Result<R, BridgeFailure> {
+        let raw = self.request_raw(method, params, limit).await?;
+        decode(&raw).map_err(|reason| {
             log::error!("bridge {method}: result payload rejected: {reason}");
             payload_mismatch(method, reason)
         })
@@ -67,7 +93,7 @@ impl Supervisor {
         &self,
         generation: u64,
         method: &str,
-        params: Value,
+        params: &Value,
     ) -> Option<(u64, oneshot::Receiver<Reply>)> {
         let mut inner = self.lock();
         let child = inner
@@ -85,7 +111,7 @@ impl Supervisor {
                     && value.bytes().all(|c| c.is_ascii_alphanumeric())
             })
             .map(str::to_owned);
-        let frame = match encode_request(id, method, params) {
+        let frame = match encode_request_ref(id, method, params) {
             Ok(frame) => frame,
             Err(reason) => {
                 let _ = tx.send(Err(BridgeFailure::Protocol {
@@ -129,7 +155,7 @@ impl Supervisor {
         let mut cancel_ack = None;
         if method != "cancel" && method != "hello" {
             let cancel_id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
-            if let Ok(frame) = encode_request(cancel_id, "cancel", json!({"id": id})) {
+            if let Ok(frame) = encode_request_ref(cancel_id, "cancel", &json!({"id": id})) {
                 let _ = child.writer.send(frame);
                 cancel_ack = Some(cancel_id);
             }
@@ -156,7 +182,7 @@ impl Supervisor {
     async fn ping(&self, generation: u64) {
         let limit = self.shared.config.ping_timeout;
         let params = json!({ "protocol_version": PROTOCOL_VERSION });
-        let ok = match self.send_on_child(generation, "hello", params) {
+        let ok = match self.send_on_child(generation, "hello", &params) {
             Some((id, rx)) => match timeout(limit, rx).await {
                 Ok(Ok(Ok(value))) => decode_payload::<HelloResult>(value).is_ok(),
                 Ok(_) => false,

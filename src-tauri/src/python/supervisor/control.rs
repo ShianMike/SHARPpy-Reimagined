@@ -74,7 +74,7 @@ impl Supervisor {
         };
         if let Some(generation) = generation {
             log::info!("bridge shutdown requested");
-            let _ = self.send_on_child(generation, "shutdown", json!({}));
+            let _ = self.send_on_child(generation, "shutdown", &json!({}));
         }
     }
 

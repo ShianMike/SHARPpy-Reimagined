@@ -28,14 +28,15 @@ impl Level {
         let t = lerp(self.t, other.t);
         let td = lerp(self.td, other.td);
         let e = vapor(td, false);
+        let (rh, rhi) = rh_and_rhi(e, t);
         Self {
             p: lerp(self.p.ln(), other.p.ln()).exp(),
             z: lerp(self.z, other.z),
             t,
             td,
             tw: lerp(self.tw, other.tw),
-            rh: 100. * e / vapor(t, false),
-            rhi: 100. * e / vapor(t, t <= 0.),
+            rh,
+            rhi,
             omega: lerp(self.omega, other.omega),
             u: lerp(self.u, other.u),
             v: lerp(self.v, other.v),
@@ -104,15 +105,27 @@ fn vapor(c: f64, ice: bool) -> f64 {
         return f64::NAN;
     }
     let t = c + 273.15;
+    let ln_t = t.ln();
     if ice {
-        (9.550426 - 5723.265 / t + 3.53068 * t.ln() - 0.00728332 * t).exp()
+        (9.550426 - 5723.265 / t + 3.53068 * ln_t - 0.00728332 * t).exp()
     } else {
-        (54.842763 - 6763.22 / t - 4.210 * t.ln()
+        (54.842763 - 6763.22 / t - 4.210 * ln_t
             + 0.000367 * t
             + (0.0415 * (t - 218.8)).tanh()
-                * (53.878 - 1331.22 / t - 9.44523 * t.ln() + 0.014025 * t))
+                * (53.878 - 1331.22 / t - 9.44523 * ln_t + 0.014025 * t))
             .exp()
     }
+}
+
+#[inline]
+fn rh_and_rhi(e: f64, t: f64) -> (f64, f64) {
+    let rh = 100. * e / vapor(t, false);
+    let rhi = if t <= 0. {
+        100. * e / vapor(t, true)
+    } else {
+        rh
+    };
+    (rh, rhi)
 }
 
 impl WinterProfile {
@@ -138,6 +151,7 @@ impl WinterProfile {
             .map(|i| {
                 let [p, z, t, td, tw, omega, u, v] = std::array::from_fn(|k| clean(columns[k][i]));
                 let e = vapor(td, false);
+                let (rh, rhi) = rh_and_rhi(e, t);
                 Level {
                     p,
                     z: z - ground,
@@ -147,8 +161,8 @@ impl WinterProfile {
                     omega: omega * 10.,
                     u,
                     v,
-                    rh: 100. * e / vapor(t, false),
-                    rhi: 100. * e / vapor(t, t <= 0.),
+                    rh,
+                    rhi,
                 }
             })
             .collect();
@@ -181,15 +195,28 @@ impl WinterProfile {
         if self.levels.last()?.p > 500. {
             return None;
         }
-        let values: Vec<_> = self.levels.iter().filter(|l| l.p >= 500.).collect();
-        if values.is_empty() || values.iter().any(|l| !l.t.is_finite()) {
+        let mut count = 0usize;
+        for l in &self.levels {
+            if l.p >= 500. {
+                if !l.t.is_finite() {
+                    return None;
+                }
+                count += 1;
+            }
+        }
+        if count == 0 {
             return None;
         }
         let endpoint = self.at_pressure(500.)?.t;
         if !endpoint.is_finite() {
             return None;
         }
-        let max = values.iter().map(|l| l.t).fold(endpoint, f64::max);
+        let max = self
+            .levels
+            .iter()
+            .filter(|l| l.p >= 500.)
+            .map(|l| l.t)
+            .fold(endpoint, f64::max);
         let delta = 271.16 - (max + 273.15);
         Some((12. + delta * if delta < 0. { 2. } else { 1. }).max(0.))
     }

@@ -84,100 +84,227 @@ impl WinterProfile {
             .then_some(result)
     }
 
-    pub fn mean(&self, bottom: f64, top: f64, value: fn(Level) -> f64) -> f64 {
-        self.section(bottom, top).map_or(f64::NAN, |levels| {
-            levels
-                .windows(2)
-                .map(|w| (value(w[0]) + value(w[1])) * 0.5 * (w[1].z - w[0].z))
-                .sum::<f64>()
-                / (top - bottom)
-        })
-    }
-
-    fn max_wind(&self, top: f64) -> f64 {
-        self.section(0., top).map_or(f64::NAN, |levels| {
-            if levels.iter().any(|l| !l.speed().is_finite()) {
-                return f64::NAN;
+    // Validate the section contract once and fold adjacent valid level pairs
+    // without allocating a temporary `Vec<Level>`.
+    fn fold_section_pairs<Acc, F>(
+        &self,
+        bottom: f64,
+        top: f64,
+        init: Acc,
+        mut step: F,
+    ) -> Option<Acc>
+    where
+        F: FnMut(Acc, Level, Level) -> Acc,
+    {
+        if bottom.partial_cmp(&top) != Some(std::cmp::Ordering::Less)
+            || self
+                .levels
+                .iter()
+                .any(|l| !l.z.is_finite() || !l.p.is_finite())
+        {
+            return None;
+        }
+        let start = self.at_height(bottom)?;
+        for pair in self.levels.windows(2) {
+            if pair[0].z < top && pair[1].z > bottom && !valid_pair(pair[0], pair[1]) {
+                return None;
             }
-            levels.iter().map(|l| l.speed()).fold(0., f64::max)
-        })
+        }
+        let end = self.at_height(top)?;
+        let mut prev = start;
+        let mut acc = init;
+        for &level in &self.levels {
+            if level.z > bottom && level.z < top {
+                if !valid_pair(prev, level) {
+                    return None;
+                }
+                acc = step(acc, prev, level);
+                prev = level;
+            }
+        }
+        if !valid_pair(prev, end) {
+            return None;
+        }
+        Some(step(acc, prev, end))
     }
 
-    fn layer_water(&self, layer: &Layer) -> f64 {
-        self.section(layer.bottom.z, layer.top.z)
-            .map_or(f64::NAN, |levels| {
-                // q dp / g gives kg/m² = mm; convert to inches for SPC's OPRH.
-                levels
-                    .windows(2)
-                    .map(|w| {
-                        (w[0].specific_humidity() + w[1].specific_humidity())
-                            * 0.5
-                            * (w[0].p - w[1].p)
-                            * 100.
-                            / 9.80665
-                            / 25.4
-                    })
-                    .sum()
-            })
+    pub fn mean(&self, bottom: f64, top: f64, value: fn(Level) -> f64) -> f64 {
+        self.fold_section_pairs(bottom, top, -0.0_f64, |sum, a, b| {
+            sum + (value(a) + value(b)) * 0.5 * (b.z - a.z)
+        })
+        .map_or(f64::NAN, |sum| sum / (top - bottom))
     }
 
     pub fn diagnostics(&self, source_p: f64) -> WinterDiagnostics {
         let surface = self.levels[0];
         let source = self.at_pressure(source_p);
-        let thermal = source
-            .and_then(|s| self.section(0., s.z))
-            .map_or_else(Vec::new, |levels| {
-                let mut result = layers(&levels, |l| l.tw, -150., 0., false);
-                result.extend(layers(&levels, |l| l.tw, 0., 65., false));
-                result
-                    .retain(|l| l.energy.abs() > 0. && (l.depth() >= 50. || l.energy.abs() >= 1.));
-                result.sort_by(|a, b| b.bottom.z.total_cmp(&a.bottom.z));
-                result
-            });
+        let source_section = source.and_then(|s| self.section(0., s.z));
+        let thermal = source_section.as_deref().map_or_else(Vec::new, |levels| {
+            let mut result = layers(levels, |l| l.tw, -150., 0., false);
+            result.extend(layers(levels, |l| l.tw, 0., 65., false));
+            result.retain(|l| l.energy.abs() > 0. && (l.depth() >= 50. || l.energy.abs() >= 1.));
+            result.sort_by(|a, b| b.bottom.z.total_cmp(&a.bottom.z));
+            result
+        });
         let clouds: Vec<_> = layers(&self.levels, |l| l.rhi, 90., f64::MAX, false)
             .into_iter()
             .filter(|l| l.depth() >= 200. && l.bottom.z < 8000.)
             .collect();
-        let ptype = super::precipitation::phase(self, source, &clouds, &thermal);
+        let ptype =
+            super::precipitation::phase(self, source, source_section.as_deref(), &clouds, &thermal);
         // SPC/SHARPpy's surface theta-v + 0.5 K definition, interpolated at the crossing.
-        let threshold = surface.theta_v() + 0.5;
+        let surface_tv = surface.theta_v();
+        let threshold = surface_tv + 0.5;
         let mut pbl = None;
+        let mut a_tv = surface_tv;
         for pair in self.levels.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            if !valid_pair(a, b) || !a.theta_v().is_finite() || !b.theta_v().is_finite() {
+            if !valid_pair(a, b) || !a_tv.is_finite() {
                 break;
             }
-            if a.theta_v() <= threshold && b.theta_v() > threshold {
-                pbl = Some(a.between(b, (threshold - a.theta_v()) / (b.theta_v() - a.theta_v())));
+            let b_tv = b.theta_v();
+            if !b_tv.is_finite() {
                 break;
             }
+            if a_tv <= threshold && b_tv > threshold {
+                pbl = Some(a.between(b, (threshold - a_tv) / (b_tv - a_tv)));
+                break;
+            }
+            a_tv = b_tv;
         }
         let wind10 = self.at_height(10.).filter(|l| l.speed().is_finite());
-        let pbl_wind = pbl.map_or([f64::NAN; 2], |l| {
-            [self.mean(0., l.z, |l| l.u), self.mean(0., l.z, |l| l.v)]
-        });
-        let dgz_depth: f64 = self.dgz.iter().map(Layer::depth).sum();
-        let dgz_wind = [|l: Level| l.u, |l: Level| l.v].map(|value: fn(Level) -> f64| {
-            if dgz_depth == 0. {
-                return f64::NAN;
+        let (pbl_wind, gust) = pbl.map_or(([f64::NAN; 2], f64::NAN), |l| {
+            let acc = self.fold_section_pairs(
+                0.,
+                l.z,
+                (-0.0_f64, -0.0_f64, true, 0.0_f64, true),
+                |(u_sum, v_sum, mut all_finite, mut max_spd, first), a, b| {
+                    let dz = b.z - a.z;
+                    if first {
+                        let s0 = a.speed();
+                        if !s0.is_finite() {
+                            all_finite = false;
+                        } else {
+                            max_spd = max_spd.max(s0);
+                        }
+                    }
+                    let s1 = b.speed();
+                    if !s1.is_finite() {
+                        all_finite = false;
+                    } else {
+                        max_spd = max_spd.max(s1);
+                    }
+                    (
+                        u_sum + (a.u + b.u) * 0.5 * dz,
+                        v_sum + (a.v + b.v) * 0.5 * dz,
+                        all_finite,
+                        max_spd,
+                        false,
+                    )
+                },
+            );
+            match acc {
+                Some((u_sum, v_sum, all_finite, max_spd, _)) => (
+                    [u_sum / l.z, v_sum / l.z],
+                    if all_finite { max_spd } else { f64::NAN },
+                ),
+                None => ([f64::NAN; 2], f64::NAN),
             }
-            self.dgz
-                .iter()
-                .map(|l| self.mean(l.bottom.z, l.top.z, value) * l.depth())
-                .sum::<f64>()
-                / dgz_depth
         });
-        let dgz_pw = if self.dgz.is_empty() {
-            f64::NAN
+        let mut dgz_depth = -0.0_f64;
+        let mut dgz_u_sum = -0.0_f64;
+        let mut dgz_v_sum = -0.0_f64;
+        let mut dgz_pw = -0.0_f64;
+        for l in &self.dgz {
+            let depth = l.depth();
+            dgz_depth += depth;
+            let acc = self.fold_section_pairs(
+                l.bottom.z,
+                l.top.z,
+                (-0.0_f64, -0.0_f64, -0.0_f64, None::<f64>),
+                |(u_sum, v_sum, q_sum, prev_q), a, b| {
+                    let dz = b.z - a.z;
+                    let qa = prev_q.unwrap_or_else(|| a.specific_humidity());
+                    let qb = b.specific_humidity();
+                    (
+                        u_sum + (a.u + b.u) * 0.5 * dz,
+                        v_sum + (a.v + b.v) * 0.5 * dz,
+                        q_sum + (qa + qb) * 0.5 * (a.p - b.p) * 100. / 9.80665 / 25.4,
+                        Some(qb),
+                    )
+                },
+            );
+            let (u_mean, v_mean, pw) = match acc {
+                Some((u_sum, v_sum, q_sum, _)) => (u_sum / depth, v_sum / depth, q_sum),
+                None => (f64::NAN, f64::NAN, f64::NAN),
+            };
+            dgz_u_sum += u_mean * depth;
+            dgz_v_sum += v_mean * depth;
+            dgz_pw += pw;
+        }
+        let dgz_wind = if dgz_depth == 0. {
+            [f64::NAN; 2]
         } else {
-            self.dgz.iter().map(|l| self.layer_water(l)).sum()
+            [dgz_u_sum / dgz_depth, dgz_v_sum / dgz_depth]
         };
+        if self.dgz.is_empty() {
+            dgz_pw = f64::NAN;
+        }
         let [rh, _, omega] = self.dgz_means();
-        let mean_rh = self.mean(0., 2000., |l| l.rh);
-        let mean_speed = self.mean(0., 2000., Level::speed);
-        let theta_change = self
-            .at_height(2000.)
-            .map_or(f64::NAN, |l| l.theta_e() - surface.theta_e());
+        let (mean_rh, mean_speed, max_wind, top_2km) = self
+            .fold_section_pairs(
+                0.,
+                2000.,
+                (
+                    -0.0_f64,
+                    -0.0_f64,
+                    true,
+                    0.0_f64,
+                    None::<f64>,
+                    None::<Level>,
+                ),
+                |(rh_sum, spd_sum, mut all_finite, mut max_spd, prev_spd, _), a, b| {
+                    let dz = b.z - a.z;
+                    let s0 = match prev_spd {
+                        Some(s) => s,
+                        None => {
+                            let s = a.speed();
+                            if !s.is_finite() {
+                                all_finite = false;
+                            } else {
+                                max_spd = max_spd.max(s);
+                            }
+                            s
+                        }
+                    };
+                    let s1 = b.speed();
+                    if !s1.is_finite() {
+                        all_finite = false;
+                    } else {
+                        max_spd = max_spd.max(s1);
+                    }
+                    (
+                        rh_sum + (a.rh + b.rh) * 0.5 * dz,
+                        spd_sum + (s0 + s1) * 0.5 * dz,
+                        all_finite,
+                        max_spd,
+                        Some(s1),
+                        Some(b),
+                    )
+                },
+            )
+            .map_or(
+                (f64::NAN, f64::NAN, f64::NAN, None),
+                |(rh_sum, spd_sum, all_finite, max_spd, _, end)| {
+                    (
+                        rh_sum / 2000.,
+                        spd_sum / 2000.,
+                        if all_finite { max_spd } else { f64::NAN },
+                        end,
+                    )
+                },
+            );
+        let theta_change = top_2km.map_or(f64::NAN, |l| l.theta_e() - surface.theta_e());
         let squall = if [mean_rh, mean_speed, theta_change, surface.tw]
             .iter()
             .all(|v| v.is_finite())
@@ -192,13 +319,35 @@ impl WinterProfile {
         } else {
             f64::NAN
         };
-        let inversion = self.section(0., 1500.).and_then(|levels| {
-            if levels.iter().any(|l| !l.t.is_finite()) {
-                return None;
-            }
-            let max = levels.iter().max_by(|a, b| a.t.total_cmp(&b.t)).unwrap();
-            Some((max.t - surface.t, max.z))
-        });
+        let inversion = self
+            .fold_section_pairs(
+                0.,
+                1500.,
+                (true, None::<Level>),
+                |(mut valid_t, mut best), a, b| {
+                    if best.is_none() {
+                        if !a.t.is_finite() {
+                            valid_t = false;
+                        }
+                        best = Some(a);
+                    }
+                    if !b.t.is_finite() {
+                        valid_t = false;
+                    } else if let Some(prev_best) = best {
+                        if b.t.total_cmp(&prev_best.t).is_ge() {
+                            best = Some(b);
+                        }
+                    }
+                    (valid_t, best)
+                },
+            )
+            .and_then(|(valid_t, best)| {
+                if !valid_t {
+                    return None;
+                }
+                let max = best?;
+                Some((max.t - surface.t, max.z))
+            });
         let cloud = clouds.iter().find(|l| l.bottom.z <= 2000.);
         let rh_above = cloud.map_or(f64::NAN, |l| self.mean(l.top.z, l.top.z + 1000., |l| l.rhi));
         let cloud_omega = cloud.map_or(f64::NAN, |l| self.mean(l.bottom.z, l.top.z, |l| l.omega));
@@ -218,8 +367,8 @@ impl WinterProfile {
             wind10,
             pbl_wind,
             dgz_wind,
-            gust: pbl.map_or(f64::NAN, |l| self.max_wind(l.z)),
-            max_wind: self.max_wind(2000.),
+            gust,
+            max_wind,
             dgz_pw,
             oprh: omega * dgz_pw * rh / 100.,
             squall,

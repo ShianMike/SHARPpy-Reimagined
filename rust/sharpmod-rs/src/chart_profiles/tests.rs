@@ -125,6 +125,151 @@ fn kelvin_normalization_uses_finite_median_and_preserves_gaps() {
 }
 
 #[test]
+fn cursor_interpolation_and_selection_median_match_reference_bit_for_bit() {
+    fn ref_linear_sample(pairs: &[(f64, f64)], samples: &[f64], clamp: bool) -> Vec<f64> {
+        let first = pairs[0];
+        let last = pairs[pairs.len() - 1];
+        samples
+            .iter()
+            .map(|&target| {
+                if target.is_nan() {
+                    return f64::NAN;
+                }
+                if target < first.0 {
+                    return if clamp { first.1 } else { f64::NAN };
+                }
+                if target > last.0 {
+                    return if clamp { last.1 } else { f64::NAN };
+                }
+                let upper = pairs.partition_point(|&(z, _)| z <= target);
+                let (z0, v0) = pairs[upper - 1];
+                if z0 == target {
+                    return v0;
+                }
+                let (z1, v1) = pairs[upper];
+                let slope = (v1 - v0) / (z1 - z0);
+                let value = slope * (target - z0) + v0;
+                if !value.is_nan() {
+                    return value;
+                }
+                let value = slope * (target - z1) + v1;
+                if value.is_nan() && v0 == v1 {
+                    v0
+                } else {
+                    value
+                }
+            })
+            .collect()
+    }
+
+    let pairs: Vec<(f64, f64)> = (0..20)
+        .map(|i| (i as f64 * 100., (i as f64 * 0.7).sin() * 25.))
+        .collect();
+    // Ascending, exact upper boundary, descending, zig-zag, sparse galloping, NaN, out-of-range.
+    let targets = [
+        -10.0,
+        0.0,
+        50.0,
+        250.0,
+        950.0,
+        1900.0,
+        1950.0,
+        1500.0,
+        100.0,
+        1850.0,
+        420.0,
+        f64::NAN,
+        1900.0,
+    ];
+    for clamp in [false, true] {
+        let got = linear_sample(&pairs, &targets, clamp);
+        let expected = ref_linear_sample(&pairs, &targets, clamp);
+        assert_eq!(
+            got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+    }
+    // Extreme NumPy retry pair + odd/even/-0.0 median normalization.
+    let extreme = [(0.0, 1e308), (1e-300, 1e308)];
+    assert_eq!(
+        linear_sample(&extreme, &[5e-301], false)[0].to_bits(),
+        ref_linear_sample(&extreme, &[5e-301], false)[0].to_bits()
+    );
+    assert_eq!(
+        kelvin(vec![f64::NAN, -0.0, 0.0, f64::INFINITY])
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        vec![
+            f64::NAN.to_bits(),
+            (-0.0_f64 + 273.15).to_bits(),
+            (0.0_f64 + 273.15).to_bits(),
+            f64::INFINITY.to_bits(),
+        ]
+    );
+    assert_eq!(kelvin(vec![]), Vec::<f64>::new());
+    assert_eq!(kelvin(vec![149.99, 150.01]), [149.99, 150.01]);
+
+    // Verify `streamwiseness` and `storm_relative_wind` match independent `partition_point` projections bit-for-bit.
+    let h: Vec<f64> = (0..18).map(|i| 250. + i as f64 * 450.).collect();
+    let u_in: Vec<f64> = (0..18).map(|i| 8. + i as f64 * 2.3).collect();
+    let v_in: Vec<f64> = (0..18)
+        .map(|i| -6. + (i as f64 * 0.45).cos() * 14.)
+        .collect();
+    let spec = GridSpec::new(6000., 100.).unwrap();
+    let sw = streamwiseness(&h, &u_in, &v_in, 1, [6.5, -2.5], spec).unwrap();
+    let mut levels: Vec<(f64, f64, f64)> = (1..h.len())
+        .map(|i| (h[i] - h[1], u_in[i], v_in[i]))
+        .collect();
+    levels.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    levels.dedup_by(|a, b| a.0 == b.0);
+    let ref_samples = spec.sample(levels.last().unwrap().0).unwrap();
+    let u_pairs: Vec<(f64, f64)> = levels.iter().map(|&(z, u, _)| (z, u)).collect();
+    let v_pairs: Vec<(f64, f64)> = levels.iter().map(|&(z, _, v)| (z, v)).collect();
+    let ref_u: Vec<f64> = ref_linear_sample(&u_pairs, &ref_samples, true)
+        .into_iter()
+        .map(|val| val * KTS_TO_MS)
+        .collect();
+    let ref_v: Vec<f64> = ref_linear_sample(&v_pairs, &ref_samples, true)
+        .into_iter()
+        .map(|val| val * KTS_TO_MS)
+        .collect();
+    assert_eq!(sw.height.len(), ref_samples.len());
+    for i in 0..ref_samples.len() {
+        let g = |vals: &[f64]| {
+            if i == 0 {
+                (vals[1] - vals[0]) / spec.step
+            } else if i == vals.len() - 1 {
+                (vals[i] - vals[i - 1]) / spec.step
+            } else {
+                (vals[i + 1] - vals[i - 1]) / (2. * spec.step)
+            }
+        };
+        let omega = [-g(&ref_v), g(&ref_u)];
+        let mag = omega[0].hypot(omega[1]);
+        let sr = [ref_u[i] - 6.5, ref_v[i] + 2.5];
+        let spd = sr[0].hypot(sr[1]);
+        let (exp_pct, exp_sgn) = if mag > 1e-6 && spd > 0.1 {
+            let proj = omega[0] * (sr[0] / spd) + omega[1] * (sr[1] / spd);
+            let pct = (proj.abs() / mag * 100.).clamp(0., 100.);
+            (pct, if proj == 0. { 0. } else { proj.signum() * pct })
+        } else {
+            (f64::NAN, f64::NAN)
+        };
+        assert_eq!(
+            sw.percent[i].to_bits(),
+            exp_pct.to_bits(),
+            "pct mismatch {i}"
+        );
+        assert_eq!(
+            sw.signed[i].to_bits(),
+            exp_sgn.to_bits(),
+            "sgn mismatch {i}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires pinned Qt/NumPy and SHARPMOD_CHART_REFERENCE_DIR containing the original source snapshots"]
 fn native_chart_profiles_match_original_numpy_functions() {
     use numpy::IntoPyArray;

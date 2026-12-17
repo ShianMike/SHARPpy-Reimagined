@@ -7,6 +7,16 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Reduce temporary allocations in forecast inventory selection, byte-range
+  planning, domain checks, render cache keys and bridge validation.
+  See the [Rust benchmark results](benchmarks/results/2026-12-16-model-planning-domain-and-bridge-rules.md).
+
+### Fixed
+
+- Escape backslashes and control characters in bridge key and PNG mode errors.
+
 ## [v3.11.4] - 2026-12-15
 
 ### Fixed

@@ -26,6 +26,7 @@
 //! be imported); the backend surface-index validator keeps its plain
 //! ``ValueError`` contract.
 
+use crate::python_repr::push_py_str_repr;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};
@@ -127,11 +128,7 @@ fn profile_clamp_vector_in_range(values: Vec<f64>, min_val: f64, max_val: f64) -
 /// The pure half of ``_id``: progress ids are 1 to 64 ASCII letters or
 /// digits; anything else is invalid (no case folding, no whitespace).
 pub(crate) fn validate_progress_id_core(value: &str) -> Result<String, String> {
-    let length = value.chars().count();
-    if (1..=64).contains(&length)
-        && value.is_ascii()
-        && value.chars().all(|c| c.is_ascii_alphanumeric())
-    {
+    if (1..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric()) {
         Ok(value.to_string())
     } else {
         Err("progress_id must be 1 to 64 letters or digits".to_string())
@@ -245,24 +242,29 @@ fn progress_window_snapshot(
 // Python value formatting for bridge messages
 // ---------------------------------------------------------------------------
 
-/// Python's ``repr`` for the strings that appear in bridge messages:
-/// single quotes by default, double quotes when the text already contains
-/// one, and backslash/quote escapes otherwise.
-fn py_str_repr(text: &str) -> String {
-    if !text.contains('\'') {
-        format!("'{text}'")
-    } else if !text.contains('"') {
-        format!("\"{text}\"")
-    } else {
-        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+fn push_py_list_repr<S: AsRef<str>>(out: &mut String, items: &[S]) {
+    out.push('[');
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        push_py_str_repr(out, item.as_ref());
     }
+    out.push(']');
 }
 
-/// Python's ``repr`` for one list of strings, as ``f"{list(...)}"`` renders
-/// it in the bridge messages.
+#[cfg(test)]
+fn py_str_repr(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    push_py_str_repr(&mut out, text);
+    out
+}
+
+#[cfg(test)]
 fn py_list_repr(items: &[String]) -> String {
-    let rendered: Vec<String> = items.iter().map(|item| py_str_repr(item)).collect();
-    format!("[{}]", rendered.join(", "))
+    let mut out = String::with_capacity(items.len() * 8 + 2);
+    push_py_list_repr(&mut out, items);
+    out
 }
 
 /// Python's ``f"{value:g}"`` (C ``%g``, six significant digits): plain
@@ -316,6 +318,25 @@ fn format_g(value: f64) -> String {
 // Request parameter validation (sharpmod.bridge.params)
 // ---------------------------------------------------------------------------
 
+fn format_param_keys_error(
+    required: &[String],
+    optional: &[String],
+    missing: &[&str],
+    extra: &[&str],
+) -> String {
+    let cap = 56 + (required.len() + optional.len() + missing.len() + extra.len()) * 12;
+    let mut out = String::with_capacity(cap);
+    out.push_str("expected ");
+    push_py_list_repr(&mut out, required);
+    out.push_str(" (optional ");
+    push_py_list_repr(&mut out, optional);
+    out.push_str("), missing ");
+    push_py_list_repr(&mut out, missing);
+    out.push_str(", unexpected ");
+    push_py_list_repr(&mut out, extra);
+    out
+}
+
 /// The pure half of ``params.keys``: the missing required keys (in request
 /// order) and the unexpected extras (sorted) that make a request invalid.
 pub(crate) fn param_keys_core(
@@ -323,31 +344,50 @@ pub(crate) fn param_keys_core(
     required: &[String],
     optional: &[String],
 ) -> Result<(), String> {
+    if required.len() + optional.len() <= 32 && present.len() <= 32 {
+        if required.iter().all(|req| present.contains(req))
+            && present
+                .iter()
+                .all(|key| required.contains(key) || optional.contains(key))
+        {
+            return Ok(());
+        }
+        let missing: Vec<&str> = required
+            .iter()
+            .filter(|key| !present.contains(key))
+            .map(String::as_str)
+            .collect();
+        let mut extra: Vec<&str> = present
+            .iter()
+            .filter(|key| !required.contains(key) && !optional.contains(key))
+            .map(String::as_str)
+            .collect();
+        extra.sort_unstable();
+        return Err(format_param_keys_error(
+            required, optional, &missing, &extra,
+        ));
+    }
     let allowed: std::collections::HashSet<&str> = required
         .iter()
         .chain(optional.iter())
         .map(String::as_str)
         .collect();
-    let missing: Vec<String> = required
+    let missing: Vec<&str> = required
         .iter()
         .filter(|key| !present.contains(key))
-        .cloned()
+        .map(String::as_str)
         .collect();
-    let mut extra: Vec<String> = present
+    let mut extra: Vec<&str> = present
         .iter()
         .filter(|key| !allowed.contains(key.as_str()))
-        .cloned()
+        .map(String::as_str)
         .collect();
-    extra.sort();
+    extra.sort_unstable();
     if missing.is_empty() && extra.is_empty() {
         return Ok(());
     }
-    Err(format!(
-        "expected {} (optional {}), missing {}, unexpected {}",
-        py_list_repr(required),
-        py_list_repr(optional),
-        py_list_repr(&missing),
-        py_list_repr(&extra),
+    Err(format_param_keys_error(
+        required, optional, &missing, &extra,
     ))
 }
 
@@ -522,22 +562,46 @@ fn sfc_index_from_string(raw: &str) -> SfcCoercion {
     if magnitude.is_empty() || !python_underscores_valid(magnitude) {
         return SfcCoercion::NotAnIndex;
     }
-    let mut digits = String::with_capacity(magnitude.len());
+    let mut value: i64 = 0;
+    let mut overflowed = false;
+    let mut has_underscore = false;
     for byte in magnitude.bytes() {
         if byte == b'_' {
+            has_underscore = true;
             continue;
         }
         if !byte.is_ascii_digit() {
             return SfcCoercion::NotAnIndex;
         }
-        digits.push(byte as char);
+        if !overflowed {
+            // Accumulate with the sign so i64::MIN needs no positive intermediate.
+            let digit = i64::from(byte - b'0');
+            match value
+                .checked_mul(10)
+                .and_then(|scaled| scaled.checked_add(if negative { -digit } else { digit }))
+            {
+                Some(total) => value = total,
+                None => overflowed = true,
+            }
+        }
     }
-    if let Ok(index) = digits.parse::<i64>() {
-        return SfcCoercion::Exact(if negative { -index } else { index });
+    if !overflowed {
+        return SfcCoercion::Exact(value);
     }
     // Beyond i64: float(value) == float(index) holds while the magnitude
     // parses as a finite float, and fails past float range.
-    match digits.parse::<f64>() {
+    let parsed = if has_underscore {
+        let mut digits = String::with_capacity(magnitude.len());
+        for byte in magnitude.bytes() {
+            if byte != b'_' {
+                digits.push(char::from(byte));
+            }
+        }
+        digits.parse::<f64>()
+    } else {
+        magnitude.parse::<f64>()
+    };
+    match parsed {
         Ok(number) if number.is_finite() => SfcCoercion::PastI64,
         _ => SfcCoercion::NotAnIndex,
     }
@@ -578,7 +642,7 @@ pub(crate) fn sfc_coercion_core(value: &Bound<'_, PyAny>) -> PyResult<SfcCoercio
             return Ok(SfcCoercion::NotAnIndex);
         }
         let truncated = number.trunc();
-        if truncated.abs() >= 9_223_372_036_854_775_808.0 {
+        if !(i64::MIN as f64..-(i64::MIN as f64)).contains(&truncated) {
             return Ok(SfcCoercion::PastI64);
         }
         return Ok(SfcCoercion::Exact(truncated as i64));
@@ -840,6 +904,23 @@ mod tests {
     }
 
     #[test]
+    fn invalid_keys_keep_python_escapes_on_both_lookup_paths() {
+        for count in [32, 33] {
+            let required: Vec<_> = (0..count).map(|i| format!("k{i}")).collect();
+            let mut present = required.clone();
+            present[0] = "a\\b\n\t\r\0\u{7f}".into();
+            present[1] = "it's\\bad".into();
+            let message = param_keys_core(&present, &required, &[]).unwrap_err();
+            assert!(
+                message.ends_with(
+                    r#"missing ['k0', 'k1'], unexpected ['a\\b\n\t\r\x00\x7f', "it's\\bad"]"#
+                ),
+                "{message:?}"
+            );
+        }
+    }
+
+    #[test]
     fn param_keys_report_missing_and_unexpected_in_python_order() {
         let result = param_keys_core(
             &["model".to_string(), "extra".to_string()],
@@ -919,6 +1000,47 @@ mod tests {
         assert!(matches!(
             sfc_index_from_string(&large),
             SfcCoercion::PastI64
+        ));
+    }
+
+    #[test]
+    fn fast_and_fallback_paths_cover_large_param_sets_and_big_sfc_strings() {
+        let exact_64 = "a".repeat(64);
+        assert_eq!(validate_progress_id_core(&exact_64).unwrap(), exact_64);
+        assert!(validate_progress_id_core(&"a".repeat(65)).is_err());
+        assert!(validate_progress_id_core("\u{00e9}a").is_err());
+
+        let many_req: Vec<String> = (0..34).map(|i| format!("k_{i}")).collect();
+        assert!(param_keys_core(&many_req, &many_req, &[]).is_ok());
+
+        let mut req_quoted = many_req.clone();
+        req_quoted[0] = "k'1".to_string();
+        let mut pres_extra = many_req[1..].to_vec();
+        pres_extra.push("a\\b'c\"".to_string());
+        let err = param_keys_core(&pres_extra, &req_quoted, &[]).unwrap_err();
+        assert!(err.contains("missing [\"k'1\"]"));
+        assert!(err.contains(r#"unexpected ['a\\b\'c"']"#));
+
+        assert!(matches!(
+            sfc_index_from_string("-9223372036854775808"),
+            SfcCoercion::Exact(i64::MIN)
+        ));
+        assert!(matches!(
+            sfc_index_from_string("-9_223_372_036_854_775_809"),
+            SfcCoercion::PastI64
+        ));
+        assert!(matches!(
+            sfc_index_from_string("9_223_372_036_854_775_808"),
+            SfcCoercion::PastI64
+        ));
+        let underscored_huge = format!("{}9", "9_".repeat(400));
+        assert!(matches!(
+            sfc_index_from_string(&underscored_huge),
+            SfcCoercion::NotAnIndex
+        ));
+        assert!(matches!(
+            sfc_index_from_string("99999999999999999999a"),
+            SfcCoercion::NotAnIndex
         ));
     }
 }

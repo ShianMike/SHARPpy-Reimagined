@@ -7,23 +7,13 @@
 //! * ``sharpmod.tools.ifs_extract``: request range validation and the
 //!   00/06/12/18 UTC cycle flooring.
 
+use crate::python_repr::push_py_str_repr;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use std::fmt::Write as _;
 
 fn value_error(message: String) -> PyErr {
     PyValueError::new_err(message)
-}
-
-/// Quote a string the way Python's ``repr`` does for the quoting cases an
-/// undeclared image or environment value can produce.
-fn py_repr_str(text: &str) -> String {
-    if !text.contains('\'') {
-        format!("'{text}'")
-    } else if !text.contains('"') {
-        format!("\"{text}\"")
-    } else {
-        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -51,6 +41,9 @@ fn python_underscores_valid(text: &str) -> bool {
 /// codepoints are the one deliberate divergence.
 fn parse_python_float(raw: &str) -> Option<f64> {
     let trimmed = raw.trim();
+    if !trimmed.as_bytes().contains(&b'_') {
+        return trimmed.parse::<f64>().ok();
+    }
     if python_underscores_valid(trimmed) {
         trimmed.replace('_', "").parse::<f64>().ok()
     } else {
@@ -167,24 +160,38 @@ fn render_bounded_int(raw: Option<&str>, default: i64, lower: i64, upper: i64) -
 /// to dashes, the eleven aliases fold to the three canonical modes, and an
 /// unknown mode raises the exact Python error.
 pub(crate) fn normalise_png_mode_core(mode: Option<&str>) -> Result<String, String> {
-    let raw = match mode {
-        Some(value) if !value.is_empty() => value,
-        _ => "hd",
+    let Some(raw) = mode.filter(|value| !value.is_empty()) else {
+        return Ok("hd".to_string());
     };
-    let folded = raw.trim().to_lowercase().replace('_', "-");
-    let canonical = match folded.as_str() {
-        "hires" | "hi-res" | "high-resolution" | "high-definition" => "hd",
-        "ultra" | "ultrahd" | "ultra-hd" | "ultra-high-definition" => "uhd",
-        "compact" | "original" | "original-size" => "lossless",
-        _ => folded.as_str(),
-    };
-    if matches!(canonical, "hd" | "uhd" | "lossless") {
-        Ok(canonical.to_string())
+    let trimmed = raw.trim();
+    let mut buf = [0u8; b"ultra-high-definition".len()];
+    let folded;
+    let name = if trimmed.len() <= buf.len() && trimmed.is_ascii() {
+        for (dst, &src) in buf.iter_mut().zip(trimmed.as_bytes()) {
+            *dst = if src == b'_' {
+                b'-'
+            } else {
+                src.to_ascii_lowercase()
+            };
+        }
+        &buf[..trimmed.len()]
+    } else if trimmed.is_ascii() {
+        // Longer ASCII strings cannot match any alias.
+        &[]
     } else {
-        Err(format!(
-            "unknown PNG image mode {}; expected hd, uhd, lossless",
-            py_repr_str(raw)
-        ))
+        folded = trimmed.to_lowercase().replace('_', "-");
+        folded.as_bytes()
+    };
+    match name {
+        b"hd" | b"hires" | b"hi-res" | b"high-resolution" | b"high-definition" => Ok("hd".into()),
+        b"uhd" | b"ultra" | b"ultrahd" | b"ultra-hd" | b"ultra-high-definition" => Ok("uhd".into()),
+        b"lossless" | b"compact" | b"original" | b"original-size" => Ok("lossless".into()),
+        _ => {
+            let mut message = String::from("unknown PNG image mode ");
+            push_py_str_repr(&mut message, raw);
+            message.push_str("; expected hd, uhd, lossless");
+            Err(message)
+        }
     }
 }
 
@@ -264,29 +271,49 @@ pub(crate) fn canonical_key_parts_core(
     member: Option<&str>,
     spatial: Option<&str>,
 ) -> (String, Option<String>, Option<String>) {
+    let trimmed_model = model.trim();
+    let folded_model = if trimmed_model.is_ascii() {
+        trimmed_model.to_ascii_lowercase()
+    } else {
+        trimmed_model.to_lowercase()
+    };
     (
-        model.trim().to_lowercase(),
+        folded_model,
         member
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty()),
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
         spatial
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty()),
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
     )
 }
 
 /// Map non-alphanumeric characters to underscores, like both loops in
 /// ``ModelHourCache._directory_prefix``.
-fn alnum_underscore(text: &str) -> String {
-    text.chars()
-        .map(|character| {
-            if character.is_alphanumeric() {
-                character
-            } else {
-                '_'
+fn push_alnum_underscore(out: &mut String, text: &str) {
+    if text.is_ascii() {
+        if text.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            out.push_str(text);
+        } else {
+            for byte in text.bytes() {
+                out.push(if byte.is_ascii_alphanumeric() {
+                    char::from(byte)
+                } else {
+                    '_'
+                });
             }
-        })
-        .collect()
+        }
+        return;
+    }
+    for character in text.chars() {
+        out.push(if character.is_alphanumeric() {
+            character
+        } else {
+            '_'
+        });
+    }
 }
 
 /// Port of ``ModelHourCache._directory_prefix``: the mapped model, the
@@ -299,12 +326,22 @@ pub(crate) fn directory_prefix_core(
     fxx: i64,
     spatial: Option<&str>,
 ) -> String {
-    let model_part = alnum_underscore(model);
-    let spatial_part = match spatial.filter(|value| !value.is_empty()) {
-        Some(value) => format!("p{}_", alnum_underscore(value)),
-        None => String::new(),
-    };
-    format!("sharpmod_hour_{model_part}_{run_stamp}_f{fxx:03}_{spatial_part}")
+    let spatial_active = spatial.filter(|value| !value.is_empty());
+    let extra_spatial = spatial_active.map_or(0, |value| value.len() + 2);
+    let mut out = String::with_capacity(24 + model.len() + run_stamp.len() + extra_spatial);
+    out.push_str("sharpmod_hour_");
+    push_alnum_underscore(&mut out, model);
+    out.push('_');
+    out.push_str(run_stamp);
+    out.push_str("_f");
+    let _ = write!(&mut out, "{fxx:03}");
+    out.push('_');
+    if let Some(value) = spatial_active {
+        out.push('p');
+        push_alnum_underscore(&mut out, value);
+        out.push('_');
+    }
+    out
 }
 
 #[pyfunction]
@@ -446,6 +483,10 @@ mod tests {
 
     #[test]
     fn png_mode_rejects_unknown_with_python_repr() {
+        assert_eq!(
+            normalise_png_mode_core(Some("bad\\path\nmode")).unwrap_err(),
+            r"unknown PNG image mode 'bad\\path\nmode'; expected hd, uhd, lossless"
+        );
         // The repr quotes the original, un-normalised text.
         assert_eq!(
             normalise_png_mode_core(Some("hD_")),
@@ -658,5 +699,42 @@ mod tests {
         assert_eq!(nearest_cycle_hour_core(1000), 18);
         // Python's guard keeps hour 0 for a negative hour value.
         assert_eq!(nearest_cycle_hour_core(-1), 0);
+    }
+
+    #[test]
+    fn fast_paths_handle_whitespace_underscores_and_non_ascii_cases() {
+        assert_eq!(
+            bounded_float_core(Some(" 1_000.5 "), 1.0, 0.0, 500.0),
+            500.0
+        );
+        assert_eq!(bounded_float_core(Some("_1.0"), 2.5, 0.0, 10.0), 2.5);
+        assert_eq!(bounded_float_core(Some("1__0.0"), 2.5, 0.0, 10.0), 2.5);
+        assert_eq!(bounded_float_core(Some("  2.5  "), 1.0, 0.0, 10.0), 2.5);
+
+        assert_eq!(
+            normalise_png_mode_core(Some("   ")).unwrap_err(),
+            "unknown PNG image mode '   '; expected hd, uhd, lossless"
+        );
+        assert_eq!(
+            normalise_png_mode_core(Some("\u{00a0}HI_RES\u{00a0}")).unwrap(),
+            "hd"
+        );
+        assert!(
+            normalise_png_mode_core(Some("very-long-unknown-mode-name-over-21-bytes")).is_err()
+        );
+        assert!(normalise_png_mode_core(Some("hd\u{0130}")).is_err());
+
+        assert_eq!(
+            canonical_key_parts_core(" \u{0130}FS ", Some("   "), Some("  \u{00e9}  ")),
+            (
+                "i\u{0307}fs".to_string(),
+                None,
+                Some("\u{00e9}".to_string())
+            )
+        );
+        assert_eq!(
+            directory_prefix_core("hr\u{00e9}r", "2026121600", -5, Some("a-b\u{00e9}")),
+            "sharpmod_hour_hr\u{00e9}r_2026121600_f-05_pa_b\u{00e9}_"
+        );
     }
 }

@@ -62,17 +62,23 @@ fn clamp_longitude(value: f64) -> f64 {
     }
 }
 
+#[inline]
+fn longitude_segments_array(lon0: f64, lon1: f64) -> ([(f64, f64); 2], usize) {
+    let lon0 = clamp_longitude(lon0);
+    let lon1 = clamp_longitude(lon1);
+    if lon0 <= lon1 {
+        ([(lon0, lon1), (0.0, 0.0)], 1)
+    } else {
+        ([(lon0, 180.0), (-180.0, lon1)], 2)
+    }
+}
+
 /// The pure half of ``_longitude_segments``: clamp both ends to
 /// ``[-180.0, 180.0]`` and split an antimeridian-crossing range into the
 /// ``(left, right)`` segments it covers.
 pub(crate) fn longitude_segments_core(lon0: f64, lon1: f64) -> Vec<(f64, f64)> {
-    let lon0 = clamp_longitude(lon0);
-    let lon1 = clamp_longitude(lon1);
-    if lon0 <= lon1 {
-        vec![(lon0, lon1)]
-    } else {
-        vec![(lon0, 180.0), (-180.0, lon1)]
-    }
+    let (segs, len) = longitude_segments_array(lon0, lon1);
+    segs[..len].to_vec()
 }
 
 /// Split one longitude range into contiguous ``(left, right)`` segments.
@@ -108,14 +114,17 @@ pub(crate) fn domain_rect_intersects_core(
     if lat1 < bla0 || lat0 > bla1 {
         return false;
     }
-    let model_segments = longitude_segments_core(lon0, lon1);
-    let query_segments = longitude_segments_core(blo0, blo1);
-    model_segments.iter().copied().any(|(left, right)| {
-        query_segments
-            .iter()
-            .copied()
-            .any(|(other_left, other_right)| !(right < other_left || left > other_right))
-    })
+    let (model_segments, m_len) = longitude_segments_array(lon0, lon1);
+    let (query_segments, q_len) = longitude_segments_array(blo0, blo1);
+    model_segments[..m_len]
+        .iter()
+        .copied()
+        .any(|(left, right)| {
+            query_segments[..q_len]
+                .iter()
+                .copied()
+                .any(|(other_left, other_right)| !(right < other_left || left > other_right))
+        })
 }
 
 /// Whether a model's rectangular domain intersects a map extent.
@@ -148,12 +157,13 @@ pub(crate) fn domain_rect_contains_core(
     if lat0 > bla0 || lat1 < bla1 {
         return false;
     }
-    let model_segments = longitude_segments_core(lon0, lon1);
-    longitude_segments_core(blo0, blo1)
+    let (model_segments, m_len) = longitude_segments_array(lon0, lon1);
+    let (query_segments, q_len) = longitude_segments_array(blo0, blo1);
+    query_segments[..q_len]
         .iter()
         .copied()
         .all(|(other_left, other_right)| {
-            model_segments
+            model_segments[..m_len]
                 .iter()
                 .copied()
                 .any(|(left, right)| left <= other_left && right >= other_right)
@@ -188,8 +198,9 @@ fn model_domain_rect_contains(
 pub(crate) fn outline_sample_points_core(bounds: (f64, f64, f64, f64)) -> Vec<(f64, f64)> {
     let (blo0, blo1, bla0, bla1) = bounds;
     let lat_mid = (bla0 + bla1) / 2.0;
-    let mut samples = Vec::new();
-    for (left, right) in longitude_segments_core(blo0, blo1) {
+    let (segments, seg_len) = longitude_segments_array(blo0, blo1);
+    let mut samples = Vec::with_capacity(seg_len * 9);
+    for &(left, right) in &segments[..seg_len] {
         let lon_mid = (left + right) / 2.0;
         for lat in [bla0, lat_mid, bla1] {
             for lon in [left, lon_mid, right] {
@@ -223,11 +234,15 @@ pub(crate) fn outline_vertex_in_bounds_core(
     outline: &[(f64, f64)],
     bounds: (f64, f64, f64, f64),
 ) -> bool {
+    if outline.is_empty() {
+        return false;
+    }
     let (blo0, blo1, bla0, bla1) = bounds;
-    let segments = longitude_segments_core(blo0, blo1);
+    let (segments, seg_len) = longitude_segments_array(blo0, blo1);
+    let active_segments = &segments[..seg_len];
     outline.iter().copied().any(|(lon, lat)| {
         (bla0 <= lat && lat <= bla1)
-            && segments
+            && active_segments
                 .iter()
                 .copied()
                 .any(|(left, right)| left <= lon && lon <= right)
@@ -639,5 +654,42 @@ mod tests {
             vec![48, 0, 144, 0]
         );
         assert_eq!(filter_forecast_hours_core("gfs", &hours, Some(3)), hours);
+    }
+
+    #[test]
+    fn stack_segmented_domains_and_outlines_preserve_antimeridian_and_nan_rules() {
+        let wrapped_query = (170.0, -165.0, 45.0, 65.0);
+        let alaska_model = (160.0, -120.0, 40.0, 80.0);
+        assert!(domain_rect_intersects_core(alaska_model, wrapped_query));
+        assert!(domain_rect_contains_core(alaska_model, wrapped_query));
+        assert!(!domain_rect_intersects_core(
+            (-130.0, -60.0, 20.0, 55.0),
+            wrapped_query
+        ));
+        // NaN longitude clamps to 180.0 on the east end in Python min/max.
+        assert!(domain_rect_intersects_core(
+            (175.0, f64::NAN, 40.0, 70.0),
+            wrapped_query
+        ));
+        assert!(!domain_rect_contains_core(
+            (175.0, f64::NAN, 40.0, 70.0),
+            wrapped_query
+        ));
+
+        assert_eq!(
+            outline_sample_points_core((-10.0, 10.0, 0.0, 10.0)).len(),
+            9
+        );
+        assert_eq!(outline_sample_points_core(wrapped_query).len(), 18);
+
+        assert!(!outline_vertex_in_bounds_core(&[], wrapped_query));
+        assert!(!outline_vertex_in_bounds_core(
+            &[(175.0, f64::NAN)],
+            wrapped_query
+        ));
+        assert!(outline_vertex_in_bounds_core(
+            &[(-170.0, 50.0)],
+            wrapped_query
+        ));
     }
 }

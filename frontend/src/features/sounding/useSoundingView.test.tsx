@@ -110,14 +110,22 @@ it("clears settled edit failure when the view context changes", async () => {
     ? ((args?.view as { edits: unknown[] }).edits.length > 0 ? Promise.reject(new Error("boom")) : Promise.resolve(response))
     : base.call(command, args) });
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={cache}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>;
-  const hook = renderHook(() => useSoundingView("profile", "MU", "uhd"), { wrapper });
+  const hook = renderHook(({ timeIndex }: { timeIndex: number }) => useSoundingView("profile", "MU", "uhd", timeIndex), { initialProps: { timeIndex: 0 }, wrapper });
   await waitFor(() => { expect(hook.result.current.ready).toBe(true); });
   act(() => { hook.result.current.edit.mutate({ edits: [{ index: 0, values: { tmpc: 35 } }] }); });
-  await waitFor(() => { expect(hook.result.current.edit.isError).toBe(true); });
+  await waitFor(() => { expect(hook.result.current.edit.isError).toBe(true); expect(hook.result.current.edit.error).not.toBeNull(); });
   expect(hook.result.current.ready).toBe(false);
   act(() => { store.setMode("winter"); });
-  await waitFor(() => { expect(hook.result.current.edit.isError).toBe(false); expect(hook.result.current.ready).toBe(true); });
+  expect(hook.result.current.edit.isError).toBe(false);
+  expect(hook.result.current.edit.error).toBeNull();
+  await waitFor(() => { expect(hook.result.current.ready).toBe(true); });
   act(() => { store.setMode("severe"); });
-  await waitFor(() => { expect(hook.result.current.edit.isError).toBe(false); expect(hook.result.current.ready).toBe(true); });
+  await waitFor(() => { expect(hook.result.current.edit.isError).toBe(false); expect(hook.result.current.edit.error).toBeNull(); expect(hook.result.current.ready).toBe(true); });
+  act(() => { hook.result.current.edit.mutate({ edits: [{ index: 0, values: { tmpc: 34 } }] }); });
+  await waitFor(() => { expect(hook.result.current.edit.isError).toBe(true); expect(hook.result.current.edit.error).not.toBeNull(); });
+  hook.rerender({ timeIndex: 1 });
+  expect(hook.result.current.edit.isError).toBe(false);
+  expect(hook.result.current.edit.error).toBeNull();
+  await waitFor(() => { expect(hook.result.current.ready).toBe(true); });
   hook.unmount(); cache.clear();
 });

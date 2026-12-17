@@ -30,7 +30,7 @@ impl Router {
         if cache != "all" && !CACHE_KEYS.contains(&cache) {
             return Err(invalid(
                 &context,
-                "cache must be models, maps, outlooks or all",
+                "cache must be models, maps, outlooks, radar, satellite, observations, alerts or all",
             ));
         }
         let result: CacheClearResult = self
@@ -47,6 +47,7 @@ impl Router {
         if matches!(cache, "radar" | "all") {
             self.velocity_inventory.clear();
             sharpmod_weather::radar_provider::clear();
+            sharpmod_weather::radar_time::clear_cache();
         }
         if matches!(cache, "outlooks" | "all") {
             sharpmod_weather::spc_outlook::client().clear();

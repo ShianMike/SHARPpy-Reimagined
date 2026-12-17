@@ -28,7 +28,7 @@ export function useSoundingView(id: string, choice: RenderChoice, quality: Image
     ...(reserveLocator ? { reserveLocator } : {}),
     ...(timeIndex === 0 ? {} : { timeIndex }),
   };
-  const viewContext = JSON.stringify([mode, choice, quality, colorStyle, parcelColumns, hodograph, reserveLocator]);
+  const viewContext = JSON.stringify([id, timeIndex, mode, choice, quality, colorStyle, parcelColumns, hodograph, reserveLocator]);
   const mutationKey = ["sounding-edit", id, timeIndex] as const;
   const pending = useIsMutating({ mutationKey }) > 0;
   const key = (view: ViewRequest, style = colorStyle) => ["soundings", id, "view", timeIndex, choice, quality, style, view] as const;
@@ -58,7 +58,7 @@ export function useSoundingView(id: string, choice: RenderChoice, quality: Image
     if (isError && variables.context !== viewContext) reset();
   }, [isError, reset, variables, viewContext]);
   const editError = isError && variables.context === viewContext;
-  return { image, edit: { ...edit, isError: editError, variables: edit.variables?.view, mutate: (view: ViewRequest) => { edit.mutate({ view, style: colorStyle, context: viewContext }); } }, state, edits, request,
+  return { image, edit: { ...edit, isError: editError, error: editError ? edit.error : null, variables: edit.variables?.view, mutate: (view: ViewRequest) => { edit.mutate({ view, style: colorStyle, context: viewContext }); } }, state, edits, request,
     ready: image.isSuccess && !image.isPlaceholderData && !image.isFetching && !pending && !editError && image.data.image.size > 0,
     busy: image.isFetching || pending,
     update: (next: typeof state) => { edit.reset(); setView(viewId, next); },

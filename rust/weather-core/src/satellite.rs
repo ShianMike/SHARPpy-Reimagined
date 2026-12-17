@@ -1315,12 +1315,10 @@ pub fn render_goes_frame(
     max_output_pixels: usize,
 ) -> Result<(Vec<u8>, f64, f64), String> {
     let source_resolution = validate_render_inputs(payload.len(), bounds, channel)?;
-    let raw_file_len = payload.len();
     let file = Hdf5File::from_bytes_with_options(payload, hdf5_open_options())
         .map_err(|e| format!("GOES netCDF could not be opened: {e}"))?;
     render_goes_frame_file(
         file,
-        raw_file_len,
         bounds,
         channel,
         source_resolution,
@@ -1340,12 +1338,10 @@ pub fn render_goes_frame_owned(
     max_output_pixels: usize,
 ) -> Result<(Vec<u8>, f64, f64), String> {
     let source_resolution = validate_render_inputs(payload.len(), bounds, channel)?;
-    let raw_file_len = payload.len();
     let file = Hdf5File::from_vec_with_options(payload, hdf5_open_options())
         .map_err(|e| format!("GOES netCDF could not be opened: {e}"))?;
     render_goes_frame_file(
         file,
-        raw_file_len,
         bounds,
         channel,
         source_resolution,
@@ -1363,12 +1359,10 @@ fn render_goes_frame_with_budget(
     budget: ReadBudget,
 ) -> Result<(Vec<u8>, f64, f64), String> {
     let source_resolution = validate_render_inputs(payload.len(), bounds, channel)?;
-    let raw_file_len = payload.len();
     let file = Hdf5File::from_bytes_with_options(payload, hdf5_open_options())
         .map_err(|e| format!("GOES netCDF could not be opened: {e}"))?;
     render_goes_frame_file(
         file,
-        raw_file_len,
         bounds,
         channel,
         source_resolution,
@@ -1434,7 +1428,6 @@ fn render_streamed_cmi_tiles(
 
 fn render_goes_frame_file(
     file: Hdf5File,
-    raw_file_len: usize,
     bounds: Bounds,
     channel: &str,
     source_resolution: f64,
@@ -1469,8 +1462,8 @@ fn render_goes_frame_file(
         .map_err(|_| "GOES image and coordinate dimensions disagree".to_owned())?;
     let ny = usize::try_from(y_shape[0])
         .map_err(|_| "GOES image and coordinate dimensions disagree".to_owned())?;
-    let x_axis = read_axis(&file, &x_ds, nx, raw_file_len)?;
-    let y_axis = read_axis(&file, &y_ds, ny, raw_file_len)?;
+    let x_axis = read_axis(&file, &x_ds, nx)?;
+    let y_axis = read_axis(&file, &y_ds, ny)?;
     if x_axis.iter().any(|v| !v.is_finite()) || y_axis.iter().any(|v| !v.is_finite()) {
         return Err("GOES fixed-grid coordinate axis is malformed".into());
     }

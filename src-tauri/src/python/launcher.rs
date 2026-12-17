@@ -271,10 +271,11 @@ impl ProcessLauncher for TokioLauncher {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;
+    use tokio::io::AsyncReadExt;
 
     #[tokio::test]
     async fn unix_forced_kill_terminates_process_group_and_cleans_session_cache() {
@@ -287,12 +288,19 @@ mod tests {
 
         let mut command = tokio::process::Command::new("/bin/sh");
         command
-            .args(["-c", "sleep 60 & wait"])
+            .args(["-c", "sleep 60 & printf 'r'; wait"])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0);
-        let child = command.spawn().unwrap();
+        let mut child = command.spawn().unwrap();
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let mut ready = [0_u8; 1];
+        stdout
+            .read_exact(&mut ready)
+            .await
+            .expect("grandchild ready");
+        assert_eq!(&ready, b"r");
         let pid = child.id().expect("child pid");
         cache.mark_managed(pid).unwrap();
 
@@ -304,8 +312,15 @@ mod tests {
             fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
         }
         let pgid = i32::try_from(pid).unwrap();
-        // SAFETY: signal 0 only probes whether any process remains in the group.
-        let probe = unsafe { kill(-pgid, 0) };
+        let mut probe = 0;
+        for _ in 0..50 {
+            // SAFETY: signal 0 only probes whether any process remains in the group.
+            probe = unsafe { kill(-pgid, 0) };
+            if probe != 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         assert_ne!(probe, 0);
         assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(3));
         assert!(

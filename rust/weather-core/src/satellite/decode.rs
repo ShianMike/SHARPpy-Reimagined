@@ -269,14 +269,13 @@ pub(super) fn read_axis(
     file: &hdf5_reader::Hdf5File,
     dataset: &hdf5_reader::Dataset,
     len: usize,
-    raw_file_len: usize,
 ) -> Result<Vec<f64>, String> {
     if len > MAX_AXIS_LEN {
         return Err("GOES fixed-grid coordinate axis exceeds safety limit".into());
     }
     let elem_size = dtype_elem_size(dataset.dtype())
         .ok_or_else(|| "GOES netCDF lacks supported imagery array dtype".to_owned())?;
-    verify_1d_axis_filters(file, dataset, elem_size, raw_file_len)?;
+    verify_1d_axis_filters(file, dataset, elem_size)?;
     let samples = read_samples(dataset, len, None)?;
     let mut out = try_alloc_vec::<f64>(len)?;
     for (i, slot) in out.iter_mut().enumerate() {

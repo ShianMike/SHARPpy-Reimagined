@@ -6,6 +6,7 @@ pub(crate) fn parse_remote_timeout(raw: Option<&str>, default: Duration) -> Dura
     raw.and_then(|v| v.parse::<f64>().ok())
         .filter(|v| *v > 0.0)
         .and_then(|v| Duration::try_from_secs_f64(v).ok())
+        .filter(|d| !d.is_zero())
         .unwrap_or(default)
 }
 
@@ -46,6 +47,7 @@ mod tests {
             Some("NaN"),
             Some("inf"),
             Some("1e20"),
+            Some("1e-12"),
         ] {
             assert_eq!(parse_remote_timeout(bad, default), default, "raw={bad:?}");
         }

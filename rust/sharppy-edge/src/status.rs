@@ -683,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn model_listing_and_origin_health_match_e898e956_reference() {
+    fn model_listing_matches_e898e956_reference() {
         fn ref_xml_value<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
             let (_, rest) = xml.split_once(format!("<{tag}>").as_str())?;
             rest.split_once(format!("</{tag}>").as_str())
@@ -737,31 +737,6 @@ mod tests {
             }
         }
 
-        #[derive(Deserialize)]
-        struct RefOriginHealth {
-            ok: bool,
-            version: String,
-        }
-
-        fn ref_parse_origin(status: Option<u16>, body: Option<&[u8]>) -> Origin {
-            let version = if status == Some(200) {
-                body.and_then(|body| serde_json::from_slice::<RefOriginHealth>(body).ok())
-                    .filter(|health| health.ok && stable_version(&health.version))
-                    .map(|health| health.version)
-            } else {
-                None
-            };
-            Origin {
-                state: if version.is_some() {
-                    OriginState::Up
-                } else {
-                    OriginState::Down
-                },
-                status,
-                version,
-            }
-        }
-
         let key = "hrrr.20261125/conus/hrrr.t08z.wrfsfcf00.grib2";
         let xml_cases: Vec<Vec<u8>> = vec![
             b"".to_vec(),
@@ -798,26 +773,6 @@ mod tests {
                     parse_model_listing(xml, expected),
                     ref_parse_model_listing(xml, expected)
                 );
-            }
-        }
-
-        let origin_bodies: [Option<&[u8]>; 8] = [
-            None,
-            Some(b""),
-            Some(&[0xff]),
-            Some(br#"{"ok":true,"version":"3.11.4","extra":1}"#),
-            Some(br#"{"ok":true,"version":"3\u002e11\u002e4"}"#),
-            Some(br#"{"ok":false,"version":"3.11.4"}"#),
-            Some(br#"{"ok":true,"version":"03.11.4"}"#),
-            Some(br#"{"ok":true,"version":"3.11.4-rc1"}"#),
-        ];
-        for status in [None, Some(200), Some(503)] {
-            for body in origin_bodies {
-                let opt = parse_origin(status, body);
-                let reference = ref_parse_origin(status, body);
-                assert_eq!(opt.state, reference.state);
-                assert_eq!(opt.status, reference.status);
-                assert_eq!(opt.version, reference.version);
             }
         }
     }

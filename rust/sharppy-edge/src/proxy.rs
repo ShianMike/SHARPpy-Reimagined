@@ -273,18 +273,20 @@ fn ascii_origin(url: &Url) -> Cow<'_, str> {
 }
 
 fn same_http_origin(origin: &Url, url: &Url) -> bool {
-    if matches!(url.scheme(), "http" | "https") {
+    if matches!(origin.scheme(), "http" | "https") && matches!(url.scheme(), "http" | "https") {
         origin.scheme() == url.scheme()
             && origin.host() == url.host()
             && origin.port_or_known_default() == url.port_or_known_default()
-    } else if url.scheme() == "blob" {
+    } else if matches!(origin.scheme(), "http" | "https" | "blob")
+        && matches!(url.scheme(), "http" | "https" | "blob")
+    {
         origin.origin() == url.origin()
     } else {
         false
     }
 }
 
-fn format_cache_key(worker: &Url, digest: &[u8]) -> String {
+fn format_cache_key(worker: &Url, digest: &[u8; 32]) -> String {
     let worker_origin = ascii_origin(worker);
     let mut hex = [0u8; 64];
     for (index, &byte) in digest.iter().enumerate() {
@@ -304,7 +306,8 @@ fn cache_key(worker: &Url, origin: &Url, body: &[u8]) -> String {
     hash.update(origin.as_str());
     hash.update(b"\0");
     hash.update(body);
-    format_cache_key(worker, &hash.finalize())
+    let digest: [u8; 32] = hash.finalize().into();
+    format_cache_key(worker, &digest)
 }
 
 fn rpc_cache_key(worker: &Url, origin: &Url, read: &ReadRequest<'_>) -> String {
@@ -312,7 +315,8 @@ fn rpc_cache_key(worker: &Url, origin: &Url, read: &ReadRequest<'_>) -> String {
     writer.0.update(origin.as_str());
     writer.0.update(b"\0");
     serde_json::to_writer(&mut writer, read).expect("the request serializes");
-    format_cache_key(worker, &writer.0.finalize())
+    let digest: [u8; 32] = writer.0.finalize().into();
+    format_cache_key(worker, &digest)
 }
 
 fn forwarded_headers(req: &Request, origin: &Url, send_credentials: bool) -> Result<Headers> {
@@ -432,7 +436,11 @@ mod tests {
             "http://[::1]:8080/__edge/backend",
             "http://[::1]:80/__edge/backend",
             "https://user:secret@app.sharppyre.online/__edge/backend",
+            "https://:secret@app.sharppyre.online/__edge/backend",
             "https://user@app.sharppyre.online:9443/path",
+            "ws://app.sharppyre.online:8080/ws",
+            "wss://app.sharppyre.online/ws",
+            "ftp://ftp.sharppyre.online/pub",
             "file:///etc/hosts",
             "blob:https://app.sharppyre.online/550e8400-e29b-41d4-a716-446655440000",
             "data:text/plain;base64,SGVsbG8=",
@@ -456,7 +464,11 @@ mod tests {
             policy::origin_url("http://127.0.0.1:4198").unwrap(),
             policy::origin_url("http://[::1]:4198").unwrap(),
         ];
-        for base in &valid_origins {
+        for base in valid_origins.iter().chain(
+            parsed
+                .iter()
+                .filter(|url| matches!(url.scheme(), "http" | "https" | "blob")),
+        ) {
             for url in &parsed {
                 assert_eq!(
                     same_http_origin(base, url),

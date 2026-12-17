@@ -742,4 +742,154 @@ async fn range_headers_timeouts_and_identity_checks_match_e898e956_reference() {
         .await,
         Err(Error::Offline("request timed out".into()))
     );
+
+    assert_eq!(
+        wait(
+            async {
+                loop {
+                    tokio::task::yield_now().await;
+                }
+            },
+            Duration::from_millis(65),
+            &|| Ok(false),
+        )
+        .await,
+        Err(Error::Offline("request timed out".into()))
+    );
+
+    let id_server = Server::new(|request| {
+        let probe = request
+            .headers
+            .get("range")
+            .is_some_and(|range| range == "bytes=0-0");
+        let mut reply = Reply::new(206, if probe { vec![b'G'] } else { b"GRIB".to_vec() });
+        reply.headers.push((
+            "content-range",
+            if probe {
+                "bytes 0-0/100"
+            } else {
+                "bytes 0-3/100"
+            }
+            .into(),
+        ));
+        reply.headers.push(("etag", "\"v1\"".into()));
+        reply
+    });
+    let id = client()
+        .identity(&id_server.url, 1.0, || Ok(false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        id,
+        ObjectIdentity {
+            etag: "\"v1\"".into(),
+            length: 100
+        }
+    );
+    assert_eq!(
+        client()
+            .fetch_version(&id_server.url, 1.0, 16, Some((0, 3)), Some(&id), || Ok(
+                false
+            ))
+            .await
+            .unwrap(),
+        b"GRIB"
+    );
+    let raw_response = client()
+        .fetch_attempts(
+            &id_server.url,
+            1.0,
+            16,
+            Some((0, 3)),
+            Some(&id),
+            2,
+            false,
+            || Ok(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raw_response.bytes, b"GRIB");
+    assert_eq!(raw_response.identity, None);
+
+    let single_payload: Vec<u8> = (0..1024).map(|idx| (idx % 251) as u8).collect();
+    let multi_payload: Vec<u8> = (0..(32 * 1024)).map(|idx| (idx % 241) as u8).collect();
+    let single_body = single_payload.clone();
+    let sized_body = multi_payload.clone();
+    let unsized_body = multi_payload.clone();
+    let body_server = Server::new(move |request| match request.path.as_str() {
+        "/single" => Reply::new(200, single_body.clone()),
+        "/sized-multi" => {
+            let mut reply = Reply::new(200, sized_body.clone());
+            reply.chunks = 4;
+            reply.pause = Duration::from_millis(2);
+            reply
+        }
+        "/unsized-multi" => {
+            let mut reply = Reply::new(200, unsized_body.clone());
+            reply.chunks = 4;
+            reply.pause = Duration::from_millis(2);
+            reply.close = true;
+            reply
+        }
+        _ => Reply::new(404, b""),
+    });
+    assert_eq!(
+        client()
+            .fetch(
+                &format!("{}/single", body_server.url),
+                2.0,
+                2048,
+                None,
+                || { Ok(false) }
+            )
+            .await
+            .unwrap(),
+        single_payload
+    );
+    assert_eq!(
+        client()
+            .fetch(
+                &format!("{}/sized-multi", body_server.url),
+                2.0,
+                64 * 1024,
+                None,
+                || Ok(false)
+            )
+            .await
+            .unwrap(),
+        multi_payload
+    );
+    assert_eq!(
+        client()
+            .fetch(
+                &format!("{}/unsized-multi", body_server.url),
+                2.0,
+                64 * 1024,
+                None,
+                || Ok(false)
+            )
+            .await
+            .unwrap(),
+        multi_payload
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_multi_tick_deadline_transition_times_out_at_exact_deadline() {
+    let start = tokio::time::Instant::now();
+    let calls = AtomicUsize::new(0);
+    let result = wait(
+        std::future::pending::<usize>(),
+        Duration::from_millis(120),
+        &|| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(false)
+        },
+    )
+    .await;
+    assert_eq!(result, Err(Error::Offline("request timed out".into())));
+    assert_eq!(start.elapsed(), Duration::from_millis(120));
+    // 1 initial entry check + 50 ms + 100 ms + 120 ms deadline tick = 4
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
 }

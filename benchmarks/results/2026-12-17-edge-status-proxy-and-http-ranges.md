@@ -8,7 +8,7 @@
 - **Build & Execution:**
   - `cargo test --release --locked --manifest-path rust/sharppy-edge/Cargo.toml --lib -- <bench> --nocapture --test-threads=1`
   - `cargo test --release --locked --manifest-path rust/weather-core/Cargo.toml --lib -- <bench> --nocapture --test-threads=1`
-- **Methodology:** Paired `AB` / `BA` alternating runs (`2` warmup iterations + `7` measured pairs) on deterministic synthetic inputs using `std::hint::black_box`, comparing verbatim `e898e956` reference logic against the optimized paths. Speedup ratios are computed from unrounded medians before display rounding. Notice `OriginHealth<'a>` (`Cow<'a, str>`) in `rust/sharppy-edge/src/status.rs` measured slower in an earlier candidate (`0.87x`: `4.9336 ms` vs `5.6963 ms`) and was reverted to `e898e956` prior to committing.
+- **Methodology:** Paired `AB` / `BA` alternating runs (`2` warmup iterations + `7` measured pairs) on deterministic synthetic inputs using `std::hint::black_box`, comparing verbatim `e898e956` reference logic against the optimized paths. Speedup ratios are computed from unrounded medians before display rounding. `<bench>` above denotes the temporary paired `AB`/`BA` harness tests executed prior to committing and stripped before committing so no `bench_` or ignored benchmark targets remain in crate sources (running those filter commands against this commit runs `0` tests). Notice `OriginHealth<'a>` (`Cow<'a, str>`) in `rust/sharppy-edge/src/status.rs` measured slower in an earlier candidate (`0.87x`: `4.9336 ms` vs `5.6963 ms`) and was reverted to `e898e956` prior to committing.
 
 ## Isolated Micro-Kernels
 
@@ -25,7 +25,7 @@
 
 | Workflow | Workload | Base Median | Opt Median | Speedup |
 | --- | --- | ---: | ---: | ---: |
-| `model_http::ModelClient::fetch` loopback | `32 × 512 KiB` (`64 × 8 KiB` chunks) ranged GETs | `329.6838 ms` | `29.1846 ms` | `11.30x` |
+| `model_http::ModelClient::fetch` loopback | `32 × 512 KiB` (`64 × 8 KiB` chunks) ranged GETs (bimodal base; see below) | `329.6838 ms` | `29.1846 ms` | `11.30x` |
 | `sharppy-edge` RPC origin + cache + error | `10,000` origin + key + TTL + error envelope passes | `29.3088 ms` | `19.6229 ms` | `1.49x` |
 
 ## Raw 7-Sample Timings (ms)
@@ -57,6 +57,6 @@
 
 ## Allocation & Timer Tradeoffs
 
-- `model_http.rs::wait` & `range_http.rs::cancellable`: avoids registering and tearing down two Tokio timer-wheel entries (`sleep_until` + `sleep(50ms)`) per already-ready chunk; only allocates and reuses a single `Pin<Box<Sleep>>` if `future` returns `Poll::Pending`, eliminating ~`100+` ms loopback tail stalls in `ModelClient::fetch`.
+- `model_http.rs::wait` & `range_http.rs::cancellable`: avoids registering and tearing down two Tokio timer-wheel entries (`sleep_until` + `sleep(50ms)`) per already-ready chunk; only allocates and reuses a single `Pin<Box<Sleep>>` if `future` returns `Poll::Pending`. Note on `model_http::e2e_loopback_64chunk_512kib_range_transfers`: the recorded `base` distribution is strongly bimodal (`3/7` fast runs at `34.44–42.05 ms` vs `4/7` quantized `~330–664 ms` loopback test-server stall runs, whereas `opt` is unimodal at `24.85–41.61 ms`), so non-stalled steady-state loopback throughput is `~1.20x` while the deterministic CPU timer-wheel savings are captured directly by `model_http::wait` (`9.1397 ms` -> `0.6002 ms`, `15.23x`, `~0.43 µs/poll`).
 - `model_http.rs` & `range_http.rs`: caps `capacity_hint` pre-allocation at `16 MiB` (`min(limit, 16 * 1024 * 1024)`) and skips `ETag` `String` cloning unless `capture_identity` is enabled (`ModelClient::identity`), while using `Vec::from(chunk)` for single-chunk/zero-copy `Bytes` handoff.
 - `sharppy-edge` (`policy.rs`, `proxy.rs`, `status.rs`): eliminates per-directive `to_ascii_lowercase()` `String` allocations in `cacheable_response`, `url::Origin` heap tuples (`ascii_origin` / `same_http_origin`), intermediate `serde_json::to_vec` buffers (`HashWriter(Sha256)`), `serde_json::json!` maps (`ErrorBody<'a>`), and 10–12 dynamic `format!("<Tag>")` strings per S3 listing in `parse_model_listing`.

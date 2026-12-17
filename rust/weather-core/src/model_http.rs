@@ -52,6 +52,32 @@ fn cancelled(cancel: &impl Fn() -> Result<bool, String>) -> Result<(), Error> {
     }
 }
 
+fn next_wait_instant(deadline: tokio::time::Instant) -> (tokio::time::Instant, bool) {
+    let next = tokio::time::Instant::now()
+        .checked_add(Duration::from_millis(50))
+        .map_or(deadline, |step| step.min(deadline));
+    (next, next >= deadline)
+}
+
+fn poll_wait_timer(
+    sleep: &mut std::pin::Pin<Box<tokio::time::Sleep>>,
+    cx: &mut std::task::Context<'_>,
+    deadline: tokio::time::Instant,
+    deadline_armed: &mut bool,
+    cancel: &impl Fn() -> Result<bool, String>,
+) -> Result<(), Error> {
+    while sleep.as_mut().poll(cx).is_ready() {
+        cancelled(cancel)?;
+        if *deadline_armed || tokio::time::Instant::now() >= deadline {
+            return Err(Error::Offline("request timed out".into()));
+        }
+        let (next, armed) = next_wait_instant(deadline);
+        *deadline_armed = armed;
+        sleep.as_mut().reset(next);
+    }
+    Ok(())
+}
+
 async fn wait<T>(
     future: impl Future<Output = T>,
     timeout: Duration,
@@ -66,41 +92,21 @@ async fn wait<T>(
     let mut deadline_armed = false;
     std::future::poll_fn(|cx| {
         if let Some(sleep) = timer.as_mut() {
-            while sleep.as_mut().poll(cx).is_ready() {
-                if let Err(error) = cancelled(cancel) {
-                    return std::task::Poll::Ready(Err(error));
-                }
-                if deadline_armed || tokio::time::Instant::now() >= deadline {
-                    return std::task::Poll::Ready(Err(Error::Offline("request timed out".into())));
-                }
-                let next = tokio::time::Instant::now()
-                    .checked_add(Duration::from_millis(50))
-                    .map_or(deadline, |step| step.min(deadline));
-                deadline_armed = next >= deadline;
-                sleep.as_mut().reset(next);
+            if let Err(error) = poll_wait_timer(sleep, cx, deadline, &mut deadline_armed, cancel) {
+                return std::task::Poll::Ready(Err(error));
             }
         }
         if let std::task::Poll::Ready(output) = future.as_mut().poll(cx) {
             return std::task::Poll::Ready(Ok(output));
         }
         if timer.is_none() {
-            let next = tokio::time::Instant::now()
-                .checked_add(Duration::from_millis(50))
-                .map_or(deadline, |step| step.min(deadline));
-            deadline_armed = next >= deadline;
+            let (next, armed) = next_wait_instant(deadline);
+            deadline_armed = armed;
             let mut sleep = Box::pin(tokio::time::sleep_until(next));
-            while sleep.as_mut().poll(cx).is_ready() {
-                if let Err(error) = cancelled(cancel) {
-                    return std::task::Poll::Ready(Err(error));
-                }
-                if deadline_armed || tokio::time::Instant::now() >= deadline {
-                    return std::task::Poll::Ready(Err(Error::Offline("request timed out".into())));
-                }
-                let next = tokio::time::Instant::now()
-                    .checked_add(Duration::from_millis(50))
-                    .map_or(deadline, |step| step.min(deadline));
-                deadline_armed = next >= deadline;
-                sleep.as_mut().reset(next);
+            if let Err(error) =
+                poll_wait_timer(&mut sleep, cx, deadline, &mut deadline_armed, cancel)
+            {
+                return std::task::Poll::Ready(Err(error));
             }
             timer = Some(sleep);
         }
@@ -423,6 +429,9 @@ impl ModelClient {
                 .await?
                 .map_err(|error| Error::Offline(format!("while reading: {error}")))?;
             let Some(chunk) = chunk else { break };
+            if chunk.is_empty() {
+                continue;
+            }
             if chunk.len() > limit - output.len() {
                 return Err(Error::Budget);
             }

@@ -91,6 +91,24 @@ impl RangeResponse {
     }
 }
 
+fn poll_cancel_timer(
+    sleep: &mut std::pin::Pin<Box<tokio::time::Sleep>>,
+    cx: &mut std::task::Context<'_>,
+    cancel: &impl Fn() -> bool,
+) -> Result<bool, String> {
+    while sleep.as_mut().poll(cx).is_ready() {
+        if cancel() {
+            return Err("__cancelled__".into());
+        }
+        let Some(next) = tokio::time::Instant::now().checked_add(Duration::from_millis(50)) else {
+            cx.waker().wake_by_ref();
+            return Ok(false);
+        };
+        sleep.as_mut().reset(next);
+    }
+    Ok(true)
+}
+
 async fn cancellable<T>(
     future: impl Future<Output = Result<T, reqwest::Error>>,
     cancel: &impl Fn() -> bool,
@@ -101,19 +119,11 @@ async fn cancellable<T>(
     tokio::pin!(future);
     let mut timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
     std::future::poll_fn(|cx| {
-        if let Some(sleep) = timer.as_mut() {
-            while sleep.as_mut().poll(cx).is_ready() {
-                if cancel() {
-                    return std::task::Poll::Ready(Err("__cancelled__".into()));
-                }
-                if let Some(next) =
-                    tokio::time::Instant::now().checked_add(Duration::from_millis(50))
-                {
-                    sleep.as_mut().reset(next);
-                } else {
-                    *sleep = Box::pin(tokio::time::sleep(Duration::from_millis(50)));
-                    break;
-                }
+        if let Some(mut sleep) = timer.take() {
+            match poll_cancel_timer(&mut sleep, cx, cancel) {
+                Ok(true) => timer = Some(sleep),
+                Ok(false) => {}
+                Err(error) => return std::task::Poll::Ready(Err(error)),
             }
         }
         if let std::task::Poll::Ready(result) = future.as_mut().poll(cx) {
@@ -124,21 +134,17 @@ async fn cancellable<T>(
             });
         }
         if timer.is_none() {
-            let mut sleep = Box::pin(tokio::time::sleep(Duration::from_millis(50)));
-            while sleep.as_mut().poll(cx).is_ready() {
-                if cancel() {
-                    return std::task::Poll::Ready(Err("__cancelled__".into()));
+            if let Some(first) = tokio::time::Instant::now().checked_add(Duration::from_millis(50))
+            {
+                let mut sleep = Box::pin(tokio::time::sleep_until(first));
+                match poll_cancel_timer(&mut sleep, cx, cancel) {
+                    Ok(true) => timer = Some(sleep),
+                    Ok(false) => {}
+                    Err(error) => return std::task::Poll::Ready(Err(error)),
                 }
-                if let Some(next) =
-                    tokio::time::Instant::now().checked_add(Duration::from_millis(50))
-                {
-                    sleep.as_mut().reset(next);
-                } else {
-                    sleep = Box::pin(tokio::time::sleep(Duration::from_millis(50)));
-                    break;
-                }
+            } else {
+                cx.waker().wake_by_ref();
             }
-            timer = Some(sleep);
         }
         std::task::Poll::Pending
     })

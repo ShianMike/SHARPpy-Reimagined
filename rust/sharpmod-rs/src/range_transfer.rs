@@ -117,6 +117,91 @@ struct Transfer<'a> {
     feed: Option<&'a reader::Feed>,
 }
 
+enum ParallelPool {
+    Shared(&'static ThreadPool),
+    Owned(ThreadPool),
+}
+
+impl ParallelPool {
+    fn install<R: Send>(&self, op: impl FnOnce() -> R + Send) -> R {
+        match self {
+            Self::Shared(pool) => pool.install(op),
+            Self::Owned(pool) => pool.install(op),
+        }
+    }
+}
+
+fn build_parallel_pool() -> Result<ThreadPool, String> {
+    ThreadPoolBuilder::new()
+        .num_threads(8)
+        .thread_name(|index| format!("sharpmod-range-{index}"))
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+fn acquire_parallel_pool_for_pid(current_pid: u32) -> Result<ParallelPool, Error> {
+    static POOL: OnceLock<(u32, Result<ThreadPool, String>)> = OnceLock::new();
+    if let Some((owner_pid, _)) = POOL.get() {
+        if current_pid != *owner_pid {
+            return build_parallel_pool()
+                .map(ParallelPool::Owned)
+                .map_err(Error::Unavailable);
+        }
+    }
+    let (owner_pid, cached) = POOL.get_or_init(|| (std::process::id(), build_parallel_pool()));
+    if current_pid != *owner_pid {
+        return build_parallel_pool()
+            .map(ParallelPool::Owned)
+            .map_err(Error::Unavailable);
+    }
+    cached
+        .as_ref()
+        .map(ParallelPool::Shared)
+        .map_err(|error| Error::Unavailable(error.clone()))
+}
+
+fn validate_plan(plan: &[ByteRange]) -> Result<u64, Error> {
+    let mut planned_bytes = 0u64;
+    let mut prev_start: Option<u64> = None;
+    let mut seen: Option<std::collections::HashSet<ByteRange>> = None;
+    for (index, &item) in plan.iter().enumerate() {
+        let size = item
+            .end
+            .checked_sub(item.start)
+            .and_then(|n| n.checked_add(1));
+        let Some(total) = size.and_then(|n| planned_bytes.checked_add(n)) else {
+            return Err(Error::Unavailable(
+                "inventory contains an invalid byte range".into(),
+            ));
+        };
+        if let Some(set) = &mut seen {
+            if !set.insert(item) {
+                return Err(Error::Unavailable(
+                    "inventory contains duplicate byte ranges".into(),
+                ));
+            }
+        } else if prev_start.is_some_and(|prev| item.start <= prev) {
+            if item == plan[index - 1] {
+                return Err(Error::Unavailable(
+                    "inventory contains duplicate byte ranges".into(),
+                ));
+            }
+            let mut set = std::collections::HashSet::with_capacity(plan.len());
+            set.extend(plan[..index].iter().copied());
+            if !set.insert(item) {
+                return Err(Error::Unavailable(
+                    "inventory contains duplicate byte ranges".into(),
+                ));
+            }
+            seen = Some(set);
+        } else {
+            prev_start = Some(item.start);
+        }
+        planned_bytes = total;
+    }
+    Ok(planned_bytes)
+}
+
 impl Transfer<'_> {
     fn check(&self) -> Result<(), Error> {
         if self.stop.load(Ordering::Acquire) || self.hooks.cancelled() {
@@ -192,17 +277,7 @@ impl Transfer<'_> {
     }
 
     fn parallel(&self, incomplete: &[usize], workers: usize) -> Result<(), Error> {
-        static POOL: OnceLock<Result<ThreadPool, String>> = OnceLock::new();
-        let pool = POOL
-            .get_or_init(|| {
-                ThreadPoolBuilder::new()
-                    .num_threads(8)
-                    .thread_name(|index| format!("sharpmod-range-{index}"))
-                    .build()
-                    .map_err(|error| error.to_string())
-            })
-            .as_ref()
-            .map_err(|error| Error::Unavailable(error.clone()))?;
+        let pool = acquire_parallel_pool_for_pid(std::process::id())?;
         let queue = Mutex::new((0usize, None::<Error>));
         pool.install(|| {
             (1..=workers).into_par_iter().for_each(|worker| loop {
@@ -282,24 +357,7 @@ where
     if plan.is_empty() {
         return Err(Error::Unavailable("byte-range plan is empty".into()));
     }
-    let mut seen = std::collections::HashSet::new();
-    for &item in plan {
-        let size = item
-            .end
-            .checked_sub(item.start)
-            .and_then(|n| n.checked_add(1));
-        let Some(total) = size.and_then(|n| metrics.planned_bytes.checked_add(n)) else {
-            return Err(Error::Unavailable(
-                "inventory contains an invalid byte range".into(),
-            ));
-        };
-        if !seen.insert(item) {
-            return Err(Error::Unavailable(
-                "inventory contains duplicate byte ranges".into(),
-            ));
-        }
-        metrics.planned_bytes = total;
-    }
+    metrics.planned_bytes = validate_plan(plan)?;
     metrics.worker_count = sharpmod_weather::transfer_policy::shared()
         .workers(url, metrics.planned_bytes, options.workers)
         .min(plan.len());

@@ -93,7 +93,7 @@ struct ModelRangeSession {
 impl ModelRangeSession {
     fn close(&mut self, py: Python<'_>) -> PyResult<()> {
         if let Some(Session::Injected { coordinator, .. }) = self.session.take() {
-            if let Ok(close) = coordinator.bind(py).getattr("close") {
+            if let Ok(close) = coordinator.bind(py).getattr(pyo3::intern!(py, "close")) {
                 close.call0()?;
             }
         }
@@ -104,8 +104,11 @@ impl ModelRangeSession {
 #[pyfunction]
 fn model_range_session(py: Python<'_>, timeout: (f64, f64)) -> PyResult<ModelRangeSession> {
     let requests = PyModule::import(py, "requests")?;
-    let factory = requests.getattr("Session")?;
-    let original = requests.getattr("sessions")?.getattr("Session")?;
+    let session_name = pyo3::intern!(py, "Session");
+    let factory = requests.getattr(session_name)?;
+    let original = requests
+        .getattr(pyo3::intern!(py, "sessions"))?
+        .getattr(session_name)?;
     let session = if factory.is(&original) {
         Session::Native(Arc::new(
             RangeClient::new(timeout.0, timeout.1)
@@ -144,8 +147,14 @@ impl Body for NativeBody {
         if self.finished {
             return Ok(None);
         }
-        let mut bytes = Vec::new();
-        while bytes.len() < self.chunk_size {
+        let mut bytes: Option<Vec<u8>> = None;
+        loop {
+            if bytes
+                .as_ref()
+                .is_some_and(|buf| buf.len() >= self.chunk_size)
+            {
+                break;
+            }
             let chunk = self
                 .runtime
                 .block_on(
@@ -154,14 +163,28 @@ impl Body for NativeBody {
                 )
                 .map_err(network_error)?;
             match chunk {
-                Some(chunk) => bytes.extend_from_slice(&chunk),
+                Some(chunk) if chunk.is_empty() => continue,
+                Some(chunk) => match &mut bytes {
+                    None => {
+                        if chunk.len() >= self.chunk_size {
+                            return Ok(Some(chunk));
+                        }
+                        bytes = Some(chunk);
+                    }
+                    Some(buf) => {
+                        if buf.capacity() < self.chunk_size {
+                            buf.reserve(self.chunk_size.saturating_sub(buf.len()));
+                        }
+                        buf.extend_from_slice(&chunk);
+                    }
+                },
                 None => {
                     self.finished = true;
                     break;
                 }
             }
         }
-        Ok((!bytes.is_empty()).then_some(bytes))
+        Ok(bytes)
     }
 }
 
@@ -173,15 +196,16 @@ impl Transport for NativeTransport {
         headers: &[(String, String)],
         chunk_size: usize,
     ) -> Result<Response, Error> {
-        let response = self
+        let mut response = self
             .runtime
             .block_on(self.client.get(url, headers, || {
                 self.stop.load(Ordering::Relaxed) || self.callbacks.cancelled()
             }))
             .map_err(network_error)?;
+        let headers = std::mem::take(&mut response.headers);
         Ok(Response {
             status: response.status,
-            headers: response.headers.clone(),
+            headers,
             body: Box::new(NativeBody {
                 response,
                 runtime: self.runtime,
@@ -363,17 +387,19 @@ fn download_model_ranges(
     });
     if let Some(metrics) = metrics {
         let metrics = metrics.bind(py);
-        for (key, value) in [
-            ("planned_bytes", counts.planned_bytes),
-            ("transferred_bytes", counts.transferred_bytes),
-            ("reused_bytes", counts.reused_bytes),
-            ("request_count", counts.request_count),
-            ("retry_count", counts.retry_count),
-            ("worker_count", counts.worker_count as u64),
-        ] {
-            metrics.setattr(key, value)?;
-        }
-        metrics.setattr("fallback_used", counts.fallback_used)?;
+        metrics.setattr(pyo3::intern!(py, "planned_bytes"), counts.planned_bytes)?;
+        metrics.setattr(
+            pyo3::intern!(py, "transferred_bytes"),
+            counts.transferred_bytes,
+        )?;
+        metrics.setattr(pyo3::intern!(py, "reused_bytes"), counts.reused_bytes)?;
+        metrics.setattr(pyo3::intern!(py, "request_count"), counts.request_count)?;
+        metrics.setattr(pyo3::intern!(py, "retry_count"), counts.retry_count)?;
+        metrics.setattr(
+            pyo3::intern!(py, "worker_count"),
+            counts.worker_count as u64,
+        )?;
+        metrics.setattr(pyo3::intern!(py, "fallback_used"), counts.fallback_used)?;
     }
     if let Some(error) = callbacks.error.lock().unwrap().take() {
         return Err(error);

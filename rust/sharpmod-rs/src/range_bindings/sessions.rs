@@ -1,7 +1,10 @@
 //! Compatibility for caller-supplied Python sessions; transfer policy is native.
 
 use crate::range_transfer::{Body, Error, Response, Transport};
-use pyo3::{exceptions::PyStopIteration, prelude::*, types::PyDict};
+use pyo3::{
+    prelude::*,
+    types::{PyByteArray, PyBytes, PyDict, PyIterator, PyTuple},
+};
 use std::{
     collections::HashMap,
     sync::{
@@ -52,7 +55,7 @@ fn failure(error: PyErr) -> Error {
 }
 
 struct PythonBody {
-    iterator: Py<PyAny>,
+    iterator: Option<Py<PyIterator>>,
     context: Option<Py<PyAny>>,
     shared: Arc<Shared>,
     id: u64,
@@ -60,19 +63,31 @@ struct PythonBody {
 
 impl Body for PythonBody {
     fn next(&mut self) -> Result<Option<Vec<u8>>, Error> {
-        Python::attach(|py| match self.iterator.bind(py).call_method0("__next__") {
-            Ok(bytes) => bytes.extract().map(Some).map_err(failure),
-            Err(error) if error.is_instance_of::<PyStopIteration>(py) => Ok(None),
-            Err(error) => Err(failure(error)),
+        let Some(iterator) = &self.iterator else {
+            return Ok(None);
+        };
+        Python::attach(|py| match iterator.bind(py).clone().next() {
+            None => Ok(None),
+            Some(Ok(bytes)) => {
+                if let Ok(raw) = bytes.cast::<PyBytes>() {
+                    return Ok(Some(raw.as_bytes().to_vec()));
+                }
+                if let Ok(raw) = bytes.cast::<PyByteArray>() {
+                    return Ok(Some(raw.to_vec()));
+                }
+                bytes.extract().map(Some).map_err(failure)
+            }
+            Some(Err(error)) => Err(failure(error)),
         })
     }
     fn close(&mut self) {
         self.shared.active.lock().unwrap().remove(&self.id);
         if let Some(context) = self.context.take() {
             Python::attach(|py| {
-                let _ = context
-                    .bind(py)
-                    .call_method1("__exit__", (py.None(), py.None(), py.None()));
+                let _ = context.bind(py).call_method1(
+                    pyo3::intern!(py, "__exit__"),
+                    (py.None(), py.None(), py.None()),
+                );
             });
         }
     }
@@ -121,11 +136,14 @@ impl Transport for Sessions {
             for (key, value) in headers {
                 request_headers.set_item(key, value)?;
             }
-            kwargs.set_item("headers", request_headers)?;
-            kwargs.set_item("stream", true)?;
-            kwargs.set_item("timeout", self.timeout)?;
-            let context = session.bind(py).call_method("get", (url,), Some(&kwargs))?;
-            let response = context.call_method0("__enter__")?;
+            kwargs.set_item(pyo3::intern!(py, "headers"), request_headers)?;
+            kwargs.set_item(pyo3::intern!(py, "stream"), true)?;
+            kwargs.set_item(pyo3::intern!(py, "timeout"), self.timeout)?;
+            let context =
+                session
+                    .bind(py)
+                    .call_method(pyo3::intern!(py, "get"), (url,), Some(&kwargs))?;
+            let response = context.call_method0(pyo3::intern!(py, "__enter__"))?;
             let id = self.shared.next.fetch_add(1, Ordering::Relaxed);
             self.shared
                 .active
@@ -133,13 +151,13 @@ impl Transport for Sessions {
                 .unwrap()
                 .insert(id, response.clone().unbind());
             let mut body = PythonBody {
-                iterator: py.None(),
+                iterator: None,
                 context: Some(context.unbind()),
                 shared: self.shared.clone(),
                 id,
             };
             if self.shared.stopped.load(Ordering::Relaxed) {
-                if let Ok(close) = response.getattr("close") {
+                if let Ok(close) = response.getattr(pyo3::intern!(py, "close")) {
                     let _ = close.call0();
                 }
                 return Ok(Response {
@@ -148,20 +166,39 @@ impl Transport for Sessions {
                     body: Box::new(body),
                 });
             }
-            let status = response.getattr("status_code")?.extract()?;
+            let status = response
+                .getattr(pyo3::intern!(py, "status_code"))?
+                .extract()?;
+            let values = response.getattr(pyo3::intern!(py, "headers"))?;
+            let items = values.call_method0(pyo3::intern!(py, "items"))?;
             let mut headers = HashMap::new();
-            let values = response.getattr("headers")?;
-            for item in values.call_method0("items")?.try_iter()? {
-                let (key, value): (String, String) = item?.extract()?;
-                headers.insert(key.to_ascii_lowercase(), value);
+            if let Ok(len) = items.len() {
+                headers.reserve(len);
+            }
+            for item in items.try_iter()? {
+                let item = item?;
+                let (mut key, value): (String, String) = if let Ok(pair) = item.cast::<PyTuple>() {
+                    if pair.len() == 2 {
+                        (pair.get_item(0)?.extract()?, pair.get_item(1)?.extract()?)
+                    } else {
+                        item.extract()?
+                    }
+                } else {
+                    item.extract()?
+                };
+                if key.bytes().any(|b| b.is_ascii_uppercase()) {
+                    key.make_ascii_lowercase();
+                }
+                headers.insert(key, value);
             }
             let kwargs = PyDict::new(py);
-            kwargs.set_item("chunk_size", chunk_size)?;
-            body.iterator = response
-                .call_method("iter_content", (), Some(&kwargs))?
-                .try_iter()?
-                .into_any()
-                .unbind();
+            kwargs.set_item(pyo3::intern!(py, "chunk_size"), chunk_size)?;
+            body.iterator = Some(
+                response
+                    .call_method(pyo3::intern!(py, "iter_content"), (), Some(&kwargs))?
+                    .try_iter()?
+                    .unbind(),
+            );
             Ok::<_, PyErr>(Response {
                 status,
                 headers,
@@ -190,12 +227,13 @@ impl Transport for Sessions {
                 .values()
                 .map(|session| session.clone_ref(py))
                 .collect();
+            let close_name = pyo3::intern!(py, "close");
             for value in responses
                 .into_iter()
                 .chain(sessions)
                 .chain(std::iter::once(self.shared.coordinator.clone_ref(py)))
             {
-                if let Ok(close) = value.bind(py).getattr("close") {
+                if let Ok(close) = value.bind(py).getattr(close_name) {
                     let _ = close.call0();
                 }
             }
@@ -214,13 +252,14 @@ impl Drop for Sessions {
                 .values()
                 .map(|session| session.clone_ref(py))
                 .collect();
+            let close_name = pyo3::intern!(py, "close");
             for session in sessions {
-                if let Ok(close) = session.bind(py).getattr("close") {
+                if let Ok(close) = session.bind(py).getattr(close_name) {
                     let _ = close.call0();
                 }
             }
             if self.owned {
-                if let Ok(close) = self.shared.coordinator.bind(py).getattr("close") {
+                if let Ok(close) = self.shared.coordinator.bind(py).getattr(close_name) {
                     let _ = close.call0();
                 }
             }

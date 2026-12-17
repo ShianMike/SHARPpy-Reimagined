@@ -420,4 +420,63 @@ fn stp_and_tevv_early_exits_and_partial_windows_match_contract() {
         });
     }
     assert_eq!(got_tevv.to_bits(), expected_tevv.unwrap().to_bits());
+
+    // Partial missing omega and shallow profile top (storing and reusing `cached[step] = Some(None)`) match uncached reference bit-for-bit.
+    let partial_omeg = [-9999.0, -9999.0, -9999.0, -9999.0, -1.5, -2.0, -1.5];
+    let got_partial = compute_max_tevv(
+        &pres[..7],
+        &hght[..7],
+        &tmpc[..7],
+        &dwpc[..7],
+        &partial_omeg,
+        0,
+        Some(-9999.0),
+    )
+    .unwrap()
+    .unwrap();
+    let h_to_logp_s =
+        crate::interpolation::PreparedInterpolation::new(&hght[..7], &logp[..7], Some(-9999.0))
+            .unwrap();
+    let h_to_t_s =
+        crate::interpolation::PreparedInterpolation::new(&hght[..7], &tmpc[..7], Some(-9999.0))
+            .unwrap();
+    let h_to_td_s =
+        crate::interpolation::PreparedInterpolation::new(&hght[..7], &dwpc[..7], Some(-9999.0))
+            .unwrap();
+    let partial_clean: Vec<f64> = partial_omeg
+        .iter()
+        .map(|&w| if w > -9000.0 { w } else { f64::NAN })
+        .collect();
+    let h_to_w_s =
+        crate::interpolation::PreparedInterpolation::new(&hght[..7], &partial_clean, Some(-9999.0))
+            .unwrap();
+    let mut expected_partial: Option<f64> = None;
+    for step in 0..9 {
+        let top = 2000.0 + (step as f64) * 500.0;
+        let bottom = top - 2000.0;
+        let te_at = |h_agl: f64| -> Option<f64> {
+            let h_msl = sfc_hght + h_agl;
+            let p = h_to_logp_s.scalar_sharppy(h_msl, true);
+            let t = h_to_t_s.scalar_sharppy(h_msl, false);
+            let td = h_to_td_s.scalar_sharppy(h_msl, false);
+            if !p.is_finite() || !t.is_finite() || !td.is_finite() {
+                return None;
+            }
+            let te = crate::parcels::theta_e(p, t, td);
+            te.is_finite().then_some(te)
+        };
+        let (Some(te_bot), Some(te_top)) = (te_at(bottom), te_at(top)) else {
+            continue;
+        };
+        let omega_top = h_to_w_s.scalar_sharppy(sfc_hght + top, false);
+        if !omega_top.is_finite() {
+            continue;
+        }
+        let val = ((te_bot - te_top) / 2.0) * (-omega_top);
+        expected_partial = Some(match expected_partial {
+            Some(prev) => prev.max(val),
+            None => val,
+        });
+    }
+    assert_eq!(got_partial.to_bits(), expected_partial.unwrap().to_bits());
 }

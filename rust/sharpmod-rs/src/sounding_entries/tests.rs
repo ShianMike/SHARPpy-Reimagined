@@ -442,6 +442,20 @@ class ReentrantEntry:
             hook = self._hook
             self._hook = None
             hook()
+
+class StickyDelattrEntry:
+    def __init__(self, sounding_id, fail_once=True):
+        self.sounding_id = sounding_id
+        self._fail = fail_once
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == '_cache_files' and self._fail:
+            self._fail = False
+            raise RuntimeError('sticky setattr failure')
+    def __delattr__(self, name):
+        if name == '_cache_files':
+            return
+        super().__delattr__(name)
 ",
             c"toctou_entry.py",
             c"toctou_entry",
@@ -449,6 +463,7 @@ class ReentrantEntry:
         let simple = mod_py.getattr("SimpleEntry")?;
         let failing = mod_py.getattr("FailingSetattrEntry")?;
         let reentrant = mod_py.getattr("ReentrantEntry")?;
+        let sticky = mod_py.getattr("StickyDelattrEntry")?;
 
         // Case 1: duplicate-ID race during _cache_files setattr
         let cache_dup = SoundingEntries::new(root.clone(), renders.clone(), 2)?;
@@ -524,7 +539,7 @@ class ReentrantEntry:
         drop(p0);
         drop(cache_full);
 
-        // Case 3: retry add() after __setattr__ failure must arm the pre-existing _cache_files.
+        // Case 3: failed setattr rolls back _cache_files cleanly, and retry arms and cleans up files.
         let retry_id = "retry_armed";
         let retry_npz = root.join(format!("{retry_id}.npz"));
         let retry_png = renders.join(format!("{retry_id}-mu-hd.png"));
@@ -533,7 +548,7 @@ class ReentrantEntry:
         let cache_retry = SoundingEntries::new(root.clone(), renders.clone(), 1)?;
         let retry_entry = failing.call1((retry_id,))?;
         assert!(cache_retry.add(py, &retry_entry).is_err());
-        assert!(retry_entry.hasattr("_cache_files")?);
+        assert!(!retry_entry.hasattr("_cache_files")?);
         assert!(retry_npz.is_file());
         cache_retry.add(py, &retry_entry)?;
         drop(retry_entry);
@@ -589,6 +604,132 @@ class ReentrantEntry:
         drop(cache_b);
         assert!(!sib_npz.exists());
         assert!(!sib_png.exists());
+
+        // Case 5: reentrant sibling commit followed by outer __setattr__ failure preserves armed owner.
+        let outer_err_id = "sib_outer_err";
+        let outer_err_npz = root.join(format!("{outer_err_id}.npz"));
+        let outer_err_png = renders.join(format!("{outer_err_id}-mu-hd.png"));
+        fs::write(&outer_err_npz, b"outer_err").unwrap();
+        fs::write(&outer_err_png, b"outer_err_png").unwrap();
+        let outer_cache = Py::new(py, SoundingEntries::new(root.clone(), renders.clone(), 1)?)?;
+        let inner_cache = Py::new(py, SoundingEntries::new(root.clone(), renders.clone(), 2)?)?;
+        let outer_cell: std::sync::Arc<std::sync::Mutex<Option<Py<PyAny>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let inner_clone = inner_cache.clone_ref(py);
+        let outer_cell_clone = std::sync::Arc::clone(&outer_cell);
+        let raise_after_commit = Py::new(
+            py,
+            FnHook(Box::new(move || {
+                Python::attach(|py| {
+                    let guard = outer_cell_clone.lock().unwrap();
+                    let entry_ref = guard.as_ref().unwrap().bind(py);
+                    inner_clone.borrow(py).add(py, entry_ref).unwrap();
+                    std::mem::drop(guard);
+                });
+            })),
+        )?;
+        let err_mod = PyModule::from_code(
+            py,
+            c"
+class CommitThenRaiseEntry:
+    def __init__(self, sounding_id, hook):
+        self.sounding_id = sounding_id
+        self._hook = hook
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == '_cache_files' and self._hook is not None:
+            hook = self._hook
+            self._hook = None
+            hook()
+            raise RuntimeError('outer setattr failed after sibling commit')
+",
+            c"commit_then_raise.py",
+            c"commit_then_raise",
+        )?;
+        let commit_then_raise = err_mod.getattr("CommitThenRaiseEntry")?;
+        let ce = commit_then_raise.call1((outer_err_id, raise_after_commit))?;
+        *outer_cell.lock().unwrap() = Some(ce.clone().unbind());
+        assert!(outer_cache.borrow(py).add(py, &ce).is_err());
+        *outer_cell.lock().unwrap() = None;
+        assert!(ce.hasattr("_cache_files")?);
+        drop(ce);
+        assert!(outer_err_npz.is_file());
+        assert!(outer_err_png.is_file());
+        drop(outer_cache);
+        drop(inner_cache);
+        assert!(!outer_err_npz.exists());
+        assert!(!outer_err_png.exists());
+
+        // Case 6: dual in-flight rejection preserves _cache_files during inner reject and detaches once all in-flight callers fail.
+        let dual_id = "dual_reject";
+        let dual_npz = root.join(format!("{dual_id}.npz"));
+        fs::write(&dual_npz, b"dual").unwrap();
+        let cap_a = Py::new(py, SoundingEntries::new(root.clone(), renders.clone(), 1)?)?;
+        let cap_b = Py::new(py, SoundingEntries::new(root.clone(), renders.clone(), 1)?)?;
+        let pin_a = simple.call1(("pin_a_2",))?.unbind();
+        let pin_b = simple.call1(("pin_b_2",))?.unbind();
+        cap_b.borrow(py).add(py, pin_b.bind(py))?;
+        cap_b.borrow(py).retain(vec!["pin_b_2".to_string()])?;
+        let dual_entry_cell = std::sync::Arc::new(std::sync::Mutex::new(None::<Py<PyAny>>));
+        let attached_after_inner = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cap_a_c = cap_a.clone_ref(py);
+        let cap_b_c = cap_b.clone_ref(py);
+        let pin_a_c = pin_a.clone_ref(py);
+        let dual_cell_c = std::sync::Arc::clone(&dual_entry_cell);
+        let attached_c = std::sync::Arc::clone(&attached_after_inner);
+        let dual_hook = Py::new(
+            py,
+            FnHook(Box::new(move || {
+                Python::attach(|py| {
+                    let entry_ref = {
+                        let guard = dual_cell_c.lock().unwrap();
+                        guard.as_ref().unwrap().clone_ref(py)
+                    };
+                    let inner_res = cap_b_c.borrow(py).add(py, entry_ref.bind(py));
+                    assert!(inner_res.is_err());
+                    attached_c.store(
+                        entry_ref.bind(py).hasattr("_cache_files").unwrap(),
+                        Ordering::Relaxed,
+                    );
+                    let ca = cap_a_c.borrow(py);
+                    ca.add(py, pin_a_c.bind(py)).unwrap();
+                    ca.retain(vec!["pin_a_2".to_string()]).unwrap();
+                });
+            })),
+        )?;
+        let dual_entry = reentrant.call1((dual_id, dual_hook))?;
+        *dual_entry_cell.lock().unwrap() = Some(dual_entry.clone().unbind());
+        assert!(cap_a.borrow(py).add(py, &dual_entry).is_err());
+        *dual_entry_cell.lock().unwrap() = None;
+        assert!(attached_after_inner.load(Ordering::Relaxed));
+        assert!(!dual_entry.hasattr("_cache_files")?);
+        drop(dual_entry);
+        assert!(dual_npz.is_file());
+        drop(pin_a);
+        drop(pin_b);
+        drop(cap_a);
+        drop(cap_b);
+
+        // Case 7: StickyDelattrEntry leaves abandoned owner on _cache_files; retry on a different cache replaces and arms.
+        let root2 = root.join("other");
+        let renders2 = root2.join("renders");
+        fs::create_dir_all(&renders2).unwrap();
+        let sticky_id = "sticky_abandoned";
+        let sticky_npz = root2.join(format!("{sticky_id}.npz"));
+        fs::write(&sticky_npz, b"sticky").unwrap();
+        let cache_first = SoundingEntries::new(root.clone(), renders.clone(), 1)?;
+        let cache_second = SoundingEntries::new(root2.clone(), renders2.clone(), 1)?;
+        let sticky_entry = sticky.call1((sticky_id,))?;
+        assert!(cache_first.add(py, &sticky_entry).is_err());
+        assert!(sticky_entry.hasattr("_cache_files")?);
+        cache_second.add(py, &sticky_entry)?;
+        drop(sticky_entry);
+        let evictor2 = simple.call1(("sticky_evictor",))?;
+        cache_second.add(py, &evictor2)?;
+        assert!(!sticky_npz.exists());
+        drop(evictor2);
+        drop(cache_first);
+        drop(cache_second);
         Ok(())
     })
     .unwrap();

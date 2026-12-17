@@ -336,6 +336,29 @@ fn geomet_pool_acquisition_and_point_value_edge_cases() {
     let ptr_c = p4c.thread_pool().unwrap() as *const rayon::ThreadPool;
     assert_eq!(ptr_c, ptr_a);
     drop(p4c);
+
+    // Simulated forked child PID must not lease parent's cached pool and must execute work in Owned pool.
+    let parent_pid = std::process::id().max(1);
+    let child_pid = parent_pid.wrapping_add(1).max(1);
+    let child_pool = geomet::acquire_geomet_pool_for_pid(4, child_pid).unwrap();
+    assert!(matches!(child_pool, geomet::GeometPool::Owned(_)));
+    let ptr_child = child_pool.thread_pool().unwrap() as *const rayon::ThreadPool;
+    assert_ne!(ptr_child, ptr_a);
+    let parallel_sum: usize = child_pool.thread_pool().unwrap().install(|| {
+        use rayon::prelude::*;
+        (1..=16_usize).into_par_iter().sum()
+    });
+    assert_eq!(parallel_sum, 136);
+    drop(child_pool);
+
+    let p4d = geomet::acquire_geomet_pool_for_pid(4, parent_pid).unwrap();
+    assert!(matches!(p4d, geomet::GeometPool::Shared(_)));
+    assert_eq!(
+        p4d.thread_pool().unwrap() as *const rayon::ThreadPool,
+        ptr_a
+    );
+    drop(p4d);
+
     assert!(matches!(
         geomet::acquire_geomet_pool(9).unwrap(),
         geomet::GeometPool::Owned(_)

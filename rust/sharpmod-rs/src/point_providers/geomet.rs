@@ -1,7 +1,7 @@
 use super::*;
 use rayon::prelude::*;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     OnceLock,
 };
 
@@ -22,6 +22,7 @@ struct FetchTask<'a> {
 
 pub(super) struct SharedSlot {
     pool: OnceLock<rayon::ThreadPool>,
+    pool_pid: AtomicU32,
     in_use: AtomicBool,
 }
 
@@ -29,6 +30,7 @@ impl SharedSlot {
     const fn new() -> Self {
         Self {
             pool: OnceLock::new(),
+            pool_pid: AtomicU32::new(0),
             in_use: AtomicBool::new(false),
         }
     }
@@ -61,7 +63,26 @@ impl GeometPool {
     }
 }
 
+fn current_process_id() -> u32 {
+    std::process::id().max(1)
+}
+
+fn build_owned_pool(workers: usize) -> PyResult<GeometPool> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .map(GeometPool::Owned)
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
+}
+
 pub(super) fn acquire_geomet_pool(workers: usize) -> PyResult<GeometPool> {
+    acquire_geomet_pool_for_pid(workers, current_process_id())
+}
+
+pub(super) fn acquire_geomet_pool_for_pid(
+    workers: usize,
+    current_pid: u32,
+) -> PyResult<GeometPool> {
     static POOLS: [SharedSlot; 7] = [
         SharedSlot::new(),
         SharedSlot::new(),
@@ -76,16 +97,27 @@ pub(super) fn acquire_geomet_pool(workers: usize) -> PyResult<GeometPool> {
     }
     if (2..=8).contains(&workers) {
         let slot = &POOLS[workers - 2];
+        let owner_pid = slot.pool_pid.load(Ordering::Acquire);
+        if owner_pid != 0 && owner_pid != current_pid {
+            // Child processes forked after pool creation must never reuse inherited parent worker threads.
+            return build_owned_pool(workers);
+        }
         if slot
             .in_use
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
+            let owner_pid = slot.pool_pid.load(Ordering::Acquire);
+            if owner_pid != 0 && owner_pid != current_pid {
+                slot.in_use.store(false, Ordering::Release);
+                return build_owned_pool(workers);
+            }
             let pool = if let Some(pool) = slot.pool.get() {
                 pool
             } else {
                 match rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
                     Ok(built) => {
+                        slot.pool_pid.store(current_pid, Ordering::Release);
                         let _ = slot.pool.set(built);
                         slot.pool.get().expect("pool initialized above")
                     }
@@ -98,11 +130,7 @@ pub(super) fn acquire_geomet_pool(workers: usize) -> PyResult<GeometPool> {
             return Ok(GeometPool::Shared(SharedLease { slot, pool }));
         }
     }
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(workers)
-        .build()
-        .map(GeometPool::Owned)
-        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
+    build_owned_pool(workers)
 }
 
 pub(super) fn median_total_cmp(values: &[f64], scratch: &mut Vec<f64>) -> f64 {

@@ -22,13 +22,13 @@
 
 | Workflow | Workload | Base Median | Opt Median | Speedup |
 | --- | --- | ---: | ---: | ---: |
-| `geomet::e2e_pool_and_assemble` | `25 ×` 4-worker shared pool dispatch + parallel profile assembly | `6.4604 ms` | `0.7326 ms` | `8.82x` |
+| `geomet::e2e_pool_and_assemble` | `25 ×` 4-worker shared pool dispatch + parallel profile assembly | `4.8085 ms` | `0.5414 ms` | `8.88x` |
 | `openmeteo::e2e_point_extract` | `200 ×` (5 surface + 16×5 pressure level extractions + height + rows) | `7.5108 ms` | `1.3456 ms` | `5.58x` |
 | `export_layout_rules::e2e_export_rules` | `5,000 ×` cadence selection + 5 safe tokens + 4 themes + layout compose | `7.7389 ms` | `4.8825 ms` | `1.59x` |
 | `locator_paths::e2e_400_polyline_paths` | `25 ×` 400-polyline (2,400-vertex) `QPainterPath` projection passes | `7.3690 ms` | `5.1363 ms` | `1.43x` |
-| `sounding_entries::e2e_48_open_lru_cycle` | `80 ×` 48-open LRU eviction + `canonicalize` + `retain` + `Drop` cleanup | `371.1419 ms` | `372.1741 ms` | `1.00x` |
+| `sounding_entries::e2e_48_open_lru_cycle` | `80 ×` 48-open LRU eviction + `canonicalize` + `retain` + `Drop` cleanup | `350.0563 ms` | `368.3412 ms` | `0.95x` |
 
-> Note: `sounding_entries::e2e_48_open_lru_cycle` executes real Windows NTFS `fs::canonicalize` + per-eviction `fs::read_dir` cleanup syscalls (`7,680` directory scans across `80` cycles), which saturate >99% of end-to-end wall time (`1.00x`); the in-memory MRU `get` + `retain` hot path without directory eviction is isolated in `sounding_entries::mru_get_and_retain` (`7/7` pair wins, `1.66x`). Similarly, `export_layout_rules::e2e_export_rules` shows one `7.2054 ms` opt outlier at pair 2 (`6/7` pair wins, min `4.7512 ms` opt vs `7.0395 ms` base).
+> Note: `sounding_entries::e2e_48_open_lru_cycle` executes real Windows NTFS `fs::canonicalize` + per-eviction `fs::read_dir` cleanup syscalls (`7,680` directory scans across `80` cycles), which saturate >99% of end-to-end wall time (`0.95x`, `3/7` pair wins, syscall jitter); the in-memory MRU `get` + `retain` hot path without directory eviction is isolated in `sounding_entries::mru_get_and_retain` (`7/7` pair wins, `1.66x`). Similarly, `export_layout_rules::e2e_export_rules` shows one `7.2054 ms` opt outlier at pair 2 (`6/7` pair wins, min `4.7512 ms` opt vs `7.0395 ms` base). `geomet::e2e_pool_and_assemble` was re-measured after adding `pool_pid` fork safety (`7/7` pair wins, `8.88x`).
 
 ## Raw 7-Sample Timings (ms)
 
@@ -42,8 +42,8 @@
   - `base`: `[12.8332, 12.3479, 12.9202, 12.6103, 12.8611, 12.2782, 12.1029]`
   - `opt`: `[1.1391, 0.9068, 0.7392, 0.7574, 0.7254, 0.7656, 0.7412]`
 - `geomet::e2e_pool_and_assemble`:
-  - `base`: `[6.8771, 6.5498, 5.5538, 5.6431, 5.4942, 6.9389, 6.4604]`
-  - `opt`: `[0.7059, 0.6139, 0.7326, 0.7692, 0.7327, 0.6415, 0.7657]`
+  - `base`: `[5.6555, 4.8085, 4.9943, 4.6353, 4.3758, 4.2866, 5.3034]`
+  - `opt`: `[0.6659, 0.6086, 0.5336, 0.5877, 0.5414, 0.4691, 0.5224]`
 - `locator_paths::normalize_label`:
   - `base`: `[7.4364, 8.4059, 7.1788, 7.8906, 6.5786, 7.3417, 8.4101]`
   - `opt`: `[2.9615, 2.9792, 2.7195, 2.6941, 2.7487, 3.1627, 2.7328]`
@@ -60,13 +60,13 @@
   - `base`: `[0.9880, 0.7075, 0.7455, 0.7060, 0.7110, 0.9007, 0.7006]`
   - `opt`: `[0.4586, 0.4208, 0.4132, 0.4087, 0.4287, 0.4287, 0.4355]`
 - `sounding_entries::e2e_48_open_lru_cycle`:
-  - `base`: `[420.5116, 373.1807, 370.0923, 371.1419, 381.3967, 365.8043, 364.6324]`
-  - `opt`: `[377.3113, 371.1150, 364.3271, 374.0694, 375.4391, 372.1741, 370.2395]`
+  - `base`: `[368.2480, 338.8100, 362.1447, 349.8632, 361.6920, 350.0563, 346.6606]`
+  - `opt`: `[345.3997, 372.2370, 355.8878, 344.2085, 386.6139, 368.3412, 368.8638]`
 
 ## Memory & Allocation Tradeoffs
 
 - `point_providers/openmeteo.rs`: replaces eager `Option::or(hourly.get_item(format!()))` fallback and per-level `HashMap` / `Vec<(f64, f64)>` allocations with lazy `lookup_hourly_value` using reused scratch buffers, `cast_exact::<PyFloat>` / `PyInt` extraction, `[f64; 5]` level rows, and `surface_height_at`.
-- `point_providers/geomet.rs`: leases idle worker-count-keyed `OnceLock<rayon::ThreadPool>` instances (`2..=8`) with `Owned` fallback for concurrent requests, replaces `HashMap<(String, Option<u16>), f64>` and key cloning with `ValueSlot` indexing (`Surface`, `Level`, `Omega`), replaces cloned full sorts with single-scratch `select_nth_unstable_by` medians, and filters below-terrain levels before transcendental `ln`/`sin`/`cos` math.
+- `point_providers/geomet.rs`: leases idle worker-count-keyed `OnceLock<rayon::ThreadPool>` instances (`2..=8`) tagged with owning process ID (`pool_pid: AtomicU32`) with `Owned` fallback for concurrent requests or post-fork child processes, replaces `HashMap<(String, Option<u16>), f64>` and key cloning with `ValueSlot` indexing (`Surface`, `Level`, `Omega`), replaces cloned full sorts with single-scratch `select_nth_unstable_by` medians, and filters below-terrain levels before transcendental `ln`/`sin`/`cos` math.
 - `locator_paths.rs`: caches span deltas in `PreparedProjection`, fast-paths exact 2-element `PyTuple` float coordinate pairs, avoids per-polyline `moveTo`/`lineTo` bound `PyMethod` objects via `pyo3::intern!`, adds a `lines_len` guard for exact `PyTuple` cache lookups, and builds 140-char normalized location labels in one `String` pass.
 - `export_layout_rules.rs`: uses zero-allocation `eq_ignore_ascii_case("light")` for theme selection, `is_sorted()` + `partition_point` + `abs_diff` modular checks without redundant sorts/clones in `box_extract_sequence_hours_core`, and single-allocation ASCII/Unicode boundary trimming in `safe_token_core`.
-- `sounding_entries.rs`: replaces `Entries::retained: HashSet<String>` with inline `retained: bool` flags + `retained_count`, shares `Arc<CacheDirs>` / `Arc<str>` across cache entries and `SoundingFiles`, eliminates `PyAttributeError` throws on new entries via `getattr_opt`, avoids `VecDeque` element shifting when accessing the MRU tail, and scans directory entries via `as_encoded_bytes()`.
+- `sounding_entries.rs`: replaces `Entries::retained: HashSet<String>` with inline `retained: bool` flags + `retained_count`, shares `Arc<CacheDirs>` / `Arc<str>` across cache entries and `SoundingFiles`, coordinates reentrant owner adoption and rollback with `Mutex<OwnerState>` (`in_flight`, `committed`, `abandoned`), eliminates `PyAttributeError` throws on new entries via `getattr_opt`, avoids `VecDeque` element shifting when accessing the MRU tail, and scans directory entries via `as_encoded_bytes()`.

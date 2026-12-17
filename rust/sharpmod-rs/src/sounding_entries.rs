@@ -7,10 +7,7 @@ use std::{
     collections::VecDeque,
     fs, io,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, MutexGuard,
-    },
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 fn ordinary(path: &Path) -> io::Result<bool> {
@@ -100,21 +97,79 @@ struct CacheDirs {
     renders: PathBuf,
 }
 
+#[derive(Default)]
+struct OwnerState {
+    in_flight: usize,
+    committed: bool,
+    abandoned: bool,
+}
+
 #[pyclass(frozen, module = "sharpmod_rs")]
 struct SoundingFiles {
     dirs: Arc<CacheDirs>,
     id: Arc<str>,
-    armed: AtomicBool,
+    state: Mutex<OwnerState>,
+}
+
+impl SoundingFiles {
+    fn state(&self) -> MutexGuard<'_, OwnerState> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn is_committed(&self) -> bool {
+        self.state().committed
+    }
+
+    fn try_adopt(&self) -> bool {
+        let mut state = self.state();
+        if state.abandoned {
+            return false;
+        }
+        state.in_flight += 1;
+        true
+    }
+
+    fn commit_adoption(&self) {
+        let mut state = self.state();
+        state.in_flight -= 1;
+        state.committed = true;
+    }
+
+    fn abandon_adoption(&self) -> bool {
+        let mut state = self.state();
+        state.in_flight -= 1;
+        if !state.committed && state.in_flight == 0 && !state.abandoned {
+            state.abandoned = true;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl Drop for SoundingFiles {
     fn drop(&mut self) {
-        if !self.armed.load(Ordering::Acquire) {
+        if !self.is_committed() {
             return;
         }
         if let Err(error) = cleanup(&self.dirs.root, &self.dirs.renders, &self.id) {
             if error.kind() != io::ErrorKind::NotFound {
                 eprintln!("sounding file cleanup failed for {}: {error}", self.id);
+            }
+        }
+    }
+}
+
+fn rollback_owner(
+    py: Python<'_>,
+    entry: &Bound<'_, PyAny>,
+    cache_files_attr: &Bound<'_, pyo3::types::PyString>,
+    owner_py: &Py<SoundingFiles>,
+) {
+    if owner_py.get().abandon_adoption() {
+        if let Ok(Some(cur)) = entry.getattr_opt(cache_files_attr) {
+            if cur.is(owner_py.bind(py)) {
+                let _ = entry.delattr(cache_files_attr);
             }
         }
     }
@@ -193,37 +248,49 @@ impl SoundingEntries {
             }
         }
         let cache_files_attr = pyo3::intern!(py, "_cache_files");
-        let (shared_id, owner_py, created_by_us) = match entry.getattr_opt(cache_files_attr)? {
+        let existing_owner = match entry.getattr_opt(cache_files_attr)? {
             Some(owner) => {
                 let owner_cell = owner.cast::<SoundingFiles>()?;
                 let owner_ref = owner_cell.get();
-                let same_dirs = Arc::ptr_eq(&owner_ref.dirs, &self.dirs)
-                    || (owner_ref.dirs.root == self.dirs.root
-                        && owner_ref.dirs.renders == self.dirs.renders);
-                if &*owner_ref.id != id || !same_dirs {
-                    return Err(PyValueError::new_err(
-                        "sounding already belongs to another cache",
-                    ));
+                if owner_ref.try_adopt() {
+                    let owner_py = owner_cell.clone().unbind();
+                    let same_dirs = Arc::ptr_eq(&owner_ref.dirs, &self.dirs)
+                        || (owner_ref.dirs.root == self.dirs.root
+                            && owner_ref.dirs.renders == self.dirs.renders);
+                    if &*owner_ref.id != id || !same_dirs {
+                        rollback_owner(py, entry, cache_files_attr, &owner_py);
+                        return Err(PyValueError::new_err(
+                            "sounding already belongs to another cache",
+                        ));
+                    }
+                    Some((Arc::clone(&owner_ref.id), owner_py))
+                } else {
+                    None
                 }
-                (
-                    Arc::clone(&owner_ref.id),
-                    owner_cell.clone().unbind(),
-                    false,
-                )
             }
-            None => {
-                let shared_id: Arc<str> = Arc::from(id);
-                let owner_py = Py::new(
-                    py,
-                    SoundingFiles {
-                        dirs: Arc::clone(&self.dirs),
-                        id: Arc::clone(&shared_id),
-                        armed: AtomicBool::new(false),
-                    },
-                )?;
-                entry.setattr(cache_files_attr, owner_py.bind(py))?;
-                (shared_id, owner_py, true)
+            None => None,
+        };
+        let (shared_id, owner_py) = if let Some(adopted) = existing_owner {
+            adopted
+        } else {
+            let shared_id: Arc<str> = Arc::from(id);
+            let owner_py = Py::new(
+                py,
+                SoundingFiles {
+                    dirs: Arc::clone(&self.dirs),
+                    id: Arc::clone(&shared_id),
+                    state: Mutex::new(OwnerState {
+                        in_flight: 1,
+                        committed: false,
+                        abandoned: false,
+                    }),
+                },
+            )?;
+            if let Err(err) = entry.setattr(cache_files_attr, owner_py.bind(py)) {
+                rollback_owner(py, entry, cache_files_attr, &owner_py);
+                return Err(err);
             }
+            (shared_id, owner_py)
         };
         enum Lock2Outcome {
             Commit(Option<CachedProfile>),
@@ -243,7 +310,7 @@ impl SoundingEntries {
                         let same = entries.profiles.remove(position).unwrap();
                         entries.profiles.push_back(same);
                     }
-                    owner_py.get().armed.store(true, Ordering::Release);
+                    owner_py.get().commit_adoption();
                     Lock2Outcome::Commit(None)
                 }
             } else if entries.profiles.len() >= self.maximum
@@ -266,7 +333,7 @@ impl SoundingEntries {
                 } else {
                     None
                 };
-                owner_py.get().armed.store(true, Ordering::Release);
+                owner_py.get().commit_adoption();
                 Lock2Outcome::Commit(evicted)
             }
         };
@@ -278,13 +345,7 @@ impl SoundingEntries {
                 Ok(())
             }
             Lock2Outcome::Reject(msg) => {
-                if created_by_us && !owner_py.get().armed.load(Ordering::Acquire) {
-                    if let Ok(Some(cur)) = entry.getattr_opt(cache_files_attr) {
-                        if cur.is(owner_py.bind(py)) {
-                            let _ = entry.delattr(cache_files_attr);
-                        }
-                    }
-                }
+                rollback_owner(py, entry, cache_files_attr, &owner_py);
                 Err(PyValueError::new_err(msg))
             }
         }

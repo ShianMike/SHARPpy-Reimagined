@@ -138,66 +138,118 @@ pub fn detect(
     let columns = ColumnWindows::new(width, radius_cols, wraps);
     // Two 3x3 passes tame single-cell noise without flattening synoptic shape.
     // The mask is preserved in both directions, so holes stay holes.
-    let mut field: Vec<f64> = values.iter().map(|&value| value as f64).collect();
-    for _ in 0..SMOOTHING_PASSES {
+    // Pass 1 reads directly from `&[f32]` to avoid an extra full-grid f64 copy.
+    let mut field = box_smooth_f32(values, height, &columns);
+    for _ in 1..SMOOTHING_PASSES {
         field = box_smooth(&field, height, &columns);
     }
-    let mut candidates = Vec::new();
-    let mut ring = Vec::new();
     let col_margin = if wraps { 0 } else { BORDER_MARGIN };
-    for row in BORDER_MARGIN..height - BORDER_MARGIN {
-        for col in col_margin..width - col_margin {
-            let index = row * width + col;
-            let value = field[index];
-            if !value.is_finite() {
-                continue;
+    let scan_rows = BORDER_MARGIN..height - BORDER_MARGIN;
+    let scan_band = |row_start: usize, row_end: usize| -> Vec<Candidate> {
+        let mut local = Vec::new();
+        let mut ring = Vec::new();
+        let col_start = col_margin;
+        let col_end = width - col_margin;
+        for row in row_start..row_end {
+            let prev_row = &field[(row - 1) * width..row * width];
+            let curr_row = &field[row * width..(row + 1) * width];
+            let next_row = &field[(row + 1) * width..(row + 2) * width];
+            let row_offset = row * width;
+            for col in col_start..col_end {
+                let value = curr_row[col];
+                if !value.is_finite() {
+                    continue;
+                }
+                // Fast 4-neighbor pre-filter matching `local_extreme`'s exact
+                // tie-breaking and NaN semantics before full-window scanning.
+                let up = prev_row[col];
+                let down = next_row[col];
+                let mut can_high = !(up >= value || down > value);
+                let mut can_low = !(up <= value || down < value);
+                if col > 0 {
+                    let left = curr_row[col - 1];
+                    can_high &= !(left >= value);
+                    can_low &= !(left <= value);
+                }
+                if col + 1 < width {
+                    let right = curr_row[col + 1];
+                    can_high &= !(right > value);
+                    can_low &= !(right < value);
+                }
+                if !(can_high || can_low) {
+                    continue;
+                }
+                let index = row_offset + col;
+                let Some(kind) = local_extreme_window(
+                    &field,
+                    height,
+                    &columns,
+                    (row, col),
+                    (radius_rows, radius_cols),
+                    can_high,
+                    can_low,
+                ) else {
+                    continue;
+                };
+                if matches!(kind, "H" if value <= HIGH_MIN_SMOOTHED_HPA)
+                    || matches!(kind, "L" if value >= LOW_MAX_SMOOTHED_HPA)
+                {
+                    continue;
+                }
+                let Some(median) = ring_median(
+                    &field,
+                    height,
+                    &columns,
+                    (row, col),
+                    (radius_rows, radius_cols),
+                    &mut ring,
+                ) else {
+                    continue;
+                };
+                let prominence = if kind == "H" {
+                    value - median
+                } else {
+                    median - value
+                };
+                if prominence < MIN_PROMINENCE_HPA {
+                    continue;
+                }
+                // The smoothing preserves the raw mask, so the winner cell always
+                // holds a finite raw sample; the smoothed reading only guards
+                // future kernel changes that could ever break that invariant.
+                let raw = values[index];
+                let center = if raw.is_finite() { raw } else { value as f32 };
+                local.push(Candidate {
+                    row,
+                    col,
+                    kind,
+                    prominence,
+                    value: center.round() as i32,
+                });
             }
-            let Some(kind) = local_extreme(
-                &field,
-                height,
-                &columns,
-                (row, col),
-                (radius_rows, radius_cols),
-            ) else {
-                continue;
-            };
-            if matches!(kind, "H" if value <= HIGH_MIN_SMOOTHED_HPA)
-                || matches!(kind, "L" if value >= LOW_MAX_SMOOTHED_HPA)
-            {
-                continue;
-            }
-            let Some(median) = ring_median(
-                &field,
-                height,
-                &columns,
-                (row, col),
-                (radius_rows, radius_cols),
-                &mut ring,
-            ) else {
-                continue;
-            };
-            let prominence = if kind == "H" {
-                value - median
-            } else {
-                median - value
-            };
-            if prominence < MIN_PROMINENCE_HPA {
-                continue;
-            }
-            // The smoothing preserves the raw mask, so the winner cell always
-            // holds a finite raw sample; the smoothed reading only guards
-            // future kernel changes that could ever break that invariant.
-            let raw = values[index];
-            let center = if raw.is_finite() { raw } else { value as f32 };
-            candidates.push(Candidate {
-                row,
-                col,
-                kind,
-                prominence,
-                value: center.round() as i32,
-            });
         }
-    }
+        local
+    };
+    let mut candidates = if scan_rows.len() >= 32 && values.len() >= 16_384 {
+        let num_bands = (rayon::current_num_threads() * 2)
+            .min(scan_rows.len() / 16)
+            .max(1);
+        let chunk = scan_rows.len().div_ceil(num_bands);
+        (0..num_bands)
+            .into_par_iter()
+            .flat_map_iter(|band| {
+                let start = scan_rows.start + band * chunk;
+                let end = (start + chunk).min(scan_rows.end);
+                if start >= end {
+                    Vec::new()
+                } else {
+                    scan_band(start, end)
+                }
+            })
+            .collect()
+    } else {
+        scan_band(scan_rows.start, scan_rows.end)
+    };
     // Strongest first: dedup keeps the most prominent center of a same-kind
     // cluster, and the display cap keeps the strongest systems.
     candidates.sort_by(|a, b| {
@@ -242,54 +294,204 @@ fn cell_radius(degrees: f64, spacing: f64) -> usize {
         .clamp(MIN_RADIUS_CELLS, MAX_RADIUS_CELLS) as usize
 }
 
+/// One finite-aware 3x3 box pass directly from `&[f32]` into `Vec<f64>`.
+fn box_smooth_f32(field: &[f32], height: usize, columns: &ColumnWindows) -> Vec<f64> {
+    let width = columns.width;
+    let row_finite: Vec<bool> = field
+        .par_chunks_exact(width)
+        .map(|row| row.iter().all(|v| v.is_finite()))
+        .collect();
+    let mut out = vec![0.0; field.len()];
+    let smooth_edge = |row: usize, col: usize| -> f64 {
+        let value = f64::from(field[row * width + col]);
+        if !value.is_finite() {
+            return f64::NAN;
+        }
+        let (top, bottom) = (row.saturating_sub(1), (row + 1).min(height - 1));
+        let neighbors = columns.neighbors(col, 1);
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        for r in top..=bottom {
+            let row_slice = &field[r * width..(r + 1) * width];
+            for &c in neighbors {
+                let v = f64::from(row_slice[c]);
+                if v.is_finite() {
+                    sum += v;
+                    count += 1;
+                }
+            }
+        }
+        sum / count as f64
+    };
+    const BAND_ROWS: usize = 16;
+    out.par_chunks_mut(width * BAND_ROWS.min(height))
+        .enumerate()
+        .for_each(|(band, dst_band)| {
+            let first_row = band * BAND_ROWS;
+            for (offset, dst_row) in dst_band.chunks_exact_mut(width).enumerate() {
+                let row = first_row + offset;
+                if row == 0 || row + 1 == height || width < 3 {
+                    for (col, dst) in dst_row.iter_mut().enumerate() {
+                        *dst = smooth_edge(row, col);
+                    }
+                    continue;
+                }
+                dst_row[0] = smooth_edge(row, 0);
+                dst_row[width - 1] = smooth_edge(row, width - 1);
+                let prev = &field[(row - 1) * width..row * width];
+                let curr = &field[row * width..(row + 1) * width];
+                let next = &field[(row + 1) * width..(row + 2) * width];
+                if row_finite[row - 1] && row_finite[row] && row_finite[row + 1] {
+                    // Finite `f32` values cannot overflow an `f64` sum of 9 elements.
+                    let n = width - 2;
+                    let dst = &mut dst_row[1..1 + n];
+                    let (p0, p1, p2) = (&prev[..n], &prev[1..1 + n], &prev[2..2 + n]);
+                    let (c0, c1, c2) = (&curr[..n], &curr[1..1 + n], &curr[2..2 + n]);
+                    let (n0, n1, n2) = (&next[..n], &next[1..1 + n], &next[2..2 + n]);
+                    for i in 0..n {
+                        let mut sum = 0.0;
+                        sum += f64::from(p0[i]);
+                        sum += f64::from(p1[i]);
+                        sum += f64::from(p2[i]);
+                        sum += f64::from(c0[i]);
+                        sum += f64::from(c1[i]);
+                        sum += f64::from(c2[i]);
+                        sum += f64::from(n0[i]);
+                        sum += f64::from(n1[i]);
+                        sum += f64::from(n2[i]);
+                        dst[i] = sum / 9.0;
+                    }
+                } else {
+                    for col in 1..width - 1 {
+                        let center = f64::from(curr[col]);
+                        if !center.is_finite() {
+                            dst_row[col] = f64::NAN;
+                            continue;
+                        }
+                        let mut sum = 0.0;
+                        sum += f64::from(prev[col - 1]);
+                        sum += f64::from(prev[col]);
+                        sum += f64::from(prev[col + 1]);
+                        sum += f64::from(curr[col - 1]);
+                        sum += center;
+                        sum += f64::from(curr[col + 1]);
+                        sum += f64::from(next[col - 1]);
+                        sum += f64::from(next[col]);
+                        sum += f64::from(next[col + 1]);
+                        if sum.is_finite() {
+                            dst_row[col] = sum / 9.0;
+                        } else {
+                            dst_row[col] = smooth_edge(row, col);
+                        }
+                    }
+                }
+            }
+        });
+    out
+}
+
 /// One finite-aware 3x3 box pass. A finite cell averages the finite samples of
 /// its window, including itself. Non-finite cells preserve the field's mask.
 fn box_smooth(field: &[f64], height: usize, columns: &ColumnWindows) -> Vec<f64> {
     let width = columns.width;
-    (0..field.len())
-        .into_par_iter()
-        .with_min_len(4096)
-        .map(|index| {
-            let value = field[index];
-            if !value.is_finite() {
-                return f64::NAN;
-            }
-            let (row, col) = (index / width, index % width);
-            // The common interior window has nine finite samples. Keep the
-            // exact row-major addition order and fall back on missing data.
-            if row > 0 && row + 1 < height && col > 0 && col + 1 < width {
-                let mut sum = 0.0;
-                for i in [index - width, index, index + width] {
-                    sum += field[i - 1];
-                    sum += field[i];
-                    sum += field[i + 1];
+    // Bounded magnitude guarantees a 9-element `f64` sum stays finite without branching.
+    let row_safe: Vec<bool> = field
+        .par_chunks_exact(width)
+        .map(|row| row.iter().all(|v| v.abs() < 1.0e300))
+        .collect();
+    let mut out = vec![0.0; field.len()];
+    let smooth_edge = |row: usize, col: usize| -> f64 {
+        let value = field[row * width + col];
+        if !value.is_finite() {
+            return f64::NAN;
+        }
+        let (top, bottom) = (row.saturating_sub(1), (row + 1).min(height - 1));
+        let neighbors = columns.neighbors(col, 1);
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        for r in top..=bottom {
+            let row_slice = &field[r * width..(r + 1) * width];
+            for &c in neighbors {
+                let v = row_slice[c];
+                if v.is_finite() {
+                    sum += v;
+                    count += 1;
                 }
-                if sum.is_finite() {
-                    return sum / 9.0;
-                }
             }
-            let (top, bottom) = (row.saturating_sub(1), (row + 1).min(height - 1));
-            let neighbors = columns.neighbors(col, 1);
-            let mut sum = 0.0;
-            let mut count = 0usize;
-            for r in top..=bottom {
-                for &c in neighbors {
-                    let value = field[r * width + c];
-                    if value.is_finite() {
-                        sum += value;
-                        count += 1;
+        }
+        sum / count as f64
+    };
+    const BAND_ROWS: usize = 16;
+    out.par_chunks_mut(width * BAND_ROWS.min(height))
+        .enumerate()
+        .for_each(|(band, dst_band)| {
+            let first_row = band * BAND_ROWS;
+            for (offset, dst_row) in dst_band.chunks_exact_mut(width).enumerate() {
+                let row = first_row + offset;
+                if row == 0 || row + 1 == height || width < 3 {
+                    for (col, dst) in dst_row.iter_mut().enumerate() {
+                        *dst = smooth_edge(row, col);
+                    }
+                    continue;
+                }
+                dst_row[0] = smooth_edge(row, 0);
+                dst_row[width - 1] = smooth_edge(row, width - 1);
+                let prev = &field[(row - 1) * width..row * width];
+                let curr = &field[row * width..(row + 1) * width];
+                let next = &field[(row + 1) * width..(row + 2) * width];
+                if row_safe[row - 1] && row_safe[row] && row_safe[row + 1] {
+                    let n = width - 2;
+                    let dst = &mut dst_row[1..1 + n];
+                    let (p0, p1, p2) = (&prev[..n], &prev[1..1 + n], &prev[2..2 + n]);
+                    let (c0, c1, c2) = (&curr[..n], &curr[1..1 + n], &curr[2..2 + n]);
+                    let (n0, n1, n2) = (&next[..n], &next[1..1 + n], &next[2..2 + n]);
+                    for i in 0..n {
+                        let mut sum = 0.0;
+                        sum += p0[i];
+                        sum += p1[i];
+                        sum += p2[i];
+                        sum += c0[i];
+                        sum += c1[i];
+                        sum += c2[i];
+                        sum += n0[i];
+                        sum += n1[i];
+                        sum += n2[i];
+                        dst[i] = sum / 9.0;
+                    }
+                } else {
+                    for col in 1..width - 1 {
+                        let center = curr[col];
+                        if !center.is_finite() {
+                            dst_row[col] = f64::NAN;
+                            continue;
+                        }
+                        let mut sum = 0.0;
+                        sum += prev[col - 1];
+                        sum += prev[col];
+                        sum += prev[col + 1];
+                        sum += curr[col - 1];
+                        sum += center;
+                        sum += curr[col + 1];
+                        sum += next[col - 1];
+                        sum += next[col];
+                        sum += next[col + 1];
+                        if sum.is_finite() {
+                            dst_row[col] = sum / 9.0;
+                        } else {
+                            dst_row[col] = smooth_edge(row, col);
+                        }
                     }
                 }
             }
-            sum / count as f64
-        })
-        .collect()
+        });
+    out
 }
 
 /// Most cells lose to an immediate neighbor. Check those first, then
 /// verify each survivor against its entire clipped or wrapped window.
 /// The radius is capped at 24 cells. Equal values use the original flat
 /// index even across the seam. Missing cells in the smoothed field are NaN.
+#[cfg(test)]
 fn local_extreme(
     field: &[f64],
     height: usize,
@@ -316,6 +518,36 @@ fn local_extreme(
     {
         return None;
     }
+    local_extreme_window(
+        field,
+        height,
+        columns,
+        (row, col),
+        (radius_rows, radius_cols),
+        high,
+        low,
+    )
+}
+
+fn local_extreme_window(
+    field: &[f64],
+    height: usize,
+    columns: &ColumnWindows,
+    (row, col): (usize, usize),
+    (radius_rows, radius_cols): (usize, usize),
+    mut high: bool,
+    mut low: bool,
+) -> Option<&'static str> {
+    let width = columns.width;
+    let index = row * width + col;
+    let value = field[index];
+    let mut survives = |other: usize| {
+        let sample = field[other];
+        let loses_tie = sample == value && other < index;
+        high &= !(sample > value || loses_tie);
+        low &= !(sample < value || loses_tie);
+        high || low
+    };
     let neighbors = columns.neighbors(col, radius_cols);
     let rows = row.saturating_sub(radius_rows)..=(row + radius_rows).min(height - 1);
     // Check the center row before the more distant rows.
@@ -724,5 +956,128 @@ mod tests {
         // The same feature one cell inside the border is outside the scan.
         let marginal = gaussian_field(60, 80, 1013.0, &[(1, 1, 22.0, 5.0)]);
         assert!(detect(&marginal, 60, 80, &BOUNDS, "hPa").is_empty());
+    }
+
+    #[test]
+    fn fused_box_smooth_and_parallel_scan_match_serial_reference_bit_for_bit() {
+        let ref_box_smooth = |field: &[f64], height: usize, columns: &ColumnWindows| -> Vec<f64> {
+            let width = columns.width;
+            (0..field.len())
+                .map(|index| {
+                    if !field[index].is_finite() {
+                        return f64::NAN;
+                    }
+                    let (row, col) = (index / width, index % width);
+                    let (top, bottom) = (row.saturating_sub(1), (row + 1).min(height - 1));
+                    let neighbors = columns.neighbors(col, 1);
+                    let mut sum = 0.0;
+                    let mut count = 0usize;
+                    for r in top..=bottom {
+                        for &c in neighbors {
+                            let v = field[r * width + c];
+                            if v.is_finite() {
+                                sum += v;
+                                count += 1;
+                            }
+                        }
+                    }
+                    sum / count as f64
+                })
+                .collect()
+        };
+
+        for wraps in [false, true] {
+            let (height, width) = (132, 160);
+            let mut raw = gaussian_field(
+                height,
+                width,
+                1013.0,
+                &[
+                    (35, 0, 22.0, 5.0),
+                    (95, 159, -18.0, 5.0),
+                    (66, 80, 19.0, 6.0),
+                ],
+            );
+            // Insert NaNs, infinities, and exact flat ties.
+            raw[10 * width + 10] = f32::NAN;
+            raw[10 * width + 11] = f32::INFINITY;
+            raw[50 * width] = f32::NAN;
+            for r in 70..75 {
+                for c in 40..45 {
+                    raw[r * width + c] = 1030.0;
+                }
+            }
+            let columns = ColumnWindows::new(width, 14, wraps);
+            let as_f64: Vec<f64> = raw.iter().map(|&v| f64::from(v)).collect();
+            let got1 = box_smooth_f32(&raw, height, &columns);
+            let want1 = ref_box_smooth(&as_f64, height, &columns);
+            for (i, (g, w)) in got1.iter().zip(&want1).enumerate() {
+                assert_eq!(g.is_nan(), w.is_nan(), "pass1 nan mismatch at {i}");
+                if !g.is_nan() {
+                    assert_eq!(g.to_bits(), w.to_bits(), "pass1 bit mismatch at {i}");
+                }
+            }
+            let got2 = box_smooth(&got1, height, &columns);
+            let want2 = ref_box_smooth(&want1, height, &columns);
+            for (i, (g, w)) in got2.iter().zip(&want2).enumerate() {
+                assert_eq!(g.is_nan(), w.is_nan(), "pass2 nan mismatch at {i}");
+                if !g.is_nan() {
+                    assert_eq!(g.to_bits(), w.to_bits(), "pass2 bit mismatch at {i}");
+                }
+            }
+            // Verify inline 4-neighbor pre-filter matches `local_extreme` everywhere.
+            let col_margin = if wraps { 0 } else { BORDER_MARGIN };
+            for row in BORDER_MARGIN..height - BORDER_MARGIN {
+                for col in col_margin..width - col_margin {
+                    let v = got2[row * width + col];
+                    if !v.is_finite() {
+                        continue;
+                    }
+                    let up = got2[(row - 1) * width + col];
+                    let down = got2[(row + 1) * width + col];
+                    let mut can_high = !(up >= v || down > v);
+                    let mut can_low = !(up <= v || down < v);
+                    if col > 0 {
+                        let left = got2[row * width + col - 1];
+                        can_high &= !(left >= v);
+                        can_low &= !(left <= v);
+                    }
+                    if col + 1 < width {
+                        let right = got2[row * width + col + 1];
+                        can_high &= !(right > v);
+                        can_low &= !(right < v);
+                    }
+                    let fast = if can_high || can_low {
+                        local_extreme_window(
+                            &got2,
+                            height,
+                            &columns,
+                            (row, col),
+                            (14, 14),
+                            can_high,
+                            can_low,
+                        )
+                    } else {
+                        None
+                    };
+                    let slow = local_extreme(&got2, height, &columns, (row, col), (14, 14));
+                    assert_eq!(
+                        fast, slow,
+                        "extreme mismatch at ({row}, {col}) wraps={wraps}"
+                    );
+                }
+            }
+        }
+        // Extreme f64 values outside `1e300` take the safe fallback path without overflow discrepancy.
+        let columns = ColumnWindows::new(5, 4, false);
+        let mut extreme = vec![1.0; 25];
+        extreme[6] = 1.0e305;
+        extreme[8] = -1.0e305;
+        let got = box_smooth(&extreme, 5, &columns);
+        let want = ref_box_smooth(&extreme, 5, &columns);
+        assert_eq!(
+            got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            want.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
     }
 }

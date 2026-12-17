@@ -152,6 +152,7 @@ mod tests {
             "",
             "Plain ASCII label 123",
             "θe (°C) / 0-3 km SRH",
+            "θe & °C < 0",
             "A & B < C > \"D\"",
             "&<>\"mix θ",
         ] {
@@ -169,5 +170,79 @@ mod tests {
             );
             assert_eq!(svg_new, svg_old);
         }
+    }
+
+    #[test]
+    fn wrap_svg_text_wraps_on_width_and_reuses_svg_buffer() {
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let locals = PyDict::new(py);
+            py.run(
+                pyo3::ffi::c_str!(
+                    r#"
+import html, sys, types
+class Bounds:
+    def __init__(self, width):
+        self._width = width
+    def width(self):
+        return self._width
+class Renderer:
+    def __init__(self):
+        self.loaded = []
+    def load(self, data):
+        svg = bytes(data).decode("utf-8")
+        self.loaded.append(svg)
+        start = svg.index(">", svg.index("<text ")) + 1
+        end = svg.index("</text>")
+        self._text = html.unescape(svg[start:end])
+    def boundsOnElement(self, elem):
+        assert elem == "label"
+        return Bounds(float(len(self._text) * 10))
+fake_core = types.ModuleType("qtpy.QtCore")
+fake_core.QByteArray = bytes
+fake_qtpy = types.ModuleType("qtpy")
+fake_qtpy.QtCore = fake_core
+saved = {name: sys.modules.get(name) for name in ("qtpy", "qtpy.QtCore")}
+sys.modules["qtpy"] = fake_qtpy
+sys.modules["qtpy.QtCore"] = fake_core
+renderer = Renderer()
+loaded = renderer.loaded
+"#
+                ),
+                Some(&locals),
+                Some(&locals),
+            )?;
+            let call_res = wrap_svg_text(
+                &locals.get_item("renderer")?.unwrap(),
+                "alpha beta & <gamma> delta",
+                140.0,
+                11,
+                true,
+            );
+            py.run(
+                pyo3::ffi::c_str!(
+                    r#"
+for name, prev in saved.items():
+    if prev is None:
+        sys.modules.pop(name, None)
+    else:
+        sys.modules[name] = prev
+"#
+                ),
+                Some(&locals),
+                Some(&locals),
+            )?;
+            let lines = call_res?;
+            assert_eq!(lines, vec!["alpha beta &", "<gamma> delta"]);
+            let loaded: Vec<String> = locals.get_item("loaded")?.unwrap().extract()?;
+            assert_eq!(loaded.len(), 4);
+            assert!(loaded[0].contains(">alpha beta<"));
+            assert!(loaded[1].contains(">alpha beta &amp;<"));
+            assert!(loaded[2].contains(">alpha beta &amp; &lt;gamma&gt;<"));
+            assert!(loaded[3].contains(">&lt;gamma&gt; delta<"));
+            Ok(())
+        })
+        .unwrap();
     }
 }

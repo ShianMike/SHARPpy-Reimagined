@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn hex_and_check_color_match_lowercase_rgb_formatting() {
-        for v in [0_u8, 1, 9, 10, 15, 16, 127, 160, 254, 255] {
+        for v in 0..=255_u8 {
             let expected = format!("#{v:02x}{v:02x}{v:02x}");
             assert_eq!(hex([v, v, v]), expected);
         }
@@ -193,8 +193,8 @@ mod tests {
             ramps: RAMPS,
             neutral: [18, 52, 86],
         };
-        assert_eq!(colors.check_color(Some(true)), hex(RAMPS[3][3]));
-        assert_eq!(colors.check_color(Some(false)), hex(RAMPS[1][2]));
+        assert_eq!(colors.check_color(Some(true)), "#64ffb1");
+        assert_eq!(colors.check_color(Some(false)), "#ff9c4c");
         assert_eq!(colors.check_color(None), "#123456");
     }
 }

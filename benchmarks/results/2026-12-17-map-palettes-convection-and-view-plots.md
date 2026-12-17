@@ -3,10 +3,10 @@
 ## Scope
 - `rust/sharpmod-rs/src/map_products/convection.rs`: cache constructed frozen `Palette` objects for `CAPE03` and `LCL` keyed by identity check against `hrrr_products.Palette` (with lock released before Python execution), and intern attribute/dictionary keys.
 - `rust/sharpmod-rs/src/winter_view/value_colors.rs`: replace `format!("#{r:02x}{g:02x}{b:02x}")` in `hex` with a fixed-length stack `[u8; 7]` hex lookup buffer.
-- `rust/sharpmod-rs/src/hodograph/trace.rs`: preallocate `clip_at_pressure` / `band_paths` buffers, collect segment boundary crossings onto a fixed stack `[_; 5]` array instead of heap iterators/reversals, and intern Qt/attribute names in `draw_hodograph_trace`.
+- `rust/sharpmod-rs/src/hodograph/trace.rs`: preallocate `clip_at_pressure` / `band_paths` buffers, collect segment boundary crossings onto a fixed stack `[_; 5]` array instead of heap `Vec` allocations/reversals while iterating the fixed `BAND_HEIGHTS` array, and intern Qt/attribute names in `draw_hodograph_trace`.
 - `rust/sharpmod-rs/src/winter_view/panels.rs`: add single-pass slice-pushing `write_escaped` for direct SVG emission in `text` and `wrap_svg_text` (reusing a scratch buffer) plus a fast-path `escape` returning plain inputs without chained `String::replace` scans.
 - `rust/sharpmod-rs/src/map_products/surface_wind.rs`: intern Python attribute and `PyDict` keys in `extend_catalogue`.
-- `rust/sharpmod-rs/src/chart_profiles/bindings.rs`: pass positional arguments instead of allocating a per-call `PyDict` to `_finite_vector`, use contiguous slice fast-copy via `as_slice().to_vec()`, intern keys/attributes, and evaluate `<= 4096`-element contiguous `height_chart_interpolate` / `height_chart_kelvin` calls directly without intermediate `Vec` clones or GIL detach overhead.
+- `rust/sharpmod-rs/src/chart_profiles/bindings.rs`: pass positional arguments instead of allocating a per-call `PyDict` to `_finite_vector`, use contiguous slice fast-copy via `as_slice().to_vec()`, intern keys/attributes, evaluate `<= 4096`-element contiguous `height_chart_interpolate` calls directly without intermediate `Vec` clones or GIL detach overhead, and skip `py.detach` for `<= 4096`-element `height_chart_kelvin` calls while allocating the output `Vec<f64>`.
 
 ## Paired `--release` Timing Summary
 Protocol: `--release` single-threaded paired alternating `AB`/`BA` runs (`--test-threads=1`), 2 warmup iterations + 7 measured pairs per benchmark; reported values use sample medians.

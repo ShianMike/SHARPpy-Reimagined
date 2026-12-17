@@ -13,7 +13,8 @@ pub(super) struct WindLevel {
 fn clip_at_pressure(levels: impl IntoIterator<Item = WindLevel>, top: u16) -> Vec<WindLevel> {
     let top = f64::from(top);
     let iter = levels.into_iter();
-    let mut trace: Vec<WindLevel> = Vec::with_capacity(iter.size_hint().0);
+    let (lower, upper) = iter.size_hint();
+    let mut trace: Vec<WindLevel> = Vec::with_capacity(upper.unwrap_or(lower));
     for level in iter {
         if level.pressure >= top {
             trace.push(level);
@@ -256,9 +257,9 @@ mod tests {
         assert_eq!(paths[1].0, 1);
         assert_eq!(paths[2].0, 2);
         assert_eq!(paths[3].0, 1);
-        assert_eq!(paths[4].0, 0);
-        assert_eq!(paths[4].1.len(), 3);
-        assert_eq!(paths[4].1[1], [2., 38.]);
-        assert_eq!(paths[4].1[2], [1., 39.]);
+        assert_eq!(paths[1], (1, vec![[5., 0.], [30., 0.]]));
+        assert_eq!(paths[2], (2, vec![[30., 0.], [40., 0.], [30., 10.]]));
+        assert_eq!(paths[3], (1, vec![[30., 10.], [5., 35.]]));
+        assert_eq!(paths[4], (0, vec![[5., 35.], [2., 38.], [1., 39.]]));
     }
 }

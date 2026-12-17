@@ -347,6 +347,32 @@ valid_large = np.ones(5001, dtype=bool)
                     .extract()?;
             assert_eq!(kl.len(), 5001);
             assert!((kl[0] - 273.15).abs() < 1e-12);
+
+            let source_one = PyModule::import(py, "numpy")?.call_method1("array", ([1.0],))?;
+            assert!(height_chart_interpolate(
+                py,
+                locals.get_item("samples")?.unwrap().extract()?,
+                locals.get_item("agl")?.unwrap().extract()?,
+                locals.get_item("valid")?.unwrap().extract()?,
+                &py.None().into_bound(py),
+            )?
+            .is_none());
+            assert!(height_chart_interpolate(
+                py,
+                locals.get_item("samples")?.unwrap().extract()?,
+                locals.get_item("agl")?.unwrap().extract()?,
+                locals.get_item("valid")?.unwrap().extract()?,
+                &source_one,
+            )?
+            .is_none());
+            assert!(height_chart_interpolate(
+                py,
+                locals.get_item("samples")?.unwrap().extract()?,
+                locals.get_item("agl")?.unwrap().extract()?,
+                locals.get_item("valid")?.unwrap().extract()?,
+                &locals.get_item("kelvin_large")?.unwrap(),
+            )?
+            .is_none());
             Ok(())
         })
         .unwrap();

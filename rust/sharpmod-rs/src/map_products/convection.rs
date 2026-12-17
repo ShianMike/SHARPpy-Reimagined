@@ -130,10 +130,13 @@ fn cached_stepped_palette<'py>(
         cape03: cape03.clone().unbind(),
         lcl: lcl.clone().unbind(),
     };
-    let mut guard = STEPPED_PALETTES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *guard = Some(entry);
+    let previous = {
+        let mut guard = STEPPED_PALETTES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.replace(entry)
+    };
+    drop(previous);
     Ok(match kind {
         Palette::Cape03 => cape03,
         Palette::Lcl => lcl,
@@ -309,6 +312,14 @@ proxy = CountingPalette()
                 .bind(py)
                 .getattr("palette")?
                 .is(third[1].bind(py).getattr("palette")?));
+            assert!(!first[3]
+                .bind(py)
+                .getattr("palette")?
+                .is(third[3].bind(py).getattr("palette")?));
+            assert!(first[1]
+                .bind(py)
+                .getattr("palette")?
+                .eq(third[1].bind(py).getattr("palette")?)?);
             Ok(())
         })
         .unwrap();

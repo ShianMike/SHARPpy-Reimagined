@@ -498,9 +498,9 @@ fn scan_entries_and_scans_match_e898e956_across_calendar_utf8_and_budget_edges()
 <a href="sn.0006">neg</a>01-Jan--123 00:00
 <a href="sn.0007">pos</a>01-Jan-+123 00:00
 <a href="sn.0008">spacepad</a> 1-Jan-2026 00:30
-<a href="sn.0009">crlf</a>\r\n01-Jan-2026 00:30
 "#
     .to_vec();
+    malformed_utf8.extend_from_slice(b"<a href=\"sn.0009\">crlf</a>\r\n01-Jan-2026 00:30\n");
     malformed_utf8.extend_from_slice(b"<a href=\"sn.0010\">barecr</a>foo\r15-mAr-2026 19:45\r\n");
     malformed_utf8.extend_from_slice(
         b"<a href=\"sn.0011\">dup</a>15-Mar-2026 19:45\n<a href=\"sn.0011\">dup</a>15-Mar-2026 19:45\n",
@@ -510,6 +510,9 @@ fn scan_entries_and_scans_match_e898e956_across_calendar_utf8_and_budget_edges()
     malformed_utf8.extend_from_slice(
         b"<a href=\"sn.0013\">bad\xffbyte</a>01-\xffbc-2026 00:00 02-Apr-2026 04:05\r\n",
     );
+    malformed_utf8
+        .extend_from_slice("<a href=\"sn.0014\">midutf8</a>é0-Jan-2026 00:30\n".as_bytes());
+    malformed_utf8.extend_from_slice(b"<a href=\"sn.0015\">fffdwin</a>\xff-Jan-2026 00:00\r\n");
 
     let mut over_budget = vec![b' '; BYTE_LIMIT + 1];
     over_budget[..10].copy_from_slice(b"Index of /");

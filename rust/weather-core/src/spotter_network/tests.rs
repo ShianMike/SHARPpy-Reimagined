@@ -784,7 +784,7 @@ fn snapshot_matches_e898e956_across_signed_zero_bits_overflow_cap_unicode_and_ex
         }
     }
 
-    // Pre-1970 subsecond timestamp boundary: unix_timestamp() returns 0 for both!
+    // Pre-1970 subsecond timestamp boundary: truncating unix_timestamp_nanos() / 1_000_000_000 toward zero collides at 0.
     let epoch_now = instant("1970-01-01T00:00:01Z");
     let pre_1970 = instant("1969-12-31T23:59:59.500Z");
     let post_1970 = instant("1970-01-01T00:00:00.500Z");
@@ -829,8 +829,8 @@ fn snapshot_matches_e898e956_across_signed_zero_bits_overflow_cap_unicode_and_ex
     assert_eq!(ok_epoch.positions[0].updated_at, "1970-01-01T00:00:00Z");
     assert_eq!(ok_epoch.positions[1].updated_at, "1969-12-31T23:59:59Z");
 
-    // Unsorted synthetic Feed fallback check + year 0000 boundary
-    let y0 = OffsetDateTime::parse("0000-01-01T00:10:00Z", &Rfc3339).unwrap();
+    // Unsorted synthetic Feed fallback check + year 0000 -> -0001 boundary
+    let y0 = OffsetDateTime::parse("0000-01-01T00:01:00Z", &Rfc3339).unwrap();
     let unsorted = vec![
         Position {
             latitude: 10.0,
@@ -875,5 +875,11 @@ fn snapshot_matches_e898e956_across_signed_zero_bits_overflow_cap_unicode_and_ex
         streamers_available: true,
         ..Cache::default()
     };
-    assert_spotter_parity(&c_opt.snapshot(y0), &ref_snapshot_e898e956(&mut c_ref, y0));
+    let y0_opt = c_opt.snapshot(y0);
+    let y0_ref = ref_snapshot_e898e956(&mut c_ref, y0);
+    assert_spotter_parity(&y0_opt, &y0_ref);
+    assert_eq!(
+        y0_opt.unwrap().positions[1].updated_at,
+        "-001-12-31T23:59:00Z"
+    );
 }

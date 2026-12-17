@@ -583,14 +583,19 @@ mod tests {
             "a".repeat(60),
             "b".repeat(60),
             "c".repeat(60),
-            "d".repeat(16)
+            "d".repeat(13)
         );
         let long_over = format!(
             "https://{}.{}.{}.{}.com/x",
             "a".repeat(60),
             "b".repeat(60),
             "c".repeat(60),
-            "d".repeat(18)
+            "d".repeat(14)
+        );
+        assert_eq!(Url::parse(&long_ok).unwrap().host_str().unwrap().len(), 200);
+        assert_eq!(
+            Url::parse(&long_over).unwrap().host_str().unwrap().len(),
+            201
         );
         let urls = [
             "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261120/conus/hrrr.t12z.wrfprsf18.grib2",

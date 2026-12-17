@@ -461,6 +461,7 @@ mod tests {
 
     #[test]
     fn resolve_matches_e898e956_across_ids_special_floats_poles_antimeridian_and_boundaries() {
+        assert_eq!(site_index().by_id.len(), crate::radar_sites::sites().len());
         for site in crate::radar_sites::sites() {
             for q in [
                 site.id.clone(),
@@ -665,5 +666,63 @@ mod tests {
                 assert_eq!(a.provider, b.provider);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_and_fetch_international_pre_network_dispatch_matches_e898e956() {
+        let now = OffsetDateTime::UNIX_EPOCH;
+        for req in [
+            Request {
+                site_id: Some("ZZZZ".into()),
+                ..Request::default()
+            },
+            Request {
+                latitude: Some(0.0),
+                longitude: Some(0.0),
+                ..Request::default()
+            },
+        ] {
+            assert!(fetch(req.clone(), now).await.ok().unwrap().is_none());
+            assert!(fetch_international(req, now).await.ok().unwrap().is_none());
+        }
+
+        let nan_req = Request {
+            latitude: Some(f64::NAN),
+            longitude: Some(-97.0),
+            ..Request::default()
+        };
+        for err in [
+            fetch(nan_req.clone(), now).await.err().unwrap(),
+            fetch_international(nan_req, now).await.err().unwrap(),
+        ] {
+            assert!(matches!(err, Error::Invalid(_)));
+            assert_eq!(err.to_string(), "Radar coordinates must be in range.");
+        }
+
+        assert!(fetch_international(
+            Request {
+                site_id: Some("KTLX".into()),
+                ..Request::default()
+            },
+            now
+        )
+        .await
+        .ok()
+        .unwrap()
+        .is_none());
+
+        let err = fetch(
+            Request {
+                site_id: Some("KTLX".into()),
+                product: Some("bogus".into()),
+                ..Request::default()
+            },
+            now,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(err, Error::Invalid(_)));
+        assert_eq!(err.to_string(), "Unsupported radar product \"bogus\".");
     }
 }

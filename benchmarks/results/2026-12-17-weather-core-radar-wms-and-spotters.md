@@ -63,7 +63,7 @@
 
 ## Memory & Allocation Tradeoffs
 
-- `radar_provider::SiteIndex` (`OnceLock`): allocates one static SoA unit-sphere table (`sx`, `sy`, `sz`: `3 × 8 bytes × N_sites` ≈ `6 KiB` for ~255 bundled sites) and sorted `[([u8; 4], usize)]` ID table (`20 bytes × N_sites` ≈ `5 KiB`), eliminating hundreds of Karney WGS84 `Geodesic::inverse` evaluations per lookup and removing duplicate `resolve` + `Request::clone()` in `fetch`.
+- `radar_provider::SiteIndex` (`OnceLock`): allocates one static SoA unit-sphere table (`sx`, `sy`, `sz`: `3 × 8 bytes × N_sites` ≈ `6 KiB` for ~255 bundled sites) and sorted `[([u8; 4], usize)]` ID table (`16 bytes × N_sites` ≈ `4 KiB`), eliminating hundreds of Karney WGS84 `Geodesic::inverse` evaluations per lookup and removing duplicate `resolve` + `Request::clone()` in `fetch`.
 - `radar_provider::merge_sites`: short-circuits with `bundled.to_vec()` when `opera` is empty, filters distant pairs with a proven WGS84 500 m coordinate envelope (`0.01°` lat / `0.3°` wrapped lon within `[-89°, 89°]`), and uses zero-allocation `eq_ignore_ascii_case` when both station names are ASCII.
 - `radar::scans`: decodes unsigned 4-digit year timestamps in `parse_noaa_stamp` directly without parsing `BorrowedFormatItem` descriptors or allocating 251 per-row `String` filenames when callers only need `OffsetDateTime` stamps.
 - `spotter_network::Cache::snapshot`: merges already strictly ordered `general` + `video` feeds in a single `min(general + video, 2048)` allocation instead of cloning + sorting, and formats UTC timestamps into a stack `[u8; 20]` keyed by `(Date, hour, minute, second)`.

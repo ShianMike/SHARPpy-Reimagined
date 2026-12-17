@@ -1013,3 +1013,43 @@ fn serde_matches_the_outlook_area_contract() {
     let adjusted = build_forecast(product, &[source, edit]).unwrap();
     assert!(adjusted.generated_contours.is_empty());
 }
+
+#[test]
+fn validate_ring_sweep_preserves_error_precedence_above_sweep_threshold() {
+    let mut ring: Vec<[f64; 2]> = (0..24)
+        .map(|k| {
+            let angle = (k as f64) * std::f64::consts::TAU / 24.0;
+            [-97.0 + 3.0 * angle.cos(), 35.0 + 2.0 * angle.sin()]
+        })
+        .collect();
+    assert!(super::geometry::validate_ring(&ring).is_ok());
+
+    // Self-intersection at edge 0 vs edge 2 takes precedence over a later duplicate vertex at edge 5.
+    ring[2] = [ring[1][0] - 0.5, ring[1][1] - 0.2];
+    ring[3] = [ring[0][0] + 0.5, ring[0][1] + 0.4];
+    ring[6] = ring[5];
+    assert_eq!(
+        super::geometry::validate_ring(&ring),
+        Err("a ring must have no self-intersections")
+    );
+
+    // Duplicate vertex at index 11 makes edge 10 touch edge 12 at i = 10 (< 11),
+    // whereas duplicate at index 0 triggers immediately at i = 0.
+    let mut dup_ring: Vec<[f64; 2]> = (0..20)
+        .map(|k| {
+            let angle = (k as f64) * std::f64::consts::TAU / 20.0;
+            [-97.0 + 3.0 * angle.cos(), 35.0 + 2.0 * angle.sin()]
+        })
+        .collect();
+    let mut late_dup = dup_ring.clone();
+    late_dup[12] = late_dup[11];
+    assert_eq!(
+        super::geometry::validate_ring(&late_dup),
+        Err("a ring must have no self-intersections")
+    );
+    dup_ring[1] = dup_ring[0];
+    assert_eq!(
+        super::geometry::validate_ring(&dup_ring),
+        Err("a ring must be open and have distinct consecutive vertices")
+    );
+}

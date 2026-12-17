@@ -263,8 +263,12 @@ fn add_source_coverage<'a>(
     let longitude = geometry::center_longitude(&ring);
     let mut anchor_rung = top;
     let mut anchor = vec![vec![ring]];
-    let mut higher = anchor.clone();
-    coverage[top].extend(geometry::world_parts(higher.clone()));
+    let mut higher = if top > 0 { anchor.clone() } else { Vec::new() };
+    coverage[top].extend(geometry::world_parts(if top > 0 {
+        higher.clone()
+    } else {
+        std::mem::take(&mut anchor)
+    }));
     for (rung, &level) in levels[..top].iter().enumerate().rev() {
         let mut next = geometry::buffer(&anchor, RISK_SPACING_KM * (anchor_rung - rung) as f64);
         if anchor_rung != top {
@@ -285,8 +289,13 @@ fn add_source_coverage<'a>(
                 points,
             });
         }
-        coverage[rung].extend(geometry::world_parts(next.clone()));
-        higher = next;
+        if rung == 0 {
+            coverage[0].extend(geometry::world_parts(next));
+            higher.clear();
+        } else {
+            coverage[rung].extend(geometry::world_parts(next.clone()));
+            higher = next;
+        }
     }
     Ok(())
 }

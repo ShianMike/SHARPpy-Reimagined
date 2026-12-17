@@ -502,3 +502,48 @@ async fn transient_failures_retry_through_the_existing_model_client() {
             .is_empty()
     );
 }
+
+#[test]
+fn parse_inventory_fallback_and_sorted_unsorted_merge_match() {
+    let text = "\u{00A0} 1.2 :300:d=2026:VGRD:10 m:6 hour:\u{00A0}\n\
+                2:100:d=2026:TMP:2 m:6 hour:\n\
+                3: 250:d=2026:SKIP:2 m:6 hour:\n\
+                4:300:d=2026:UGRD:10 m:6 hour:\n\
+                5:9999999999999999999999999:d=2026:SKIP:2 m:6 hour:\n\
+                6:450:d=2026:RH:2 m:6 hour\n";
+    let rows = parse_wgrib_inventory(text);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        (
+            rows[0].index,
+            rows[0].field_index,
+            rows[0].offset,
+            rows[0].length
+        ),
+        (1, 1, 300, 0)
+    );
+    assert_eq!(
+        (rows[1].index, rows[1].offset, rows[1].length),
+        (2, 100, 350)
+    );
+    assert_eq!((rows[2].index, rows[2].offset, rows[2].length), (4, 300, 0));
+    assert_eq!(
+        (
+            rows[3].index,
+            rows[3].offset,
+            rows[3].length,
+            rows[3].forecast.as_str()
+        ),
+        (6, 450, 0, "6 hour")
+    );
+
+    let sorted_groups =
+        merge_map_ranges_bounded(&[(0, 100), (100, 100), (100, 50)], 0, 500).unwrap();
+    assert_eq!(sorted_groups.len(), 1);
+    assert_eq!(sorted_groups[0].members, vec![0, 1, 2]);
+
+    let unsorted_groups =
+        merge_map_ranges_bounded(&[(100, 100), (0, 100), (100, 50)], 0, 500).unwrap();
+    assert_eq!(unsorted_groups.len(), 1);
+    assert_eq!(unsorted_groups[0].members, vec![1, 0, 2]);
+}

@@ -56,6 +56,52 @@ const STATES: &[(u8, &str)] = &[
     (56, "Wyoming"),
 ];
 
+const CERT_MARGIN_SQ: f64 = 1.0e-5;
+
+/// Certifies strict interior point membership away from all polygon edges for even-odd fill.
+fn contains_strict_even_odd(contours: &[Vec<[f64; 2]>], [px, py]: [f64; 2]) -> bool {
+    if !px.is_finite() || !py.is_finite() {
+        return false;
+    }
+    let mut inside = false;
+    for ring in contours {
+        let len = ring.len();
+        if len < 3 {
+            continue;
+        }
+        let mut prev = ring[len - 1];
+        for &curr in ring {
+            let [ax, ay] = prev;
+            let [bx, by] = curr;
+            if !ax.is_finite() || !ay.is_finite() || !bx.is_finite() || !by.is_finite() {
+                return false;
+            }
+            let dx = bx - ax;
+            let dy = by - ay;
+            let len_sq = dx * dx + dy * dy;
+            let t = if len_sq == 0.0 {
+                0.0
+            } else {
+                (((px - ax) * dx + (py - ay) * dy) / len_sq).clamp(0.0, 1.0)
+            };
+            let cx = ax + t * dx;
+            let cy = ay + t * dy;
+            let dist_sq = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+            if !dist_sq.is_finite() || dist_sq < CERT_MARGIN_SQ {
+                return false;
+            }
+            if (ay > py) != (by > py) {
+                let x_intersect = ax + (py - ay) * dx / dy;
+                if px < x_intersect {
+                    inside = !inside;
+                }
+            }
+            prev = curr;
+        }
+    }
+    inside
+}
+
 pub(super) fn highest_risk_states(areas: &[OutlookArea]) -> Vec<&'static str> {
     let Some(rank) = areas
         .iter()
@@ -67,6 +113,13 @@ pub(super) fn highest_risk_states(areas: &[OutlookArea]) -> Vec<&'static str> {
     };
     let boundaries = conus_state_boundaries();
     let mut affected = [false; u8::MAX as usize + 1];
+    const PROBES: [[f64; 2]; 5] = [
+        [0.5, 0.5],
+        [0.25, 0.25],
+        [0.75, 0.75],
+        [0.25, 0.75],
+        [0.75, 0.25],
+    ];
 
     for area in areas.iter().filter(|area| !area.hatch && area.rank == rank) {
         let [west, east, south, north] = area.bounds;
@@ -76,11 +129,23 @@ pub(super) fn highest_risk_states(areas: &[OutlookArea]) -> Vec<&'static str> {
             if affected[state] || east <= left || west >= right || north <= bottom || south >= top {
                 continue;
             }
+            let ix0 = west.max(left);
+            let ix1 = east.min(right);
+            let iy0 = south.max(bottom);
+            let iy1 = north.min(top);
+            let fx = ix1 - ix0;
+            let fy = iy1 - iy0;
+            let certified = PROBES.into_iter().any(|[ux, uy]| {
+                let pt = [ix0 + fx * ux, iy0 + fy * uy];
+                contains_strict_even_odd(&area.rings, pt)
+                    && contains_strict_even_odd(std::slice::from_ref(&boundary.points), pt)
+            });
             // Even-odd clipping preserves holes and excludes line-only border contact.
-            affected[state] = !area
-                .rings
-                .overlay(&boundary.points, OverlayRule::Intersect, FillRule::EvenOdd)
-                .is_empty();
+            affected[state] = certified
+                || !area
+                    .rings
+                    .overlay(&boundary.points, OverlayRule::Intersect, FillRule::EvenOdd)
+                    .is_empty();
         }
     }
     STATES
@@ -148,5 +213,26 @@ mod tests {
         let gulf = risk(0, false, vec![rectangle([-91.0, -89.0, 26.0, 27.0])]);
         assert!(highest_risk_states(&[gulf]).is_empty());
         assert!(highest_risk_states(&[]).is_empty());
+    }
+
+    #[test]
+    fn fast_interior_certificate_matches_holes_and_border_contact() {
+        assert!(!contains_strict_even_odd(
+            &[
+                rectangle([-100.0, -96.0, 34.0, 38.0]),
+                rectangle([-99.0, -97.0, 35.0, 37.0])
+            ],
+            [-98.0, 36.0]
+        ));
+        assert!(!contains_strict_even_odd(
+            &[rectangle([-100.0, -96.0, 34.0, 38.0])],
+            [-96.001, 36.0]
+        ));
+        assert!(contains_strict_even_odd(
+            &[rectangle([-100.0, -96.0, 34.0, 38.0])],
+            [-98.0, 36.0]
+        ));
+        let ok_box = risk(1, false, vec![rectangle([-98.5, -96.5, 34.5, 36.5])]);
+        assert_eq!(highest_risk_states(&[ok_box]), vec!["Oklahoma"]);
     }
 }

@@ -9,7 +9,6 @@ use sharpmod_weather::bridge_cache::{
     read_gzip_json_object_from_bytes, read_live_cache_file, scan_storage_files,
     write_bytes_atomically,
 };
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -18,7 +17,7 @@ use time::OffsetDateTime;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 static LIVE_CACHE_LOCK: Mutex<()> = Mutex::new(());
 
-fn py_to_json(obj: &Bound<'_, PyAny>, sort_keys: bool) -> PyResult<Value> {
+fn py_to_json(obj: &Bound<'_, PyAny>, _sort_keys: bool) -> PyResult<Value> {
     if obj.is_none() {
         return Ok(Value::Null);
     }
@@ -47,11 +46,11 @@ fn py_to_json(obj: &Bound<'_, PyAny>, sort_keys: bool) -> PyResult<Value> {
         return Ok(Value::String(s.to_str()?.to_owned()));
     }
     if let Ok(dict) = obj.cast::<PyDict>() {
-        let mut map = Map::with_capacity(dict.len());
-        let mut ordered = sort_keys.then(BTreeMap::new);
+        // Without `serde_json/preserve_order`, `Map` is already a `BTreeMap`.
+        let mut map = Map::new();
         for (k, v) in dict.iter() {
-            let key_str = if let Ok(s) = k.cast::<PyString>() {
-                s.to_str()?.to_owned()
+            let key_str = if let Some(s) = k.cast::<PyString>().ok().and_then(|s| s.to_str().ok()) {
+                s.to_owned()
             } else if k.is_instance_of::<PyBool>()
                 || k.is_instance_of::<PyInt>()
                 || k.is_instance_of::<PyFloat>()
@@ -63,24 +62,14 @@ fn py_to_json(obj: &Bound<'_, PyAny>, sort_keys: bool) -> PyResult<Value> {
                     "keys must be str, int, float, bool or None",
                 ));
             };
-            let json_val = py_to_json(&v, sort_keys)?;
-            if let Some(ordered) = &mut ordered {
-                ordered.insert(key_str, json_val);
-            } else {
-                map.insert(key_str, json_val);
-            }
-        }
-        if let Some(ordered) = ordered {
-            for (k, v) in ordered {
-                map.insert(k, v);
-            }
+            map.insert(key_str, py_to_json(&v, _sort_keys)?);
         }
         return Ok(Value::Object(map));
     }
     if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
         let mut items = Vec::with_capacity(obj.len().unwrap_or(0));
         for elem in obj.try_iter()? {
-            items.push(py_to_json(&elem?, sort_keys)?);
+            items.push(py_to_json(&elem?, _sort_keys)?);
         }
         return Ok(Value::Array(items));
     }
@@ -181,13 +170,27 @@ fn live_cache_ttl(method: &str, params: &Bound<'_, PyAny>) -> f64 {
     let Ok(raw_obj) = params.get_item(pyo3::intern!(params.py(), "valid_time")) else {
         return 60.0;
     };
-    let Ok(raw_time) = raw_obj.extract::<String>() else {
+    let Ok(raw_str) = raw_obj.cast::<PyString>() else {
         return 60.0;
     };
-    let normalized: std::borrow::Cow<'_, str> = if raw_time.contains('Z') {
+    let Ok(raw_time) = raw_str.to_str() else {
+        return 60.0;
+    };
+    let mut stack = [0u8; 64];
+    let normalized: std::borrow::Cow<'_, str> = if let Some(prefix) = raw_time.strip_suffix('Z') {
+        if !prefix.contains('Z') && prefix.len() + 6 <= stack.len() {
+            stack[..prefix.len()].copy_from_slice(prefix.as_bytes());
+            stack[prefix.len()..prefix.len() + 6].copy_from_slice(b"+00:00");
+            let text = std::str::from_utf8(&stack[..prefix.len() + 6])
+                .expect("stack timestamp buffer remains valid UTF-8");
+            std::borrow::Cow::Borrowed(text)
+        } else {
+            std::borrow::Cow::Owned(raw_time.replace('Z', "+00:00"))
+        }
+    } else if raw_time.contains('Z') {
         std::borrow::Cow::Owned(raw_time.replace('Z', "+00:00"))
     } else {
-        std::borrow::Cow::Borrowed(&raw_time)
+        std::borrow::Cow::Borrowed(raw_time)
     };
     let when = if let Ok(dt) = OffsetDateTime::parse(
         normalized.as_ref(),
@@ -512,6 +515,16 @@ mod tests {
                 .set_item("valid_time", "2099-01-01T00:00:00+00:00")
                 .unwrap();
             assert_eq!(live_cache_ttl("radar.mosaic", future.as_any()), 60.0);
+
+            let multi_z = PyDict::new(py);
+            multi_z
+                .set_item("valid_time", "2020-01-01T00:00:00ZZ")
+                .unwrap();
+            assert_eq!(live_cache_ttl("radar.mosaic", multi_z.as_any()), 60.0);
+
+            let raw_surr = py.eval(c"{chr(0xD800): 1}", None, None).unwrap();
+            let err = live_cache_digest("radar.mosaic", raw_surr.as_any()).unwrap_err();
+            assert!(err.is_instance_of::<PyTypeError>(py));
         });
     }
 }

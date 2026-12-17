@@ -43,7 +43,7 @@ fn keys(
             .map_err(|_| invalid(py, "object keys must be text"))?;
         let is_required = required
             .iter()
-            .any(|&req| req.to_str().ok() == Some(key_str));
+            .any(|&req| req.is(&key) || req.to_str().ok() == Some(key_str));
         if !is_required && !optional.contains(&key_str) {
             return Err(invalid(py, &format!("unexpected {key_str}")));
         }

@@ -88,7 +88,11 @@ fn snapshot<'py>(arrays: &Arrays<'py>, raw: &Bound<'py, PyAny>) -> PyResult<Colu
                 Ok(values) => {
                     let count = values.len();
                     let mut data = Vec::with_capacity(count.saturating_mul(size_of::<f64>()));
-                    if let Ok(slice) = values.as_slice() {
+                    if let Some(slice) = values
+                        .is_c_contiguous()
+                        .then(|| values.as_slice().ok())
+                        .flatten()
+                    {
                         for &value in slice {
                             data.extend_from_slice(&value.to_ne_bytes());
                         }
@@ -286,10 +290,16 @@ class General(np.ndarray):
     pass
 class GeneralMasked(np.ma.MaskedArray):
     pass
-for raw in [np.array(3.), np.empty((0, 2)), np.arange(30.).reshape(5,6).T[:,::-1], np.array([-0., np.nan, np.inf]),
-            np.ma.array([1.,2.,3.]), np.ma.array([1.,2.,3.],mask=[False,True,False]), np.ma.array(3.,mask=True)]:
+for raw in [np.array(3.), np.empty((0, 2)), np.arange(30.).reshape(5,6).T[:,::-1],
+            np.arange(30.).reshape(5,6).T, np.asfortranarray(np.arange(30.).reshape(5,6)),
+            np.array([-0., np.nan, np.inf]),
+            np.ma.array([1.,2.,3.]), np.ma.array([1.,2.,3.],mask=[False,True,False]),
+            np.ma.array(np.arange(30.).reshape(5,6).T),
+            np.ma.array(np.arange(30.).reshape(5,6).T, mask=(np.arange(30)%2==0).reshape(5,6).T),
+            np.ma.array(3.,mask=True)]:
     general = raw.view(GeneralMasked if isinstance(raw,np.ma.MaskedArray) else General)
     assert native.profile_metric_signature(SimpleNamespace(tmpc=raw)) == native.profile_metric_signature(SimpleNamespace(tmpc=general))
+assert native.profile_metric_signature(SimpleNamespace(tmpc=np.arange(6.).reshape(3, 2))) != native.profile_metric_signature(SimpleNamespace(tmpc=np.arange(6.).reshape(2, 3).T))
 "#), Some(&scope), Some(&scope)).unwrap();
         });
     }

@@ -58,4 +58,8 @@ fn bounds_preserve_closed_edges_and_degenerate_single_cell_grids() {
     assert_eq!(outline.len(), 9);
     assert!(outline.iter().all(|p| *p == outline[0]));
     assert_eq!(grid.extent(), (grid.spec.x0, grid.spec.y0));
+    assert_eq!(
+        grid.bounds(32),
+        (outline[0].0, outline[0].0, outline[0].1, outline[0].1)
+    );
 }

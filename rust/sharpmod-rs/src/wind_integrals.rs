@@ -95,27 +95,45 @@ impl PressureWinds {
         };
         let lower = self.components(bottom);
         let upper = self.components(top);
-        if lower.iter().chain(&upper).any(|x| !x.is_finite()) {
+        if !lower[0].is_finite()
+            || !lower[1].is_finite()
+            || !upper[0].is_finite()
+            || !upper[1].is_finite()
+        {
             return Ok([f64::NAN; 3]);
         }
         let knots_per_ms = 1.943_844_492_440_604_6;
-        let relative = |wind: [f64; 2]| [0, 1].map(|i| (wind[i] - storm[i]) / knots_per_ms);
+        let relative = |wind: [f64; 2]| {
+            [
+                (wind[0] - storm[0]) / knots_per_ms,
+                (wind[1] - storm[1]) / knots_per_ms,
+            ]
+        };
         let mut previous = relative(lower);
         let mut positive = 0.0;
         let mut negative = 0.0;
-        let interior = (first..=last).filter_map(|index| {
-            (u[index].is_finite() && v[index].is_finite()).then_some([u[index], v[index]])
-        });
-        for wind in interior.chain(std::iter::once(upper)) {
-            let current = relative(wind);
-            let area = current[0] * previous[1] - previous[0] * current[1];
-            if area > 0.0 {
-                positive += area;
+        if first <= last {
+            for (&uu, &vv) in u[first..=last].iter().zip(&v[first..=last]) {
+                if uu.is_finite() && vv.is_finite() {
+                    let current = relative([uu, vv]);
+                    let area = current[0] * previous[1] - previous[0] * current[1];
+                    if area > 0.0 {
+                        positive += area;
+                    }
+                    if area < 0.0 {
+                        negative += area;
+                    }
+                    previous = current;
+                }
             }
-            if area < 0.0 {
-                negative += area;
-            }
-            previous = current;
+        }
+        let current = relative(upper);
+        let area = current[0] * previous[1] - previous[0] * current[1];
+        if area > 0.0 {
+            positive += area;
+        }
+        if area < 0.0 {
+            negative += area;
         }
         Ok([positive + negative, positive, negative])
     }

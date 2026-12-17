@@ -107,18 +107,19 @@ pub(super) fn cleanup(directory: &Path, protected: &[PathBuf], now: SystemTime) 
         other => other?,
     }
     let mut candidates = Vec::new();
+    let mut canonical_protected: Option<Vec<Option<PathBuf>>> = None;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name();
         if !name.to_str().is_some_and(owned_name) {
             continue;
         }
-        let metadata = fs::symlink_metadata(entry.path())?;
+        let metadata = entry.metadata()?;
         if reparse(&metadata) || !metadata.is_file() {
             continue;
         }
         let path = entry.path();
-        let keep = protected.iter().any(|item| same_path(item, &path));
+        let keep = is_protected(protected, &mut canonical_protected, &path);
         candidates.push((path, metadata.modified()?, keep));
     }
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
@@ -140,22 +141,40 @@ pub(super) fn cleanup(directory: &Path, protected: &[PathBuf], now: SystemTime) 
     first_error.map_or(Ok(()), Err)
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
-    if a == b {
+fn is_protected(
+    protected: &[PathBuf],
+    cache: &mut Option<Vec<Option<PathBuf>>>,
+    path: &Path,
+) -> bool {
+    if protected.is_empty() {
+        return false;
+    }
+    if protected.iter().any(|item| item == path) {
         return true;
     }
-    let (Ok(a), Ok(b)) = (fs::canonicalize(a), fs::canonicalize(b)) else {
+    let canon_items = cache.get_or_insert_with(|| {
+        protected
+            .iter()
+            .map(|item| fs::canonicalize(item).ok())
+            .collect()
+    });
+    let Ok(canon_path) = fs::canonicalize(path) else {
         return false;
     };
-    #[cfg(windows)]
-    {
-        a.to_string_lossy()
-            .eq_ignore_ascii_case(&b.to_string_lossy())
-    }
-    #[cfg(not(windows))]
-    {
-        a == b
-    }
+    canon_items.iter().flatten().any(|cp| {
+        if cp == &canon_path {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            cp.to_string_lossy()
+                .eq_ignore_ascii_case(&canon_path.to_string_lossy())
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    })
 }
 
 #[cfg(test)]
@@ -221,5 +240,33 @@ mod tests {
         ] {
             assert!(!owned_name(name));
         }
+    }
+
+    #[test]
+    fn cleanup_retains_non_normalized_protected_path() {
+        let dir = directory();
+        let mut kept = PendingFile::create(&dir, b"keep").unwrap();
+        kept.publish();
+        let mut stale = PendingFile::create(&dir, b"stale").unwrap();
+        stale.publish();
+        let previous = SystemTime::now() - RECENT_GRACE - Duration::from_secs(5);
+        OpenOptions::new()
+            .write(true)
+            .open(stale.path())
+            .unwrap()
+            .set_modified(previous)
+            .unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(kept.path())
+            .unwrap()
+            .set_modified(previous)
+            .unwrap();
+        let dot_path = dir.join(".").join(kept.path().file_name().unwrap());
+        cleanup(&dir, &[dot_path], SystemTime::now()).unwrap();
+        assert!(kept.path().exists());
+        assert!(!stale.path().exists());
+        fs::remove_file(kept.path()).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

@@ -256,3 +256,21 @@ fn unknown_old_and_linked_directories_are_preserved() {
     assert_eq!(fs::read(saved).unwrap(), b"keep");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn recover_ignores_other_entries_and_verifies_nested_trees() {
+    let root = scratch();
+    for i in 0..40 {
+        fs::write(root.join(format!("unrelated-{i}.tmp")), b"data").unwrap();
+    }
+    let dir_tree = root.join("nested_tree");
+    fs::create_dir(&dir_tree).unwrap();
+    let sub = dir_tree.join("sub");
+    fs::create_dir(&sub).unwrap();
+    for j in 0..20 {
+        fs::write(sub.join(format!("f-{j}.bin")), b"ok").unwrap();
+    }
+    assert!(no_reparse_points(&dir_tree).unwrap());
+    assert_eq!(recover_after(&root, std::time::Duration::ZERO).unwrap(), 0);
+    fs::remove_dir_all(root).unwrap();
+}

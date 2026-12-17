@@ -116,18 +116,31 @@ fn is_reparse(metadata: &Metadata) -> bool {
     }
 }
 
+fn dir_no_reparse_points(dir: &Path) -> io::Result<bool> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if is_reparse(&metadata) {
+            return Ok(false);
+        }
+        if metadata.is_dir() {
+            if !dir_no_reparse_points(&entry.path())? {
+                return Ok(false);
+            }
+        } else if !metadata.is_file() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn no_reparse_points(path: &Path) -> io::Result<bool> {
     let metadata = fs::symlink_metadata(path)?;
     if is_reparse(&metadata) {
         return Ok(false);
     }
     if metadata.is_dir() {
-        for entry in fs::read_dir(path)? {
-            if !no_reparse_points(&entry?.path())? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        dir_no_reparse_points(path)
     } else {
         Ok(metadata.is_file())
     }
@@ -155,7 +168,7 @@ fn owner_gone(name: &str, marker: &str) -> bool {
     {
         let _ = name;
         let Some(pid) = marker
-            .strip_prefix(&format!("{MAGIC}\ngroup\n"))
+            .strip_prefix("sharppy-bridge-session-v2\ngroup\n")
             .and_then(|text| text.strip_suffix('\n'))
             .and_then(|text| text.parse::<u32>().ok())
         else {
@@ -166,7 +179,7 @@ fn owner_gone(name: &str, marker: &str) -> bool {
     #[cfg(windows)]
     {
         let Some(pid) = marker
-            .strip_prefix(&format!("{MAGIC}\njob\n"))
+            .strip_prefix("sharppy-bridge-session-v2\njob\n")
             .and_then(|text| text.strip_suffix('\n'))
             .and_then(|text| text.parse::<u32>().ok())
         else {
@@ -221,6 +234,16 @@ fn clean_candidate(path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+fn orphan_marker_owner_gone_named(session_name: &str, path: &Path) -> io::Result<bool> {
+    let session = path.with_file_name(session_name);
+    match fs::symlink_metadata(session) {
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    marker_owner_gone(session_name, path)
+}
+
 /// A successful directory removal followed by a failed marker removal is
 /// retried too; the owner record is never discarded before the directory.
 fn orphan_marker_owner_gone(path: &Path) -> io::Result<bool> {
@@ -233,13 +256,7 @@ fn orphan_marker_owner_gone(path: &Path) -> io::Result<bool> {
     if !valid_name(session_name) {
         return Ok(false);
     }
-    let session = path.with_file_name(session_name);
-    match fs::symlink_metadata(session) {
-        Ok(_) => return Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    marker_owner_gone(session_name, path)
+    orphan_marker_owner_gone_named(session_name, path)
 }
 
 /// Scan only the application's direct session directories, never other caches.
@@ -275,21 +292,45 @@ fn recover_after(parent: &Path, grace: std::time::Duration) -> io::Result<usize>
                 continue;
             }
         };
-        let path = entry.path();
-        match candidate_owner_gone(&path) {
-            Ok(true) => candidates.push(path.clone()),
-            Ok(false) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                first_error.get_or_insert(error);
-            }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(PREFIX) {
+            continue;
         }
-        match orphan_marker_owner_gone(&path) {
-            Ok(true) => orphan_markers.push(path),
-            Ok(false) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                first_error.get_or_insert(error);
+        if let Some(session_name) = name.strip_suffix(MARKER_SUFFIX) {
+            if valid_name(session_name) {
+                let path = entry.path();
+                match orphan_marker_owner_gone_named(session_name, &path) {
+                    Ok(true) => orphan_markers.push(path),
+                    Ok(false) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                    }
+                }
+            }
+        } else if valid_name(name) {
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            if !metadata.is_dir() || is_reparse(&metadata) {
+                continue;
+            }
+            let path = entry.path();
+            match marker_owner_gone(name, &marker_path(&path)) {
+                Ok(true) => candidates.push(path),
+                Ok(false) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
             }
         }
     }

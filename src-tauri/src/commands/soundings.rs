@@ -40,9 +40,10 @@ pub async fn restore_sounding_snapshot(
 #[tauri::command]
 pub async fn get_model_catalog(
     state: tauri::State<'_, AppState>,
-) -> Result<ModelCatalog, BackendError> {
-    let catalog = state.router.model_catalog().await?;
-    Ok(ModelCatalog::clone(&catalog))
+) -> Result<crate::commands::map::SharedJson<ModelCatalog>, BackendError> {
+    Ok(crate::commands::map::SharedJson(
+        state.router.model_catalog().await?,
+    ))
 }
 
 #[tauri::command]

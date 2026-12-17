@@ -20,6 +20,42 @@ use crate::dto::surface::SurfacePlots;
 use crate::error::{BackendError, ErrorCode, ErrorContext};
 use crate::state::AppState;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedJson<T>(pub std::sync::Arc<T>);
+
+impl<T> std::ops::Deref for SharedJson<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: serde::Serialize> serde::Serialize for SharedJson<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+pub(crate) fn cached_hours_valid(requested: &[u32], result: &[u32]) -> bool {
+    let mut allowed = [0_u64; 7];
+    for &hour in requested {
+        if hour <= 384 {
+            allowed[(hour / 64) as usize] |= 1_u64 << (hour % 64);
+        }
+    }
+    let mut prev: Option<u32> = None;
+    for &hour in result {
+        if hour > 384
+            || (allowed[(hour / 64) as usize] & (1_u64 << (hour % 64))) == 0
+            || prev.is_some_and(|p| p >= hour)
+        {
+            return false;
+        }
+        prev = Some(hour);
+    }
+    true
+}
+
 #[tauri::command]
 pub async fn get_cached_forecast_hours(
     state: tauri::State<'_, AppState>,
@@ -46,9 +82,7 @@ pub async fn get_cached_forecast_hours(
         ));
     }
     let result: Vec<u32> = state.router.call(&context, "fields.cached", serde_json::json!({"model": model, "products": products, "run_time": run_time, "hours": hours}), std::time::Duration::from_secs(15)).await?;
-    if result.iter().any(|hour| !hours.contains(hour))
-        || result.windows(2).any(|pair| pair[0] >= pair[1])
-    {
+    if !cached_hours_valid(&hours, &result) {
         return Err(crate::backend::sounding_ops::rejected(
             &context,
             "fields.cached",
@@ -89,9 +123,9 @@ pub async fn get_map_catalog(
     model: Option<String>,
     run_time: Option<String>,
     forecast_hour: Option<u32>,
-) -> Result<MapCatalog, BackendError> {
-    Ok(MapCatalog::clone(
-        &*state
+) -> Result<SharedJson<MapCatalog>, BackendError> {
+    Ok(SharedJson(
+        state
             .router
             .map_catalog(
                 model.as_deref().unwrap_or("hrrr"),
@@ -237,10 +271,8 @@ pub async fn get_radar_tilts(
 #[tauri::command]
 pub async fn get_radar_sites(
     state: tauri::State<'_, AppState>,
-) -> Result<RadarSiteCatalogPublic, BackendError> {
-    Ok(RadarSiteCatalogPublic::clone(
-        &*state.router.radar_sites().await?,
-    ))
+) -> Result<SharedJson<RadarSiteCatalogPublic>, BackendError> {
+    Ok(SharedJson(state.router.radar_sites().await?))
 }
 
 /// The GOES frame nearest `valid_time`, as an SHRF frame holding a rendered
@@ -278,8 +310,8 @@ pub async fn get_storm_reports(
 #[tauri::command]
 pub async fn get_report_options(
     state: tauri::State<'_, AppState>,
-) -> Result<ReportOptions, BackendError> {
-    Ok(ReportOptions::clone(&*state.router.report_options().await?))
+) -> Result<SharedJson<ReportOptions>, BackendError> {
+    Ok(SharedJson(state.router.report_options().await?))
 }
 
 /// The isolines of one product's contour field, as lon/lat segments.
@@ -330,8 +362,8 @@ pub async fn get_latest_surface_plots(
 #[tauri::command]
 pub async fn get_place_labels(
     state: tauri::State<'_, AppState>,
-) -> Result<PlaceLabels, BackendError> {
-    Ok(PlaceLabels::clone(&*state.router.place_labels().await?))
+) -> Result<SharedJson<PlaceLabels>, BackendError> {
+    Ok(SharedJson(state.router.place_labels().await?))
 }
 
 /// The stations UWyo lists for one observation time.
@@ -342,3 +374,7 @@ pub async fn get_station_availability(
 ) -> Result<AvailabilityReport, BackendError> {
     state.router.station_availability(&observation_time).await
 }
+
+#[cfg(test)]
+#[path = "map_tests.rs"]
+mod tests;

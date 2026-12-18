@@ -37,59 +37,7 @@ shows the version available to download.
   overlays, `Escape` closes open popups without wiping map selections, and map
   labels and glass panels recover cleanly on load and after graphics resets.
 
-**Highlights from the published 3.11.4 release**
-
-- **HRRR soundings.** When a near-surface pressure level overlaps the ground,
-  the decoder keeps the model surface and skips the overlapping level.
-  The rest of the sounding still has to pass physical quality checks.
-
-**Highlights from the published 3.11.3 release**
-
-- **Radar.** NEXRAD Level II scans decode in parallel on multicore systems.
-  Matching radar frames share the work of projecting measurements onto the map.
-- **Weather maps.** GOES imagery, model fields, contours and outlook labels
-  use fewer intermediate copies and repeated calculations.
-- **Soundings and exports.** Parcel and wind calculations reuse profile data.
-  Opening a sounding file and exporting an animation require fewer data copies.
-
-**Highlights from the published 3.11.2 release**
-
-- **Parcel table columns.** Compare ECAPE, 3CAPE, and 6CAPE across the surface,
-  mixed-layer, forecast, and most-unstable parcels. Choose **LFC / EL / MPL**
-  in Soundings Controls to see the parcel heights.
-- **Winter soundings.** Read larger precipitation estimates and a clearer
-  thermal-layer table. Cloud, icing, and warm layers share the DGZ bracket
-  style, with one label per diagnostic across separated segments.
-
-**Highlights from the published 3.11.1 release**
-
-- **Hodograph controls.** Plot winds to 200, 150, or 100 mb, with 150 mb as the
-  default. Choose which storm movers appear and automatically fit the trace
-  around a center you select.
-- **Forecast run comparison.** Compare two or four runs at the same valid time
-  in Model Viewer, with each panel labeled by run and lead time.
-- **Forecast image export.** Save a separate PNG for each selected forecast
-  hour, with individual download links and a save-all button.
-
-**Highlights from the published 3.11.0 release**
-
-- **Liquid Glass interface and shared motion.** Floating toolbars, timelines,
-  panels, and popovers use the WebGL2 QuartzCore Liquid Glass pipeline with
-  calibrated dark and light theme legibility while keeping Low graphics and
-  reduced-transparency modes opaque, alongside background Overview outlook
-  preloading and shared workspace transitions.
-- **Global height anomalies, NSSL MPAS archives, and organized parameters.**
-  Adds global `500 mb Height Anomaly` maps against 1990–2019 ERA5 climatology,
-  archive-backed NSSL MPAS-HTPO and MPAS-RN CONUS maps, precipitation-type
-  composites with automated `H`/`L` pressure centers and 1000–500 mb thickness,
-  unified category ordering across models, and retirement of NOAA HiResW
-  selectors.
-- **Smoother fields, contours, and expanded Rust backend (`sharpmod-rs`, M15–M44).**
-  Upgrades map reprojection and Smooth WebGL shading to monotone cubic
-  interpolation, smooths pressure, thickness, and height contours with bolder
-  labels, and moves map overlay geometry, geography decluttering, locator
-  tiles, Skew-T layout and buoyancy fills, provider rules, cache pruning, and
-  bridge protocol validation into tested native Rust modules.
+See the [changelog](CHANGELOG.md) for earlier releases.
 
 ## Sounding and forecast tools
 

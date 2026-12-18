@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { Surface } from "../ui/Surface";
 import { GlassContextBoundary } from "./GlassSurface";
 import { cx } from "../lib/cx";
+import { firstPopoverFocus, focusables, isInsidePopoverTree, isTopmostPopoverEscape, popoverTrigger, registerPopoverAnchor } from "./popoverFocus";
 import styles from "./Popover.module.css";
 import { useUiStore } from "../stores/uiStore";
 
@@ -44,14 +45,6 @@ export interface PopoverProps {
   children: ReactNode;
 }
 
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-const POPOVER_ANCHORS = new WeakMap<Element, HTMLElement>();
-
-function focusables(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((item) => item.tabIndex >= 0);
-}
 
 export function Popover({
   open,
@@ -101,7 +94,7 @@ export function Popover({
       return;
     }
     moved.current = movable && id !== undefined ? useUiStore.getState().popupPositions[id] ?? null : null;
-    POPOVER_ANCHORS.set(element, anchor);
+    registerPopoverAnchor(element, anchor);
     // Child menus are portalled beside their parent, so they need an explicit stacking level.
     const parent = anchor.closest<HTMLElement>("[data-popover]");
     element.dataset.nested = String(parent !== null);
@@ -166,44 +159,30 @@ export function Popover({
   // Initial focus when it opens.
   useEffect(() => {
     const element = ref.current;
-    if (!open || element === null || initialFocus === "none") {
-      return;
-    }
-    const first = initialFocus === "first" ? element.querySelector<HTMLElement>("[data-autofocus]") ?? focusables(element)[0] : undefined;
+    if (!open || element === null || initialFocus === "none") return;
+    const first = initialFocus === "first" ? firstPopoverFocus(element) : undefined;
     (first ?? element).focus();
   }, [open, initialFocus, unframed]);
 
-  // A press outside closes it; focus stays wherever the press put it.
+  // A press outside closes it; document-level Escape closes the topmost open popover.
   useEffect(() => {
-    if (!open) {
-      return;
-    }
+    if (!open) return;
     const onPointerDown = (event: PointerEvent): void => {
-      let target = event.target instanceof Node ? event.target : null;
-      const visited = new Set<Node>();
-      while (target !== null && !visited.has(target)) {
-        visited.add(target);
-        if (ref.current?.contains(target) === true || anchor?.contains(target) === true) return;
-        const popup = (target instanceof Element ? target : target.parentElement)?.closest("[data-popover]");
-        target = popup == null ? null : POPOVER_ANCHORS.get(popup) ?? null;
-      }
-      onCloseRef.current("outside");
+      if (!isInsidePopoverTree(ref.current, anchor, event.target)) onCloseRef.current("outside");
+    };
+    const onDocumentKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (!isTopmostPopoverEscape(ref.current, event)) return;
+      event.preventDefault(); event.stopPropagation(); popoverTrigger(anchor)?.focus(); onCloseRef.current("escape");
     };
     document.addEventListener("pointerdown", onPointerDown, true);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-    };
+    document.addEventListener("keydown", onDocumentKeyDown, true);
+    return () => { document.removeEventListener("pointerdown", onPointerDown, true); document.removeEventListener("keydown", onDocumentKeyDown, true); };
   }, [open, anchor]);
 
-  if (!open && !present) {
-    return null;
-  }
+  if (!open && !present) return null;
 
   const closeToAnchor = (event: KeyboardEvent, reason: PopoverCloseReason): void => {
-    event.preventDefault();
-    event.stopPropagation();
-    anchor?.focus();
-    onCloseRef.current(reason);
+    event.preventDefault(); event.stopPropagation(); popoverTrigger(anchor)?.focus(); onCloseRef.current(reason);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
@@ -224,7 +203,7 @@ export function Popover({
         const box = element.getBoundingClientRect();
         moved.current = delta === undefined ? null : { x: box.left + (delta[0] ?? 0), y: box.top + (delta[1] ?? 0) };
         placeRef.current();
-        if (id !== undefined) useUiStore.getState().setPopupPosition(id, moved.current);
+        if (id !== undefined) useUiStore.getState().setPopupPosition(id, delta === undefined ? null : moved.current);
         return;
       }
     }

@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "./appStore";
+import { useForecastStore } from "./forecastStore";
+import { resetAllSettings } from "./preferences";
+import { useUiStore } from "./uiStore";
 
 const initial = useAppStore.getState();
 beforeEach(() => {
@@ -89,6 +92,23 @@ describe("appStore", () => {
       useAppStore.getState().selectStation("73111");
       expect(useAppStore.getState()).toMatchObject({ selectedStationId: "73111", pendingStationId: null });
       expect(useAppStore.getState().reconcilePendingSelection(inCatalogue)).toBe("none");
+    });
+
+    it("increments selectionSeq when re-selecting the active station", () => {
+      useAppStore.getState().selectStation("72357");
+      const first = useAppStore.getState().selectionSeq;
+      useAppStore.getState().selectStation("72357");
+      expect(useAppStore.getState().selectionSeq).toBe(first + 1);
+    });
+
+    it("preserves exporting and update check window in resetAllSettings", () => {
+      useForecastStore.setState({ exporting: true });
+      useUiStore.setState({ lastUpdateCheckWindow: 12345 });
+      resetAllSettings();
+      expect(useForecastStore.getState().exporting).toBe(true);
+      expect(useUiStore.getState().lastUpdateCheckWindow).toBe(12345);
+      useForecastStore.setState(useForecastStore.getInitialState(), true);
+      useUiStore.setState(useUiStore.getInitialState(), true);
     });
   });
 });

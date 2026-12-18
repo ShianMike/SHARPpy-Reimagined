@@ -76,14 +76,23 @@ export class LiquidGlassRenderer {
     canvas.addEventListener("webglcontextrestored", this.handleContextRestored);
   }
 
-  private readonly handleContextLost = (event: Event): void => { event.preventDefault(); this.lost = true; };
+  private readonly handleContextLost = (event: Event): void => { event.preventDefault(); this.lost = true; this.clearOverlay(); };
 
   private readonly handleContextRestored = (): void => {
-    this.lost = false; this.panels.clear(); this.hasBackdrop = false;
+    this.lost = false; this.panels.clear(); this.hasBackdrop = false; this.clearOverlay();
     this.backdropW = 0; this.backdropH = 0;
-    this.baseFp.reset(); this.overlayFp.reset(); this.lastFrame = null;
+    this.baseFp.reset(); this.lastFrame = null;
     this.res = createGlResources(this.gl); this.markBackdropDirty();
   };
+
+  clearOverlay(overlayCanvas2d: HTMLCanvasElement | null = this.overlayCanvasRef): void {
+    const ctx2d = this.overlay2dContext(overlayCanvas2d);
+    if (ctx2d !== null) {
+      if (this.overlayDirtyRect !== null) ctx2d.clearRect(this.overlayDirtyRect.x, this.overlayDirtyRect.y, this.overlayDirtyRect.w, this.overlayDirtyRect.h);
+      else if (overlayCanvas2d !== null) ctx2d.clearRect(0, 0, overlayCanvas2d.width, overlayCanvas2d.height);
+    }
+    this.overlayDirtyRect = null; this.overlayFp.reset();
+  }
 
   isContextLost(): boolean { return this.lost || this.gl.isContextLost(); }
 
@@ -142,7 +151,10 @@ export class LiquidGlassRenderer {
     overlayCanvas2d: HTMLCanvasElement | null,
     options: RenderOptions,
   ): boolean {
-    if (this.isContextLost() || !this.hasBackdrop || this.panels.size === 0 || this.width < 1 || this.height < 1) return false;
+    if (this.isContextLost() || !this.hasBackdrop || this.panels.size === 0 || this.width < 1 || this.height < 1) {
+      this.clearOverlay(overlayCanvas2d);
+      return false;
+    }
     const lastBg = this.lastBg;
     const bgChanged = lastBg === null || lastBg.dpr !== options.dpr || lastBg.quality !== options.quality
       || lastBg.r !== options.mapBgRgb[0] || lastBg.g !== options.mapBgRgb[1] || lastBg.b !== options.mapBgRgb[2];
@@ -193,6 +205,7 @@ export class LiquidGlassRenderer {
   }
 
   dispose(): void {
+    this.clearOverlay();
     this.canvas.removeEventListener("webglcontextlost", this.handleContextLost);
     this.canvas.removeEventListener("webglcontextrestored", this.handleContextRestored);
     for (const capture of this.panels.values()) {

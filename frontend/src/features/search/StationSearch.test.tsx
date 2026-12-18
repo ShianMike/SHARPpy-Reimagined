@@ -278,4 +278,22 @@ describe("StationSearch", () => {
     expect(screen.getByRole("dialog", { name: "Station search" })).toBe(dialog);
     expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Search stations" }));
   });
+
+  it("shows an empty catalogue availability message instead of empty quotes", async () => {
+    const base = createTransport();
+    renderWithBackend(<StationSearch />, {
+      ...base,
+      call: async (command, args) => {
+        if (command === "get_station_catalog") return { ...catalogFull, stations: [] };
+        if (command === "get_station_availability") {
+          const report = await base.call(command, args) as Record<string, unknown>;
+          return { ...report, listedIds: [], extraStations: [] };
+        }
+        return base.call(command, args);
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Search stations" }));
+    expect(await screen.findByText("No stations available")).toBeTruthy();
+  });
 });

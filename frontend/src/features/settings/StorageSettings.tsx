@@ -25,6 +25,18 @@ function formatStorageBytes(bytes: number): string {
   return `${(bytes / 1024 ** unit).toLocaleString(undefined, { maximumFractionDigits: unit === 0 ? 0 : 1 })} ${["B", "KiB", "MiB", "GiB", "TiB"][unit] ?? "B"}`;
 }
 
+function matchesClearedCache(target: CacheTarget, key: readonly unknown[]): boolean {
+  const root = key[0];
+  if ((target === "maps" || target === "all") && (root === "fields" || root === "contours")) return true;
+  if ((target === "outlooks" || target === "all") && (root === "outlooks" || root === "spc-latest" || root === "wpc-outlook" || root === "wpc-latest")) return true;
+  if ((target === "radar" || target === "all") && ((root === "radar" && key[1] !== "sites") || root === "radar-site" || root === "radar-tilts")) return true;
+  if ((target === "satellite" || target === "all") && root === "satellite") return true;
+  if ((target === "observations" || target === "all") && (root === "surface" || (root === "reports" && key[1] !== "options") || (root === "stations" && key[1] === "availability"))) return true;
+  if ((target === "alerts" || target === "all") && root === "weather-alerts") return true;
+  if ((target === "models" || target === "all") && root === "models" && key[1] === "status") return true;
+  return false;
+}
+
 export function StorageSettings(): ReactNode {
   const client = useBackendClient();
   const queryClient = useQueryClient();
@@ -34,8 +46,8 @@ export function StorageSettings(): ReactNode {
   const mutation = useMutation({ mutationKey: CLEAR_KEY, mutationFn: (cache: CacheTarget) => client.clearCache(cache),
     onSuccess: (result, target) => {
       queryClient.setQueryData(QUERY_KEYS.storage, result.usage);
+      queryClient.removeQueries({ predicate: (query) => matchesClearedCache(target, query.queryKey) });
       if (target === "maps" || target === "all") {
-        queryClient.removeQueries({ predicate: (query) => query.queryKey[0] === "fields" || query.queryKey[0] === "contours" });
         void queryClient.invalidateQueries({ queryKey: ["forecast-cache"] });
       }
       setConfirm(false);

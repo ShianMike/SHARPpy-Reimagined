@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LiquidGlassRenderer } from "./renderer";
 import { isRelevantMotionTarget } from "./motionTargets";
 import { PanelFingerprint } from "./panelFingerprint";
 import { panelGeometryStale } from "./surfaceCollector";
@@ -120,5 +121,30 @@ describe("panelGeometryStale", () => {
     expect(panelGeometryStale(hiddenCollected(-120, 100, -119.25, 100), 1280, 800, 2)).toBe(true);
     expect(panelGeometryStale(hiddenCollected(100, -80, 100, -79.25), 1280, 800, 2)).toBe(true);
     expect(panelGeometryStale(hiddenCollected(-130, 100, -129.5, 100), 1280, 800, 2)).toBe(false);
+  });
+
+  it("clears the 2D overlay canvas on context loss or empty panels", () => {
+    const base = document.createElement("canvas");
+    const overlay = document.createElement("canvas");
+    overlay.width = 400; overlay.height = 300;
+    const clearRect = vi.fn();
+    const gl = {
+      isContextLost: () => false,
+      createProgram: () => ({}), createShader: () => ({}), shaderSource: () => undefined,
+      compileShader: () => undefined, getShaderParameter: () => true, attachShader: () => undefined,
+      linkProgram: () => undefined, getProgramParameter: () => true, deleteShader: () => undefined,
+      getUniformLocation: () => ({}), createVertexArray: () => ({}), createTexture: () => ({}),
+      bindTexture: () => undefined, texParameteri: () => undefined, deleteTexture: () => undefined,
+      createFramebuffer: () => ({}), deleteFramebuffer: () => undefined,
+      deleteProgram: () => undefined, deleteVertexArray: () => undefined,
+    } as unknown as WebGL2RenderingContext;
+    vi.spyOn(base, "getContext").mockReturnValue(gl);
+    vi.spyOn(overlay, "getContext").mockReturnValue({ clearRect } as unknown as CanvasRenderingContext2D);
+    const renderer = new LiquidGlassRenderer(base);
+    renderer.resize(400, 300);
+    expect(renderer.renderFrame([], [], overlay, { dpr: 1, darkMode: true, quality: 1, keyFillAngle: 0, mapBgRgb: [0, 0, 0] })).toBe(false);
+    expect(clearRect).toHaveBeenCalledWith(0, 0, 400, 300);
+    renderer.dispose();
+    vi.restoreAllMocks();
   });
 });

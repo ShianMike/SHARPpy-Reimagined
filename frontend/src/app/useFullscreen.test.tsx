@@ -77,3 +77,26 @@ it("reports a denied native request, keeps the current state, and lets the user 
   await waitFor(() => { expect(result.current.fullscreen).toBe(true); });
   expect(result.current.error).toBe("");
 });
+
+it("ignores Escape from text inputs or when another window handler claims the event", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const { result } = renderHook(useFullscreen);
+  await act(async () => { await result.current.toggle(); });
+  expect(result.current.fullscreen).toBe(true);
+
+  const input = document.createElement("input");
+  document.body.append(input);
+  const prevent = (event: KeyboardEvent): void => { if (event.key === "Escape") event.preventDefault(); };
+  window.addEventListener("keydown", prevent);
+  try {
+    await act(async () => {
+      fireEvent.keyDown(input, { key: "Escape" });
+      fireEvent.keyDown(window, { key: "Escape" });
+      await Promise.resolve();
+    });
+    expect(result.current.fullscreen).toBe(true);
+  } finally {
+    window.removeEventListener("keydown", prevent);
+    input.remove();
+  }
+});

@@ -231,4 +231,17 @@ it("keeps the selection, saved geometry and clipboard intact when an explicit pa
   await expect(actions.pasteCategoricalOutline(backend, 30)).resolves.toBe(true);
   expect(store.getState().polygons.hail).toHaveLength(2);
   expect(store.getState()).toMatchObject({ level: 30, hatch: false });
+
+  store.setState((state) => ({
+    polygons: {
+      ...state.polygons,
+      cat: [{ id: "pinched", level: 5, hatch: false, points: [[-101, 38], [-99, 35], [-101, 38], [-96, 38]] }],
+      wind: [{ id: "rotated", level: 15, hatch: false, points: [[-101, 38], [-96, 38], [-101, 38], [-99, 35]] }],
+    },
+  }));
+  actions.setProduct("cat");
+  expect(actions.copyCategoricalOutline("pinched")).toBe(true);
+  actions.setProduct("wind");
+  actions.setRisk(15, false);
+  await expect(actions.pasteCategoricalOutline(backend)).resolves.toBe(false);
 });

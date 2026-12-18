@@ -29,6 +29,8 @@ export interface AppState {
   selectedPoint: MapPoint | null;
   /** Restored from preferences and not yet confirmed against a catalogue. */
   pendingStationId: string | null;
+  /** Increments on each explicit selection so re-selecting an active station reopens details. */
+  selectionSeq: number;
   setActiveWorkspace(workspace: WorkspaceId): void;
   selectStation(id: string): void;
   selectPoint(point: MapPoint): void;
@@ -49,17 +51,18 @@ export const useAppStore = create<AppState>()(
     selectedStationId: null,
     selectedPoint: null,
     pendingStationId: null,
+    selectionSeq: 0,
     setActiveWorkspace: (workspace) => {
       if (workspace === "live") useLiveTrackingStore.getState().tick();
       if (workspace === "map" || workspace === "live") useMapStore.setState({ view: workspace });
       set({ activeWorkspace: workspace });
     },
     selectStation: (id) => {
-      set({ selectedStationId: id, selectedPoint: null, pendingStationId: null });
+      set((state) => ({ selectedStationId: id, selectedPoint: null, pendingStationId: null, selectionSeq: state.selectionSeq + 1 }));
       useSoundingStore.getState().setObserved({ stationId: id });
     },
     selectPoint: (point) => {
-      set({ selectedPoint: { latitude: point.latitude, longitude: point.longitude }, selectedStationId: null, pendingStationId: null });
+      set((state) => ({ selectedPoint: { latitude: point.latitude, longitude: point.longitude }, selectedStationId: null, pendingStationId: null, selectionSeq: state.selectionSeq + 1 }));
     },
     clearSelection: () => {
       set({ selectedStationId: null, selectedPoint: null, pendingStationId: null });
@@ -73,7 +76,7 @@ export const useAppStore = create<AppState>()(
         return "none";
       }
       if (hasStation(pending)) {
-        set({ selectedStationId: pending, pendingStationId: null });
+        set((state) => ({ selectedStationId: pending, pendingStationId: null, selectionSeq: state.selectionSeq + 1 }));
         if (useSoundingStore.getState().observed.stationId === "") useSoundingStore.getState().setObserved({ stationId: pending });
         return "selected";
       }

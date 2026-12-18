@@ -125,7 +125,7 @@ export function LiquidGlassHost(): ReactNode {
       rafId = 0;
       if (disposed) return;
       if (renderer.isContextLost()) {
-        lastCollected = null;
+        lastCollected = null; renderer.clearOverlay(overlayRef.current);
         surfacesDirty = true;
         drawnElements.clear();
         clearAllLiquidSurfaceMarkers();
@@ -223,7 +223,7 @@ export function LiquidGlassHost(): ReactNode {
     };
     const onResize = (): void => { surfacesDirty = true; schedule(); };
     const onContextLost = (): void => {
-      lastCollected = null;
+      lastCollected = null; renderer.clearOverlay(overlayRef.current);
       surfacesDirty = true;
       drawnElements.clear();
       clearAllLiquidSurfaceMarkers();

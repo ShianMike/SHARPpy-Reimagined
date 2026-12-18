@@ -163,10 +163,7 @@ pub(super) fn probe(ctx: &Transfer<'_>) -> Result<Identity, Error> {
         let after = retry_after(&response);
         let rate_limited = is_nomads_rate_limit(&response);
         let mut body = ClosingBody(response.body);
-        if rate_limited
-            || response.status == 429
-            || (500..=599).contains(&response.status)
-        {
+        if rate_limited || response.status == 429 || (500..=599).contains(&response.status) {
             let message = if rate_limited {
                 "provider rate limited the identity probe (HTTP 302)".into()
             } else {
@@ -224,10 +221,7 @@ pub(super) fn fragment(ctx: &Transfer<'_>, index: usize, worker: usize) -> Resul
         let after = retry_after(&response);
         let rate_limited = is_nomads_rate_limit(&response);
         let mut body = ClosingBody(response.body);
-        if rate_limited
-            || response.status == 429
-            || (500..=599).contains(&response.status)
-        {
+        if rate_limited || response.status == 429 || (500..=599).contains(&response.status) {
             let message = if rate_limited {
                 "provider rate limited the range request (HTTP 302)".into()
             } else {

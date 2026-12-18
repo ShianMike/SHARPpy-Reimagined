@@ -8,11 +8,11 @@
       },
       {
         "title": "Quicker soundings and exports",
-        "description": "Model soundings, box soundings, parcel and ECAPE calculations, hodographs, Winter views and GIF or CSV exports reuse more work. Simultaneous GRIB loads no longer clash, and canceled requests stop right away."
+        "description": "Model soundings, box soundings, parcel and ECAPE calculations, hodographs, Winter views and GIF or CSV exports reuse more work. Simultaneous GRIB loads no longer clash, RRFS North America winds rotate accurately, NOMADS rate limits retry cleanly, and canceled requests stop right away."
       },
       {
         "title": "Cleaner maps, playback and controls",
-        "description": "WPC rainfall and winter layers stay in sync during animation and whole-layout exports, clearing cache clears matching screens too, Globe view hides far-side markers cleanly, browser startup loads icons faster, and popups, forms and Live Tracking controls stay responsive during quick switches."
+        "description": "WPC rainfall and winter layers stay in sync during animation and whole-layout exports, radar source credits stay in the Layers legend instead of overlapping map panels, clearing cache clears matching screens too, Globe view hides far-side markers cleanly, browser startup loads icons faster, and popups, forms and Live Tracking controls stay responsive during quick switches."
       }
     ]
   },

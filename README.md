@@ -24,15 +24,18 @@ shows the version available to download.
 - **Weather maps, radar and satellite.** GOES satellite images, radar scans,
   contours, reprojected forecast grids, outlooks and live reports load with less
   copying and fewer repeated passes. Large GOES files open reliably while
-  keeping missing pixels transparent and blocking broken quality masks.
+  keeping missing pixels transparent and blocking broken quality masks, and map
+  panning, hover readouts, popup dragging and glass panels stay smoother.
 - **Soundings and exports.** Forecast profile loading across GRIB, Zarr, MPAS,
   ICON and box soundings is faster, and parcel, ECAPE, SARS, hodograph, Winter
-  and GIF/CSV export work reuses existing data. Simultaneous GRIB reads and
-  canceled sounding requests now stay out of each other's way.
+  and GIF/CSV export work reuses existing data. Simultaneous GRIB reads,
+  RRFS North America rotated-grid winds, NOMADS rate-limit retries and canceled
+  sounding requests are now handled cleanly.
 - **Map controls and reliability.** WPC rainfall and winter layers stay in sync
-  during playback and export, clearing the cache resets all live overlays,
-  `Escape` closes open popups without wiping map selections, and map labels and
-  glass panels recover cleanly on load and after graphics resets.
+  during playback and export, radar source credits stay in the Layers legend
+  instead of overlapping map panels, clearing the cache resets all live
+  overlays, `Escape` closes open popups without wiping map selections, and map
+  labels and glass panels recover cleanly on load and after graphics resets.
 
 **Highlights from the published 3.11.4 release**
 

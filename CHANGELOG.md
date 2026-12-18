@@ -45,9 +45,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Allow large GOES satellite files with standard compression settings to open,
   keep missing-data pixels transparent, and reject broken quality masks instead
   of letting bad pixels through.
-- Prevent simultaneous GRIB decodes from clashing, report failed model downloads
-  reliably, leave regional wind shear blank when upper winds are missing, and
-  handle wrapped `0–360°` longitudes and complex grid cells in box soundings.
+- Prevent simultaneous GRIB decodes from clashing, rotate rotated-grid winds for
+  RRFS North America soundings, retry NOMADS rate-limit redirects cleanly,
+  report failed model downloads reliably, leave regional wind shear blank when
+  upper winds are missing, and handle wrapped `0–360°` longitudes and complex
+  grid cells in box soundings.
 - Stop canceled browser and sounding requests right away, align binary map,
   radar and satellite frames cleanly, clear all in-memory live weather layers
   when clearing the cache, and close helper processes cleanly on macOS and Linux.

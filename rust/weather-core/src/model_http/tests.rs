@@ -893,3 +893,67 @@ async fn wait_multi_tick_deadline_transition_times_out_at_exact_deadline() {
     // 1 initial entry check + 50 ms + 100 ms + 120 ms deadline tick = 4
     assert_eq!(calls.load(Ordering::SeqCst), 4);
 }
+
+#[tokio::test]
+async fn nomads_locationless_302_rate_limit_retries_instead_of_budget_or_html() {
+    let html = vec![b'X'; 717];
+    // 1. Retries twice on locationless 302 during 1-byte identity probe, then succeeds on 3rd try.
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let html_probe = html.clone();
+    let server = Server::new(move |_| {
+        if count.fetch_add(1, Ordering::SeqCst) < 2 {
+            Reply {
+                headers: vec![("Retry-After", "0".into())],
+                ..Reply::new(302, html_probe.clone())
+            }
+        } else {
+            let mut reply = Reply::new(206, vec![7]);
+            reply
+                .headers
+                .push(("content-range", "bytes 0-0/100".into()));
+            reply.headers.push(("etag", "\"ok\"".into()));
+            reply
+        }
+    });
+    let identity = client()
+        .identity(&server.url, 2.0, || Ok(false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(identity.length, 100);
+    assert_eq!(server.count(), 3);
+
+    // 2. Exhausted locationless 302 reports rate-limit Offline error (never Budget or Ok(html)).
+    let html_exhausted = html.clone();
+    let exhausted = Server::new(move |_| Reply {
+        headers: vec![("Retry-After", "0".into())],
+        ..Reply::new(302, html_exhausted.clone())
+    });
+    let err = client()
+        .identity(&exhausted.url, 2.0, || Ok(false))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Offline(ref msg) if msg.contains("rate limited") && msg.contains("302")),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(exhausted.count(), 3);
+
+    // 3. Single-shot fetch_once maps locationless 302 to Http(429) without returning HTML.
+    let once_server = Server::new(move |_| Reply::new(302, html.clone()));
+    assert_eq!(
+        client().fetch_once(&once_server.url, 2.0, 4096).await,
+        Err(Error::Http(429))
+    );
+    assert_eq!(once_server.count(), 1);
+
+    // 4. Other unexpected non-2xx statuses (e.g. 304) fail with Http(status).
+    let non_2xx = Server::new(|_| Reply::new(304, b""));
+    assert_eq!(
+        client()
+            .fetch(&non_2xx.url, 2.0, 4096, None, || Ok(false))
+            .await,
+        Err(Error::Http(304))
+    );
+}

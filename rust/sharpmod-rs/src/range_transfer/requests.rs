@@ -82,6 +82,10 @@ fn retry_after(response: &Response) -> f64 {
         .clamp(0.0, 30.0)
 }
 
+fn is_nomads_rate_limit(response: &Response) -> bool {
+    response.status == 302 && !response.headers.contains_key("location")
+}
+
 fn response(
     ctx: &Transfer<'_>,
     worker: usize,
@@ -157,12 +161,18 @@ pub(super) fn probe(ctx: &Transfer<'_>) -> Result<Identity, Error> {
     retry(ctx, "identity probe", || {
         let response = response(ctx, 0, ByteRange { start: 0, end: 0 }, None, 1)?;
         let after = retry_after(&response);
+        let rate_limited = is_nomads_rate_limit(&response);
         let mut body = ClosingBody(response.body);
-        if response.status == 429 || (500..=599).contains(&response.status) {
-            return Err(Error::Transient(
-                format!("source identity probe returned HTTP {}", response.status),
-                after,
-            ));
+        if rate_limited
+            || response.status == 429
+            || (500..=599).contains(&response.status)
+        {
+            let message = if rate_limited {
+                "provider rate limited the identity probe (HTTP 302)".into()
+            } else {
+                format!("source identity probe returned HTTP {}", response.status)
+            };
+            return Err(Error::Transient(message, after));
         }
         if response.status != 206 {
             return Err(Error::Unavailable(
@@ -212,12 +222,18 @@ pub(super) fn fragment(ctx: &Transfer<'_>, index: usize, worker: usize) -> Resul
             ctx.options.chunk_size.max(1),
         )?;
         let after = retry_after(&response);
+        let rate_limited = is_nomads_rate_limit(&response);
         let mut body = ClosingBody(response.body);
-        if response.status == 429 || (500..=599).contains(&response.status) {
-            return Err(Error::Transient(
-                format!("range request returned HTTP {}", response.status),
-                after,
-            ));
+        if rate_limited
+            || response.status == 429
+            || (500..=599).contains(&response.status)
+        {
+            let message = if rate_limited {
+                "provider rate limited the range request (HTTP 302)".into()
+            } else {
+                format!("range request returned HTTP {}", response.status)
+            };
+            return Err(Error::Transient(message, after));
         }
         if response.status != 206 {
             if response.status == 200 && conditional.is_some() {

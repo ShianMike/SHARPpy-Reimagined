@@ -336,17 +336,28 @@ impl ModelClient {
             if matches!(status, 403 | 404) {
                 return Err(Error::Unavailable(status));
             }
-            let retry = matches!(status, 429 | 500 | 502 | 503 | 504)
+            // NOMADS Akamai rate-limits bursts with an HTTP 302 HTML page lacking a Location header.
+            let nomads_rate_limit =
+                status == 302 && !reply.headers().contains_key(header::LOCATION);
+            let retry = nomads_rate_limit
+                || matches!(status, 429 | 500 | 502 | 503 | 504)
                 || (status == 413 && reply.headers().contains_key(header::RETRY_AFTER));
             if retry {
                 if retries == 0 {
-                    return Err(Error::Http(status));
+                    return Err(Error::Http(if nomads_rate_limit { 429 } else { status }));
                 }
                 if attempt == retries {
-                    return Err(Error::Offline(format!("HTTP {status} after two retries")));
+                    let message = if nomads_rate_limit {
+                        "provider rate limited the request (HTTP 302) after two retries".into()
+                    } else {
+                        format!("HTTP {status} after two retries")
+                    };
+                    return Err(Error::Offline(message));
                 }
                 let delay = retry_after(reply.headers().get(header::RETRY_AFTER)).unwrap_or(
-                    if attempt == 0 {
+                    if nomads_rate_limit {
+                        Duration::from_millis(if attempt == 0 { 1500 } else { 3000 })
+                    } else if attempt == 0 {
                         Duration::ZERO
                     } else {
                         Duration::from_millis(600)
@@ -356,7 +367,7 @@ impl ModelClient {
                 backoff(delay, &cancel).await?;
                 continue;
             }
-            if status >= 400 {
+            if !(200..300).contains(&status) {
                 return Err(Error::Http(status));
             }
             response = Some((reply, attempt_started.elapsed()));
@@ -364,9 +375,6 @@ impl ModelClient {
         }
         let (mut response, latency) = response.expect("an attempt returned a response or error");
         let content_length = response.content_length();
-        if content_length.is_some_and(|length| length > limit as u64) {
-            return Err(Error::Budget);
-        }
         let mut object_length = content_length;
         let expected_length = if let Some((start, end)) = byte_range {
             let range = response
@@ -399,6 +407,11 @@ impl ModelClient {
         } else {
             None
         };
+        if content_length.is_some_and(|length| length > limit as u64)
+            || expected_length.is_some_and(|length| length > limit as u64)
+        {
+            return Err(Error::Budget);
+        }
         let raw_identity = response
             .headers()
             .get(header::ETAG)

@@ -5,7 +5,7 @@
 //! build-machine ecCodes installation while preserving ecCodes' grid, packing,
 //! and local-table behavior on Windows, Linux, and macOS.
 
-use crate::wind_reference::Reference as WindRotation;
+use crate::wind_reference::GridWindRotation as WindRotation;
 use libloading::Library;
 use memchr::memmem;
 use memmap2::MmapOptions;
@@ -270,6 +270,13 @@ impl WindRotation {
             "polar_stereographic" => Self::polar(
                 api.get_long_value(handle, b"projectionCentreFlag\0")? & 128 != 0,
                 api.get_double_value(handle, b"orientationOfTheGridInDegrees\0")?,
+            )
+            .map_err(GribError::new),
+            "rotated_ll" => Self::rotated_lat_lon(
+                api.get_double_value(handle, b"latitudeOfSouthernPoleInDegrees\0")?,
+                api.get_double_value(handle, b"longitudeOfSouthernPoleInDegrees\0")?,
+                api.get_optional_double(handle, b"angleOfRotationInDegrees\0")
+                    .unwrap_or(0.0),
             )
             .map_err(GribError::new),
             _ => Err(GribError::new(format!(
@@ -1166,8 +1173,8 @@ struct RecordAssembler {
     surface_specific_humidity: Option<f64>,
     surface_u_wind: Option<f64>,
     surface_v_wind: Option<f64>,
-    wind_reference: Option<(WindRotation, f64)>,
-    surface_wind_reference: Option<(WindRotation, f64)>,
+    wind_reference: Option<(WindRotation, f64, f64)>,
+    surface_wind_reference: Option<(WindRotation, f64, f64)>,
 }
 
 impl RecordAssembler {
@@ -1297,8 +1304,9 @@ impl RecordAssembler {
         let (surface_u, surface_v) =
             match usable(self.surface_u_wind, missing).zip(usable(self.surface_v_wind, missing)) {
                 Some((u, v)) => {
-                    let (rotation, longitude) = self.surface_wind_reference.unwrap_or_default();
-                    let (u, v) = rotation.rotate(u, v, longitude);
+                    let (rotation, latitude, longitude) =
+                        self.surface_wind_reference.unwrap_or_default();
+                    let (u, v) = rotation.rotate(u, v, latitude, longitude);
                     (Some(u), Some(v))
                 }
                 None => (None, None),
@@ -1417,13 +1425,13 @@ impl RecordAssembler {
 
             let (u, v) = match usable(record.u_wind, missing).zip(usable(record.v_wind, missing)) {
                 Some((u, v)) => {
-                    let (rotation, longitude) = self.wind_reference.unwrap_or_default();
-                    let (u, v) = rotation.rotate(u, v, longitude);
+                    let (rotation, latitude, longitude) = self.wind_reference.unwrap_or_default();
+                    let (u, v) = rotation.rotate(u, v, latitude, longitude);
                     (Some(u), Some(v))
                 }
                 None if self
                     .wind_reference
-                    .is_some_and(|(rotation, _)| rotation.cone != 0.0) =>
+                    .is_some_and(|(rotation, _, _)| rotation.is_grid_relative()) =>
                 {
                     (None, None)
                 }
@@ -1623,7 +1631,7 @@ fn apply_field_values(
             None
         };
         if let Some(reference) = reference {
-            let candidate = (field.wind_rotation, point.longitude);
+            let candidate = (field.wind_rotation, point.latitude, point.longitude);
             if reference.is_some_and(|previous| previous != candidate) {
                 return Err(GribError::new("u/v GRIB wind-reference metadata disagree"));
             }

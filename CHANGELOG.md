@@ -59,7 +59,8 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Keep `Escape` inside popups and text boxes from closing fullscreen or
   clearing map selections, reopen station details cleanly when re-selecting the
   same Live Tracking station, clear stale cached data after emptying storage,
-  isolate radar network filters per panel, and stop toolbar retry buttons and
+  isolate radar network filters per panel, keep radar source credits in the
+  Layers legend instead of overlapping map panels, and stop toolbar retry buttons and
   narrow window layouts from crowding or overlapping controls.
 - Keep local sounding image previews open until replacement frames finish
   loading, cancel interrupted chart or map-box drags safely, finish discarding

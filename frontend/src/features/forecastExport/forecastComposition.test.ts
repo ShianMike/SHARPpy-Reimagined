@@ -211,3 +211,20 @@ it.each([[1920, 1080], [640, 360]])("draws non-overlapping stacked dBZ ticks for
     }
   }
 });
+
+it("labels flag-unit forecast palettes as Present instead of flag", () => {
+  const base = parseMapCatalog(catalog).products.find((item) => item.key === "tmp-2m");
+  if (base === undefined) throw new Error("Fixture product missing");
+  const product = { ...base, palette: { ...base.palette, units: "flag" } };
+  const context = { fillRect: vi.fn(), drawImage: vi.fn(), fillText: vi.fn(), strokeText: vi.fn(),
+    strokeRect: vi.fn(), putImageData: vi.fn() };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
+  vi.stubGlobal("ImageData", class { constructor(readonly pixels: Uint8ClampedArray, readonly width: number, readonly height: number) {} });
+  const canvas = document.createElement("canvas"), map = document.createElement("canvas");
+  map.width = 1280; map.height = 720;
+  composeForecast(canvas, { map, frame: { forecastHour: 1, validTime: "2026-10-04T13:00:00Z", attribution: "NOAA" } },
+    { width: 1280, height: 720, model: "HRRR", run: "2026-10-04T12:00:00Z", product, units: DEFAULT_UNITS });
+  const labels = context.fillText.mock.calls.map(([label]) => String(label));
+  expect(labels).toContain("Present");
+  expect(labels).not.toContain("flag");
+});

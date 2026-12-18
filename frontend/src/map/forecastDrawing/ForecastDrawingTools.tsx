@@ -252,7 +252,7 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
               <ul className={styles.areaList}>
                 {result.generatedContours.map((contour, contourIndex) => {
                   const source = polygons.findIndex((polygon) => polygon.id === contour.sourceId);
-                  return <li key={`${contour.sourceId ?? "merged"}:${String(contour.level)}:${String(contourIndex)}`}>
+                  return <li key={`${contour.sourceId}:${String(contour.level)}:${String(contourIndex)}`}>
                     <Action className={cx(styles.choice, styles.area)} disabled={active || busy || polygons.length >= MAX_FORECAST_POLYGONS}
                       onClick={() => {
                         if (!useForecastDrawingStore.getState().startEdit(contour)) return;

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTransport } from "../../lib/backend/fixtureTransport";
 import { mapKeys } from "../../lib/backend/queryOptions";
 import { useForecastStore } from "../../stores/forecastStore";
+import { useMapStore } from "../../stores/mapStore";
 import { useSoundingStore } from "../../stores/soundingStore";
 import { useUiStore } from "../../stores/uiStore";
 import { renderWithBackend } from "../../test/backendHarness";
@@ -14,9 +15,11 @@ import { ModelForm } from "../sounding/ModelForm";
 import { TimelineRegion } from "./TimelineRegion";
 
 const initial = useForecastStore.getState();
+const mapInitial = useMapStore.getState();
 const soundingInitial = useSoundingStore.getState();
 beforeEach(() => {
   useForecastStore.setState(initial, true);
+  useMapStore.setState(mapInitial, true);
   useSoundingStore.setState(soundingInitial, true);
   HTMLElement.prototype.scrollIntoView = vi.fn();
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
@@ -233,5 +236,23 @@ it("only marks the displayed frame as loading", async () => {
     expect(valid.getAttribute("aria-busy")).toBe("false");
     void pending(key("refc", run, 0, "hrrr"));
     await waitFor(() => { expect(valid.getAttribute("aria-busy")).toBe("true"); });
+  } finally { view.unmount(); queryClient.clear(); }
+});
+
+it("toggles the export dialog from its toolbar button and closes it if the model changes", async () => {
+  useForecastStore.setState({ modelKey: "hrrr", runTime: null, forecastHour: 0 });
+  useMapStore.getState().setLayerVisible("model-field", true);
+  const { view, queryClient } = renderWithBackend(<TimelineRegion />, createTransport());
+  try {
+    const button = await screen.findByRole("button", { name: "Export forecast" });
+    await waitFor(() => { expect(button.hasAttribute("disabled")).toBe(false); });
+    await userEvent.click(button);
+    expect(await screen.findByRole("dialog", { name: "Export forecast" })).toBeTruthy();
+    await userEvent.click(button);
+    expect(screen.queryByRole("dialog", { name: "Export forecast" })).toBeNull();
+    await userEvent.click(button);
+    expect(await screen.findByRole("dialog", { name: "Export forecast" })).toBeTruthy();
+    act(() => { useForecastStore.getState().setModel("gfs"); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Export forecast" })).toBeNull(); });
   } finally { view.unmount(); queryClient.clear(); }
 });

@@ -66,7 +66,7 @@ export function boxHandles(map: MapLibreMap): { update: (bounds: Bounds | null) 
           const coords: [number, number] = Array.isArray(unprojected)
             ? [Number(unprojected[0]), Number(unprojected[1])]
             : [(unprojected as LngLat).lng, (unprojected as LngLat).lat];
-          const projected = map.project({ lng: coords[0], lat: coords[1] } as LngLat);
+          const projected = map.project({ lng: coords[0], lat: coords[1] });
           if (!Number.isFinite(coords[0]) || !Number.isFinite(coords[1]) || Math.abs(coords[1]) >= 90
             || !Number.isFinite(projected.x) || !Number.isFinite(projected.y)
             || Math.hypot(projected.x - target[0], projected.y - target[1]) > 2) return;

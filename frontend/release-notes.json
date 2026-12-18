@@ -11,8 +11,8 @@
         "description": "Model soundings, box soundings, parcel and ECAPE calculations, hodographs, Winter views and GIF or CSV exports reuse more work. Simultaneous GRIB loads no longer clash, and canceled requests stop right away."
       },
       {
-        "title": "Cleaner map playback and controls",
-        "description": "WPC rainfall and winter layers stay in sync during animation and export, clearing the cache resets every live layer, and Escape closes popups without clearing your map selection."
+        "title": "Cleaner maps, playback and controls",
+        "description": "WPC rainfall and winter layers stay in sync during animation and whole-layout exports, clearing cache clears matching screens too, Globe view hides far-side markers cleanly, and popups, forms and Live Tracking controls handle quick switches without glitches."
       }
     ]
   },

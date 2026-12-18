@@ -51,13 +51,14 @@ function PointInspector({ point, className }: { point: MapPoint; className?: str
           <p className={cx(styles.coordinates, "tabular")}>{formatCoordinates(point)}</p>
         </div>
         <div className={styles.locationActions}>
-          <IconAction icon={copyState === "copied" ? CheckIcon : CopyIcon} size="sm" label={copyState === "copied" ? "Coordinates copied" : "Copy coordinates"} loading={copyState === "copying"} disabled={copy?.state === "copying"}
+          <IconAction icon={copyState === "copied" ? CheckIcon : CopyIcon} size="sm" label={copyState === "copied" ? "Coordinates copied" : "Copy coordinates"} loading={copyState === "copying"} disabled={copyState === "copying"}
             onClick={() => {
-              if (!("clipboard" in navigator)) { setCopy({ coordinates, state: "error" }); return; }
-              setCopy({ coordinates, state: "copying" });
-              void navigator.clipboard.writeText(coordinates).then(
-                () => { setCopy({ coordinates, state: "copied" }); },
-                () => { setCopy({ coordinates, state: "error" }); },
+              const target = coordinates;
+              if (!("clipboard" in navigator)) { setCopy({ coordinates: target, state: "error" }); return; }
+              setCopy({ coordinates: target, state: "copying" });
+              void navigator.clipboard.writeText(target).then(
+                () => { setCopy((current) => current?.coordinates === target ? { coordinates: target, state: "copied" } : current); },
+                () => { setCopy((current) => current?.coordinates === target ? { coordinates: target, state: "error" } : current); },
               );
             }} />
           <IconAction icon={SelectionSlashIcon} size="sm" label="Clear selection" onClick={clearSelection} />

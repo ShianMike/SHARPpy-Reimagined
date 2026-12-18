@@ -127,4 +127,22 @@ describe("healthView (DESIGN-contracts C3 mapping)", () => {
       expect(screen.getByRole("button", { name: "Backend info" }).getAttribute("aria-description")).toBe(HEALTH_LABELS.restarting);
     });
   });
+
+  it("shows starting info and restarting error details inside the health popover", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const startingHealth = { ...ok, bridge: { status: "starting", since: ok.checkedAt } } as const;
+    const { view, queryClient, dialog } = await openIndicator(
+      scriptedTransport({ get_backend_health: [startingHealth] }),
+      HEALTH_LABELS.starting,
+    );
+    expect(dialog.textContent).toContain("Starting weather service");
+    view.unmount();
+    queryClient.clear();
+
+    const restarted = await openIndicator(createTransport("restarting"), HEALTH_LABELS.restarting);
+    expect(restarted.dialog.textContent).toContain("Reconnecting weather service");
+    expect(restarted.dialog.textContent).toContain("The Python backend stopped unexpectedly and is restarting. Attempt 1.");
+    restarted.view.unmount();
+    restarted.queryClient.clear();
+  });
 });

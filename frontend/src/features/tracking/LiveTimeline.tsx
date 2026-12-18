@@ -27,10 +27,12 @@ export function LiveTimeline({ className, scanTarget }: { className?: string | u
   const times = liveHistoryTimes(now);
   const previous = times.findLast((step) => step < time), next = times.find((step) => step > time);
   const queryClient = useQueryClient();
-  const fetching = useIsFetching({ predicate: (query) => isLiveStatusQuery(query.queryKey) && query.getObserversCount() > 0 });
+  const fetching = useIsFetching({ predicate: (query) => isLiveStatusQuery(query.queryKey) && query.isActive() });
   const failed = useSyncExternalStore(
     useCallback((notify: () => void) => queryClient.getQueryCache().subscribe(notify), [queryClient]),
-    useCallback(() => queryClient.getQueryCache().findAll({ predicate: (query) => isLiveStatusQuery(query.queryKey) && query.getObserversCount() > 0 && query.state.status === "error" }).length, [queryClient]),
+    useCallback(() => queryClient.getQueryCache().findAll({ predicate: (query) => isLiveStatusQuery(query.queryKey)
+      && (query.isActive() || query.observers.some((observer) => observer.options.meta?.reportUnavailable === true))
+      && query.state.status === "error" }).length, [queryClient]),
   );
   const history = useLiveHistory();
   useEffect(() => {
@@ -52,8 +54,8 @@ export function LiveTimeline({ className, scanTarget }: { className?: string | u
     {scanTarget == null ? null : createPortal(<RadarScanPicker onSelect={(frame) => { choose(frame >= now ? null : frame); }} />, scanTarget)}
     <MapInteractionControls />
     <PlaybackTransport playing={playing} onToggle={toggle} onPrevious={previous === undefined ? undefined : () => { choose(previous); }}
-      onNext={next === undefined ? undefined : () => { choose(next); }} />
-    <strong className={styles.selection}><span className={styles.model}>Live Tracking</span><span className={styles.hour}>{selectedTime === null ? "LIVE" : `−${String(minutes)}m`}</span></strong>
+      onNext={next === undefined ? undefined : () => { choose(next >= now ? null : next); }} />
+    <strong className={styles.selection}><span className={styles.model}>Live Tracking</span><span className={styles.hour}>{selectedTime === null ? "LIVE" : minutes === 0 ? "0m" : `−${String(minutes)}m`}</span></strong>
     <div className={styles.scrubber}>
       <input id="live-history-time" type="range" aria-label="Live history" min={-LIVE_HISTORY_MINUTES} max={0} step={1} value={-minutes}
         aria-valuetext={`${minutes === 0 ? "Live" : `${String(minutes)} minutes ago`} · ${formatUtc(liveTimestamp(time)).slice(5)} UTC`}

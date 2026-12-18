@@ -121,7 +121,7 @@ export function PointDetails({ point }: { point: MapPoint }): ReactNode {
     ? { run: field.comparison.target.runTime, hour: field.comparison.target.forecastHour } : null;
   const emptyMessage = context === null ? "Loading forecast…" : field.comparison === null && !context.fieldsAvailable ? "Map fields aren’t available for this model."
     : !anyFieldVisible ? "Turn on a model layer in Layers to read this point."
-    : field.comparison === null && field.catalog.data === undefined ? field.catalog.isError ? "Map parameters unavailable." : "Loading map parameters…" : null;
+    : (field.comparison === null ? field.catalog.data === undefined : field.product === null) ? field.catalog.isError ? "Map parameters unavailable." : "Loading map parameters…" : null;
   return (
     <>
       {emptyMessage !== null ? <p className={styles.readingsEmpty} role="status">{emptyMessage}</p> : <>

@@ -83,7 +83,7 @@ describe("zoom-aware model wind barbs", () => {
     const wrappedBounds = view(24, [265, 37.5]);
     const wrappedProject = wrappedBounds.project;
     wrappedBounds.project = vi.fn((position: Parameters<MapLibreMap["project"]>[0]) => {
-      const [lon = 0, lat = 0] = Array.isArray(position) ? position : "lng" in position ? [position.lng, position.lat] : [position.lon, position.lat];
+      const [lon, lat] = Array.isArray(position) ? position : "lng" in position ? [position.lng, position.lat] : [position.lon, position.lat];
       const shifted = lon + Math.round((265 - lon) / 360) * 360;
       return wrappedProject([shifted, lat]);
     });

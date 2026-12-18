@@ -8,7 +8,7 @@ import { copyPngToClipboard, useCanCopyPng } from "../../lib/imageClipboard";
 import { useAppStore } from "../../stores/appStore";
 import { useForecastDrawingStore } from "../../stores/forecastDrawingStore";
 import { useMapStore, panelLayers, panelProduct } from "../../stores/mapStore";
-import { useMapCatalog } from "../../map/catalogQuery";
+import { useMapCatalog, useSupportedMapCatalog } from "../../map/catalogQuery";
 import { productOf, variantKeyOf } from "../../map/panelField";
 import { useForecastStore } from "../../stores/forecastStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -40,14 +40,36 @@ export function ForecastExportDialog({ anchor, context, product, panel, onClose 
   const setSettings = useUiStore(state => state.setForecastExport);
   const { mode, width, delay } = settings;
   const scope = map.panelLayout > 1 ? settings.scope : "panel";
+  const supported = useSupportedMapCatalog(context.model.key, scope === "layout").data;
+  const endHour = context.hours.at(-1) ?? context.hour;
+  const exportCatalog = useMemo(() => {
+    if (catalog === undefined) return supported;
+    if (supported === undefined) return catalog;
+    const missing = supported.products.filter((item) =>
+      item.minimumForecastHour <= endHour && !catalog.products.some((existing) => existing.key === item.key),
+    );
+    return missing.length === 0 ? catalog : { ...catalog, products: [...catalog.products, ...missing] };
+  }, [catalog, supported, endHour]);
   const parts = scope === "layout" ? Array.from({ length: map.panelLayout }, (_, index) => {
     const chosen = panelProduct(map, index);
-    const resolved = productOf(catalog, chosen, index) ?? undefined;
+    const resolved = productOf(exportCatalog, chosen, index) ?? undefined;
     return { panel: index, product: resolved, ...(resolved === undefined ? {} : { productKey: variantKeyOf(resolved, chosen) }) };
   }) : [{ panel, product, productKey: variantKeyOf(product, panelProduct(map, panel)) }];
   const available = parts.every((part) => part.product !== undefined && panelLayers(map, part.panel)["model-field"].visible);
-  const hours = context.hours.filter((hour) => parts.every((part) => part.product !== undefined && hour >= part.product.minimumForecastHour));
-  const [selected, setSelected] = useState(() => hours.slice(Math.max(0, hours.indexOf(context.hour)), Math.max(0, hours.indexOf(context.hour)) + 12));
+  const hours = context.hours.filter((hour) => parts.every((part) =>
+    part.product !== undefined && hour >= part.product.minimumForecastHour && (part.product.forecastHours?.includes(hour) ?? true),
+  ));
+  const defaultHours = (availableHours: readonly number[], current: number): number[] => {
+    const found = availableHours.findIndex((hour) => hour >= current);
+    const start = found === -1 ? Math.max(0, availableHours.length - 1) : found;
+    return availableHours.slice(start, start + 12);
+  };
+  const [selected, setSelected] = useState(() => defaultHours(hours, context.hour));
+  const [seededEmpty, setSeededEmpty] = useState(() => hours.length === 0);
+  if (seededEmpty && hours.length > 0) {
+    setSeededEmpty(false);
+    setSelected(defaultHours(hours, context.hour));
+  }
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -77,7 +99,8 @@ export function ForecastExportDialog({ anchor, context, product, panel, onClose 
     useForecastStore.getState().setPlaying(false);
     return () => { controller.current?.abort(); };
   }, []);
-  const close = (): void => { controller.current?.abort(); onClose(); anchor.focus(); };
+  const dismiss = (): void => { controller.current?.abort(); onClose(); };
+  const close = (): void => { dismiss(); anchor.focus(); };
   const start = (format: "gif" | "png" | "webp"): void => {
     if (busy || preview.current === null) return;
     const job = new AbortController();
@@ -142,7 +165,7 @@ export function ForecastExportDialog({ anchor, context, product, panel, onClose 
     : progress !== null && error === "" ? "Export cancelled. You can try again."
     : mode === "animation" && selectedHours.length < 2 ? "Select at least two hours to animate."
     : mode === "image" && selectedHours.length < 1 ? "Select at least one forecast hour." : "Ready to export";
-  return <Popover id="forecast-gif-export" open anchor={anchor} onClose={close} role="dialog" label="Export forecast" initialFocus="container" movable backdrop className={styles.dialog}>
+  return <Popover id="forecast-gif-export" open anchor={anchor} onClose={dismiss} role="dialog" label="Export forecast" initialFocus="container" movable backdrop className={styles.dialog}>
     <header className={styles.header} data-popover-drag>
       <IconAction icon={DotsSixIcon} size="sm" label="Move export screen" data-popover-move />
       <div><h2>Export forecast</h2><p>{context.model.label} · Run {compactUtc(context.run)} UTC</p></div>

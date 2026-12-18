@@ -49,9 +49,25 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   radar and satellite frames cleanly, clear all in-memory live weather layers
   when clearing the cache, and close helper processes cleanly on macOS and Linux.
 - Keep WPC rainfall and winter layers in sync across map playback and forecast
-  exports, clear old sounding edit errors when switching profiles or parcels,
-  keep `Escape` inside open popups from clearing map selections, and prevent
-  missing map icon warnings, empty label texture warnings and glass panel
+  exports, ensure whole-layout exports include later-hour products and clear
+  unit labels, keep Live Tracking and run-comparison loading indicators matched
+  to active layers, and return cleanly to Live mode when stepping to the
+  latest minute.
+- Keep `Escape` inside popups and text boxes from closing fullscreen or
+  clearing map selections, reopen station details cleanly when re-selecting the
+  same Live Tracking station, clear stale cached data after emptying storage,
+  isolate radar network filters per panel, and stop toolbar retry buttons and
+  narrow window layouts from crowding or overlapping controls.
+- Keep local sounding image previews open until replacement frames finish
+  loading, cancel interrupted chart or map-box drags safely, finish discarding
+  old recovery sessions cleanly, keep WRF and ERA5 sounding form checks and
+  pending status labels accurate, and protect inspector coordinate copying and
+  service status notices across quick selection changes.
+- Prevent overlapping map image captures from tangling resolution scaling, lock
+  accidental map rotation, hide far-side markers and wind barbs cleanly on the
+  Globe while keeping longitudes wrapped across the date line, keep
+  multi-panel model visibility toggles available in run comparison, and prevent
+  missing map icon warnings, empty label texture warnings, and glass panel
   glitches after graphics resets.
 - Guard network timeout settings, special characters in outlook and discussion
   text, cache folder shortcut links, and Cloudflare edge cache expiration math.

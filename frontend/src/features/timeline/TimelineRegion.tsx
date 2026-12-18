@@ -34,7 +34,8 @@ export function TimelineRegion({ className }: TimelineRegionProps): ReactNode {
   const [exportSelection, setExportSelection] = useState<{ anchor: HTMLButtonElement; context: ForecastContext; product: FieldProduct; panel: number } | null>(null);
   const context = forecast.status === "ready" ? forecast.context : null;
   const comparing = useRunComparisonMode() !== null;
-  if (comparing && exportSelection !== null) setExportSelection(null);
+  if (exportSelection !== null && (comparing || context === null || !context.fieldsAvailable
+    || exportSelection.context.model.key !== context.model.key || exportSelection.context.run !== context.run)) setExportSelection(null);
   const comparisonLoading = useComparisonFrameLoading(context);
   const forecastLoading = useIsFetching({ predicate: ({ queryKey: key }) =>
     (key[0] === "fields" || key[0] === "contours") && key[2] === context?.run && key[3] === context?.hour && key[4] === context?.model.key,
@@ -88,7 +89,10 @@ export function TimelineRegion({ className }: TimelineRegionProps): ReactNode {
         hintText={comparing ? "Exit Compare runs to export a forecast" : "Export forecast"}
         disabled={comparing || context === null || !context.fieldsAvailable || field.product === null || field.blocked !== null}
         onClick={(event) => {
-          if (context !== null && field.product !== null) setExportSelection({ anchor: event.currentTarget, context, product: field.product, panel });
+          const product = field.product;
+          if (context === null || product === null) return;
+          const anchor = event.currentTarget;
+          setExportSelection((current) => current !== null ? null : { anchor, context, product, panel });
         }} />
     </div>
     {exportSelection === null || comparing ? null : <Suspense fallback={null}><ForecastExportDialog {...exportSelection} onClose={() => { setExportSelection(null); }} /></Suspense>}

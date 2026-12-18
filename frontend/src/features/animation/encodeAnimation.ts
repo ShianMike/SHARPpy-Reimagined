@@ -10,8 +10,8 @@ export async function encodeAnimation(frames: readonly AnimationFrame[], width: 
     signal.throwIfAborted();
     if (frames.length < 2)
         throw new Error("Select at least two animation frames.");
-    const showPreview = preview != null && !preview.hidden;
-    const needsCanvas = format === "gif" || showPreview;
+    const previewTarget = preview !== undefined && preview !== null && !preview.hidden ? preview : null;
+    const needsCanvas = format === "gif" || previewTarget !== null;
     const canvas = needsCanvas ? document.createElement("canvas") : null;
     let context: CanvasRenderingContext2D | null = null;
     if (canvas !== null) {
@@ -53,9 +53,9 @@ export async function encodeAnimation(frames: readonly AnimationFrame[], width: 
     const gif = format === "gif" ? new GifWriter(signal) : null;
     const webp = format === "webp" ? new WebpWriter(client, signal, width, height) : null;
     try {
-        if (showPreview && preview != null) {
-            preview.width = width;
-            preview.height = height;
+        if (previewTarget !== null) {
+            previewTarget.width = width;
+            previewTarget.height = height;
         }
         for (const [index, frame] of frames.entries()) {
             signal.throwIfAborted();
@@ -75,7 +75,7 @@ export async function encodeAnimation(frames: readonly AnimationFrame[], width: 
             else if (webp !== null)
                 await webp.write(frame.image, delay);
             signal.throwIfAborted();
-            if (showPreview && preview != null && canvas !== null) preview.getContext("2d")?.drawImage(canvas, 0, 0);
+            if (previewTarget !== null && canvas !== null) previewTarget.getContext("2d")?.drawImage(canvas, 0, 0);
             progress(index + 1);
         }
         if (gif !== null)

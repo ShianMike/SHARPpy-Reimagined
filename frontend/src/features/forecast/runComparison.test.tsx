@@ -22,6 +22,7 @@ it.each([
   [mapKeys.reports(time, 21600, "all")],
   [mapKeys.outlook("cat", time)],
   [mapKeys.wpcOutlook(time)],
+  [mapKeys.wpcLatest(1, "ero")],
 ])("waits for enabled uncached overlays: %j", async (queryKey) => {
   useMapStore.getState().setPanelLayout(2);
   useForecastStore.getState().setRunComparison({ primary: "refd-1km", secondary: null });

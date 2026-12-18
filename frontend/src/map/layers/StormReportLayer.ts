@@ -107,7 +107,7 @@ export function buildReportLayers(ctx: LayerBuildContext, state: LayerState) {
     fontSettings: { sdf: true, fontSize: 32, buffer: 6, radius: 8, smoothing: 0.06 },
     outlineWidth: lengths.labelHaloWidth * 1.5,
     outlineColor: deckColour(colours.labelHalo),
-    characterSet: "auto",
+    characterSet: captions.length === 0 ? [" "] : "auto",
     pickable: true,
     visible: state.visible && ctx.span <= CAPTION_SPAN_DEG,
     opacity: state.opacity,

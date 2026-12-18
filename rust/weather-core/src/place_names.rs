@@ -4,7 +4,7 @@ use flate2::read::GzDecoder;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::f64::consts::PI;
-use std::io::{BufRead, BufReader};
+use std::io::Read;
 use std::sync::OnceLock;
 
 const CONUS_PLACES_GZ: &[u8] = include_bytes!("../../../sharpmod/resources/conus-places.tsv.gz");
@@ -13,6 +13,13 @@ const AREA_PROXY_RADIUS_SCALE: f64 = 1.25;
 const KM_PER_MILE: f64 = 1.609344;
 const EARTH_RADIUS_KM: f64 = 6371.0088;
 const BOUNDARY_PREFIX: &str = "@boundary\t";
+const POINT_ON_SEGMENT_TOLERANCE: f64 = 1.0e-8;
+const GRID_LAT_MIN: i32 = 24;
+const GRID_LAT_MAX: i32 = 50;
+const GRID_LON_MIN: i32 = -126;
+const GRID_LON_MAX: i32 = -66;
+const GRID_LAT_SPAN: usize = (GRID_LAT_MAX - GRID_LAT_MIN + 1) as usize;
+const GRID_LON_SPAN: usize = (GRID_LON_MAX - GRID_LON_MIN + 1) as usize;
 
 pub const MAJOR_CITIES: [(&str, f64, f64); 52] = [
     ("New York, New York", 40.71, -74.00),
@@ -84,11 +91,16 @@ enum PlaceKind {
 }
 
 struct PlaceRecord {
-    label: String,
+    label_start: u32,
+    label_len: u32,
     lat: f64,
     lon: f64,
+    lat_rad: f64,
+    cos_lat: f64,
     kind: PlaceKind,
     land_area_sqmi: f64,
+    proxy_radius_km: f64,
+    proxy_hav_bound: f64,
 }
 
 pub(crate) struct BoundaryPolygon {
@@ -99,9 +111,46 @@ pub(crate) struct BoundaryPolygon {
 }
 
 struct PlaceIndex {
-    cells: HashMap<(i32, i32), Vec<PlaceRecord>>,
+    names: String,
+    grid: Vec<Vec<PlaceRecord>>,
+    overflow_cells: HashMap<(i32, i32), Vec<PlaceRecord>>,
+    min_lat_cell: i32,
+    max_lat_cell: i32,
+    min_lon_cell: i32,
+    max_lon_cell: i32,
     boundaries: Vec<BoundaryPolygon>,
     labels: Vec<PlaceLabel>,
+}
+
+impl PlaceIndex {
+    #[inline]
+    fn label_of(&self, record: &PlaceRecord) -> &str {
+        let start = record.label_start as usize;
+        &self.names[start..start + record.label_len as usize]
+    }
+    #[inline]
+    fn grid_slot(lat_cell: i32, lon_cell: i32) -> Option<usize> {
+        if (GRID_LAT_MIN..=GRID_LAT_MAX).contains(&lat_cell)
+            && (GRID_LON_MIN..=GRID_LON_MAX).contains(&lon_cell)
+        {
+            let row = (lat_cell - GRID_LAT_MIN) as usize;
+            let col = (lon_cell - GRID_LON_MIN) as usize;
+            Some(row * GRID_LON_SPAN + col)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn records_in(&self, lat_cell: i32, lon_cell: i32) -> &[PlaceRecord] {
+        if let Some(slot) = Self::grid_slot(lat_cell, lon_cell) {
+            &self.grid[slot]
+        } else if let Some(records) = self.overflow_cells.get(&(lat_cell, lon_cell)) {
+            records
+        } else {
+            &[]
+        }
+    }
 }
 
 fn index() -> &'static PlaceIndex {
@@ -109,13 +158,36 @@ fn index() -> &'static PlaceIndex {
     INDEX.get_or_init(load_index)
 }
 
-fn load_index() -> PlaceIndex {
-    let decoder = GzDecoder::new(CONUS_PLACES_GZ);
-    let reader = BufReader::new(decoder);
-    let mut cells: HashMap<(i32, i32), Vec<PlaceRecord>> = HashMap::new();
-    let mut boundaries: Vec<BoundaryPolygon> = Vec::new();
+#[inline]
+fn distance_to_hav_bound(km: f64) -> f64 {
+    let half_angle = km / (2.0 * EARTH_RADIUS_KM);
+    if half_angle >= PI * 0.5 {
+        return f64::INFINITY;
+    }
+    let s = half_angle.sin();
+    // Small ULP margin keeps pruning strictly conservative against direct distance_km.
+    (s * s) * (1.0 + 1e-12) + 1e-15
+}
 
-    for line in reader.lines().map_while(Result::ok) {
+fn load_index() -> PlaceIndex {
+    let mut decoder = GzDecoder::new(CONUS_PLACES_GZ);
+    let mut raw = Vec::with_capacity(3 * 1024 * 1024);
+    let _ = decoder.read_to_end(&mut raw);
+    let text = String::from_utf8(raw)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
+
+    let mut names = String::with_capacity(1_500_000);
+    let mut grid: Vec<Vec<PlaceRecord>> = (0..GRID_LAT_SPAN * GRID_LON_SPAN)
+        .map(|_| Vec::new())
+        .collect();
+    let mut overflow_cells: HashMap<(i32, i32), Vec<PlaceRecord>> = HashMap::new();
+    let mut min_lat_cell = i32::MAX;
+    let mut max_lat_cell = i32::MIN;
+    let mut min_lon_cell = i32::MAX;
+    let mut max_lon_cell = i32::MIN;
+    let mut boundaries: Vec<BoundaryPolygon> = Vec::with_capacity(864);
+
+    for line in text.lines() {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -194,48 +266,106 @@ fn load_index() -> PlaceIndex {
         {
             continue;
         }
-        cells
-            .entry((lat.floor() as i32, lon.floor() as i32))
-            .or_default()
-            .push(PlaceRecord {
-                label: label.to_owned(),
-                lat,
-                lon,
-                kind,
-                land_area_sqmi,
-            });
+        let lat_rad = lat.to_radians();
+        let proxy_radius_km = area_proxy_radius_km(land_area_sqmi);
+        let proxy_hav_bound = if proxy_radius_km > 0.0 {
+            distance_to_hav_bound(proxy_radius_km)
+        } else {
+            0.0
+        };
+        let Ok(label_start) = u32::try_from(names.len()) else {
+            continue;
+        };
+        let Ok(label_len) = u32::try_from(label.len()) else {
+            continue;
+        };
+        names.push_str(label);
+        let record = PlaceRecord {
+            label_start,
+            label_len,
+            lat,
+            lon,
+            lat_rad,
+            cos_lat: lat_rad.cos(),
+            kind,
+            land_area_sqmi,
+            proxy_radius_km,
+            proxy_hav_bound,
+        };
+        let lat_cell = lat.floor() as i32;
+        let lon_cell = lon.floor() as i32;
+        min_lat_cell = min_lat_cell.min(lat_cell);
+        max_lat_cell = max_lat_cell.max(lat_cell);
+        min_lon_cell = min_lon_cell.min(lon_cell);
+        max_lon_cell = max_lon_cell.max(lon_cell);
+        if let Some(slot) = PlaceIndex::grid_slot(lat_cell, lon_cell) {
+            grid[slot].push(record);
+        } else {
+            overflow_cells
+                .entry((lat_cell, lon_cell))
+                .or_default()
+                .push(record);
+        }
     }
 
-    type CellKey = (i32, i32, i32, i32);
     type CellWinner<'a> = (f64, &'a str, f64, f64);
-    let mut best: HashMap<CellKey, CellWinner<'_>> = HashMap::new();
-    for (&(lat_cell, lon_cell), records) in &cells {
+    fn collect_cell<'a>(
+        lat_cell: i32,
+        lon_cell: i32,
+        names: &'a str,
+        records: &[PlaceRecord],
+        towns: &mut Vec<CellWinner<'a>>,
+    ) {
+        if records.is_empty() {
+            return;
+        }
+        let mut best: [Option<CellWinner<'a>>; 16] = [None; 16];
         for record in records {
             if record.kind != PlaceKind::Place {
                 continue;
             }
+            let start = record.label_start as usize;
+            let rec_label = &names[start..start + record.label_len as usize];
             let q_lat = (((record.lat - f64::from(lat_cell)) * 4.0).floor() as i32).clamp(0, 3);
             let q_lon = (((record.lon - f64::from(lon_cell)) * 4.0).floor() as i32).clamp(0, 3);
-            let key = (lat_cell, lon_cell, q_lat, q_lon);
-            let replace = match best.get(&key) {
+            let slot = (q_lat as usize) * 4 + (q_lon as usize);
+            let replace = match best[slot] {
                 None => true,
-                Some(&(best_area, best_label, _, _)) => {
+                Some((best_area, best_label, _, _)) => {
                     record
                         .land_area_sqmi
                         .total_cmp(&best_area)
-                        .then_with(|| record.label.as_str().cmp(best_label))
+                        .then_with(|| rec_label.cmp(best_label))
                         == Ordering::Greater
                 }
             };
             if replace {
-                best.insert(
-                    key,
-                    (record.land_area_sqmi, &record.label, record.lat, record.lon),
-                );
+                best[slot] = Some((record.land_area_sqmi, rec_label, record.lat, record.lon));
             }
         }
+        for winner in best.into_iter().flatten() {
+            towns.push(winner);
+        }
     }
-    let mut towns: Vec<(f64, &str, f64, f64)> = best.into_values().collect();
+
+    let mut towns: Vec<CellWinner<'_>> = Vec::with_capacity(8192);
+    for row in 0..GRID_LAT_SPAN {
+        let lat_cell = GRID_LAT_MIN + row as i32;
+        for col in 0..GRID_LON_SPAN {
+            let lon_cell = GRID_LON_MIN + col as i32;
+            collect_cell(
+                lat_cell,
+                lon_cell,
+                &names,
+                &grid[row * GRID_LON_SPAN + col],
+                &mut towns,
+            );
+        }
+    }
+    for (&(lat_cell, lon_cell), records) in &overflow_cells {
+        collect_cell(lat_cell, lon_cell, &names, records, &mut towns);
+    }
+
     towns.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
 
     let mut labels = Vec::with_capacity(MAJOR_CITIES.len() + towns.len());
@@ -256,7 +386,13 @@ fn load_index() -> PlaceIndex {
         });
     }
     PlaceIndex {
-        cells,
+        names,
+        grid,
+        overflow_cells,
+        min_lat_cell,
+        max_lat_cell,
+        min_lon_cell,
+        max_lon_cell,
         boundaries,
         labels,
     }
@@ -276,23 +412,30 @@ pub fn place_labels_json() -> Result<String, String> {
     struct PlaceLabelsReply<'a> {
         places: &'a [PlaceLabel],
     }
-    serde_json::to_string(&PlaceLabelsReply {
-        places: place_labels(),
-    })
-    .map_err(|error| error.to_string())
+    static CACHED_JSON: OnceLock<Result<String, String>> = OnceLock::new();
+    CACHED_JSON
+        .get_or_init(|| {
+            serde_json::to_string(&PlaceLabelsReply {
+                places: place_labels(),
+            })
+            .map_err(|error| error.to_string())
+        })
+        .clone()
 }
 
+#[inline]
 fn point_on_segment(x: f64, y: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> bool {
-    let tolerance = 1.0e-8;
-    let cross = (x - x1) * (y2 - y1) - (y - y1) * (x2 - x1);
-    let scale = 1.0_f64.max((x2 - x1).abs()).max((y2 - y1).abs());
-    if cross.abs() > tolerance * scale {
+    let tolerance = POINT_ON_SEGMENT_TOLERANCE;
+    if y < y1.min(y2) - tolerance
+        || y > y1.max(y2) + tolerance
+        || x < x1.min(x2) - tolerance
+        || x > x1.max(x2) + tolerance
+    {
         return false;
     }
-    x >= x1.min(x2) - tolerance
-        && x <= x1.max(x2) + tolerance
-        && y >= y1.min(y2) - tolerance
-        && y <= y1.max(y2) + tolerance
+    let cross = (x - x1) * (y2 - y1) - (y - y1) * (x2 - x1);
+    let scale = 1.0_f64.max((x2 - x1).abs()).max((y2 - y1).abs());
+    cross.abs() <= tolerance * scale
 }
 
 fn point_in_polygon(lat: f64, lon: f64, points: &[[f64; 2]]) -> bool {
@@ -332,15 +475,6 @@ pub fn is_conus_point(lat: f64, lon: f64) -> bool {
     })
 }
 
-fn distance_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
-    let lat1r = lat1.to_radians();
-    let lat2r = lat2.to_radians();
-    let dlat = lat2r - lat1r;
-    let dlon = (lon2 - lon1).to_radians();
-    let hav = (dlat * 0.5).sin().powi(2) + lat1r.cos() * lat2r.cos() * (dlon * 0.5).sin().powi(2);
-    EARTH_RADIUS_KM * 2.0 * hav.clamp(0.0, 1.0).sqrt().asin()
-}
-
 fn area_proxy_radius_km(land_area_sqmi: f64) -> f64 {
     if !land_area_sqmi.is_finite() || land_area_sqmi <= 0.0 {
         return 0.0;
@@ -358,43 +492,59 @@ pub fn offline_conus_town_name(lat: f64, lon: f64, max_distance_km: f64) -> Stri
         return String::new();
     }
     let lat_delta = limit / 110.5 + 0.1;
-    let lon_scale = lat.to_radians().cos().max(0.35);
+    let lat1r = lat.to_radians();
+    let cos_lat1 = lat1r.cos();
+    let lon_scale = cos_lat1.max(0.35);
     let lon_delta = limit / (111.0 * lon_scale) + 0.1;
     let idx = index();
 
     let mut best: Option<(f64, u8, &str)> = None;
+    let mut best_hav_bound = distance_to_hav_bound(limit);
     let mut containing_best: Option<(u8, f64, f64, &str)> = None;
-    let lat_start = (lat - lat_delta).floor() as i32;
-    let lat_end = (lat + lat_delta).floor() as i32;
-    let lon_start = (lon - lon_delta).floor() as i32;
-    let lon_end = (lon + lon_delta).floor() as i32;
+    let lat_start = ((lat - lat_delta).floor() as i32).max(idx.min_lat_cell);
+    let lat_end = ((lat + lat_delta).floor() as i32).min(idx.max_lat_cell);
+    let lon_start = ((lon - lon_delta).floor() as i32).max(idx.min_lon_cell);
+    let lon_end = ((lon + lon_delta).floor() as i32).min(idx.max_lon_cell);
 
     for lat_cell in lat_start..=lat_end {
         for lon_cell in lon_start..=lon_end {
-            let Some(records) = idx.cells.get(&(lat_cell, lon_cell)) else {
-                continue;
-            };
+            let records = idx.records_in(lat_cell, lon_cell);
             for record in records {
-                let distance = distance_km(lat, lon, record.lat, record.lon);
+                let s_lat = ((record.lat_rad - lat1r) * 0.5).sin();
+                let s_lat2 = s_lat * s_lat;
+                let may_contain = record.proxy_radius_km > 0.0 && s_lat2 <= record.proxy_hav_bound;
+                if s_lat2 > best_hav_bound && !may_contain {
+                    continue;
+                }
+                let s_lon = ((record.lon - lon).to_radians() * 0.5).sin();
+                let hav = s_lat2 + cos_lat1 * record.cos_lat * (s_lon * s_lon);
+                let in_proxy = record.proxy_radius_km > 0.0 && hav <= record.proxy_hav_bound;
+                if hav > best_hav_bound && !in_proxy {
+                    continue;
+                }
+                let distance = EARTH_RADIUS_KM * 2.0 * hav.clamp(0.0, 1.0).sqrt().asin();
                 let kind_rank = match record.kind {
                     PlaceKind::Place => 0_u8,
                     PlaceKind::Subdivision => 1_u8,
                 };
-                let replace_best = match best {
-                    None => true,
-                    Some((b_dist, b_rank, b_label)) => {
-                        distance
-                            .total_cmp(&b_dist)
-                            .then_with(|| kind_rank.cmp(&b_rank))
-                            .then_with(|| record.label.as_str().cmp(b_label))
-                            == Ordering::Less
+                let rec_label = idx.label_of(record);
+                if distance <= limit {
+                    let replace_best = match best {
+                        None => true,
+                        Some((b_dist, b_rank, b_label)) => {
+                            distance
+                                .total_cmp(&b_dist)
+                                .then_with(|| kind_rank.cmp(&b_rank))
+                                .then_with(|| rec_label.cmp(b_label))
+                                == Ordering::Less
+                        }
+                    };
+                    if replace_best {
+                        best = Some((distance, kind_rank, rec_label));
+                        best_hav_bound = hav * (1.0 + 1e-12) + 1e-15;
                     }
-                };
-                if replace_best {
-                    best = Some((distance, kind_rank, &record.label));
                 }
-                let proxy = area_proxy_radius_km(record.land_area_sqmi);
-                if proxy > 0.0 && distance <= proxy {
+                if record.proxy_radius_km > 0.0 && distance <= record.proxy_radius_km {
                     let replace_cont = match containing_best {
                         None => true,
                         Some((c_rank, c_dist, c_area, c_label)) => {
@@ -402,13 +552,13 @@ pub fn offline_conus_town_name(lat: f64, lon: f64, max_distance_km: f64) -> Stri
                                 .cmp(&c_rank)
                                 .then_with(|| distance.total_cmp(&c_dist))
                                 .then_with(|| record.land_area_sqmi.total_cmp(&c_area))
-                                .then_with(|| record.label.as_str().cmp(c_label))
+                                .then_with(|| rec_label.cmp(c_label))
                                 == Ordering::Less
                         }
                     };
                     if replace_cont {
                         containing_best =
-                            Some((kind_rank, distance, record.land_area_sqmi, &record.label));
+                            Some((kind_rank, distance, record.land_area_sqmi, rec_label));
                     }
                 }
             }
@@ -428,10 +578,80 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    fn reference_distance_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+        let lat1r = lat1.to_radians();
+        let lat2r = lat2.to_radians();
+        let dlat = lat2r - lat1r;
+        let dlon = (lon2 - lon1).to_radians();
+        let hav =
+            (dlat * 0.5).sin().powi(2) + lat1r.cos() * lat2r.cos() * (dlon * 0.5).sin().powi(2);
+        EARTH_RADIUS_KM * 2.0 * hav.clamp(0.0, 1.0).sqrt().asin()
+    }
+
+    fn reference_offline_conus_town_name(lat: f64, lon: f64, max_distance_km: f64) -> String {
+        if !lat.is_finite() || !lon.is_finite() || !max_distance_km.is_finite() {
+            return String::new();
+        }
+        let limit = max_distance_km.max(1.0);
+        if !is_conus_point(lat, lon) {
+            return String::new();
+        }
+        let lat_delta = limit / 110.5 + 0.1;
+        let lon_scale = lat.to_radians().cos().max(0.35);
+        let lon_delta = limit / (111.0 * lon_scale) + 0.1;
+        let idx = index();
+        let mut best: Option<(f64, u8, &str)> = None;
+        let mut containing_best: Option<(u8, f64, f64, &str)> = None;
+        for lat_cell in (lat - lat_delta).floor() as i32..=(lat + lat_delta).floor() as i32 {
+            for lon_cell in (lon - lon_delta).floor() as i32..=(lon + lon_delta).floor() as i32 {
+                for record in idx.records_in(lat_cell, lon_cell) {
+                    let distance = reference_distance_km(lat, lon, record.lat, record.lon);
+                    let kind_rank = match record.kind {
+                        PlaceKind::Place => 0_u8,
+                        PlaceKind::Subdivision => 1_u8,
+                    };
+                    let rec_label = idx.label_of(record);
+                    if best.is_none_or(|(b_dist, b_rank, b_label)| {
+                        distance
+                            .total_cmp(&b_dist)
+                            .then_with(|| kind_rank.cmp(&b_rank))
+                            .then_with(|| rec_label.cmp(b_label))
+                            == Ordering::Less
+                    }) {
+                        best = Some((distance, kind_rank, rec_label));
+                    }
+                    let proxy = area_proxy_radius_km(record.land_area_sqmi);
+                    if proxy > 0.0
+                        && distance <= proxy
+                        && containing_best.is_none_or(|(c_rank, c_dist, c_area, c_label)| {
+                            kind_rank
+                                .cmp(&c_rank)
+                                .then_with(|| distance.total_cmp(&c_dist))
+                                .then_with(|| record.land_area_sqmi.total_cmp(&c_area))
+                                .then_with(|| rec_label.cmp(c_label))
+                                == Ordering::Less
+                        })
+                    {
+                        containing_best =
+                            Some((kind_rank, distance, record.land_area_sqmi, rec_label));
+                    }
+                }
+            }
+        }
+        if let Some((_, _, _, label)) = containing_best {
+            return label.to_owned();
+        }
+        match best {
+            Some((distance, _, label)) if distance <= limit => label.to_owned(),
+            _ => String::new(),
+        }
+    }
+
     #[test]
     fn bundled_conus_index_matches_metadata_counts_and_labels() {
         let idx = index();
-        let record_count: usize = idx.cells.values().map(Vec::len).sum();
+        let record_count: usize = idx.grid.iter().map(Vec::len).sum::<usize>()
+            + idx.overflow_cells.values().map(Vec::len).sum::<usize>();
         assert_eq!(record_count, 52_818);
         assert_eq!(idx.boundaries.len(), 831);
         let labels = place_labels();
@@ -489,6 +709,32 @@ mod tests {
         assert_eq!(
             offline_conus_town_name(38.5, -100.5, 200.0),
             "Dighton Township, Kansas"
+        );
+    }
+
+    #[test]
+    fn pruned_town_lookup_and_cached_json_match_reference_across_conus_grid() {
+        for lat_step in 0..16 {
+            for lon_step in 0..24 {
+                let lat = 26.0 + f64::from(lat_step) * 1.45;
+                let lon = -123.5 + f64::from(lon_step) * 2.35;
+                for max_km in [1.0, 25.0, 200.0] {
+                    assert_eq!(
+                        offline_conus_town_name(lat, lon, max_km),
+                        reference_offline_conus_town_name(lat, lon, max_km),
+                        "mismatch at ({lat}, {lon}, {max_km})"
+                    );
+                }
+            }
+        }
+        let first = place_labels_json().expect("first json");
+        let second = place_labels_json().expect("cached json");
+        assert_eq!(first, second);
+        assert!(first.starts_with("{\"places\":["));
+        // Huge radius clamps to index cell bounds without hanging and matches 200 km result.
+        assert_eq!(
+            offline_conus_town_name(39.7392, -104.9903, 50_000.0),
+            "Denver, Colorado"
         );
     }
 }

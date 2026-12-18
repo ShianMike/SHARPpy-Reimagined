@@ -114,3 +114,22 @@ it("keeps the selection in sync while source tiles load and after workspace swit
   dispose();
   expect(listeners.size).toBe(0);
 });
+
+it("cancels an active box drag and restores panning when active panel or mode changes", () => {
+  const map = gestureHarness();
+  try {
+    map.pointer("pointerdown", 1, 100, 100);
+    map.pointer("pointermove", 1, 200, 200);
+    expect(map.panning()).toBe(false);
+    useMapStore.getState().setPanelLayout(2);
+    useMapStore.getState().setActivePanel(1);
+    expect(map.panning()).toBe(true);
+    expect(useBoxSoundingStore.getState()).toMatchObject({ bounds: null, draft: null, editing: false });
+    useMapStore.getState().setActivePanel(0);
+    map.pointer("pointerdown", 2, 100, 100);
+    map.pointer("pointermove", 2, 200, 200);
+    expect(map.panning()).toBe(false);
+    useBoxSoundingStore.getState().setMode("point");
+    expect(map.panning()).toBe(true);
+  } finally { map.dispose(); }
+});

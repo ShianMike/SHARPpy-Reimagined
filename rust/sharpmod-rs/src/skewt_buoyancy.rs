@@ -32,7 +32,9 @@ use crate::board_formatting::py_fixed;
 use numpy::PyReadonlyArray1;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyFloat, PyInt};
 use std::borrow::Cow;
+use std::cmp::Ordering;
 
 // ---------------------------------------------------------------------------
 // Small Python-semantics helpers
@@ -80,13 +82,34 @@ fn builtin_float(py: Python<'_>) -> Option<Bound<'_, PyAny>> {
     py.import("builtins").ok()?.getattr("float").ok()
 }
 
+fn py_float_with<'py>(
+    py: Python<'py>,
+    value: &Bound<'py, PyAny>,
+    cached_float: &mut Option<Bound<'py, PyAny>>,
+) -> Option<f64> {
+    if value.is_exact_instance_of::<PyFloat>() || value.is_exact_instance_of::<PyInt>() {
+        return value.extract::<f64>().ok();
+    }
+    if value.is_exact_instance_of::<PyBool>() {
+        return Some(if value.is_truthy().ok()? { 1.0 } else { 0.0 });
+    }
+    let float_fn = match cached_float {
+        Some(func) => func,
+        None => cached_float.insert(builtin_float(py)?),
+    };
+    float_fn.call1((value,)).ok()?.extract::<f64>().ok()
+}
+
 /// `float(value)`; `None` on any conversion failure.
 fn py_float(py: Python<'_>, value: &Bound<'_, PyAny>) -> Option<f64> {
-    builtin_float(py)?
-        .call1((value,))
-        .ok()?
-        .extract::<f64>()
-        .ok()
+    py_float_with(py, value, &mut None)
+}
+
+#[inline]
+fn is_exact_numeric_or_bool(value: &Bound<'_, PyAny>) -> bool {
+    value.is_exact_instance_of::<PyFloat>()
+        || value.is_exact_instance_of::<PyInt>()
+        || value.is_exact_instance_of::<PyBool>()
 }
 
 /// `is_missing`-style gate: `None`, the NumPy masked constant, and anything
@@ -97,7 +120,7 @@ fn missing_value(py: Python<'_>, value: &Bound<'_, PyAny>) -> bool {
     if value.is_none() {
         return true;
     }
-    if masked_constant(value) {
+    if !is_exact_numeric_or_bool(value) && masked_constant(value) {
         return true;
     }
     match py_float(py, value) {
@@ -110,31 +133,154 @@ fn missing_value(py: Python<'_>, value: &Bound<'_, PyAny>) -> bool {
 // np.interp mirror
 // ---------------------------------------------------------------------------
 
-/// `np.interp(x, xp, fp, left, right)` over ascending sample points.
-///
-/// Mirrors NumPy's exact semantics: `left`/`right` apply strictly outside
-/// the sample range (querying exactly `xp[0]`/`xp[-1]` returns `fp[0]` /
-/// `fp[-1]`, even with explicit `left`/`right`), a NaN query yields NaN, and
-/// duplicated sample values interpolate from the last duplicate.  Interior
-/// evaluation follows NumPy's operation order (`slope` first) so results
-/// are bit-identical.
-fn np_interp(x: f64, xp: &[f64], fp: &[f64], left: f64, right: f64) -> f64 {
-    if xp.is_empty() || x.is_nan() {
-        return f64::NAN;
+#[inline]
+fn gt_or_nan(sample: f64, query: f64) -> bool {
+    sample > query || sample.is_nan()
+}
+
+/// `np.interp(x, xp, fp, left=nan, right=nan)` across sorted accessors with an
+/// `O(1)` sequential bracket hint while preserving exact `side="right"` duplicate
+/// semantics and IEEE-754 operation order.
+fn interp_sorted_with_hint(
+    parcel_p: &[f64],
+    len: usize,
+    mut get: impl FnMut(usize) -> (f64, f64),
+) -> Vec<f64> {
+    let mut out = Vec::with_capacity(parcel_p.len());
+    if len == 0 {
+        out.resize(parcel_p.len(), f64::NAN);
+        return out;
     }
-    if x < xp[0] {
-        return left;
+    let xp0 = get(0).0;
+    let (xp_last, fp_last) = get(len - 1);
+    let mut hint: usize = 0;
+
+    for &x in parcel_p {
+        if x.is_nan() || x < xp0 || x > xp_last {
+            out.push(f64::NAN);
+            continue;
+        }
+        let j = if (1..=len).contains(&hint)
+            && get(hint - 1).0 <= x
+            && (hint == len || gt_or_nan(get(hint).0, x))
+        {
+            hint
+        } else if hint < len
+            && get(hint).0 <= x
+            && (hint + 1 == len || gt_or_nan(get(hint + 1).0, x))
+        {
+            hint + 1
+        } else if hint >= 2 && get(hint - 2).0 <= x && gt_or_nan(get(hint - 1).0, x) {
+            hint - 1
+        } else {
+            let mut lo = 0usize;
+            let mut hi = len;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if get(mid).0 <= x {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        hint = j;
+        if j == len {
+            out.push(fp_last);
+            continue;
+        }
+        if j == 0 {
+            out.push(f64::NAN);
+            continue;
+        }
+        let (x0, f0) = get(j - 1);
+        let (x1, f1) = get(j);
+        let slope = (f1 - f0) / (x1 - x0);
+        out.push(f0 + slope * (x - x0));
     }
-    if x > xp[xp.len() - 1] {
-        return right;
+    out
+}
+
+/// Single-pass `np.interp(target, sorted_x, sorted_y, sorted_y[0], sorted_y[len - 1])`
+/// without sorting or heap allocations for finite coordinates (`count >= 2`),
+/// deferring `map_y` evaluation so only the 1 or 2 bracketing samples compute it.
+fn interp_single_deferred_y<P: Copy>(
+    target: f64,
+    points: impl Iterator<Item = (f64, P)>,
+    mut map_y: impl FnMut(P) -> f64,
+) -> Option<f64> {
+    let mut count = 0usize;
+    let mut min_pt = (0usize, 0.0f64, None::<P>);
+    let mut max_pt = (0usize, 0.0f64, None::<P>);
+    let mut left_best: Option<(usize, f64, P)> = None;
+    let mut right_best: Option<(usize, f64, P)> = None;
+
+    for (idx, (x, payload)) in points.enumerate() {
+        if count == 0 {
+            min_pt = (idx, x, Some(payload));
+            max_pt = (idx, x, Some(payload));
+        } else {
+            if x < min_pt.1
+                || (x == min_pt.1
+                    && x.total_cmp(&min_pt.1).then_with(|| idx.cmp(&min_pt.0)) == Ordering::Less)
+            {
+                min_pt = (idx, x, Some(payload));
+            }
+            if x > max_pt.1
+                || (x == max_pt.1
+                    && x.total_cmp(&max_pt.1).then_with(|| idx.cmp(&max_pt.0)) == Ordering::Greater)
+            {
+                max_pt = (idx, x, Some(payload));
+            }
+        }
+        count += 1;
+        if x <= target {
+            let replace = match left_best {
+                None => true,
+                Some((b_idx, bx, _)) => {
+                    x > bx || (x == bx && x.total_cmp(&bx).then_with(|| idx.cmp(&b_idx)).is_gt())
+                }
+            };
+            if replace {
+                left_best = Some((idx, x, payload));
+            }
+        } else {
+            let replace = match right_best {
+                None => true,
+                Some((b_idx, bx, _)) => {
+                    x < bx || (x == bx && x.total_cmp(&bx).then_with(|| idx.cmp(&b_idx)).is_lt())
+                }
+            };
+            if replace {
+                right_best = Some((idx, x, payload));
+            }
+        }
     }
-    // j = np.searchsorted(xp, x, side="right"): every sample <= x.
-    let j = xp.partition_point(|&sample| sample <= x);
-    if j == xp.len() {
-        return fp[fp.len() - 1];
+    if count < 2 {
+        return None;
     }
-    let slope = (fp[j] - fp[j - 1]) / (xp[j] - xp[j - 1]);
-    fp[j - 1] + slope * (x - xp[j - 1])
+    if target.is_nan() {
+        return Some(f64::NAN);
+    }
+    let min_p = min_pt.2?;
+    if target < min_pt.1 {
+        return Some(map_y(min_p));
+    }
+    let max_p = max_pt.2?;
+    if target > max_pt.1 {
+        return Some(map_y(max_p));
+    }
+    let Some((_, lx, lp)) = left_best else {
+        return Some(map_y(min_p));
+    };
+    let Some((_, rx, rp)) = right_best else {
+        return Some(map_y(max_p));
+    };
+    let ly = map_y(lp);
+    let ry = map_y(rp);
+    let slope = (ry - ly) / (rx - lx);
+    Some(ly + slope * (target - lx))
 }
 
 /// Sort `(pressure, value)` pairs ascending with a stable order
@@ -191,18 +337,28 @@ pub(crate) fn env_on_parcel_core(
     if env_p.is_empty() {
         return Err("array of sample points is empty".to_string());
     }
-    let mut samples: Vec<(f64, f64)> = env_p
-        .iter()
-        .zip(env_tv.iter())
-        .map(|(&pressure, &temperature)| (pressure, temperature))
-        .collect();
+    let n = env_p.len();
+    if env_p.windows(2).all(|w| w[0].total_cmp(&w[1]).is_le()) {
+        return Ok(interp_sorted_with_hint(parcel_p, n, |i| {
+            (env_p[i], env_tv[i])
+        }));
+    }
+    // Strictly descending finite pressures reverse cleanly without ambiguity
+    // from duplicate pressures or NaNs.
+    if env_p
+        .windows(2)
+        .all(|w| w[0].is_finite() && w[1].is_finite() && w[0] > w[1])
+    {
+        return Ok(interp_sorted_with_hint(parcel_p, n, |i| {
+            let rev = n - 1 - i;
+            (env_p[rev], env_tv[rev])
+        }));
+    }
+    let mut samples: Vec<(f64, f64)> = env_p.iter().copied().zip(env_tv.iter().copied()).collect();
     sort_by_pressure(&mut samples);
-    let xp: Vec<f64> = samples.iter().map(|pair| pair.0).collect();
-    let fp: Vec<f64> = samples.iter().map(|pair| pair.1).collect();
-    Ok(parcel_p
-        .iter()
-        .map(|&pressure| np_interp(pressure, &xp, &fp, f64::NAN, f64::NAN))
-        .collect())
+    Ok(interp_sorted_with_hint(parcel_p, samples.len(), |i| {
+        samples[i]
+    }))
 }
 
 /// One CAPE/CIN polygon: `(positive buoyancy, vertices in plot order)`.
@@ -301,20 +457,52 @@ pub(crate) fn thetae_readout_core(
             if pres.len() != thetae.len() {
                 return Err("operands could not be broadcast together".to_string());
             }
-            let mut levels: Vec<(f64, f64)> = pres
-                .iter()
-                .zip(thetae.iter())
-                .filter(|(&pressure, &thte)| pressure.is_finite() && thte.is_finite())
-                .map(|(&pressure, &thte)| (pressure, thte))
-                .collect();
-            if levels.len() < 2 {
-                return Ok(None);
-            }
-            sort_by_pressure(&mut levels);
-            let xp: Vec<f64> = levels.iter().map(|pair| pair.0).collect();
-            let fp: Vec<f64> = levels.iter().map(|pair| pair.1).collect();
-            // Default np.interp clamping to the profile ends.
-            let thte_val = np_interp(p, &xp, &fp, fp[0], fp[fp.len() - 1]);
+            let thte_val = if pres.len() >= 2
+                && pres
+                    .windows(2)
+                    .all(|w| w[0].is_finite() && w[1].is_finite() && w[0] > w[1])
+                && thetae.iter().all(|v| v.is_finite())
+            {
+                let n = pres.len();
+                if p < pres[n - 1] {
+                    thetae[n - 1]
+                } else if p > pres[0] {
+                    thetae[0]
+                } else {
+                    let mut lo = 0usize;
+                    let mut hi = n;
+                    while lo < hi {
+                        let mid = lo + (hi - lo) / 2;
+                        if pres[n - 1 - mid] <= p {
+                            lo = mid + 1;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    if lo == n {
+                        thetae[0]
+                    } else {
+                        let x0 = pres[n - lo];
+                        let f0 = thetae[n - lo];
+                        let x1 = pres[n - 1 - lo];
+                        let f1 = thetae[n - 1 - lo];
+                        let slope = (f1 - f0) / (x1 - x0);
+                        f0 + slope * (p - x0)
+                    }
+                }
+            } else {
+                let Some(val) = interp_single_deferred_y(
+                    p,
+                    pres.iter()
+                        .copied()
+                        .zip(thetae.iter().copied())
+                        .filter(|&(pressure, thte)| pressure.is_finite() && thte.is_finite()),
+                    |thte| thte,
+                ) else {
+                    return Ok(None);
+                };
+                val
+            };
             return Ok(Some(vec![
                 format!("{} hPa", py_fixed(p, 0)),
                 format!("\u{3b8}e {} K", py_fixed(thte_val, 0)),
@@ -343,7 +531,7 @@ pub(crate) fn srwinds_readout_core(
     srv: &[f64],
     hght: &[f64],
 ) -> Result<Option<Vec<String>>, String> {
-    let Some(sfc) = sfc_h else {
+    let Some(sfc) = sfc_h.filter(|value| value.is_finite()) else {
         return Ok(None);
     };
     if tlx <= x && x <= brx && tpad <= y && y <= bry {
@@ -355,22 +543,63 @@ pub(crate) fn srwinds_readout_core(
                 if sru.len() != srv.len() || sru.len() != hght.len() {
                     return Err("operands could not be broadcast together".to_string());
                 }
-                let mut levels: Vec<(f64, f64)> = sru
-                    .iter()
-                    .zip(srv.iter())
-                    .zip(hght.iter())
-                    .filter(|((&u, &v), &height)| {
-                        u.is_finite() && v.is_finite() && height.is_finite()
+                let target = h * 1000.0;
+                let spd_val = if hght.len() >= 2
+                    && hght.windows(2).all(|w| {
+                        (w[0] - sfc).is_finite()
+                            && (w[1] - sfc).is_finite()
+                            && (w[0] - sfc) < (w[1] - sfc)
                     })
-                    .map(|((&u, &v), &height)| (height - sfc, u.hypot(v)))
-                    .collect();
-                if levels.len() < 2 {
-                    return Ok(None);
-                }
-                levels.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let xp: Vec<f64> = levels.iter().map(|pair| pair.0).collect();
-                let fp: Vec<f64> = levels.iter().map(|pair| pair.1).collect();
-                let spd_val = np_interp(h * 1000.0, &xp, &fp, fp[0], fp[fp.len() - 1]);
+                    && sru.iter().all(|v| v.is_finite())
+                    && srv.iter().all(|v| v.is_finite())
+                {
+                    let n = hght.len();
+                    if target < hght[0] - sfc {
+                        sru[0].hypot(srv[0])
+                    } else if target > hght[n - 1] - sfc {
+                        sru[n - 1].hypot(srv[n - 1])
+                    } else {
+                        let mut lo = 0usize;
+                        let mut hi = n;
+                        while lo < hi {
+                            let mid = lo + (hi - lo) / 2;
+                            if (hght[mid] - sfc) <= target {
+                                lo = mid + 1;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        if lo == n {
+                            sru[n - 1].hypot(srv[n - 1])
+                        } else {
+                            let x0 = hght[lo - 1] - sfc;
+                            let x1 = hght[lo] - sfc;
+                            let f0 = sru[lo - 1].hypot(srv[lo - 1]);
+                            let f1 = sru[lo].hypot(srv[lo]);
+                            let slope = (f1 - f0) / (x1 - x0);
+                            f0 + slope * (target - x0)
+                        }
+                    }
+                } else {
+                    let Some(val) = interp_single_deferred_y(
+                        target,
+                        sru.iter()
+                            .copied()
+                            .zip(srv.iter().copied())
+                            .zip(hght.iter().copied())
+                            .filter(|&((u, v), height)| {
+                                u.is_finite()
+                                    && v.is_finite()
+                                    && height.is_finite()
+                                    && (height - sfc).is_finite()
+                            })
+                            .map(|((u, v), height)| (height - sfc, (u, v))),
+                        |(u, v)| u.hypot(v),
+                    ) else {
+                        return Ok(None);
+                    };
+                    val
+                };
                 return Ok(Some(vec![
                     format!("{} km", py_fixed(h, 1)),
                     format!("{} kt", py_fixed(spd_val, 0)),
@@ -448,11 +677,21 @@ fn pixel_or_none(
     pres_to_pix: &Bound<'_, PyAny>,
 ) -> PyResult<Option<f64>> {
     let outcome: PyResult<f64> = (|| {
-        let float_fn = builtin_float(py)
-            .ok_or_else(|| PyTypeError::new_err("builtins float is unavailable"))?;
-        let pressure = float_fn.call1((pressure,))?;
-        let pixel = pres_to_pix.call1((pressure,))?;
-        float_fn.call1((pixel,))?.extract::<f64>()
+        let pixel = if pressure.is_exact_instance_of::<PyFloat>() {
+            pres_to_pix.call1((pressure,))?
+        } else {
+            let float_fn = builtin_float(py)
+                .ok_or_else(|| PyTypeError::new_err("builtins float is unavailable"))?;
+            let converted = float_fn.call1((pressure,))?;
+            pres_to_pix.call1((converted,))?
+        };
+        if pixel.is_exact_instance_of::<PyFloat>() {
+            pixel.extract::<f64>()
+        } else {
+            let float_fn = builtin_float(py)
+                .ok_or_else(|| PyTypeError::new_err("builtins float is unavailable"))?;
+            float_fn.call1((pixel,))?.extract::<f64>()
+        }
     })();
     match outcome {
         Ok(value) => Ok(Some(value)),
@@ -654,6 +893,7 @@ fn inset_slinky_nearest_height(
         // helper, so a non-iterable trajectory reads as "no readout" too.
         return Ok(None);
     };
+    let mut cached_float: Option<Bound<'_, PyAny>> = None;
     let mut candidates: Vec<(f64, f64, Option<f64>)> = Vec::new();
     for point in iter {
         // tx, ty, tz = pt[0], pt[1], pt[2]: an unpacking failure aborts the
@@ -667,7 +907,10 @@ fn inset_slinky_nearest_height(
             return Ok(None);
         };
         // QC gate: non-finite coordinates never participate.
-        let (Some(tx), Some(ty)) = (py_float(py, &tx_item), py_float(py, &ty_item)) else {
+        let (Some(tx), Some(ty)) = (
+            py_float_with(py, &tx_item, &mut cached_float),
+            py_float_with(py, &ty_item, &mut cached_float),
+        ) else {
             continue;
         };
         if !tx.is_finite() || !ty.is_finite() {
@@ -679,10 +922,13 @@ fn inset_slinky_nearest_height(
         let (Ok(pixel_x), Ok(pixel_y)) = (pixel.get_item(0), pixel.get_item(1)) else {
             return Ok(None);
         };
-        let (Some(pix_x), Some(pix_y)) = (py_float(py, &pixel_x), py_float(py, &pixel_y)) else {
+        let (Some(pix_x), Some(pix_y)) = (
+            py_float_with(py, &pixel_x, &mut cached_float),
+            py_float_with(py, &pixel_y, &mut cached_float),
+        ) else {
             return Ok(None);
         };
-        candidates.push((pix_x, pix_y, py_float(py, &tz_item)));
+        candidates.push((pix_x, pix_y, py_float_with(py, &tz_item, &mut cached_float)));
     }
     match slinky_nearest_height_core(&candidates, x, y, hit_radius) {
         Some(z) => Ok(Some(vec![format!("{} km", py_fixed(z / 1000.0, 1))])),
@@ -753,6 +999,24 @@ mod tests {
         assert_eq!(hgz_band_pixels_core(100.0, 100.0, 50.0, 430.0), None);
         // Touching the clamp boundary exactly is still degenerate.
         assert_eq!(hgz_band_pixels_core(0.0, 50.0, 50.0, 430.0), None);
+    }
+
+    fn np_interp(x: f64, xp: &[f64], fp: &[f64], left: f64, right: f64) -> f64 {
+        if xp.is_empty() || x.is_nan() {
+            return f64::NAN;
+        }
+        if x < xp[0] {
+            return left;
+        }
+        if x > xp[xp.len() - 1] {
+            return right;
+        }
+        let j = xp.partition_point(|&sample| sample <= x);
+        if j == xp.len() {
+            return fp[fp.len() - 1];
+        }
+        let slope = (fp[j] - fp[j - 1]) / (xp[j] - xp[j - 1]);
+        fp[j - 1] + slope * (x - xp[j - 1])
     }
 
     #[test]
@@ -1120,6 +1384,16 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(mixed, vec!["2.9 km", "5 kt"]);
+        // Non-finite surface height or overflow in (height - sfc) drops cleanly.
+        assert_eq!(srwinds_lines(Some(f64::NAN), &sru, &srv, &hght), Ok(None));
+        assert_eq!(
+            srwinds_lines(Some(f64::INFINITY), &sru, &srv, &hght),
+            Ok(None)
+        );
+        assert_eq!(
+            srwinds_lines(Some(-1e308), &sru, &srv, &[0.0, 1e308]),
+            Ok(None)
+        );
         // Shape mismatch errors like numpy broadcasting.
         assert!(srwinds_lines(Some(100.0), &sru, &[4.0], &hght).is_err());
     }
@@ -1198,5 +1472,159 @@ mod tests {
             readout_box_rect_core(100.0, 100.0, 60.0, 12.0, 3, 300.0, 200.0),
             (112.0, 50.0, 68.0, 44.0)
         );
+    }
+
+    fn ref_env_on_parcel(parcel_p: &[f64], env_p: &[f64], env_tv: &[f64]) -> Vec<f64> {
+        let mut samples: Vec<(f64, f64)> =
+            env_p.iter().copied().zip(env_tv.iter().copied()).collect();
+        sort_by_pressure(&mut samples);
+        let xp: Vec<f64> = samples.iter().map(|pair| pair.0).collect();
+        let fp: Vec<f64> = samples.iter().map(|pair| pair.1).collect();
+        parcel_p
+            .iter()
+            .map(|&x| {
+                if xp.is_empty() || x.is_nan() || x < xp[0] || x > xp[xp.len() - 1] {
+                    return f64::NAN;
+                }
+                let j = xp.partition_point(|&sample| sample <= x);
+                if j == xp.len() {
+                    return fp[fp.len() - 1];
+                }
+                let slope = (fp[j] - fp[j - 1]) / (xp[j] - xp[j - 1]);
+                fp[j - 1] + slope * (x - xp[j - 1])
+            })
+            .collect()
+    }
+
+    fn ref_interp_sorted(target: f64, pairs: &[(f64, f64)]) -> f64 {
+        let mut samples = pairs.to_vec();
+        sort_by_pressure(&mut samples);
+        let xp: Vec<f64> = samples.iter().map(|p| p.0).collect();
+        let fp: Vec<f64> = samples.iter().map(|p| p.1).collect();
+        if target.is_nan() {
+            return f64::NAN;
+        }
+        if target < xp[0] {
+            return fp[0];
+        }
+        if target > xp[xp.len() - 1] {
+            return fp[fp.len() - 1];
+        }
+        let j = xp.partition_point(|&s| s <= target);
+        if j == xp.len() {
+            return fp[fp.len() - 1];
+        }
+        let slope = (fp[j] - fp[j - 1]) / (xp[j] - xp[j - 1]);
+        fp[j - 1] + slope * (target - xp[j - 1])
+    }
+
+    #[test]
+    fn fast_paths_match_sort_and_np_interp_reference_bit_for_bit() {
+        let queries = [
+            1050.0,
+            1000.0,
+            925.0,
+            850.0,
+            800.0,
+            700.0,
+            500.0,
+            300.0,
+            100.0,
+            50.0,
+            200.0,
+            750.0,
+            f64::NAN,
+        ];
+        // Ascending with duplicates & -0.0/+0.0.
+        let asc_p = [-0.0, 0.0, 100.0, 500.0, 500.0, 850.0, 1000.0];
+        let asc_t = [10.0, 20.0, -40.0, -15.0, -14.0, 12.0, 28.0];
+        // Strictly descending (typical sounding).
+        let desc_p = [1000.0, 925.0, 850.0, 700.0, 500.0, 300.0, 100.0];
+        let desc_t = [28.0, 22.0, 16.0, 4.0, -15.0, -42.0, -65.0];
+        // Unsorted with duplicates (forces fallback to sort + stable duplicate retention).
+        let un_p = [500.0, 500.0, 1000.0, 200.0, 850.0, 700.0];
+        let un_t = [-15.0, -12.0, 28.0, -52.0, 16.0, 4.0];
+
+        for (ep, et) in [
+            (&asc_p[..], &asc_t[..]),
+            (&desc_p[..], &desc_t[..]),
+            (&un_p[..], &un_t[..]),
+        ] {
+            let actual = env_on_parcel_core(&queries, ep, et).unwrap();
+            let expected = ref_env_on_parcel(&queries, ep, et);
+            assert_eq!(actual.len(), expected.len());
+            for (a, e) in actual.iter().zip(expected.iter()) {
+                assert_eq!(a.to_bits(), e.to_bits());
+            }
+        }
+
+        // Non-monotone parcel query jumps against descending sounding.
+        let jumping_q = [100.0, 995.0, 150.0, 800.0, 500.0, 925.0, 1000.0, 100.0];
+        let a_jump = env_on_parcel_core(&jumping_q, &desc_p, &desc_t).unwrap();
+        let e_jump = ref_env_on_parcel(&jumping_q, &desc_p, &desc_t);
+        for (a, e) in a_jump.iter().zip(e_jump.iter()) {
+            assert_eq!(a.to_bits(), e.to_bits());
+        }
+
+        // Single-pass scalar np_interp parity across duplicate endpoints & interior ties.
+        let dup_pairs = [
+            (500.0, 1.0),
+            (500.0, 2.0),
+            (-0.0, 3.0),
+            (0.0, 4.0),
+            (1000.0, 5.0),
+            (1000.0, 6.0),
+        ];
+        for q in [-10.0, -0.0, 0.0, 250.0, 500.0, 750.0, 1000.0, 1100.0] {
+            let a = interp_single_deferred_y(q, dup_pairs.iter().copied(), |y| y).unwrap();
+            let e = ref_interp_sorted(q, &dup_pairs);
+            assert_eq!(a.to_bits(), e.to_bits(), "mismatch at q={q}");
+        }
+    }
+
+    #[test]
+    fn py_float_and_slinky_preserve_bool_and_non_contiguous_inputs() {
+        Python::initialize();
+        Python::attach(|py| {
+            let locals = pyo3::types::PyDict::new(py);
+            py.run(
+                c"
+class MaskedConstant:
+    pass
+masked = MaskedConstant()
+class SubFloat(float):
+    def __float__(self):
+        return 77.5
+sub = SubFloat(1.0)
+huge_int = 10 ** 400
+",
+                None,
+                Some(&locals),
+            )
+            .expect("helper python objects build");
+
+            let t = pyo3::types::PyBool::new(py, true).to_owned().into_any();
+            let f = pyo3::types::PyBool::new(py, false).to_owned().into_any();
+            let sub = locals.get_item("sub").unwrap().unwrap();
+            let masked = locals.get_item("masked").unwrap().unwrap();
+            let huge = locals.get_item("huge_int").unwrap().unwrap();
+
+            assert_eq!(py_float(py, &t), Some(1.0));
+            assert_eq!(py_float(py, &f), Some(0.0));
+            assert_eq!(py_float(py, &sub), Some(77.5));
+            assert_eq!(py_float(py, &huge), None);
+            assert!(missing_value(py, &masked));
+            assert!(!missing_value(py, &t));
+
+            // Non-contiguous slice via numpy crate array slice.
+            let full = numpy::PyArray1::from_vec(py, vec![1000.0, 9999.0, 850.0, 9999.0, 500.0]);
+            let strided = full
+                .getattr("__getitem__")
+                .unwrap()
+                .call1((pyo3::types::PySlice::new(py, 0, 5, 2),))
+                .unwrap();
+            let ro: PyReadonlyArray1<'_, f64> = strided.extract().unwrap();
+            assert_eq!(slice_or_vec(&ro).as_ref(), &[1000.0, 850.0, 500.0]);
+        });
     }
 }

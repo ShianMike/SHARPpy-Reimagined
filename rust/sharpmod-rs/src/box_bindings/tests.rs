@@ -208,3 +208,18 @@ fn a_single_native_column_preserves_existing_sharppy_diagnostics() {
     })
     .unwrap();
 }
+
+#[test]
+fn antimeridian_box_center_matches_both_plus_and_minus_180_longitude() {
+    let bounds = Bounds::new(179.0, -17.0, -179.0, -15.0).unwrap();
+    let (center_lon, center_lat) = bounds.center();
+    assert_eq!(center_lon, -180.0);
+    assert_eq!(center_lat, -16.0);
+    for lon in [180.0, -180.0, 179.9999995, -179.9999995] {
+        let delta = crate::box_soundings::geometry::normalize_longitude(center_lon - lon).abs();
+        assert!(
+            delta <= 1e-6,
+            "unexpected wraparound mismatch for lon={lon}: {delta}"
+        );
+    }
+}

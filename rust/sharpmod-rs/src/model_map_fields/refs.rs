@@ -463,6 +463,197 @@ fn refs_grib_url(run: &Bound<'_, PyDateTime>, hour: u32) -> String {
     )
 }
 
+type RefsInventoryIndex =
+    std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>;
+
+struct IndexedRows<'py> {
+    by_var: RefsInventoryIndex,
+    field_spec_cls: Bound<'py, PyAny>,
+}
+
+fn wildcard_star_match(text: &str, pattern: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or("");
+    let Some(rest) = text.strip_prefix(first) else {
+        return false;
+    };
+    let Some(last) = parts.next_back() else {
+        return text == first;
+    };
+    let Some(mut middle) = rest.strip_suffix(last) else {
+        return false;
+    };
+    for part in parts {
+        if part.is_empty() {
+            continue;
+        }
+        let Some(pos) = middle.find(part) else {
+            return false;
+        };
+        middle = &middle[pos + part.len()..];
+    }
+    true
+}
+
+fn refs_forecast_matches<'py>(
+    py: Python<'py>,
+    fnmatchcase: &mut Option<Bound<'py, PyAny>>,
+    row_forecast: &str,
+    spec_forecast: &str,
+) -> PyResult<bool> {
+    if spec_forecast.is_empty() {
+        return Ok(!row_forecast.contains(" max ")
+            && !row_forecast.contains(" min ")
+            && !row_forecast.contains(" ave ")
+            && !row_forecast.contains(" acc "));
+    }
+    if !spec_forecast.contains('*') {
+        return Ok(row_forecast.contains(spec_forecast));
+    }
+    if !spec_forecast.contains(['?', '[']) {
+        return Ok(wildcard_star_match(row_forecast, spec_forecast));
+    }
+    let matcher = match fnmatchcase {
+        Some(matcher) => matcher,
+        None => {
+            let imported = PyModule::import(py, "fnmatch")?.getattr("fnmatchcase")?;
+            fnmatchcase.insert(imported)
+        }
+    };
+    matcher.call1((row_forecast, spec_forecast))?.is_truthy()
+}
+
+fn build_refs_inventory_index<'py>(
+    py: Python<'py>,
+    rows: &Bound<'py, PyAny>,
+    inventory_row_type: &Bound<'py, PyAny>,
+) -> PyResult<Option<IndexedRows<'py>>> {
+    let attr_variable = pyo3::intern!(py, "variable");
+    let attr_level = pyo3::intern!(py, "level");
+    let attr_forecast = pyo3::intern!(py, "forecast");
+    let expected_type = inventory_row_type.as_ptr();
+    let mut by_var = RefsInventoryIndex::new();
+    for item in rows.try_iter()? {
+        let row = item?;
+        if row.get_type().as_ptr() != expected_type {
+            return Ok(None);
+        }
+        let variable_obj = row.getattr(attr_variable)?;
+        let level_obj = row.getattr(attr_level)?;
+        let forecast_obj = row.getattr(attr_forecast)?;
+        let (Ok(variable), Ok(level), Ok(forecast)) = (
+            variable_obj.extract::<&str>(),
+            level_obj.extract::<&str>(),
+            forecast_obj.extract::<&str>(),
+        ) else {
+            return Ok(None);
+        };
+        let forecasts = if let Some(levels) = by_var.get_mut(variable) {
+            if let Some(list) = levels.get_mut(level) {
+                list
+            } else {
+                levels.entry(level.to_owned()).or_default()
+            }
+        } else {
+            by_var
+                .entry(variable.to_owned())
+                .or_default()
+                .entry(level.to_owned())
+                .or_default()
+        };
+        if !forecasts.iter().any(|existing| existing == forecast) {
+            forecasts.push(forecast.to_owned());
+        }
+    }
+    let field_spec_cls = PyModule::import(py, "sharpmod.providers.hrrr_products")?
+        .getattr(pyo3::intern!(py, "FieldSpec"))?;
+    Ok(Some(IndexedRows {
+        by_var,
+        field_spec_cls,
+    }))
+}
+
+fn filter_available_refs_products(
+    py: Python<'_>,
+    products: Vec<Py<PyAny>>,
+    rows: Option<&Py<PyAny>>,
+    api: &Bound<'_, PyModule>,
+    unavailable: &Bound<'_, PyAny>,
+    locate: &Bound<'_, PyAny>,
+) -> PyResult<Vec<Py<PyAny>>> {
+    let attr_category = pyo3::intern!(py, "category");
+    let attr_key = pyo3::intern!(py, "key");
+    let attr_all_fields = pyo3::intern!(py, "all_fields");
+    let attr_variable = pyo3::intern!(py, "variable");
+    let attr_level = pyo3::intern!(py, "level");
+    let attr_forecast = pyo3::intern!(py, "forecast");
+    let inventory_row_type = api.getattr(pyo3::intern!(py, "InventoryRow"))?;
+
+    let mut row_index: Option<Option<IndexedRows<'_>>> = None;
+    let mut fnmatchcase: Option<Bound<'_, PyAny>> = None;
+    let mut available = Vec::with_capacity(products.len());
+    'products: for product in products {
+        let entry = product.bind(py);
+        if entry.getattr(attr_category)?.extract::<&str>()? == "Guidance"
+            || super::refs_zarr::is_zarr_product(entry.getattr(attr_key)?.extract::<&str>()?)
+        {
+            available.push(product);
+            continue;
+        }
+        let Some(rows) = rows else { continue };
+        let rows_bound = rows.bind(py);
+        for field in entry.getattr(attr_all_fields)?.try_iter()? {
+            let field = field?;
+            let indexed = match &row_index {
+                Some(cached) => cached.as_ref(),
+                None => {
+                    let built = build_refs_inventory_index(py, rows_bound, &inventory_row_type)?;
+                    row_index.insert(built).as_ref()
+                }
+            };
+            if let Some(indexed) =
+                indexed.filter(|cached| field.get_type().is(&cached.field_spec_cls))
+            {
+                let variable_obj = field.getattr(attr_variable)?;
+                let level_obj = field.getattr(attr_level)?;
+                let spec_forecast_obj = field.getattr(attr_forecast)?;
+                if let (Ok(variable), Ok(level), Ok(spec_forecast)) = (
+                    variable_obj.extract::<&str>(),
+                    level_obj.extract::<&str>(),
+                    spec_forecast_obj.extract::<&str>(),
+                ) {
+                    let Some(forecasts) = indexed
+                        .by_var
+                        .get(variable)
+                        .and_then(|levels| levels.get(level))
+                    else {
+                        continue 'products;
+                    };
+                    let mut matched = false;
+                    for row_forecast in forecasts {
+                        if refs_forecast_matches(py, &mut fnmatchcase, row_forecast, spec_forecast)?
+                        {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if !matched {
+                        continue 'products;
+                    }
+                    continue;
+                }
+            }
+            match locate.call1((rows_bound, field)) {
+                Ok(_) => {}
+                Err(error) if error.is_instance(py, unavailable) => continue 'products,
+                Err(error) => return Err(error),
+            }
+        }
+        available.push(product);
+    }
+    Ok(available)
+}
+
 #[pyfunction]
 fn available_refs_map_products(
     py: Python<'_>,
@@ -480,26 +671,7 @@ fn available_refs_map_products(
         Err(error) if error.is_instance(py, &unavailable) => None,
         Err(error) => return Err(error),
     };
-    let mut available = Vec::with_capacity(products.len());
-    'products: for product in products {
-        let entry = product.bind(py);
-        if entry.getattr("category")?.extract::<&str>()? == "Guidance"
-            || super::refs_zarr::is_zarr_product(entry.getattr("key")?.extract::<&str>()?)
-        {
-            available.push(product);
-            continue;
-        }
-        let Some(rows) = rows.as_ref() else { continue };
-        for field in entry.getattr("all_fields")?.try_iter()? {
-            match locate.call1((rows.bind(py), field?)) {
-                Ok(_) => {}
-                Err(error) if error.is_instance(py, &unavailable) => continue 'products,
-                Err(error) => return Err(error),
-            }
-        }
-        available.push(product);
-    }
-    Ok(available)
+    filter_available_refs_products(py, products, rows.as_ref(), &api, &unavailable, &locate)
 }
 
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -523,5 +695,148 @@ mod tests {
             );
             assert!(refs_grib_url(&run, 60).ends_with("refs.t06z.mean.f60.conus.grib2"));
         });
+    }
+
+    #[test]
+    fn parity_refs_filter_and_wildcards_match_verbatim_locate_across_unicode_and_globs() {
+        fn filter_ref(
+            py: Python<'_>,
+            products: Vec<Py<PyAny>>,
+            rows: Option<&Py<PyAny>>,
+            unavailable: &Bound<'_, PyAny>,
+            locate: &Bound<'_, PyAny>,
+        ) -> PyResult<Vec<Py<PyAny>>> {
+            let mut available = Vec::with_capacity(products.len());
+            'products: for product in products {
+                let entry = product.bind(py);
+                if entry.getattr("category")?.extract::<&str>()? == "Guidance"
+                    || crate::model_map_fields::refs_zarr::is_zarr_product(
+                        entry.getattr("key")?.extract::<&str>()?,
+                    )
+                {
+                    available.push(product);
+                    continue;
+                }
+                let Some(rows) = rows else { continue };
+                for field in entry.getattr("all_fields")?.try_iter()? {
+                    match locate.call1((rows.bind(py), field?)) {
+                        Ok(_) => {}
+                        Err(error) if error.is_instance(py, unavailable) => continue 'products,
+                        Err(error) => return Err(error),
+                    }
+                }
+                available.push(product);
+            }
+            Ok(available)
+        }
+
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let fnmatchcase = PyModule::import(py, "fnmatch")?.getattr("fnmatchcase")?;
+            for pattern in [
+                "*",
+                "**",
+                "0-* acc fcst",
+                "*hour*fcst*",
+                "prefix*mid*suffix",
+                "alpha*beta*gamma",
+                "*trailing\n",
+                "exact*exact",
+            ] {
+                for candidate in [
+                    "",
+                    "0-6 hour acc fcst",
+                    "10-11 hour acc fcst",
+                    "0-12\nhour acc fcst",
+                    "prefix---mid---mid---suffix",
+                    "alpha--mid--beta--gamma",
+                    "line1\ntrailing\n",
+                    "exact",
+                    "exactexact",
+                ] {
+                    let expected: bool = fnmatchcase.call1((candidate, pattern))?.extract()?;
+                    assert_eq!(
+                        wildcard_star_match(candidate, pattern),
+                        expected,
+                        "pattern={pattern:?} candidate={candidate:?}"
+                    );
+                }
+            }
+
+            let api = PyModule::import(py, "sharpmod.providers.hrrr_field")?;
+            let unavailable = api.getattr("HrrrFieldUnavailable")?;
+            let locate = api.getattr("locate")?;
+            let row_cls = api.getattr("InventoryRow")?;
+            let hrrr_products = PyModule::import(py, "sharpmod.providers.hrrr_products")?;
+            let field_spec = hrrr_products.getattr("FieldSpec")?;
+            let replace = PyModule::import(py, "dataclasses")?.getattr("replace")?;
+
+            let mut products = catalogue(py)?;
+            let special_specs = [
+                ("glob-bracket", "APCP", "surface", "0-[1-9]* acc fcst"),
+                ("unicode-lvl", "TMP", "2 m — Δθe surface", ""),
+                ("inst-rejects-acc", "ASNOW", "surface", ""),
+            ];
+            let base_template = hrrr_products.getattr("PRODUCTS")?.get_item("pwat")?;
+            for (k, var, lvl, fcst) in special_specs {
+                let fs = field_spec.call1((k, "sfc", var, lvl, fcst))?;
+                let kw = PyDict::new(py);
+                kw.set_item("key", k)?;
+                kw.set_item("fields", (fs,))?;
+                products.push(replace.call((&base_template,), Some(&kw))?.unbind());
+            }
+
+            let raw_rows = [
+                (1, 0, 100, "HGT", "500 mb", "6 hour fcst"),
+                (2, 100, 100, "UGRD", "500 mb", "6 hour fcst"),
+                (3, 200, 100, "VGRD", "500 mb", "6 hour fcst"),
+                (4, 300, 100, "TMP", "2 m above ground", "6 hour fcst"),
+                (5, 400, 100, "MSLET", "mean sea level", "6 hour fcst"),
+                (6, 500, 100, "UGRD", "10 m above ground", "6 hour fcst"),
+                (7, 600, 100, "VGRD", "10 m above ground", "6 hour fcst"),
+                (8, 700, 100, "APCP", "surface", "0-6 hour acc fcst"),
+                (9, 800, 100, "APCP", "surface", "0-6 hour acc fcst"),
+                (10, 900, 100, "ASNOW", "surface", "0-6 hour acc fcst"),
+                (11, 1000, 100, "TMP", "2 m — Δθe surface", "6 hour fcst"),
+            ];
+            let py_rows = PyTuple::new(
+                py,
+                raw_rows
+                    .iter()
+                    .map(|&(i, off, len, v, l, f)| row_cls.call1((i, off, len, v, l, f)))
+                    .collect::<PyResult<Vec<_>>>()?,
+            )?
+            .into_any()
+            .unbind();
+
+            for maybe_rows in [None, Some(&py_rows)] {
+                let p_ref: Vec<Py<PyAny>> = products.iter().map(|p| p.clone_ref(py)).collect();
+                let p_opt: Vec<Py<PyAny>> = products.iter().map(|p| p.clone_ref(py)).collect();
+                let out_ref = filter_ref(py, p_ref, maybe_rows, &unavailable, &locate)?;
+                let out_opt = filter_available_refs_products(
+                    py,
+                    p_opt,
+                    maybe_rows,
+                    &api,
+                    &unavailable,
+                    &locate,
+                )?;
+                let keys_ref: Vec<String> = out_ref
+                    .iter()
+                    .map(|p| p.bind(py).getattr("key")?.extract())
+                    .collect::<PyResult<_>>()?;
+                let keys_opt: Vec<String> = out_opt
+                    .iter()
+                    .map(|p| p.bind(py).getattr("key")?.extract())
+                    .collect::<PyResult<_>>()?;
+                assert_eq!(keys_opt, keys_ref);
+                for (a, b) in out_ref.iter().zip(&out_opt) {
+                    assert_eq!(a.as_ptr(), b.as_ptr());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 }

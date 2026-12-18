@@ -7,6 +7,77 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v3.11.5] - 2026-12-18
+
+### Changed
+
+- Render [GOES satellite imagery](benchmarks/results/2026-12-16-goes-satellite-render.md)
+  and [radar scans](benchmarks/results/2026-12-16-polar-radar-render.md) with
+  less memory copying, and speed up radar site, capability and frame lookups.
+- Draw [contours](benchmarks/results/2026-12-16-contour-extraction-parallel.md),
+  [isobars](benchmarks/results/2026-12-16-isobar-paths-and-pressure.md),
+  [reprojected forecast grids](benchmarks/results/2026-12-16-map-reprojection-bicubic.md)
+  and [map labels](benchmarks/results/2026-12-16-map-overlay-and-geography-rules.md)
+  with fewer repeated passes.
+- Decode [outlooks, weather alerts](benchmarks/results/2026-12-16-geojson-streaming-decode.md),
+  [surface observations and storm reports](benchmarks/results/2026-12-16-observations-and-reports-decode.md)
+  faster while keeping cache cleanup and edge proxy checks lightweight.
+- Speed up forecast run discovery, byte-range downloads and profile loading
+  across [GRIB](benchmarks/results/2026-12-17-grib-point-cache-and-regional-grids.md),
+  [Zarr](benchmarks/results/2026-12-17-zarr-wrf-rrfs-and-point-routes.md),
+  [NSSL MPAS](benchmarks/results/2026-12-17-mpas-archive-refs-and-field-cache.md),
+  [ICON](benchmarks/results/2026-12-16-icon-mesh-and-refs-zarr.md) and
+  [box soundings](benchmarks/results/2026-12-16-box-sounding-aggregation.md).
+- Reduce repeated work in [parcel](benchmarks/results/2026-12-16-parcel-kinematics-and-parsing.md),
+  [ECAPE](benchmarks/results/2026-12-16-ecape-integration.md) and
+  [SARS analog](benchmarks/results/2026-12-17-batch-sars-ensemble-and-wind-grids.md)
+  calculations, [hodograph and Winter sounding views](benchmarks/results/2026-12-17-hodograph-winter-tables-and-render.md),
+  [CSV exports](benchmarks/results/2026-12-16-threshold-catalog-and-csv-export.md)
+  and [GIF animations](benchmarks/results/2026-12-16-frontend-gif-encoder.md).
+- Cut data copying between the interface and the [background weather engine](benchmarks/results/2026-12-16-bridge-protocol-zero-dom.md)
+  when loading maps, soundings and threshold tables.
+- Make map movement, zooming, cursor hover popups, popup dragging, glass panels,
+  playback, sounding level inspection, workspace switching and browser startup feel
+  smoother and faster.
+
+### Fixed
+
+- Allow large GOES satellite files with standard compression settings to open,
+  keep missing-data pixels transparent, and reject broken quality masks instead
+  of letting bad pixels through.
+- Prevent simultaneous GRIB decodes from clashing, rotate rotated-grid winds for
+  RRFS North America soundings, retry NOMADS rate-limit redirects cleanly,
+  report failed model downloads reliably, leave regional wind shear blank when
+  upper winds are missing, and handle wrapped `0–360°` longitudes and complex
+  grid cells in box soundings.
+- Stop canceled browser and sounding requests right away, align binary map,
+  radar and satellite frames cleanly, clear all in-memory live weather layers
+  when clearing the cache, and close helper processes cleanly on macOS and Linux.
+- Keep WPC rainfall and winter layers in sync across map playback and forecast
+  exports, ensure whole-layout exports include later-hour products and clear
+  unit labels, keep Live Tracking and run-comparison loading indicators matched
+  to active layers, and return cleanly to Live mode when stepping to the
+  latest minute.
+- Keep `Escape` inside popups and text boxes from closing fullscreen or
+  clearing map selections, reopen station details cleanly when re-selecting the
+  same Live Tracking station, clear stale cached data after emptying storage,
+  isolate radar network filters per panel, keep radar source credits in the
+  Layers legend instead of overlapping map panels, and stop toolbar retry buttons and
+  narrow window layouts from crowding or overlapping controls.
+- Keep local sounding image previews open until replacement frames finish
+  loading, cancel interrupted chart or map-box drags safely, finish discarding
+  old recovery sessions cleanly, keep WRF and ERA5 sounding form checks and
+  pending status labels accurate, and protect inspector coordinate copying and
+  service status notices across quick selection changes.
+- Prevent overlapping map image captures from tangling resolution scaling, lock
+  accidental map rotation, hide far-side markers and wind barbs cleanly on the
+  Globe while keeping longitudes wrapped across the date line, keep
+  multi-panel model visibility toggles available in run comparison, and prevent
+  missing map icon warnings, empty label texture warnings, and glass panel
+  glitches after graphics resets.
+- Guard network timeout settings, special characters in outlook and discussion
+  text, cache folder shortcut links, and Cloudflare edge cache expiration math.
+
 ## [v3.11.4] - 2026-12-15
 
 ### Fixed

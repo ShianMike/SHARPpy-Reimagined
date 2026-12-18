@@ -8,8 +8,22 @@ import { panelLayers, panelProduct, useMapStore } from "../stores/mapStore";
 import { useModelCatalog } from "../features/sounding/soundingQueries";
 import { isNsslMpas, resolveModelRun } from "../features/sounding/soundingTime";
 import { useRunComparisonMode, type ComparisonTarget } from "../features/forecast/runComparison";
-import type { MapCatalog } from "../types/map";
+import type { MapCatalog, Palette } from "../types/map";
 import { nameMapParameter } from "./mapParameters";
+
+const paletteCache = new Map<string, Palette>();
+
+function internPalette(palette: Palette): Palette {
+  const key = JSON.stringify(palette);
+  const cached = paletteCache.get(key);
+  if (cached !== undefined) return cached;
+  if (paletteCache.size >= 256) {
+    const oldest = paletteCache.keys().next().value;
+    if (oldest !== undefined) paletteCache.delete(oldest);
+  }
+  paletteCache.set(key, palette);
+  return palette;
+}
 
 function usesRunInventory(model: string): boolean {
   return model === "hrrr" || model === "rap" || model === "rdps" || model === "hrdps" || model === "rrfs-a" || model === "refs" || model.startsWith("refs-")
@@ -47,7 +61,13 @@ export function mapCatalogQueryOptions(client: BackendClient, model: string, run
     queryKey: mapKeys.catalog(model, runTime, forecastHour),
     queryFn: async (): Promise<MapCatalog> => {
       const catalog = await client.getMapCatalog(model, runTime, forecastHour);
-      return { ...catalog, products: catalog.products.map((product) => nameMapParameter(product, catalog.fieldModel)) };
+      return {
+        ...catalog,
+        products: catalog.products.map((product) => {
+          const named = nameMapParameter(product, catalog.fieldModel);
+          return { ...named, palette: internPalette(named.palette) };
+        }),
+      };
     },
     staleTime: runTime === undefined ? Number.POSITIVE_INFINITY : 10 * 60_000,
   } as const;

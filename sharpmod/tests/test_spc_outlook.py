@@ -384,6 +384,57 @@ def test_fetched_outlook_requires_a_complete_validity_window(missing):
     assert layer.covers(target)
 
 
+def test_fetch_skips_unqualified_post_cutoff_candidates_while_direct_parse_preserves_late_stamps(
+    disk_cache,
+):
+    target = datetime(2023, 3, 31, 18, tzinfo=UTC)
+    candidates = spc.candidates_for(target, NOW)
+    first_url, second_url = candidates[0].url, candidates[1].url
+    poly = {"type": "Polygon", "coordinates": [INNER]}
+    unqualified_features = [
+        {"type": "Feature", "properties": {"DN": 3, "LABEL": "MRGL"}, "geometry": poly}
+        for _ in range(spc.MAX_SHAPES_PER_LAYER)
+    ]
+    unqualified_features.append({
+        "type": "Feature",
+        "properties": {
+            "DN": 8,
+            "LABEL": "HIGH",
+            "VALID": "202303311630",
+            "EXPIRE": "202304011200",
+            "ISSUE": "202303311619",
+        },
+        "geometry": poly,
+    })
+    unqualified = json.dumps({
+        "type": "FeatureCollection",
+        "features": unqualified_features,
+    }).encode("utf-8")
+    intact = _payload(valid="202303311300", expire="202304011200", issue="202303311245")
+
+    direct = spc.parse_outlook(unqualified, require_qualified=False)
+    assert direct.valid_from == datetime(2023, 3, 31, 16, 30, tzinfo=UTC)
+    assert direct.valid_to == datetime(2023, 4, 1, 12, 0, tzinfo=UTC)
+    with pytest.raises(spc.OutlookError):
+        spc.parse_outlook(unqualified, require_qualified=True)
+
+    # Pre-seed an unqualified copy on disk for the first candidate as well:
+    # both disk-cache and fresh-opener paths must reject it and advance to second_url.
+    spc._disk_write(first_url, unqualified)
+    calls: list[str] = []
+    layer = spc.fetch_layer(
+        target,
+        now=NOW,
+        opener=_opener({first_url: unqualified, second_url: intact}, calls),
+    )
+    assert layer is not None
+    assert layer.source_url == second_url
+    assert any(s.label == "HIGH" for s in layer.shapes)
+    assert first_url not in spc._CACHE
+    assert second_url in spc._CACHE
+    assert calls == [first_url, second_url]
+
+
 def test_recent_publication_miss_is_retried_after_the_live_cache_interval(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(spc.time, "monotonic", lambda: clock[0])

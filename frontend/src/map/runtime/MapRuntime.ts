@@ -21,6 +21,7 @@ import { createPanelOverlay, wireMapEvents, wireOverlayEvents, type RuntimeEvent
 import { createRuntimeWatch, subscribeToStores } from "./runtimeWiring";
 import type { StartupWatch } from "./startupWatch";
 import { StationScene } from "./stationScene";
+import { wrapLongitude } from "../box/boxGeometry";
 import { wireMapDrawingTools } from "../forecastDrawing/forecastDrawingRuntime";
 type E2eModule = typeof import("./e2eHooks");
 type E2eTarget = import("./e2eHooks").E2eTarget; // type-only: the module loads in fixture builds alone
@@ -37,6 +38,7 @@ export class MapRuntime implements RuntimeEventTarget {
   readonly primary: boolean;
   private tokens: CanvasTokens | null = null;
   private styleReady = false;
+  private appliedStyle = "";
   overlayReady = false;
   dragging = false;
   private snapshotTimer: ReturnType<typeof setTimeout> | null = null;
@@ -44,16 +46,11 @@ export class MapRuntime implements RuntimeEventTarget {
   private probe: E2eTarget | null = null;
   readonly errors: string[] = [];
   private readonly unsubscribers: (() => void)[] = [];
-  constructor(
-    readonly container: HTMLElement,
-    readonly panel = 0,
-  ) {
+  constructor(readonly container: HTMLElement, readonly panel = 0) {
     this.primary = panel === 0;
     useGraphicsStore.getState().beginRendererAttempt(panel);
-    if (this.primary) {
-      // Every new primary runtime starts pending, with no lost context and no notices.
-      useMapNoticeStore.getState().reset();
-    }
+    // Every new primary runtime starts pending, with no lost context and no notices.
+    if (this.primary) useMapNoticeStore.getState().reset();
     this.watch = createRuntimeWatch(panel);
     const profile = useGraphicsStore.getState().effective.profile;
     try {
@@ -62,6 +59,8 @@ export class MapRuntime implements RuntimeEventTarget {
       this.tokens = tokens;
       const map = new maplibregl.Map({ ...mapOptions(container, tokens, profile), pixelRatio: this.pixelRatio() });
       this.map = map;
+      map.keyboard.disableRotation();
+      map.touchZoomRotate.disableRotation();
       wireMapEvents(map, this);
       // The overlay snapshots this camera for picking before its first move event.
       this.initialView(map);
@@ -157,6 +156,7 @@ export class MapRuntime implements RuntimeEventTarget {
 
   styleLoaded(): void {
     this.styleReady = true;
+    this.appliedStyle = "";
     this.map?.setProjection({ type: mapProjection(useMapStore.getState()) });
     if (this.map !== null && import.meta.env.MODE !== "fixture") this.scene?.setWeatherBeforeId(prepareBasemap(this.map));
     this.applyStyleState();
@@ -216,6 +216,7 @@ export class MapRuntime implements RuntimeEventTarget {
       theme = next;
       this.tokens = readCanvasTokens(documentTokenReader());
       this.styleReady = false;
+      this.appliedStyle = "";
       this.scene?.setTokens(this.tokens);
       this.scene?.setWeatherBeforeId(undefined);
       this.map.setStyle(basemapStyle(this.tokens), { diff: false });
@@ -227,30 +228,15 @@ export class MapRuntime implements RuntimeEventTarget {
       this.map?.setPixelRatio(ratio);
       this.overlay?.setProps({ useDevicePixels: ratio });
     };
-    this.unsubscribers.push(
-      ...subscribeToStores(this.panel, {
-        selectionChanged: this.redraw.bind(this),
-        layersChanged: (labelsChanged) => {
-          this.applyStyleState();
-          if (labelsChanged) this.redraw();
-          else this.scene?.render();
-        },
-        focus: this.focus.bind(this),
-        profileChanged: () => {
-          applyPixelRatio();
-          this.redraw();
-        },
-        pixelRatioChanged: applyPixelRatio,
-      }),
-      useMapStore.subscribe(
-        (state) => state.panelLayout,
-        () => {
-          applyPixelRatio();
-          this.applyPadding();
-          this.map?.resize();
-        },
-      ),
-    );
+    this.unsubscribers.push(...subscribeToStores(this.panel, {
+      selectionChanged: this.redraw.bind(this),
+      layersChanged: (labelsChanged) => { this.applyStyleState(); if (labelsChanged) this.redraw(); else this.scene?.render(); },
+      focus: this.focus.bind(this),
+      profileChanged: () => { applyPixelRatio(); this.redraw(); },
+      pixelRatioChanged: applyPixelRatio,
+    }), useMapStore.subscribe((state) => state.panelLayout, () => {
+      applyPixelRatio(); this.applyPadding(); this.map?.resize();
+    }));
   }
 
   private redraw(): void {
@@ -261,11 +247,13 @@ export class MapRuntime implements RuntimeEventTarget {
   }
 
   private applyStyleState(): void {
-    if (!this.disposed && this.styleReady && this.map !== null) {
-      const layers = panelLayers(useMapStore.getState(), this.panel);
-      applyStyleLayers(this.map, LAYER_REGISTRY, layers);
-      applyBasemapLabels(this.map, layers["place-labels"], layers.rivers.visible);
-    }
+    if (this.disposed || !this.styleReady || this.map === null) return;
+    const layers = panelLayers(useMapStore.getState(), this.panel);
+    const sig = `${String(layers.basemap.visible)}:${String(layers.basemap.opacity)}:${String(layers.roads.visible)}:${String(layers.rivers.visible)}:${String(layers["place-labels"].visible)}`;
+    if (sig === this.appliedStyle) return;
+    this.appliedStyle = sig;
+    applyStyleLayers(this.map, LAYER_REGISTRY, layers);
+    applyBasemapLabels(this.map, layers["place-labels"], layers.rivers.visible);
   }
 
   private focus(request: FocusRequest): void {
@@ -294,7 +282,7 @@ export class MapRuntime implements RuntimeEventTarget {
     const map = this.map;
     if (this.primary && !this.disposed && map !== null) {
       const center = map.getCenter();
-      useMapStore.getState().setCameraSnapshot({ center: [center.lng, center.lat], zoom: map.getZoom() });
+      useMapStore.getState().setCameraSnapshot({ center: [wrapLongitude(center.lng), center.lat], zoom: map.getZoom() });
     }
   }
 }

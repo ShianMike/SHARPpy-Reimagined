@@ -37,15 +37,30 @@ export function StationSearch(): ReactNode {
   const source = section === "radar" ? radar : catalog;
   const disabled = source.data === undefined;
   const trimmed = pythonStrip(query.slice(0, MAX_QUERY_LENGTH));
-  const results: readonly (Station | RadarSite)[] = useMemo(() => section === "stations"
-    ? trimmed === "" ? stations.slice(0, SEARCH_LIMIT) : searchStations(stations, query)
-    : sites.filter((site) => fold(`${site.id} ${site.name ?? ""} ${site.country ?? ""} ${radarSiteCountry(site) ?? ""}`).includes(fold(trimmed))).slice(0, SEARCH_LIMIT), [section, stations, sites, query, trimmed]);
+  const foldedSites = useMemo(
+    () => sites.map((site) => ({ site, text: fold(`${site.id} ${site.name ?? ""} ${site.country ?? ""} ${radarSiteCountry(site) ?? ""}`) })),
+    [sites],
+  );
+  const results: readonly (Station | RadarSite)[] = useMemo(() => {
+    if (section === "stations") return trimmed === "" ? stations.slice(0, SEARCH_LIMIT) : searchStations(stations, query);
+    if (trimmed === "") return sites.slice(0, SEARCH_LIMIT);
+    const needle = fold(trimmed);
+    const matches: RadarSite[] = [];
+    for (const entry of foldedSites) {
+      if (entry.text.includes(needle)) {
+        matches.push(entry.site);
+        if (matches.length >= SEARCH_LIMIT) break;
+      }
+    }
+    return matches;
+  }, [section, stations, sites, foldedSites, query, trimmed]);
   const showList = !disabled;
   const label = section === "stations" ? "Search stations" : "Search radar sites";
   const placeholder = disabled ? source.status === "pending" ? section === "stations" ? "Loading stations" : "Loading radar sites"
     : section === "stations" ? "Stations unavailable" : "Radar sites unavailable" : section === "stations" ? "Station name or ID…" : "Radar code or place name…";
+  const currentActive = active >= 0 && active < results.length ? active : -1;
   const optionId = (index: number): string => `${listId}-option-${String(index)}`;
-  const activeId = showList && results[active] !== undefined ? optionId(active) : undefined;
+  const activeId = showList && currentActive !== -1 ? optionId(currentActive) : undefined;
   useEffect(() => { if (activeId !== undefined) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" }); }, [activeId]);
   useEffect(() => { if (open && !disabled) input.current?.focus(); }, [open, section, disabled]);
 
@@ -73,9 +88,9 @@ export function StationSearch(): ReactNode {
       event.preventDefault();
       if (results.length === 0) return;
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setActive((index) => Math.min(results.length - 1, Math.max(0, index + step)));
+      setActive(() => currentActive === -1 ? 0 : Math.min(results.length - 1, Math.max(0, currentActive + step)));
     } else if (event.key === "Enter") {
-      const location = results[active] ?? results[0];
+      const location = results[currentActive] ?? results[0];
       if (showList && location !== undefined) { event.preventDefault(); choose(location); }
     }
   };
@@ -107,7 +122,7 @@ export function StationSearch(): ReactNode {
       <div className={styles.listHeading}><span>{section === "stations" ? "Sounding stations" : "Radar sites"}</span><span>{results.length} shown</span></div>
       {showList ? <div role="listbox" aria-label={section === "stations" ? "Station results" : "Radar site results"} id={listId} className={styles.results} data-testid="station-results">
         {results.length === 0 ? <div className={styles.empty} role="option" aria-selected="false" aria-disabled="true">
-          {`No ${section === "stations" ? "stations" : "radar sites"} match "${trimmed}"`}
+          {trimmed === "" ? `No ${section === "stations" ? "stations" : "radar sites"} available` : `No ${section === "stations" ? "stations" : "radar sites"} match "${trimmed}"`}
         </div> : results.map((location, index) => {
           const isStation = "source" in location;
           const name = isStation ? displayName(location.name) : radarSiteCode(location.id);
@@ -115,7 +130,7 @@ export function StationSearch(): ReactNode {
           const detail = isStation ? coordinates : [location.name === name ? undefined : location.name,
             location.id === name ? undefined : location.id, radarSiteCountry(location), coordinates].filter(Boolean).join(" · ");
           const text = isStation ? `${location.id} ${name}` : name;
-          return <div key={location.id} id={optionId(index)} role="option" aria-selected={index === active}
+          return <div key={location.id} id={optionId(index)} role="option" aria-selected={index === currentActive}
             className={styles.option} title={text} aria-label={text} aria-description={isStation ? undefined : detail}
             onMouseDown={(event) => { event.preventDefault(); }} onClick={() => { choose(location); }}>
             {isStation ? <span className={cx(styles.id, "tabular")}>{location.id}</span> : null}

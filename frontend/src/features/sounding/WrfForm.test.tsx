@@ -47,3 +47,19 @@ it("clears inspected metadata when the dataset path changes", async () => {
   await userEvent.type(path, "2");
   expect(screen.queryByRole("button", { name: "Open WRF sounding" })).toBeNull();
 });
+
+it("normalizes near-zero float32 domain center coordinates without scientific notation", async () => {
+  const base = createTransport();
+  renderWithBackend(<FileForm />, {
+    ...base,
+    call: (command, args) => command === "inspect_wrf"
+      ? Promise.resolve({ filePath: "C:\\data\\ideal.nc", fileName: "ideal.nc", times: ["2026-06-25T06:00:00Z"], latitude: 1.1920928955078125e-7, longitude: -1.1920928955078125e-7 })
+      : base.call(command, args),
+  });
+  await userEvent.click(screen.getByRole("combobox", { name: "Import format" }));
+  await userEvent.click(screen.getByRole("option", { name: "Raw WRF dataset" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "WRF file path" }), "C:\\data\\ideal.nc");
+  await userEvent.click(screen.getByRole("button", { name: "Read WRF file" }));
+  expect(await screen.findByRole<HTMLButtonElement>("button", { name: "Open WRF sounding" })).toMatchObject({ disabled: false });
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Latitude, degrees north" }).value).toBe("0");
+});

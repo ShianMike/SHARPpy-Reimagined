@@ -17,7 +17,7 @@ export interface ProbeEnvironment {
 
 const SOFTWARE = /swiftshader|llvmpipe|softpipe|basic render|software/i;
 const DISCRETE = /nvidia|geforce|quadro|rtx|radeon rx|radeon pro|arc\(tm\) a\d/i;
-const INTEGRATED = /intel|iris|uhd graphics|hd graphics|radeon\(tm\) graphics|vega \d+ graphics|apple m\d|adreno|mali/i;
+const INTEGRATED = /intel|iris|uhd graphics|hd graphics|radeon\(tm\) graphics|radeon \d{3}m\b|vega \d+ graphics|apple (?:m\d|gpu)|adreno|mali/i;
 
 /** Classifies the unmasked renderer string, first match wins. */
 export function classifyRenderer(hint: string | null): RendererClass {

@@ -83,7 +83,7 @@ impl Supervisor {
         let limit = self.shared.config.spawn_timeout;
         let deadline = Instant::now() + limit;
         let params = json!({ "protocol_version": PROTOCOL_VERSION });
-        let (hello_id, hello_rx) = match self.send_on_child(generation, "hello", params) {
+        let (hello_id, hello_rx) = match self.send_on_child(generation, "hello", &params) {
             Some((id, rx)) => (Some(id), Some(rx)),
             // The child is already gone: wait for its exit event (or the deadline).
             None => (None, None),

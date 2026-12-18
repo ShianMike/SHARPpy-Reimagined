@@ -26,6 +26,7 @@ export function ObservedForm(): ReactNode {
   const setObserved = useSoundingStore((state) => state.setObserved);
   const catalog = useStationCatalog();
   const open = useOpenSounding();
+  const pendingRequest = open.isPending && open.variables.kind === "observed" ? open.variables : null;
   const stationInput = useId();
   /** An edit clears a failure notice: it described the request before the edit. */
   const edit = (patch: Parameters<typeof setObserved>[0]): void => {
@@ -85,7 +86,7 @@ export function ObservedForm(): ReactNode {
         >
           Open sounding
         </Action>
-        {open.isPending ? <span className={styles.busy} role="status">{`Fetching ${stationId} ${formatUtc(time)}`}</span> : null}
+        {pendingRequest === null ? null : <span className={styles.busy} role="status">{`Fetching ${pendingRequest.stationId} ${formatUtc(pendingRequest.time)}`}</span>}
       </div>
       {open.isError ? (
         <SoundingErrorNotice

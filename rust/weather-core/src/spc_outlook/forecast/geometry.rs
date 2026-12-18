@@ -22,52 +22,151 @@ const CORNER_TRIM_FRACTION: f64 = 0.20;
 const CORNER_TRIM_KM: f64 = 32.0;
 const CORNER_SEGMENTS: usize = 6;
 
+#[derive(Clone, Copy)]
+struct EdgeBox {
+    min_x: i32,
+    max_x: i32,
+    min_y: i32,
+    max_y: i32,
+    index: u16,
+}
+
+const VALIDATE_SWEEP_THRESHOLD: usize = 16;
+
 pub(super) fn validate_ring(points: &[[f64; 2]]) -> Result<IntContour, &'static str> {
     if !(3..=MAX_VERTICES).contains(&points.len()) {
         return Err("a ring needs 3 to 256 vertices");
     }
-    let mut ring: IntContour = points
-        .iter()
-        .map(|&[lon, lat]| {
-            if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
-                return Err("coordinates must be finite longitude/latitude pairs within the world");
-            }
-            Ok(IntPoint::new(
-                (lon * f64::from(GRID)).round() as i32,
-                (lat * f64::from(GRID)).round() as i32,
-            ))
-        })
-        .collect::<Result<_, _>>()?;
-    let anchor = ring[0].x;
-    for point in &mut ring {
-        let delta = (point.x - anchor + LON_LIMIT).rem_euclid(WORLD_WIDTH) - LON_LIMIT;
-        point.x = anchor + delta;
+    let grid = f64::from(GRID);
+    let mut ring = Vec::with_capacity(points.len());
+    let mut anchor = 0i32;
+    let mut min_x = i32::MAX;
+    let mut max_x = i32::MIN;
+    for (idx, &[lon, lat]) in points.iter().enumerate() {
+        if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
+            return Err("coordinates must be finite longitude/latitude pairs within the world");
+        }
+        let raw_x = (lon * grid).round() as i32;
+        let y = (lat * grid).round() as i32;
+        let x = if idx == 0 {
+            anchor = raw_x;
+            raw_x
+        } else {
+            let delta = (raw_x - anchor + LON_LIMIT).rem_euclid(WORLD_WIDTH) - LON_LIMIT;
+            anchor + delta
+        };
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        ring.push(IntPoint::new(x, y));
     }
-    let (min, max) = bounds(&ring);
-    if max.x - min.x >= LON_LIMIT {
+    if max_x - min_x >= LON_LIMIT {
         return Err("a ring must span less than 180 degrees of longitude");
     }
 
     let n = ring.len();
-    for (i, &a) in ring.iter().enumerate() {
-        let b = ring[(i + 1) % n];
+    let mut consec_err: Option<(usize, &'static str)> = None;
+    for i in 0..n {
+        let a = ring[i];
+        let b = ring[if i + 1 < n { i + 1 } else { 0 }];
         if a == b {
-            return Err("a ring must be open and have distinct consecutive vertices");
+            consec_err = Some((
+                i,
+                "a ring must be open and have distinct consecutive vertices",
+            ));
+            break;
         }
+        let prev_pt = ring[if i == 0 { n - 1 } else { i - 1 }];
         let ab = b.subtract(a);
-        let previous = ring[(i + n - 1) % n].subtract(a);
+        let previous = prev_pt.subtract(a);
         if ab.cross_product(previous) == 0 && ab.dot_product(previous) > 0 {
-            return Err("a ring must have no backtracking edges");
+            consec_err = Some((i, "a ring must have no backtracking edges"));
+            break;
         }
-        for j in (i + 2)..n {
-            if i == 0 && j == n - 1 {
-                continue;
+    }
+
+    if let Some((err_i, err_msg)) = consec_err {
+        for i in 0..err_i {
+            let a = ring[i];
+            let b = ring[if i + 1 < n { i + 1 } else { 0 }];
+            for j in (i + 2)..n {
+                if i == 0 && j == n - 1 {
+                    continue;
+                }
+                let c = ring[j];
+                let d = ring[if j + 1 < n { j + 1 } else { 0 }];
+                if segments_intersect(a, b, c, d) {
+                    return Err("a ring must have no self-intersections");
+                }
             }
-            if segments_intersect(a, b, ring[j], ring[(j + 1) % n]) {
-                return Err("a ring must have no self-intersections");
+        }
+        return Err(err_msg);
+    }
+
+    if n <= VALIDATE_SWEEP_THRESHOLD {
+        for i in 0..n {
+            let a = ring[i];
+            let b = ring[if i + 1 < n { i + 1 } else { 0 }];
+            for j in (i + 2)..n {
+                if i == 0 && j == n - 1 {
+                    continue;
+                }
+                let c = ring[j];
+                let d = ring[if j + 1 < n { j + 1 } else { 0 }];
+                if segments_intersect(a, b, c, d) {
+                    return Err("a ring must have no self-intersections");
+                }
+            }
+        }
+    } else {
+        let mut edge_boxes = [EdgeBox {
+            min_x: 0,
+            max_x: 0,
+            min_y: 0,
+            max_y: 0,
+            index: 0,
+        }; MAX_VERTICES];
+        for i in 0..n {
+            let a = ring[i];
+            let b = ring[if i + 1 < n { i + 1 } else { 0 }];
+            edge_boxes[i] = EdgeBox {
+                min_x: a.x.min(b.x),
+                max_x: a.x.max(b.x),
+                min_y: a.y.min(b.y),
+                max_y: a.y.max(b.y),
+                index: i as u16,
+            };
+        }
+        edge_boxes[..n].sort_unstable_by_key(|edge| edge.min_x);
+        for p in 0..n {
+            let eb = edge_boxes[p];
+            let idx_p = usize::from(eb.index);
+            for eq in &edge_boxes[(p + 1)..n] {
+                if eq.min_x > eb.max_x {
+                    break;
+                }
+                if eq.max_y < eb.min_y || eq.min_y > eb.max_y {
+                    continue;
+                }
+                let idx_q = usize::from(eq.index);
+                let (i, j) = if idx_p < idx_q {
+                    (idx_p, idx_q)
+                } else {
+                    (idx_q, idx_p)
+                };
+                if j <= i + 1 || (i == 0 && j == n - 1) {
+                    continue;
+                }
+                let a = ring[i];
+                let b = ring[if i + 1 < n { i + 1 } else { 0 }];
+                let c = ring[j];
+                let d = ring[if j + 1 < n { j + 1 } else { 0 }];
+                if segments_intersect(a, b, c, d) {
+                    return Err("a ring must have no self-intersections");
+                }
             }
         }
     }
+
     let area = ring.area_two();
     if area == 0 {
         return Err("a ring must enclose a nonzero area");
@@ -285,7 +384,7 @@ pub(super) fn clip_to_window(shape: &IntShape, west: i32, east: i32) -> IntShape
 /// Cut on the world edges before shifting pieces across the antimeridian.
 /// This keeps the paths local and lets coverage from either side union normally.
 pub(super) fn world_parts(shapes: IntShapes) -> IntShapes {
-    let mut parts = Vec::new();
+    let mut parts = Vec::with_capacity(shapes.len());
     for shape in shapes {
         let (min, max) = bounds(&shape[0]);
         if min.x >= -LON_LIMIT && max.x <= LON_LIMIT && min.y >= -LAT_LIMIT && max.y <= LAT_LIMIT {

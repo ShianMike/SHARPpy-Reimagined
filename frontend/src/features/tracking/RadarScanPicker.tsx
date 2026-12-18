@@ -13,7 +13,8 @@ import hints from "../../ui/HoverHint.module.css";
 export function RadarScanPicker({ onSelect }: { onSelect: (time: number) => void }): ReactNode {
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
-  const { now, selectedTime } = useLiveTrackingStore();
+  const now = useLiveTrackingStore((state) => state.now);
+  const selectedTime = useLiveTrackingStore((state) => state.selectedTime);
   const scope = useMapStore((state) => panelWeather(state).radarScope);
   const visible = useMapStore((state) => panelLayers(state, state.activePanel).radar.visible);
   const { site, product, tilt } = usePanelRadar();

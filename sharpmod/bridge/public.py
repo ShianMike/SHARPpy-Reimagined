@@ -144,6 +144,11 @@ def public_result(command: str, result: dict[str, Any]) -> dict[str, Any] | byte
         public["extraStations"] = [
             public_station(station, "listed") for station in result["extra_stations"]
         ]
+    elif command == "evaluate_threshold":
+        for pub_row, raw_row in zip(
+            public["members"], result["members"], strict=True
+        ):
+            pub_row["values"] = dict(raw_row["values"])
     for collection in ("places", "sites", "reports"):
         for record in public.get(collection, []):
             record["latitude"] = record.pop("lat")

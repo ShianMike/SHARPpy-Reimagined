@@ -14,28 +14,58 @@ pub struct InventoryRow {
     pub field_index: usize,
 }
 
+/// Parse an ASCII decimal u64 slice matching both `is_ascii_digit` and `str::parse::<u64>`.
+fn parse_ascii_u64(text: &str) -> Option<u64> {
+    if text.is_empty() {
+        return None;
+    }
+    let mut value = 0u64;
+    for &byte in text.as_bytes() {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(u64::from(byte - b'0'))?;
+    }
+    Some(value)
+}
+
 /// Keep wgrib2 record order, including subfields sharing a message offset.
 pub fn parse_wgrib_inventory(text: &str) -> Vec<InventoryRow> {
-    let mut rows = Vec::new();
-    let mut offsets = Vec::new();
-    let mut lengths = HashMap::new();
-    for line in text.lines() {
-        let mut parts = line.trim().split(':');
-        let (Some(number), Some(offset), Some(_), Some(variable), Some(level), Some(forecast)) = (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) else {
+    let mut rows: Vec<InventoryRow> = Vec::with_capacity((text.len() / 48).min(4_096));
+    let mut group_start = 0usize;
+    let mut prev_offset: Option<u64> = None;
+    let mut monotonic = true;
+    for raw in text.lines() {
+        let bytes = raw.as_bytes();
+        let line = if !bytes.is_empty()
+            && (0x21..0x7f).contains(&bytes[0])
+            && (0x21..0x7f).contains(&bytes[bytes.len() - 1])
+        {
+            raw
+        } else {
+            raw.trim()
+        };
+        let Some((number, rest)) = line.split_once(':') else {
             continue;
         };
-        if !offset.bytes().all(|byte| byte.is_ascii_digit()) {
+        let Some((offset_str, rest)) = rest.split_once(':') else {
             continue;
-        }
+        };
+        let Some((_, rest)) = rest.split_once(':') else {
+            continue;
+        };
+        let Some((variable, rest)) = rest.split_once(':') else {
+            continue;
+        };
+        let Some((level, rest)) = rest.split_once(':') else {
+            continue;
+        };
+        let forecast = rest.split_once(':').map_or(rest, |(forecast, _)| forecast);
+        let Some(offset) = parse_ascii_u64(offset_str) else {
+            continue;
+        };
         let (number, field) = number.split_once('.').unwrap_or((number, ""));
-        let (Ok(index), Ok(offset)) = (number.trim().parse(), offset.parse::<u64>()) else {
+        let Ok(index) = number.trim().parse() else {
             continue;
         };
         let field_index = if field.is_empty() {
@@ -50,9 +80,22 @@ pub fn parse_wgrib_inventory(text: &str) -> Vec<InventoryRow> {
         } else {
             continue;
         };
-        if let std::collections::hash_map::Entry::Vacant(entry) = lengths.entry(offset) {
-            entry.insert(0);
-            offsets.push(offset);
+        if monotonic {
+            match prev_offset {
+                None => prev_offset = Some(offset),
+                Some(prev) if offset == prev => {}
+                Some(prev) if offset > prev => {
+                    let len = offset - prev;
+                    for row in &mut rows[group_start..] {
+                        row.length = len;
+                    }
+                    group_start = rows.len();
+                    prev_offset = Some(offset);
+                }
+                Some(_) => {
+                    monotonic = false;
+                }
+            }
         }
         rows.push(InventoryRow {
             index,
@@ -64,11 +107,21 @@ pub fn parse_wgrib_inventory(text: &str) -> Vec<InventoryRow> {
             field_index,
         });
     }
-    for pair in offsets.windows(2) {
-        lengths.insert(pair[0], pair[1].saturating_sub(pair[0]));
-    }
-    for row in &mut rows {
-        row.length = lengths[&row.offset];
+    if !monotonic {
+        let mut offsets = Vec::new();
+        let mut lengths = HashMap::new();
+        for row in &rows {
+            if let std::collections::hash_map::Entry::Vacant(entry) = lengths.entry(row.offset) {
+                entry.insert(0);
+                offsets.push(row.offset);
+            }
+        }
+        for pair in offsets.windows(2) {
+            lengths.insert(pair[0], pair[1].saturating_sub(pair[0]));
+        }
+        for row in &mut rows {
+            row.length = lengths[&row.offset];
+        }
     }
     rows
 }
@@ -86,16 +139,14 @@ pub fn merge_map_ranges(rows: &[(u64, u64)], slack: i64) -> Result<Vec<RangeGrou
     merge_map_ranges_bounded(rows, slack, u64::MAX)
 }
 
-/// Keep complete messages while bounding each coalesced response in memory.
-pub fn merge_map_ranges_bounded(
-    rows: &[(u64, u64)],
+fn coalesce_sorted_ranges(
+    ordered: impl Iterator<Item = (usize, u64, u64)>,
     slack: i64,
     maximum: u64,
 ) -> Result<Vec<RangeGroup>, Error> {
-    let mut ordered: Vec<_> = rows.iter().enumerate().collect();
-    ordered.sort_by_key(|(_, (offset, _))| *offset);
+    let slack_i128 = i128::from(slack);
     let mut groups: Vec<RangeGroup> = Vec::new();
-    for (index, &(offset, length)) in ordered {
+    for (index, offset, length) in ordered {
         if length > maximum {
             return Err(Error::Budget);
         }
@@ -109,7 +160,7 @@ pub fn merge_map_ranges_bounded(
         if let Some(previous) = groups.last_mut() {
             if end != 0
                 && previous.end != 0
-                && i128::from(offset) - i128::from(previous.end) - 1 <= i128::from(slack)
+                && i128::from(offset) - i128::from(previous.end) - 1 <= slack_i128
                 && end.max(previous.end) - previous.start < maximum
             {
                 previous.end = previous.end.max(end);
@@ -124,6 +175,32 @@ pub fn merge_map_ranges_bounded(
         });
     }
     Ok(groups)
+}
+
+/// Keep complete messages while bounding each coalesced response in memory.
+pub fn merge_map_ranges_bounded(
+    rows: &[(u64, u64)],
+    slack: i64,
+    maximum: u64,
+) -> Result<Vec<RangeGroup>, Error> {
+    if rows.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+        return coalesce_sorted_ranges(
+            rows.iter()
+                .enumerate()
+                .map(|(index, &(offset, length))| (index, offset, length)),
+            slack,
+            maximum,
+        );
+    }
+    let mut ordered: Vec<_> = rows.iter().enumerate().collect();
+    ordered.sort_by_key(|(_, (offset, _))| *offset);
+    coalesce_sorted_ranges(
+        ordered
+            .into_iter()
+            .map(|(index, &(offset, length))| (index, offset, length)),
+        slack,
+        maximum,
+    )
 }
 
 #[derive(Clone)]

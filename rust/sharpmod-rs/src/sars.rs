@@ -31,9 +31,11 @@ pub(crate) fn parse<const N: usize>(
         .unwrap()
         + 1;
     let mut width = 0;
+    let mut fields = Vec::with_capacity(required.max(16));
     for (index, line) in text.lines().enumerate().skip(1) {
         let line = line.split_once(comment).map_or(line, |(data, _)| data);
-        let fields: Vec<_> = line.split_whitespace().collect();
+        fields.clear();
+        fields.extend(line.split_whitespace());
         if fields.is_empty() {
             continue;
         }

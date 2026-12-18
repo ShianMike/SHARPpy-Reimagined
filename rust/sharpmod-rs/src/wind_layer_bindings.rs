@@ -121,10 +121,7 @@ pub(crate) fn profile_wind_layers<'py>(
             if let Some((bottom, top, upper)) = effective_bounds {
                 bounds.extend([(bottom, top), (bottom, upper)]);
             }
-            let layers = bounds
-                .into_iter()
-                .map(|(bottom, top)| profile.layer(bottom, top))
-                .collect::<Result<Vec<_>, _>>()?;
+            let layers = profile.layers(&bounds)?;
             Ok::<_, String>((components, layers))
         })
         .map_err(PyValueError::new_err)?;

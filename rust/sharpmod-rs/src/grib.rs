@@ -5,7 +5,7 @@
 //! build-machine ecCodes installation while preserving ecCodes' grid, packing,
 //! and local-table behavior on Windows, Linux, and macOS.
 
-use crate::wind_reference::Reference as WindRotation;
+use crate::wind_reference::GridWindRotation as WindRotation;
 use libloading::Library;
 use memchr::memmem;
 use memmap2::MmapOptions;
@@ -62,6 +62,72 @@ const FIRST_LONGITUDE_KEY: &[u8] = b"longitudeOfFirstGridPointInDegrees\0";
 static ECCODES_CALL_LOCK: Mutex<()> = Mutex::new(());
 static ECCODES_API: OnceLock<EccodesApi> = OnceLock::new();
 static GRIB_INVENTORY_CACHE: OnceLock<Mutex<InventoryCache>> = OnceLock::new();
+
+/// RAII guard for Python's `sharpmod.backends.grib._ECCODES_LOCK`.
+/// Always acquire strictly before `ECCODES_CALL_LOCK` and release on drop.
+pub(crate) struct PyEccodesGuard {
+    lock: pyo3::Py<pyo3::PyAny>,
+}
+
+impl PyEccodesGuard {
+    pub(crate) fn acquire(py: pyo3::Python<'_>) -> pyo3::PyResult<Self> {
+        use pyo3::types::PyAnyMethods;
+        let lock = pyo3::types::PyModule::import(py, "sharpmod.backends.grib")?
+            .getattr(pyo3::intern!(py, "_ECCODES_LOCK"))?;
+        Self::acquire_bound(&lock)
+    }
+
+    pub(crate) fn acquire_bound(lock: &pyo3::Bound<'_, pyo3::PyAny>) -> pyo3::PyResult<Self> {
+        use pyo3::types::PyAnyMethods;
+        lock.call_method0(pyo3::intern!(lock.py(), "acquire"))?;
+        Ok(Self {
+            lock: lock.clone().unbind(),
+        })
+    }
+
+    pub(crate) fn acquire_optional() -> Option<Self> {
+        pyo3::Python::try_attach(|py| Self::acquire(py).ok()).flatten()
+    }
+
+    pub(crate) fn try_acquire_cancellable(
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, Option<pyo3::PyErr>> {
+        use pyo3::types::PyAnyMethods;
+        let lock = pyo3::Python::attach(|py| {
+            pyo3::types::PyModule::import(py, "sharpmod.backends.grib")?
+                .getattr(pyo3::intern!(py, "_ECCODES_LOCK"))
+                .map(pyo3::Bound::unbind)
+        })
+        .map_err(Some)?;
+        loop {
+            if cancelled() {
+                return Err(None);
+            }
+            let acquired = pyo3::Python::attach(|py| {
+                lock.bind(py)
+                    .call_method1(pyo3::intern!(py, "acquire"), (false,))?
+                    .is_truthy()
+            })
+            .map_err(Some)?;
+            if acquired {
+                return Ok(Self { lock });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for PyEccodesGuard {
+    fn drop(&mut self) {
+        use pyo3::types::PyAnyMethods;
+        pyo3::Python::attach(|py| {
+            let _ = self
+                .lock
+                .bind(py)
+                .call_method0(pyo3::intern!(py, "release"));
+        });
+    }
+}
 
 /// Error returned by GRIB boundary parsing, dynamic loading, or ecCodes calls.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -204,6 +270,13 @@ impl WindRotation {
             "polar_stereographic" => Self::polar(
                 api.get_long_value(handle, b"projectionCentreFlag\0")? & 128 != 0,
                 api.get_double_value(handle, b"orientationOfTheGridInDegrees\0")?,
+            )
+            .map_err(GribError::new),
+            "rotated_ll" => Self::rotated_lat_lon(
+                api.get_double_value(handle, b"latitudeOfSouthernPoleInDegrees\0")?,
+                api.get_double_value(handle, b"longitudeOfSouthernPoleInDegrees\0")?,
+                api.get_optional_double(handle, b"angleOfRotationInDegrees\0")
+                    .unwrap_or(0.0),
             )
             .map_err(GribError::new),
             _ => Err(GribError::new(format!(
@@ -755,21 +828,23 @@ impl EccodesApi {
         Ok(value)
     }
 
-    fn get_elements(
+    fn get_elements_into(
         &self,
         handle: *const c_void,
         indexes: &[c_int],
-    ) -> Result<Vec<f64>, GribError> {
+        values: &mut Vec<f64>,
+    ) -> Result<(), GribError> {
         #[cfg(test)]
         let _span = profiling::span("values_unpack_extract");
         if indexes.len() == 1 {
-            return self
-                .get_element(handle, indexes[0])
-                .map(|value| vec![value]);
+            let value = self.get_element(handle, indexes[0])?;
+            values.clear();
+            values.push(value);
+            return Ok(());
         }
         let length = c_long::try_from(indexes.len())
             .map_err(|_| GribError::new("too many GRIB point indexes for ecCodes"))?;
-        let mut values = vec![0.0; indexes.len()];
+        values.resize(indexes.len(), 0.0);
         // SAFETY: handle is live, VALUES_KEY is NUL terminated, indexes and
         // values both contain `length` readable/writable elements, and indexes
         // came directly from ecCodes nearest-point lookups.
@@ -782,8 +857,7 @@ impl EccodesApi {
                 values.as_mut_ptr(),
             )
         };
-        self.check(code, "codes_get_double_elements")?;
-        Ok(values)
+        self.check(code, "codes_get_double_elements")
     }
 
     fn find_nearest(
@@ -939,8 +1013,23 @@ enum SurfaceFieldKind {
     VWind,
 }
 
+fn lower_ascii_token<'a>(raw: &'a str, buf: &'a mut [u8; 32]) -> Option<&'a str> {
+    let trimmed = raw.trim();
+    if trimmed.len() > buf.len() || !trimmed.is_ascii() {
+        return None;
+    }
+    if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Some(trimmed);
+    }
+    let dst = &mut buf[..trimmed.len()];
+    dst.copy_from_slice(trimmed.as_bytes());
+    dst.make_ascii_lowercase();
+    std::str::from_utf8(dst).ok()
+}
+
 fn classify_field(short_name: &str) -> Option<FieldKind> {
-    match short_name.trim().to_ascii_lowercase().as_str() {
+    let mut buf = [0_u8; 32];
+    match lower_ascii_token(short_name, &mut buf)? {
         "t" | "tmp" | "temperature" => Some(FieldKind::Temperature),
         "gh" | "hgt" | "geopotential_height" => Some(FieldKind::GeopotentialHeight),
         "z" | "geopotential" => Some(FieldKind::Geopotential),
@@ -959,7 +1048,8 @@ fn pressure_hpa(type_of_level: &str, level: f64) -> Option<f64> {
     if !level.is_finite() {
         return None;
     }
-    let pressure = match type_of_level.trim().to_ascii_lowercase().as_str() {
+    let mut buf = [0_u8; 32];
+    let pressure = match lower_ascii_token(type_of_level, &mut buf)? {
         "isobaricinhpa" => level,
         "isobaricinpa" => level / 100.0,
         _ => return None,
@@ -972,13 +1062,15 @@ fn classify_surface_field(
     type_of_level: &str,
     level: f64,
 ) -> Option<SurfaceFieldKind> {
-    if !level.is_finite() {
+    if !level.is_finite() || (level != 0.0 && level != 2.0 && level != 10.0) {
         return None;
     }
-    let short_name = short_name.trim().to_ascii_lowercase();
-    let level_type = type_of_level.trim().to_ascii_lowercase();
+    let mut type_buf = [0_u8; 32];
+    let level_type = lower_ascii_token(type_of_level, &mut type_buf)?;
+    let mut name_buf = [0_u8; 32];
+    let short_name = lower_ascii_token(short_name, &mut name_buf)?;
     if level_type == "surface" && level == 0.0 {
-        return match short_name.as_str() {
+        return match short_name {
             "sp" | "pres" => Some(SurfaceFieldKind::Pressure),
             "z" | "geopotential" => Some(SurfaceFieldKind::Geopotential),
             "orog" | "gh" | "hgt" | "geopotential_height" => Some(SurfaceFieldKind::Height),
@@ -986,7 +1078,7 @@ fn classify_surface_field(
         };
     }
     if level_type == "heightaboveground" && level == 2.0 {
-        return match short_name.as_str() {
+        return match short_name {
             "2t" | "t2m" | "tmp" | "t" | "temperature" => Some(SurfaceFieldKind::Temperature),
             "2d" | "d2m" | "dpt" | "dewpoint" => Some(SurfaceFieldKind::Dewpoint),
             "2r" | "rh2m" | "r" | "rh" | "relative_humidity" => {
@@ -999,7 +1091,7 @@ fn classify_surface_field(
         };
     }
     if level_type == "heightaboveground" && level == 10.0 {
-        return match short_name.as_str() {
+        return match short_name {
             "10u" | "u10" | "ugrd" | "u" => Some(SurfaceFieldKind::UWind),
             "10v" | "v10" | "vgrd" | "v" => Some(SurfaceFieldKind::VWind),
             _ => None,
@@ -1071,6 +1163,7 @@ struct RecordAssembler {
     saw_specific_humidity: bool,
     saw_u_wind: bool,
     saw_v_wind: bool,
+    saw_vorticity: bool,
     surface_pressure: Option<f64>,
     surface_height: Option<f64>,
     surface_geopotential: Option<f64>,
@@ -1080,8 +1173,8 @@ struct RecordAssembler {
     surface_specific_humidity: Option<f64>,
     surface_u_wind: Option<f64>,
     surface_v_wind: Option<f64>,
-    wind_reference: Option<(WindRotation, f64)>,
-    surface_wind_reference: Option<(WindRotation, f64)>,
+    wind_reference: Option<(WindRotation, f64, f64)>,
+    surface_wind_reference: Option<(WindRotation, f64, f64)>,
 }
 
 impl RecordAssembler {
@@ -1094,16 +1187,28 @@ impl RecordAssembler {
             FieldKind::SpecificHumidity => self.saw_specific_humidity = true,
             FieldKind::UWind => self.saw_u_wind = true,
             FieldKind::VWind => self.saw_v_wind = true,
-            _ => {}
+            FieldKind::RelativeVorticity | FieldKind::AbsoluteVorticity => {
+                self.saw_vorticity = true
+            }
+            FieldKind::Omega => {}
         }
 
-        let position = self
+        let record = if self
+            .levels
+            .last()
+            .is_some_and(|record| record.pressure == pressure)
+        {
+            self.levels.last_mut().expect("checked last element")
+        } else if let Some(position) = self
             .levels
             .iter()
-            .position(|record| record.pressure == pressure);
-        let record = if let Some(position) = position {
+            .position(|record| record.pressure == pressure)
+        {
             &mut self.levels[position]
         } else {
+            if self.levels.is_empty() {
+                self.levels.reserve(64);
+            }
             self.levels.push(LevelRecord::new(pressure, order));
             self.levels.last_mut().expect("a level was just inserted")
         };
@@ -1132,26 +1237,32 @@ impl RecordAssembler {
         selected: GridPoint,
         missing: Option<f64>,
     ) -> Result<DecodedPoint, GribError> {
-        let mut missing_fields = Vec::new();
+        let mut missing_fields = [""; 5];
+        let mut missing_count = 0_usize;
         if !self.saw_geopotential_height && !self.saw_geopotential {
-            missing_fields.push("height");
+            missing_fields[missing_count] = "height";
+            missing_count += 1;
         }
         if !self.saw_temperature {
-            missing_fields.push("temperature");
+            missing_fields[missing_count] = "temperature";
+            missing_count += 1;
         }
         if !self.saw_relative_humidity && !self.saw_specific_humidity {
-            missing_fields.push("moisture");
+            missing_fields[missing_count] = "moisture";
+            missing_count += 1;
         }
         if !self.saw_u_wind {
-            missing_fields.push("u wind");
+            missing_fields[missing_count] = "u wind";
+            missing_count += 1;
         }
         if !self.saw_v_wind {
-            missing_fields.push("v wind");
+            missing_fields[missing_count] = "v wind";
+            missing_count += 1;
         }
-        if !missing_fields.is_empty() {
+        if missing_count > 0 {
             return Err(GribError::new(format!(
                 "missing required pressure-level fields: {}",
-                missing_fields.join(", ")
+                missing_fields[..missing_count].join(", ")
             )));
         }
 
@@ -1193,8 +1304,9 @@ impl RecordAssembler {
         let (surface_u, surface_v) =
             match usable(self.surface_u_wind, missing).zip(usable(self.surface_v_wind, missing)) {
                 Some((u, v)) => {
-                    let (rotation, longitude) = self.surface_wind_reference.unwrap_or_default();
-                    let (u, v) = rotation.rotate(u, v, longitude);
+                    let (rotation, latitude, longitude) =
+                        self.surface_wind_reference.unwrap_or_default();
+                    let (u, v) = rotation.rotate(u, v, latitude, longitude);
                     (Some(u), Some(v))
                 }
                 None => (None, None),
@@ -1244,18 +1356,7 @@ impl RecordAssembler {
         // verified ground. The profile row at that pressure is replaced by
         // the 2 m/10 m merge, but the pressure-level vorticity is still the
         // closest valid atmospheric diagnostic.
-        let surface_relative_vorticity = first_usable(
-            self.levels
-                .iter()
-                .filter(|record| {
-                    surface_pressure
-                        .map(|pressure| record.pressure <= pressure)
-                        .unwrap_or(true)
-                })
-                .map(|record| record.relative_vorticity),
-            missing,
-        )
-        .or_else(|| {
+        let surface_relative_vorticity = if self.saw_vorticity {
             first_usable(
                 self.levels
                     .iter()
@@ -1264,11 +1365,26 @@ impl RecordAssembler {
                             .map(|pressure| record.pressure <= pressure)
                             .unwrap_or(true)
                     })
-                    .map(|record| record.absolute_vorticity),
+                    .map(|record| record.relative_vorticity),
                 missing,
             )
-            .map(|absolute| absolute - coriolis_parameter(selected.latitude))
-        });
+            .or_else(|| {
+                first_usable(
+                    self.levels
+                        .iter()
+                        .filter(|record| {
+                            surface_pressure
+                                .map(|pressure| record.pressure <= pressure)
+                                .unwrap_or(true)
+                        })
+                        .map(|record| record.absolute_vorticity),
+                    missing,
+                )
+                .map(|absolute| absolute - coriolis_parameter(selected.latitude))
+            })
+        } else {
+            None
+        };
         if let Some(ground) = surface {
             self.levels
                 .retain(|record| record.pressure < ground.pressure());
@@ -1309,13 +1425,13 @@ impl RecordAssembler {
 
             let (u, v) = match usable(record.u_wind, missing).zip(usable(record.v_wind, missing)) {
                 Some((u, v)) => {
-                    let (rotation, longitude) = self.wind_reference.unwrap_or_default();
-                    let (u, v) = rotation.rotate(u, v, longitude);
+                    let (rotation, latitude, longitude) = self.wind_reference.unwrap_or_default();
+                    let (u, v) = rotation.rotate(u, v, latitude, longitude);
                     (Some(u), Some(v))
                 }
                 None if self
                     .wind_reference
-                    .is_some_and(|(rotation, _)| rotation.cone != 0.0) =>
+                    .is_some_and(|(rotation, _, _)| rotation.is_grid_relative()) =>
                 {
                     (None, None)
                 }
@@ -1428,13 +1544,15 @@ fn validate_and_normalize_point(latitude: f64, longitude: f64) -> Result<(f64, f
     Ok((latitude, normalize_longitude(longitude)))
 }
 
+type CachedGridPoints = (Vec<GridPoint>, Vec<c_int>);
+
 fn grid_points_for<'points>(
     api: &EccodesApi,
     handle: *const c_void,
     grid_key: &str,
     coordinates: &[(f64, f64)],
-    grids: &'points mut HashMap<String, Vec<GridPoint>>,
-) -> Result<&'points [GridPoint], GribError> {
+    grids: &'points mut HashMap<String, CachedGridPoints>,
+) -> Result<(&'points [GridPoint], &'points [c_int]), GribError> {
     if !grids.contains_key(grid_key) {
         // Verify geometry against this handle even when field metadata came
         // from a retained inventory. Missing or nonstandard hashes bypass the
@@ -1468,11 +1586,13 @@ fn grid_points_for<'points>(
                 Ok(point)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        grids.insert(grid_key.to_owned(), points);
+        let indexes = points.iter().map(|point| point.index).collect();
+        grids.insert(grid_key.to_owned(), (points, indexes));
     }
-    Ok(grids
+    let entry = grids
         .get(grid_key)
-        .expect("the requested GRIB grid points were just inserted"))
+        .expect("the requested GRIB grid points were just inserted");
+    Ok((&entry.0, &entry.1))
 }
 
 fn apply_field_values(
@@ -1511,7 +1631,7 @@ fn apply_field_values(
             None
         };
         if let Some(reference) = reference {
-            let candidate = (field.wind_rotation, point.longitude);
+            let candidate = (field.wind_rotation, point.latitude, point.longitude);
             if reference.is_some_and(|previous| previous != candidate) {
                 return Err(GribError::new("u/v GRIB wind-reference metadata disagree"));
             }
@@ -1588,7 +1708,8 @@ fn decode_from_inventory(
         return Err(CachedInventoryDecodeError::Stale);
     }
     let _multi_support = api.enable_multi_support();
-    let mut grids = HashMap::<String, Vec<GridPoint>>::new();
+    let mut grids = HashMap::<String, CachedGridPoints>::new();
+    let mut values = Vec::new();
     let mut states = (0..coordinates.len())
         .map(|_| PointDecodeState::default())
         .collect::<Vec<_>>();
@@ -1619,7 +1740,7 @@ fn decode_from_inventory(
             if cached.is_some() {
                 continue;
             }
-            let points = grid_points_for(
+            let (points, indexes) = grid_points_for(
                 api,
                 handle.as_ptr(),
                 &field.grid_key,
@@ -1639,9 +1760,7 @@ fn decode_from_inventory(
                     continue;
                 }
             }
-            let indexes = points.iter().map(|point| point.index).collect::<Vec<_>>();
-            let values = api
-                .get_elements(handle.as_ptr(), &indexes)
+            api.get_elements_into(handle.as_ptr(), indexes, &mut values)
                 .map_err(CachedInventoryDecodeError::Decode)?;
             apply_field_values(field, points, &values, &mut states, missing)
                 .map_err(CachedInventoryDecodeError::Decode)?;
@@ -2357,5 +2476,213 @@ mod tests {
             .unwrap();
         assert_eq!(decoded.matrix[6], -9999.0);
         assert_eq!(decoded.surface_relative_vorticity, None);
+    }
+
+    #[test]
+    fn fast_field_and_surface_classification_matches_baseline_across_aliases_and_edges() {
+        fn ref_field(short_name: &str) -> Option<FieldKind> {
+            match short_name.trim().to_ascii_lowercase().as_str() {
+                "t" | "tmp" | "temperature" => Some(FieldKind::Temperature),
+                "gh" | "hgt" | "geopotential_height" => Some(FieldKind::GeopotentialHeight),
+                "z" | "geopotential" => Some(FieldKind::Geopotential),
+                "r" | "rh" | "relative_humidity" => Some(FieldKind::RelativeHumidity),
+                "q" | "spfh" | "specific_humidity" => Some(FieldKind::SpecificHumidity),
+                "u" | "ugrd" | "u_component_of_wind" => Some(FieldKind::UWind),
+                "v" | "vgrd" | "v_component_of_wind" => Some(FieldKind::VWind),
+                "w" | "vvel" | "dzdt" | "vertical_velocity" => Some(FieldKind::Omega),
+                "vo" | "vort" | "relv" | "relative_vorticity" => Some(FieldKind::RelativeVorticity),
+                "absv" | "absolute_vorticity" => Some(FieldKind::AbsoluteVorticity),
+                _ => None,
+            }
+        }
+
+        fn ref_pressure(type_of_level: &str, level: f64) -> Option<f64> {
+            if !level.is_finite() {
+                return None;
+            }
+            let pressure = match type_of_level.trim().to_ascii_lowercase().as_str() {
+                "isobaricinhpa" => level,
+                "isobaricinpa" => level / 100.0,
+                _ => return None,
+            };
+            (pressure > 0.0).then_some(pressure)
+        }
+
+        fn ref_surface(
+            short_name: &str,
+            type_of_level: &str,
+            level: f64,
+        ) -> Option<SurfaceFieldKind> {
+            if !level.is_finite() {
+                return None;
+            }
+            let short_name = short_name.trim().to_ascii_lowercase();
+            let level_type = type_of_level.trim().to_ascii_lowercase();
+            if level_type == "surface" && level == 0.0 {
+                return match short_name.as_str() {
+                    "sp" | "pres" => Some(SurfaceFieldKind::Pressure),
+                    "z" | "geopotential" => Some(SurfaceFieldKind::Geopotential),
+                    "orog" | "gh" | "hgt" | "geopotential_height" => Some(SurfaceFieldKind::Height),
+                    _ => None,
+                };
+            }
+            if level_type == "heightaboveground" && level == 2.0 {
+                return match short_name.as_str() {
+                    "2t" | "t2m" | "tmp" | "t" | "temperature" => {
+                        Some(SurfaceFieldKind::Temperature)
+                    }
+                    "2d" | "d2m" | "dpt" | "dewpoint" => Some(SurfaceFieldKind::Dewpoint),
+                    "2r" | "rh2m" | "r" | "rh" | "relative_humidity" => {
+                        Some(SurfaceFieldKind::RelativeHumidity)
+                    }
+                    "2sh" | "sh2" | "q" | "spfh" | "specific_humidity" => {
+                        Some(SurfaceFieldKind::SpecificHumidity)
+                    }
+                    _ => None,
+                };
+            }
+            if level_type == "heightaboveground" && level == 10.0 {
+                return match short_name.as_str() {
+                    "10u" | "u10" | "ugrd" | "u" => Some(SurfaceFieldKind::UWind),
+                    "10v" | "v10" | "vgrd" | "v" => Some(SurfaceFieldKind::VWind),
+                    _ => None,
+                };
+            }
+            None
+        }
+
+        let long_name = "u_component_of_wind_exceeding_32_bytes_len";
+        let names = [
+            "",
+            "  T ",
+            "tmp",
+            "Temperature",
+            "GH",
+            "hgt",
+            "GEOPOTENTIAL_HEIGHT",
+            "z",
+            "geopotential",
+            "R",
+            "rh",
+            "Relative_Humidity",
+            "q",
+            "SPFH",
+            "specific_humidity",
+            "U",
+            "ugrd",
+            "U_COMPONENT_OF_WIND",
+            "V",
+            "VGRD",
+            "v_component_of_wind",
+            "w",
+            "VVEL",
+            "dzdt",
+            "vertical_velocity",
+            "vo",
+            "VORT",
+            "relv",
+            "RELATIVE_VORTICITY",
+            "absv",
+            "ABSOLUTE_VORTICITY",
+            "sp",
+            "PRES",
+            "orog",
+            "2t",
+            "T2M",
+            "2d",
+            "DPT",
+            "dewpoint",
+            "2r",
+            "rh2m",
+            "2sh",
+            "sh2",
+            "10u",
+            "U10",
+            "10v",
+            "v10",
+            "t\u{00E9}",
+            " t\u{00A0}",
+            "\u{00A0}TMP\u{2003}",
+            long_name,
+        ];
+        let level_types = [
+            "",
+            "isobaricInhPa",
+            "  ISOBARICINPA ",
+            "surface",
+            "SURFACE",
+            "heightAboveGround",
+            "HEIGHTABOVEGROUND",
+            "unknown_type_longer_than_thirty_two_bytes",
+            "surface\u{00A0}",
+            "\u{00A0}surface\u{2003}",
+        ];
+        let levels = [-10.0, -0.0, 0.0, 2.0, 10.0, 850.0, f64::NAN, f64::INFINITY];
+
+        for name in names {
+            assert_eq!(classify_field(name), ref_field(name), "{name:?}");
+            for lt in level_types {
+                for &lvl in &levels {
+                    assert_eq!(
+                        pressure_hpa(lt, lvl).map(f64::to_bits),
+                        ref_pressure(lt, lvl).map(f64::to_bits),
+                        "({lt:?}, {lvl})"
+                    );
+                    assert_eq!(
+                        classify_surface_field(name, lt, lvl),
+                        ref_surface(name, lt, lvl),
+                        "({name:?}, {lt:?}, {lvl})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn py_eccodes_guard_releases_on_unwind_and_cancels_when_contended() {
+        use pyo3::types::{PyAnyMethods, PyModule};
+        pyo3::Python::initialize();
+        pyo3::Python::attach(|py| {
+            let lock = PyModule::import(py, "sharpmod.backends.grib")
+                .unwrap()
+                .getattr("_ECCODES_LOCK")
+                .unwrap()
+                .unbind();
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = PyEccodesGuard::acquire(py).unwrap();
+                panic!("simulated decoder panic");
+            }));
+            assert!(panicked.is_err());
+
+            // Verify lock returned to 0 and can be acquired from another OS thread,
+            // then verify try_acquire_cancellable exits promptly on cancellation while held.
+            let (held_tx, held_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let holder_lock = lock.clone_ref(py);
+            let holder = std::thread::spawn(move || {
+                pyo3::Python::attach(|py| {
+                    let ok: bool = holder_lock
+                        .bind(py)
+                        .call_method1("acquire", (false,))
+                        .unwrap()
+                        .is_truthy()
+                        .unwrap();
+                    assert!(ok, "_ECCODES_LOCK leaked across unwind");
+                    held_tx.send(()).unwrap();
+                    let _ = py.detach(move || release_rx.recv());
+                    holder_lock.bind(py).call_method0("release").unwrap();
+                });
+            });
+            py.detach(move || held_rx.recv().unwrap());
+            let checks = std::sync::atomic::AtomicUsize::new(0);
+            let cancel_res = py.detach(|| {
+                PyEccodesGuard::try_acquire_cancellable(&|| {
+                    checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1
+                })
+            });
+            assert!(cancel_res.is_err());
+            let _ = release_tx.send(());
+            py.detach(|| holder.join().unwrap());
+        });
     }
 }

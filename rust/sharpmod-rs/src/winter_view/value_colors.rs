@@ -48,7 +48,17 @@ pub(super) enum Scale {
 }
 
 fn hex([r, g, b]: [u8; 3]) -> String {
-    format!("#{r:02x}{g:02x}{b:02x}")
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let bytes = [
+        b'#',
+        DIGITS[(r >> 4) as usize],
+        DIGITS[(r & 0x0f) as usize],
+        DIGITS[(g >> 4) as usize],
+        DIGITS[(g & 0x0f) as usize],
+        DIGITS[(b >> 4) as usize],
+        DIGITS[(b & 0x0f) as usize],
+    ];
+    std::str::from_utf8(&bytes).unwrap().to_owned()
 }
 
 pub(super) struct ValueColors {
@@ -171,5 +181,20 @@ mod tests {
             colors.color(Scale::Omega, -10.),
             colors.color(Scale::Omega, 10.)
         );
+    }
+
+    #[test]
+    fn hex_and_check_color_match_lowercase_rgb_formatting() {
+        for v in 0..=255_u8 {
+            let expected = format!("#{v:02x}{v:02x}{v:02x}");
+            assert_eq!(hex([v, v, v]), expected);
+        }
+        let colors = ValueColors {
+            ramps: RAMPS,
+            neutral: [18, 52, 86],
+        };
+        assert_eq!(colors.check_color(Some(true)), "#64ffb1");
+        assert_eq!(colors.check_color(Some(false)), "#ff9c4c");
+        assert_eq!(colors.check_color(None), "#123456");
     }
 }

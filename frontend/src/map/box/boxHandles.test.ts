@@ -77,3 +77,20 @@ it("leaves browser arrow shortcuts alone and cancels only its own interrupted re
     expect(useBoxSoundingStore.getState().editing).toBe(true);
   } finally { handles.dispose(); }
 });
+
+it("ignores arrow-key nudges that unproject off the globe", () => {
+  useBoxSoundingStore.getState().commit(bounds);
+  const offGlobeMap = {
+    project: ({ lng, lat }: { lng: number; lat: number }) => ({ x: lng * 10, y: -lat * 10 }),
+    unproject: () => [-120, 36] as [number, number],
+  } as unknown as MapLibreMap;
+  const handles = boxHandles(offGlobeMap);
+  handles.update(bounds);
+  const corner = markers[2];
+  if (corner === undefined) throw new Error("Corner control missing");
+  try {
+    const revision = useBoxSoundingStore.getState().revision;
+    corner.element.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(useBoxSoundingStore.getState()).toMatchObject({ bounds, revision, editing: false });
+  } finally { handles.dispose(); }
+});

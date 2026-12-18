@@ -6,6 +6,7 @@ import { useAppStore } from "../../stores/appStore";
 import { useGraphicsStore } from "../../stores/graphicsStore";
 import { panelLayers, panelWeather, useMapStore, type FocusRequest } from "../../stores/mapStore";
 import { BASEMAP_SOURCE_IDS } from "../basemap/basemapStyle";
+import { useHoverStore } from "../hover/hoverStore";
 import { useMapNoticeStore } from "../notices/mapNoticeStore";
 import { documentVisibility, performanceClock } from "./mapOptions";
 import { createStartupWatch, type StartupWatch } from "./startupWatch";
@@ -67,7 +68,7 @@ export function subscribeToStores(panel: number, reactions: StoreReactions): (()
     useMapStore.subscribe((state) => panelWeather(state, panel), (next, previous) => {
       if (next.radarScope !== previous.radarScope || next.radarSite !== previous.radarSite) reactions.selectionChanged();
     }),
-    useMapStore.subscribe((state) => state.view, reactions.selectionChanged),
+    useMapStore.subscribe((state) => state.view, () => { useHoverStore.getState().clear(); reactions.selectionChanged(); }),
     useMapStore.subscribe((state) => state.layerOrder, () => { reactions.layersChanged(false); }),
     useMapStore.subscribe(
       (state) => state.focusRequest,

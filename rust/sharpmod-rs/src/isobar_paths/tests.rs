@@ -220,3 +220,210 @@ fn full_input_budget_keeps_every_ring_and_caps_the_complete_frame() {
 fn an_empty_contour_set_returns_no_paths() {
     assert!(smooth_paths(&[], &[], 0, 0).is_empty());
 }
+
+type SerialSmoothPaths = (Vec<(f64, Vec<[f64; 2]>)>, u64, u64);
+
+fn reference_smooth_paths_serial(
+    segments: &[(f64, Segment)],
+    values: &[f64],
+    height: usize,
+    width: usize,
+) -> SerialSmoothPaths {
+    let mut nodes = Vec::with_capacity(segments.len());
+    let mut edges: Vec<(f64, [usize; 2])> = Vec::with_capacity(segments.len());
+    {
+        let mut by_position = HashMap::with_capacity(segments.len());
+        let mut joins = HashSet::new();
+        for &(level, (a, b)) in segments {
+            let level_key = if level == 0.0 { 0 } else { level.to_bits() };
+            let [a, b] = [[a.0, a.1], [b.0, b.1]].map(|point| {
+                let key = (level_key, point_key(point, width));
+                *by_position.entry(key).or_insert_with(|| {
+                    let index = nodes.len();
+                    nodes.push(Node {
+                        point,
+                        degree: 0,
+                        incident: [0; 2],
+                    });
+                    index
+                })
+            });
+            if a == b {
+                continue;
+            }
+            if nodes[a].degree > 0 && nodes[b].degree > 0 {
+                let first_a = edges[nodes[a].incident[0]].1;
+                let first_b = edges[nodes[b].incident[0]].1;
+                if first_a.contains(&b)
+                    || first_b.contains(&a)
+                    || !joins.insert((a.min(b), a.max(b)))
+                {
+                    continue;
+                }
+            }
+            nodes[a].attach(edges.len());
+            nodes[b].attach(edges.len());
+            edges.push((level, [a, b]));
+        }
+    }
+
+    let mut traces = Vec::new();
+    let mut visited = vec![false; edges.len()];
+    for open_only in [true, false] {
+        for (index, &(level, [a, b])) in edges.iter().enumerate() {
+            if visited[index] {
+                continue;
+            }
+            let start = if nodes[a].degree != 2 {
+                a
+            } else if nodes[b].degree != 2 {
+                b
+            } else if open_only {
+                continue;
+            } else {
+                a
+            };
+            let mut points = vec![nodes[start].point];
+            let (mut node, mut edge) = (start, index);
+            while !visited[edge] {
+                visited[edge] = true;
+                let [a, b] = edges[edge].1;
+                node = if node == a { b } else { a };
+                let next = &nodes[node];
+                points.push(next.point);
+                if next.degree != 2 {
+                    break;
+                }
+                edge = if next.incident[0] == edge {
+                    next.incident[1]
+                } else {
+                    next.incident[0]
+                };
+            }
+            remove_collinear(&mut points);
+            traces.push(Trace {
+                level,
+                points,
+                ring: node == start && nodes[start].degree == 2,
+            });
+        }
+    }
+
+    let mut requested = 0usize;
+    let curves: Vec<Vec<_>> = traces
+        .iter()
+        .map(|Trace { points, ring, .. }| {
+            let last = points.len() - 1;
+            (usize::from(!ring)..last)
+                .filter_map(|index| {
+                    let previous = if index == 0 { last - 1 } else { index - 1 };
+                    let curve = round_corner(
+                        points[previous],
+                        points[index],
+                        points[index + 1],
+                        values,
+                        height,
+                        width,
+                    )?;
+                    requested += curve.steps;
+                    Some((index, curve))
+                })
+                .collect()
+        })
+        .collect();
+    let base_points = traces.iter().map(|trace| trace.points.len()).sum::<usize>();
+    let extras = (2 * segments.len() - base_points).min(requested) as u64;
+    let requested = requested as u64;
+    let mut balance = requested / 2;
+    let paths = traces
+        .into_iter()
+        .zip(curves)
+        .map(|(trace, curves)| {
+            let Trace {
+                level,
+                points,
+                ring,
+            } = trace;
+            if curves.is_empty() || extras == 0 {
+                return (level, points);
+            }
+            let mut rounded = Vec::with_capacity(points.len());
+            let mut start = 0;
+            for (index, curve) in curves {
+                balance += curve.steps as u64 * extras;
+                let steps = (balance / requested) as usize;
+                balance %= requested;
+                rounded.extend_from_slice(&points[start..index]);
+                if steps == 0 {
+                    rounded.push(points[index]);
+                } else {
+                    rounded.extend((0..=steps).map(|step| curve.point(step as f64 / steps as f64)));
+                }
+                start = index + 1;
+            }
+            rounded.extend_from_slice(&points[start..points.len() - usize::from(ring)]);
+            if ring {
+                rounded.push(rounded[0]);
+            }
+            (level, rounded)
+        })
+        .collect();
+    (paths, extras, requested)
+}
+
+fn assert_paths_bit_equal(actual: &[(f64, Vec<[f64; 2]>)], expected: &[(f64, Vec<[f64; 2]>)]) {
+    assert_eq!(actual.len(), expected.len());
+    for ((la, pa), (lb, pb)) in actual.iter().zip(expected) {
+        assert_eq!(la.to_bits(), lb.to_bits());
+        assert_eq!(pa.len(), pb.len());
+        for (a, b) in pa.iter().zip(pb) {
+            assert_eq!(a[0].to_bits(), b[0].to_bits());
+            assert_eq!(a[1].to_bits(), b[1].to_bits());
+        }
+    }
+}
+
+#[test]
+fn parallel_rounding_matches_serial_prefix_balance_across_open_and_closed_traces() {
+    // Exceeds PARALLEL_CURVES_MIN_SEGMENTS (2048) with mixed open lines and closed rings
+    // where total requested curve steps exceed the available extra-vertex budget.
+    let width = 300;
+    let height = 240;
+    let mut segments = Vec::new();
+    for ring_idx in 0..400 {
+        let x = f64::from((ring_idx % 40) * 6 + 2);
+        let y = f64::from((ring_idx / 40) * 6 + 2);
+        segments.extend(at_level(
+            1004.,
+            &[[x, y], [x + 2., y], [x + 2., y + 2.], [x, y + 2.], [x, y]],
+        ));
+    }
+    for line_idx in 0..200 {
+        let x = f64::from((line_idx % 20) * 10 + 1);
+        let y = f64::from(70 + (line_idx / 20) * 10);
+        segments.extend(at_level(
+            1008.,
+            &[
+                [x, y],
+                [x + 3., y],
+                [x + 3., y + 3.],
+                [x + 6., y + 3.],
+                [x + 6., y + 6.],
+            ],
+        ));
+    }
+    assert!(segments.len() >= PARALLEL_CURVES_MIN_SEGMENTS);
+    let mut values = vec![1004.; width * height];
+    values[20 * width + 20] = f64::NAN;
+    let (serial_reference, extras, requested) =
+        reference_smooth_paths_serial(&segments, &values, height, width);
+    assert!(extras > 0 && extras < requested);
+    let paths = smooth_paths(&segments, &values, height, width);
+    assert_eq!(paths.len(), 600);
+    let total_vertices: usize = paths.iter().map(|(_, p)| p.len()).sum();
+    assert!(total_vertices <= 2 * segments.len());
+    assert_paths_bit_equal(&paths, &serial_reference);
+    // Re-running must be deterministic bit-for-bit despite randomized map seeding and Rayon.
+    let second = smooth_paths(&segments, &values, height, width);
+    assert_paths_bit_equal(&paths, &second);
+}

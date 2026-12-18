@@ -25,6 +25,7 @@
 //! rounding through [`f64::round_ties_even`], and the signed minute offset
 //! of ``f"{offset:+.0f}"`` (including ``+0`` and ``-0``).
 
+use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -115,6 +116,118 @@ fn surface_wind_uv_kt(
 // Screen-space decluttering (declutter_observations / surface_overlay_layer)
 // ---------------------------------------------------------------------------
 
+#[inline]
+fn within_cell(x: f64, y: f64, old_x: f64, old_y: f64, cell: f64) -> bool {
+    let dx = (x - old_x).abs();
+    dx < cell && {
+        let dy = (y - old_y).abs();
+        dy < cell && dx.hypot(dy) < cell
+    }
+}
+
+struct DeclutterGrid {
+    cols: isize,
+    rows: isize,
+    cell: f64,
+    heads: Vec<u32>,
+    next: Vec<u32>,
+    overflow: Vec<(f64, f64)>,
+}
+
+impl DeclutterGrid {
+    fn try_new(
+        occupied: &[(f64, f64)],
+        width: f64,
+        height: f64,
+        cell: f64,
+        coord_count: usize,
+        limit: usize,
+    ) -> Option<Self> {
+        if coord_count < 64
+            || limit < 8
+            || !width.is_finite()
+            || !height.is_finite()
+            || !cell.is_finite()
+            || cell <= 0.0
+            || ((width / cell) + 3.0) * ((height / cell) + 3.0) > 16_384.0
+        {
+            return None;
+        }
+        let cols = ((width / cell).ceil() as isize).max(1) + 3;
+        let rows = ((height / cell).ceil() as isize).max(1) + 3;
+        let mut grid = Self {
+            cols,
+            rows,
+            cell,
+            heads: vec![u32::MAX; (cols * rows) as usize],
+            next: Vec::with_capacity(occupied.len().saturating_add(limit.min(coord_count))),
+            overflow: Vec::new(),
+        };
+        for &(px, py) in occupied {
+            grid.insert(px, py);
+        }
+        Some(grid)
+    }
+
+    fn cell_of(&self, px: f64, py: f64) -> Option<(isize, isize)> {
+        if !px.is_finite() || !py.is_finite() {
+            return None;
+        }
+        let cx = (px / self.cell).floor() + 1.0;
+        let cy = (py / self.cell).floor() + 1.0;
+        if cx >= 0.0 && cx < self.cols as f64 && cy >= 0.0 && cy < self.rows as f64 {
+            Some((cx as isize, cy as isize))
+        } else {
+            None
+        }
+    }
+
+    fn insert(&mut self, px: f64, py: f64) {
+        let slot = self.next.len() as u32;
+        if let Some((cx, cy)) = self.cell_of(px, py) {
+            let bucket = (cy * self.cols + cx) as usize;
+            self.next.push(self.heads[bucket]);
+            self.heads[bucket] = slot;
+        } else {
+            self.next.push(u32::MAX);
+            self.overflow.push((px, py));
+        }
+    }
+
+    fn has_near(&self, x: f64, y: f64, occupied: &[(f64, f64)]) -> bool {
+        if self
+            .overflow
+            .iter()
+            .any(|&(old_x, old_y)| within_cell(x, y, old_x, old_y, self.cell))
+        {
+            return true;
+        }
+        let Some((cx, cy)) = self.cell_of(x, y) else {
+            return occupied
+                .iter()
+                .any(|&(old_x, old_y)| within_cell(x, y, old_x, old_y, self.cell));
+        };
+        let min_cx = (cx - 1).max(0);
+        let max_cx = (cx + 1).min(self.cols - 1);
+        let min_cy = (cy - 1).max(0);
+        let max_cy = (cy + 1).min(self.rows - 1);
+        for ny in min_cy..=max_cy {
+            let row_base = ny * self.cols;
+            for nx in min_cx..=max_cx {
+                let mut cur = self.heads[(row_base + nx) as usize];
+                while cur != u32::MAX {
+                    let (old_x, old_y) = occupied[cur as usize];
+                    if within_cell(x, y, old_x, old_y, self.cell) {
+                        return true;
+                    }
+                    cur = self.next[cur as usize];
+                }
+            }
+        }
+        false
+    }
+}
+
 /// The pure half of ``declutter_observations``, generalized over the
 /// status-station pass of ``surface_overlay_layer``.
 ///
@@ -146,19 +259,31 @@ pub(crate) fn declutter_indices_core(
     let height = pixel_size.1.max(1) as f64;
     let cell = min_spacing_px.max(MIN_CELL_PX) as f64;
     let limit = max_stations.max(1) as usize;
-    let mut occupied = occupied_px.to_vec();
-    let mut kept: Vec<usize> = Vec::new();
+    let max_keep = limit.min(coords.len());
+    let mut occupied = Vec::with_capacity(occupied_px.len().saturating_add(max_keep));
+    occupied.extend_from_slice(occupied_px);
+    let mut kept: Vec<usize> = Vec::with_capacity(max_keep);
+    let lon_span = (lon1 - lon0).max(1.0e-9);
+    let lat_span = (lat1 - lat0).max(1.0e-9);
+    let mut grid = DeclutterGrid::try_new(&occupied, width, height, cell, coords.len(), limit);
+
     for (index, &(lon, lat)) in coords.iter().enumerate() {
         if !(lon0 <= lon && lon <= lon1 && lat0 <= lat && lat <= lat1) {
             continue;
         }
-        let x = (lon - lon0) / (lon1 - lon0).max(1.0e-9) * width;
-        let y = (lat1 - lat) / (lat1 - lat0).max(1.0e-9) * height;
-        if occupied
-            .iter()
-            .any(|&(old_x, old_y)| (x - old_x).hypot(y - old_y) < cell)
-        {
+        let x = (lon - lon0) / lon_span * width;
+        let y = (lat1 - lat) / lat_span * height;
+        let too_close = match &grid {
+            Some(g) => g.has_near(x, y, &occupied),
+            None => occupied
+                .iter()
+                .any(|&(old_x, old_y)| within_cell(x, y, old_x, old_y, cell)),
+        };
+        if too_close {
             continue;
+        }
+        if let Some(g) = &mut grid {
+            g.insert(x, y);
         }
         occupied.push((x, y));
         kept.push(index);
@@ -263,36 +388,34 @@ fn surface_ring_radii(bounds: (f64, f64, f64, f64), pixel_size: (f64, f64)) -> (
 // Python fixed-point formatting
 // ---------------------------------------------------------------------------
 
-/// Python's ``f"{value:.0f}"``: the nearest integer with ties to even and
-/// Python's signed negative zero (``-0.4`` renders ``-0``).
-fn format_fixed0(value: f64) -> String {
+fn write_fixed0(out: &mut String, value: f64, signed_plus: bool) {
     let rounded = value.round_ties_even();
     let digits = rounded.abs() as i64;
     if rounded.is_sign_negative() {
-        format!("-{digits}")
-    } else {
-        format!("{digits}")
+        out.push('-');
+    } else if signed_plus {
+        out.push('+');
     }
+    let _ = write!(out, "{digits}");
 }
 
-/// Python's ``f"{value:+.0f}"``: like [`format_fixed0`] but always signed --
-/// ``+0`` for a non-negative zero and ``-0`` for a negative one.
-fn format_plus_fixed0(value: f64) -> String {
-    let rounded = value.round_ties_even();
-    let digits = rounded.abs() as i64;
-    if rounded.is_sign_negative() {
-        format!("-{digits}")
-    } else {
-        format!("+{digits}")
-    }
-}
-
-/// Python's ``f"{value:.1f}"``: one decimal place with ties to even, via
-/// the crate's scaled [`f64::round_ties_even`] idiom (exact for the API's
-/// one-decimal readings).
-fn format_fixed1(value: f64) -> String {
+fn write_fixed1(out: &mut String, value: f64) {
     let scaled = (value * 10.0).round_ties_even() / 10.0;
-    format!("{scaled:.1}")
+    let _ = write!(out, "{scaled:.1}");
+}
+
+#[cfg(test)]
+fn format_fixed0(value: f64) -> String {
+    let mut out = String::new();
+    write_fixed0(&mut out, value, false);
+    out
+}
+
+#[cfg(test)]
+fn format_fixed1(value: f64) -> String {
+    let mut out = String::new();
+    write_fixed1(&mut out, value);
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -321,43 +444,61 @@ pub(crate) fn format_observation_text_core(
     wind_gust_kt: Option<f64>,
     stale: bool,
 ) -> String {
-    let temperature = match temp_c {
-        Some(value) if value.is_finite() => format!("{} \u{00b0}C", format_fixed1(value)),
-        _ => "missing".to_string(),
-    };
-    let dewpoint = match dewp_c {
-        Some(value) if value.is_finite() => format!("{} \u{00b0}C", format_fixed1(value)),
-        _ => "missing".to_string(),
-    };
-    let state = wind_state_core(wind_spd_kt, wind_dir_deg);
-    let mut wind = match (state, wind_spd_kt, wind_dir_deg) {
-        ("calm", _, _) => "calm (0 kt)".to_string(),
-        ("direction-missing", Some(speed), _) => {
-            format!("{} kt; direction missing", format_fixed0(speed))
+    let mut description = String::with_capacity(
+        station_id
+            .len()
+            .saturating_add(station_name.len())
+            .saturating_add(observed_display.len())
+            .saturating_add(if stale { 232 } else { 176 }),
+    );
+    description.push_str(station_id);
+    description.push_str(" \u{2014} ");
+    description.push_str(station_name);
+    description.push_str("\nObserved ");
+    description.push_str(observed_display);
+    description.push_str(" (");
+    write_fixed0(&mut description, offset_min, true);
+    description.push_str(" min from requested)\nTemperature ");
+    match temp_c {
+        Some(value) if value.is_finite() => {
+            write_fixed1(&mut description, value);
+            description.push_str(" \u{00b0}C");
         }
-        ("available", Some(speed), Some(direction)) => format!(
-            "{}\u{00b0} at {} kt",
-            format_fixed0(direction),
-            format_fixed0(speed)
-        ),
-        _ => "missing (not calm)".to_string(),
-    };
+        _ => description.push_str("missing"),
+    }
+    description.push_str("; dewpoint ");
+    match dewp_c {
+        Some(value) if value.is_finite() => {
+            write_fixed1(&mut description, value);
+            description.push_str(" \u{00b0}C");
+        }
+        _ => description.push_str("missing"),
+    }
+    description.push_str("; wind ");
+    let state = wind_state_core(wind_spd_kt, wind_dir_deg);
+    match (state, wind_spd_kt, wind_dir_deg) {
+        ("calm", _, _) => description.push_str("calm (0 kt)"),
+        ("direction-missing", Some(speed), _) => {
+            write_fixed0(&mut description, speed, false);
+            description.push_str(" kt; direction missing");
+        }
+        ("available", Some(speed), Some(direction)) => {
+            write_fixed0(&mut description, direction, false);
+            description.push_str("\u{00b0} at ");
+            write_fixed0(&mut description, speed, false);
+            description.push_str(" kt");
+        }
+        _ => description.push_str("missing (not calm)"),
+    }
     // The gust reached neither the plot nor this description before: it is
     // the one reading that distinguishes a benign surface wind from an
     // outflow-driven one, so it appends after whichever state applies.
     if let Some(gust) = wind_gust_kt.filter(|gust| gust.is_finite()) {
-        wind.push_str(&format!(", gusting {} kt", format_fixed0(gust)));
+        description.push_str(", gusting ");
+        write_fixed0(&mut description, gust, false);
+        description.push_str(" kt");
     }
-    let mut description = String::new();
-    description.push_str(&format!("{station_id} \u{2014} {station_name}\n"));
-    description.push_str(&format!(
-        "Observed {observed_display} ({} min from requested)\n",
-        format_plus_fixed0(offset_min),
-    ));
-    description.push_str(&format!(
-        "Temperature {temperature}; dewpoint {dewpoint}; wind {wind}\n"
-    ));
-    description.push_str("Source: NOAA/NWS API station observation");
+    description.push_str("\nSource: NOAA/NWS API station observation");
     if stale {
         description.push_str("\nStale/mismatched: more than 30 minutes from requested time");
     }
@@ -385,22 +526,24 @@ pub(crate) fn format_subtitle_core(
     failed_count: i64,
     unqueried_count: i64,
 ) -> String {
-    let mut subtitle = format!(
+    let mut subtitle = String::with_capacity(requested_display.len().saturating_add(192));
+    let _ = write!(
+        subtitle,
         "{shown_count} displayed / {matched_count} time-matched / \
          {discovered_count} nearby stations \u{00b7} {queried_count} queried \
          \u{00b7} requested {requested_display}"
     );
     if stale_count != 0 {
-        subtitle.push_str(&format!(" \u{00b7} {stale_count} stale/mismatched"));
+        let _ = write!(subtitle, " \u{00b7} {stale_count} stale/mismatched");
     }
     if no_match_count != 0 {
-        subtitle.push_str(&format!(" \u{00b7} {no_match_count} no observation"));
+        let _ = write!(subtitle, " \u{00b7} {no_match_count} no observation");
     }
     if failed_count != 0 {
-        subtitle.push_str(&format!(" \u{00b7} {failed_count} query failed"));
+        let _ = write!(subtitle, " \u{00b7} {failed_count} query failed");
     }
     if unqueried_count != 0 {
-        subtitle.push_str(&format!(" \u{00b7} {unqueried_count} not queried"));
+        let _ = write!(subtitle, " \u{00b7} {unqueried_count} not queried");
     }
     subtitle
 }
@@ -871,5 +1014,88 @@ mod tests {
         let error = write_csv_core(Path::new(".."), &[]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(error.to_string(), "CSV output needs a filename");
+    }
+
+    #[test]
+    fn declutter_grid_matches_linear_across_boundaries_and_overflow_occupancy() {
+        let coords: Vec<(f64, f64)> = (0..300usize)
+            .map(|i| {
+                (
+                    -105.0 + ((i * 53) % 200) as f64 * 0.1,
+                    30.0 + ((i * 37) % 150) as f64 * 0.1,
+                )
+            })
+            .collect();
+        let seeded = vec![
+            (-100.0, 20.0),
+            (-15.0, 360.0),
+            (1300.0, 400.0),
+            (640.0, 360.0),
+            (f64::NAN, 0.0),
+        ];
+        let (kept_grid, occ_grid) = declutter_indices_core(
+            &coords,
+            (-105.0, -85.0, 30.0, 45.0),
+            (1280, 720),
+            24,
+            120,
+            &seeded,
+        );
+        // Brute-force check for identical seeded points & degenerate span fallback.
+        let mut expected_occ = seeded.clone();
+        let mut expected_kept = Vec::new();
+        for (idx, &(lon, lat)) in coords.iter().enumerate() {
+            if !((-105.0..=-85.0).contains(&lon) && (30.0..=45.0).contains(&lat)) {
+                continue;
+            }
+            let x = (lon - (-105.0)) / 20.0 * 1280.0;
+            let y = (45.0 - lat) / 15.0 * 720.0;
+            if expected_occ
+                .iter()
+                .any(|&(ox, oy)| (x - ox).hypot(y - oy) < 24.0)
+            {
+                continue;
+            }
+            expected_occ.push((x, y));
+            expected_kept.push(idx);
+            if expected_kept.len() >= 120 {
+                break;
+            }
+        }
+        assert_eq!(kept_grid, expected_kept);
+        assert_eq!(occ_grid.len(), expected_occ.len());
+        for (&(ax, ay), &(ex, ey)) in occ_grid.iter().zip(&expected_occ) {
+            assert_eq!((ax.to_bits(), ay.to_bits()), (ex.to_bits(), ey.to_bits()));
+        }
+
+        // Binade-boundary regression test for DeclutterGrid::cell_of.
+        let mut binade_coords = vec![(45.99999999999999, 200.0)];
+        for i in 0..70usize {
+            binade_coords.push((100.0 + (i % 7) as f64 * 50.0, 50.0 + (i / 7) as f64 * 25.0));
+        }
+        let binade_seeded = [(-3.064215547965432e-15, 100.0)];
+        let (kept_b, _) = declutter_indices_core(
+            &binade_coords,
+            (0.0, 460.0, 0.0, 300.0),
+            (460, 300),
+            46,
+            64,
+            &binade_seeded,
+        );
+        assert!(
+            !kept_b.contains(&0),
+            "grid must match linear scan and reject (45.99999999999999, 100.0) within 46 px of (-3.064e-15, 100.0)"
+        );
+
+        // Zero/huge pixel sizes bypass the bounded grid cleanly.
+        let (deg_kept, _) = declutter_indices_core(
+            &coords[..70],
+            (-96.0, -96.0, 35.0, 35.0),
+            (500_000, 500_000),
+            10,
+            20,
+            &[],
+        );
+        assert!(deg_kept.len() <= 1);
     }
 }

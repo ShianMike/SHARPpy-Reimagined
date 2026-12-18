@@ -1,9 +1,10 @@
 //! Bounded ODIM 2.0–2.4 single-site reflectivity sweeps.
 
+use crate::format_rfc3339_utc;
 use crate::polar_radar::{Radial, Sweep};
 use crate::radar_sites::RadarSite;
 use hdf5_reader::{group::Group, ByteOrder, Datatype, Hdf5File, OpenOptions};
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use time::{format_description::well_known::Rfc3339, Date, Month, OffsetDateTime, Time};
 
 type AngleBounds = (Vec<f64>, Vec<f64>);
 
@@ -26,28 +27,68 @@ fn number(group: &Group, name: &str) -> Result<f64, String> {
     }
 }
 
-fn time(group: &Group, prefix: &str) -> Result<OffsetDateTime, String> {
-    let date = text(group, &format!("{prefix}date"))?;
-    let clock = text(group, &format!("{prefix}time"))?;
-    if date.len() != 8
-        || clock.len() != 6
-        || !date
-            .bytes()
-            .chain(clock.bytes())
-            .all(|b| b.is_ascii_digit())
+#[inline]
+fn parse_2_digits(bytes: &[u8]) -> Option<u8> {
+    let [d0, d1] = bytes else {
+        return None;
+    };
+    if !d0.is_ascii_digit() || !d1.is_ascii_digit() {
+        return None;
+    }
+    Some((d0 - b'0') * 10 + (d1 - b'0'))
+}
+
+#[inline]
+fn parse_4_digits(bytes: &[u8]) -> Option<u16> {
+    let [d0, d1, d2, d3] = bytes else {
+        return None;
+    };
+    if !d0.is_ascii_digit() || !d1.is_ascii_digit() || !d2.is_ascii_digit() || !d3.is_ascii_digit()
     {
+        return None;
+    }
+    Some(
+        u16::from(d0 - b'0') * 1000
+            + u16::from(d1 - b'0') * 100
+            + u16::from(d2 - b'0') * 10
+            + u16::from(d3 - b'0'),
+    )
+}
+
+fn parse_odim_datetime(date: &str, clock: &str) -> Result<OffsetDateTime, String> {
+    let db = date.as_bytes();
+    let cb = clock.as_bytes();
+    if db.len() != 8 || cb.len() != 6 {
         return Err("Invalid ODIM scan time".into());
     }
-    let stamp = format!(
-        "{}-{}-{}T{}:{}:{}Z",
-        &date[0..4],
-        &date[4..6],
-        &date[6..8],
-        &clock[0..2],
-        &clock[2..4],
-        &clock[4..6]
-    );
-    OffsetDateTime::parse(&stamp, &Rfc3339).map_err(|e| e.to_string())
+    let year = parse_4_digits(&db[0..4]).ok_or_else(|| "Invalid ODIM scan time".to_owned())? as i32;
+    let month_num = parse_2_digits(&db[4..6]).ok_or_else(|| "Invalid ODIM scan time".to_owned())?;
+    let day = parse_2_digits(&db[6..8]).ok_or_else(|| "Invalid ODIM scan time".to_owned())?;
+    let hour = parse_2_digits(&cb[0..2]).ok_or_else(|| "Invalid ODIM scan time".to_owned())?;
+    let minute = parse_2_digits(&cb[2..4]).ok_or_else(|| "Invalid ODIM scan time".to_owned())?;
+    let second = parse_2_digits(&cb[4..6]).ok_or_else(|| "Invalid ODIM scan time".to_owned())?;
+    if second == 60 {
+        let stamp = format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &date[0..4],
+            &date[4..6],
+            &date[6..8],
+            &clock[0..2],
+            &clock[2..4],
+            &clock[4..6]
+        );
+        return OffsetDateTime::parse(&stamp, &Rfc3339).map_err(|e| e.to_string());
+    }
+    let month = Month::try_from(month_num).map_err(|e| e.to_string())?;
+    let date = Date::from_calendar_date(year, month, day).map_err(|e| e.to_string())?;
+    let clock = Time::from_hms(hour, minute, second).map_err(|e| e.to_string())?;
+    Ok(OffsetDateTime::new_utc(date, clock))
+}
+
+fn time(group: &Group, date_attr: &str, time_attr: &str) -> Result<OffsetDateTime, String> {
+    let date = text(group, date_attr)?;
+    let clock = text(group, time_attr)?;
+    parse_odim_datetime(&date, &clock)
 }
 
 fn index(name: &str, prefix: &str) -> Option<usize> {
@@ -61,9 +102,149 @@ fn index(name: &str, prefix: &str) -> Option<usize> {
         .filter(|n| (1..=64).contains(n))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NumericKind {
+    U8,
+    I8,
+    U16Le,
+    U16Be,
+    I16Le,
+    I16Be,
+    F32Le,
+    F32Be,
+    F64Le,
+    F64Be,
+}
+
+impl NumericKind {
+    #[inline]
+    fn elem_size(self) -> usize {
+        match self {
+            Self::U8 | Self::I8 => 1,
+            Self::U16Le | Self::U16Be | Self::I16Le | Self::I16Be => 2,
+            Self::F32Le | Self::F32Be => 4,
+            Self::F64Le | Self::F64Be => 8,
+        }
+    }
+}
+
 enum Samples<'a> {
-    Bytes { codes: &'a [u8], levels: Vec<f32> },
-    Numeric(Vec<f64>),
+    Bytes {
+        codes: &'a [u8],
+        levels: Box<[f32; 256]>,
+    },
+    Stream {
+        raw: &'a [u8],
+        kind: NumericKind,
+    },
+}
+
+impl<'a> Samples<'a> {
+    fn decode_ray(
+        &self,
+        row: usize,
+        nbins: usize,
+        calibrate: impl Fn(f64) -> Option<f32>,
+    ) -> Result<Vec<f32>, &'static str> {
+        match self {
+            Self::Bytes { codes, levels } => {
+                let start = row * nbins;
+                Ok(codes[start..start + nbins]
+                    .iter()
+                    .map(|&byte| levels[usize::from(byte)])
+                    .collect())
+            }
+            Self::Stream { raw, kind } => {
+                let step = kind.elem_size();
+                let start = row * nbins * step;
+                let slice = &raw[start..start + nbins * step];
+                let mut out = Vec::with_capacity(nbins);
+                match *kind {
+                    NumericKind::U8 => {
+                        for &b in slice {
+                            out.push(
+                                calibrate(f64::from(b))
+                                    .ok_or("Unsupported ODIM reflectivity calibration")?,
+                            );
+                        }
+                    }
+                    NumericKind::I8 => {
+                        for &b in slice {
+                            out.push(
+                                calibrate(f64::from(b as i8))
+                                    .ok_or("Unsupported ODIM reflectivity calibration")?,
+                            );
+                        }
+                    }
+                    NumericKind::U16Le => {
+                        for &bytes in slice.as_chunks::<2>().0 {
+                            out.push(
+                                calibrate(f64::from(u16::from_le_bytes(bytes)))
+                                    .ok_or("Unsupported ODIM reflectivity calibration")?,
+                            );
+                        }
+                    }
+                    NumericKind::U16Be => {
+                        for &bytes in slice.as_chunks::<2>().0 {
+                            out.push(
+                                calibrate(f64::from(u16::from_be_bytes(bytes)))
+                                    .ok_or("Unsupported ODIM reflectivity calibration")?,
+                            );
+                        }
+                    }
+                    NumericKind::I16Le => {
+                        for &bytes in slice.as_chunks::<2>().0 {
+                            out.push(
+                                calibrate(f64::from(i16::from_le_bytes(bytes)))
+                                    .ok_or("Unsupported ODIM reflectivity calibration")?,
+                            );
+                        }
+                    }
+                    NumericKind::I16Be => {
+                        for &bytes in slice.as_chunks::<2>().0 {
+                            out.push(
+                                calibrate(f64::from(i16::from_be_bytes(bytes)))
+                                    .ok_or("Unsupported ODIM reflectivity calibration")?,
+                            );
+                        }
+                    }
+                    NumericKind::F32Le => {
+                        for &bytes in slice.as_chunks::<4>().0 {
+                            out.push(
+                                calibrate(f64::from(f32::from_le_bytes(bytes)))
+                                    .ok_or("Unsupported ODIM reflectivity calibration")?,
+                            );
+                        }
+                    }
+                    NumericKind::F32Be => {
+                        for &bytes in slice.as_chunks::<4>().0 {
+                            out.push(
+                                calibrate(f64::from(f32::from_be_bytes(bytes)))
+                                    .ok_or("Unsupported ODIM reflectivity calibration")?,
+                            );
+                        }
+                    }
+                    NumericKind::F64Le => {
+                        for &bytes in slice.as_chunks::<8>().0 {
+                            out.push(
+                                calibrate(f64::from_le_bytes(bytes))
+                                    .ok_or("Unsupported ODIM reflectivity calibration")?,
+                            );
+                        }
+                    }
+                    NumericKind::F64Be => {
+                        for &bytes in slice.as_chunks::<8>().0 {
+                            out.push(
+                                calibrate(f64::from_be_bytes(bytes))
+                                    .ok_or("Unsupported ODIM reflectivity calibration")?,
+                            );
+                        }
+                    }
+                }
+                Ok(out)
+            }
+        }
+    }
 }
 
 fn read_samples<'a>(
@@ -72,87 +253,72 @@ fn read_samples<'a>(
     expected: usize,
     calibrate: impl Fn(f64) -> Option<f32>,
 ) -> Result<Samples<'a>, String> {
-    let values = match *dtype {
+    let kind = match *dtype {
         Datatype::FixedPoint {
             size: 1, signed, ..
         } if raw.len() == expected => {
-            let code = |byte: u8| {
-                if signed {
+            let mut levels = [0.0_f32; 256];
+            let mut all_valid = true;
+            for byte in 0..=u8::MAX {
+                let code = if signed {
                     f64::from(byte as i8)
                 } else {
                     f64::from(byte)
+                };
+                if let Some(val) = calibrate(code) {
+                    levels[usize::from(byte)] = val;
+                } else {
+                    all_valid = false;
+                    break;
                 }
-            };
-            let levels = (0..=u8::MAX)
-                .map(code)
-                .map(calibrate)
-                .collect::<Option<Vec<_>>>();
-            if let Some(levels) = levels {
-                return Ok(Samples::Bytes { codes: raw, levels });
+            }
+            if all_valid {
+                return Ok(Samples::Bytes {
+                    codes: raw,
+                    levels: Box::new(levels),
+                });
             }
             // Only codes present in the scan can cause a calibration error.
             // Keep per-ray validation order for partially valid tables.
-            raw.iter().copied().map(code).collect()
+            if signed {
+                NumericKind::I8
+            } else {
+                NumericKind::U8
+            }
         }
         Datatype::FixedPoint {
             size: 2,
             signed: false,
             byte_order,
-        } if raw.len() == expected * 2 => raw
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&bytes| {
-                f64::from(match byte_order {
-                    ByteOrder::LittleEndian => u16::from_le_bytes(bytes),
-                    ByteOrder::BigEndian => u16::from_be_bytes(bytes),
-                })
-            })
-            .collect(),
+        } if expected.checked_mul(2) == Some(raw.len()) => match byte_order {
+            ByteOrder::LittleEndian => NumericKind::U16Le,
+            ByteOrder::BigEndian => NumericKind::U16Be,
+        },
         Datatype::FixedPoint {
             size: 2,
             signed: true,
             byte_order,
-        } if raw.len() == expected * 2 => raw
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&bytes| {
-                f64::from(match byte_order {
-                    ByteOrder::LittleEndian => i16::from_le_bytes(bytes),
-                    ByteOrder::BigEndian => i16::from_be_bytes(bytes),
-                })
-            })
-            .collect(),
+        } if expected.checked_mul(2) == Some(raw.len()) => match byte_order {
+            ByteOrder::LittleEndian => NumericKind::I16Le,
+            ByteOrder::BigEndian => NumericKind::I16Be,
+        },
         Datatype::FloatingPoint {
             size: 4,
             byte_order,
-        } if raw.len() == expected * 4 => raw
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|&bytes| {
-                f64::from(match byte_order {
-                    ByteOrder::LittleEndian => f32::from_le_bytes(bytes),
-                    ByteOrder::BigEndian => f32::from_be_bytes(bytes),
-                })
-            })
-            .collect(),
+        } if expected.checked_mul(4) == Some(raw.len()) => match byte_order {
+            ByteOrder::LittleEndian => NumericKind::F32Le,
+            ByteOrder::BigEndian => NumericKind::F32Be,
+        },
         Datatype::FloatingPoint {
             size: 8,
             byte_order,
-        } if raw.len() == expected * 8 => raw
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|&bytes| match byte_order {
-                ByteOrder::LittleEndian => f64::from_le_bytes(bytes),
-                ByteOrder::BigEndian => f64::from_be_bytes(bytes),
-            })
-            .collect(),
+        } if expected.checked_mul(8) == Some(raw.len()) => match byte_order {
+            ByteOrder::LittleEndian => NumericKind::F64Le,
+            ByteOrder::BigEndian => NumericKind::F64Be,
+        },
         _ => return Err("Unsupported ODIM reflectivity array".into()),
     };
-    Ok(Samples::Numeric(values))
+    Ok(Samples::Stream { raw, kind })
 }
 
 pub(super) fn decode(
@@ -215,21 +381,19 @@ pub(super) fn decode(
     {
         return Err("ODIM site coordinates differ from the catalogue".into());
     }
-    let (groups, _) = file
-        .root_group()
-        .and_then(|g| g.member_names())
-        .map_err(|e| e.to_string())?;
+    let root = file.root_group().map_err(|e| e.to_string())?;
+    let (groups, _) = root.member_names().map_err(|e| e.to_string())?;
     let mut candidates = Vec::new();
     for name in groups {
         if index(&name, "dataset").is_none() {
             continue;
         }
-        let group = file.group(&format!("/{name}")).map_err(|e| e.to_string())?;
-        let where_ = group.group("where").map_err(|e| e.to_string())?;
-        let angle = number(&where_, "elangle")?;
+        let group = root.group(&name).map_err(|e| e.to_string())?;
+        let geometry = group.group("where").map_err(|e| e.to_string())?;
+        let angle = number(&geometry, "elangle")?;
         let what = group.group("what").map_err(|e| e.to_string())?;
-        let start = time(&what, "start")?;
-        let end = time(&what, "end")?;
+        let start = time(&what, "startdate", "starttime")?;
+        let end = time(&what, "enddate", "endtime")?;
         if !(0.0..=30.0).contains(&angle) || end < start || end > target || end < target - max_age {
             continue;
         }
@@ -238,19 +402,25 @@ pub(super) fn decode(
             if index(&field, "data").is_none() {
                 continue;
             }
-            let data = group.group(&field).map_err(|e| e.to_string())?;
-            if text(&data.group("what").map_err(|e| e.to_string())?, "quantity")? == "DBZH" {
-                candidates.push((angle, end, name.clone(), field));
+            let data_group = group.group(&field).map_err(|e| e.to_string())?;
+            let calibration = data_group.group("what").map_err(|e| e.to_string())?;
+            if text(&calibration, "quantity")? == "DBZH" {
+                candidates.push((
+                    angle,
+                    end,
+                    group.clone(),
+                    geometry.clone(),
+                    data_group,
+                    calibration,
+                ));
             }
         }
     }
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-    let (_, end, name, field) = candidates.first().ok_or("No recent ODIM DBZH sweep")?;
-    let group = file.group(&format!("/{name}")).map_err(|e| e.to_string())?;
-    let geometry = group.group("where").map_err(|e| e.to_string())?;
-    let angle = number(&geometry, "elangle")?;
-    let nrays = number(&geometry, "nrays")?;
-    let nbins = number(&geometry, "nbins")?;
+    let &(angle, end, ref group, ref geometry, ref data_group, ref calibration) =
+        candidates.first().ok_or("No recent ODIM DBZH sweep")?;
+    let nrays = number(geometry, "nrays")?;
+    let nbins = number(geometry, "nbins")?;
     if nrays.fract() != 0.0
         || nbins.fract() != 0.0
         || !(1.0..=1440.0).contains(&nrays)
@@ -259,18 +429,16 @@ pub(super) fn decode(
         return Err("Unsupported ODIM scan dimensions".into());
     }
     let (nrays, nbins) = (nrays as usize, nbins as usize);
-    let spacing = number(&geometry, "rscale")?;
-    let first = number(&geometry, "rstart")? * rstart_scale + spacing / 2.0;
+    let spacing = number(geometry, "rscale")?;
+    let first = number(geometry, "rstart")? * rstart_scale + spacing / 2.0;
     if spacing <= 0.0 || first < 0.0 || first + spacing * nbins as f64 > 500_000.0 {
         return Err("Unsupported ODIM range geometry".into());
     }
-    let data_group = group.group(field).map_err(|e| e.to_string())?;
-    let calibration = data_group.group("what").map_err(|e| e.to_string())?;
     let (gain, offset, nodata, undetect) = (
-        number(&calibration, "gain")?,
-        number(&calibration, "offset")?,
-        number(&calibration, "nodata")?,
-        number(&calibration, "undetect")?,
+        number(calibration, "gain")?,
+        number(calibration, "offset")?,
+        number(calibration, "nodata")?,
+        number(calibration, "undetect")?,
     );
     if gain <= 0.0 || !offset.is_finite() || !nodata.is_finite() || !undetect.is_finite() {
         return Err("Unsupported ODIM reflectivity calibration".into());
@@ -385,19 +553,7 @@ pub(super) fn decode(
         {
             return Err("Invalid ODIM ray geometry".into());
         }
-        let bins = row * nbins..(row + 1) * nbins;
-        let values = match &samples {
-            Samples::Bytes { codes, levels } => codes[bins]
-                .iter()
-                .map(|&byte| levels[usize::from(byte)])
-                .collect(),
-            Samples::Numeric(codes) => codes[bins]
-                .iter()
-                .copied()
-                .map(calibrate)
-                .collect::<Option<Vec<_>>>()
-                .ok_or("Unsupported ODIM reflectivity calibration")?,
-        };
+        let values = samples.decode_ray(row, nbins, calibrate)?;
         radials.push(Radial {
             azimuth: (start + width / 2.0).rem_euclid(360.0),
             width,
@@ -407,10 +563,17 @@ pub(super) fn decode(
             values,
         });
     }
-    radials.sort_by(|a, b| a.azimuth.total_cmp(&b.azimuth));
+    if !radials.is_sorted_by(|a, b| a.azimuth.total_cmp(&b.azimuth).is_le()) {
+        radials.sort_by(|a, b| a.azimuth.total_cmp(&b.azimuth));
+    }
+    let valid_time = if end.nanosecond() == 0 {
+        format_rfc3339_utc(end)
+    } else {
+        end.format(&Rfc3339).map_err(|e| e.to_string())?
+    };
     Ok(Sweep {
         site_id: site.id.clone(),
-        valid_time: end.format(&Rfc3339).map_err(|e| e.to_string())?,
+        valid_time,
         elevation_angle: angle,
         radials,
     })
@@ -465,9 +628,183 @@ mod sample_tests {
             byte_order: ByteOrder::LittleEndian,
         };
         let calibrate = |code: f64| (code <= 120.).then_some(code as f32);
-        let Samples::Numeric(codes) = read_samples(&dtype, &[3, 120], 2, calibrate).unwrap() else {
-            panic!("expected per-ray checks")
+        let samples = read_samples(&dtype, &[3, 120], 2, calibrate).unwrap();
+        assert!(matches!(
+            samples,
+            Samples::Stream {
+                kind: NumericKind::U8,
+                ..
+            }
+        ));
+        assert_eq!(samples.decode_ray(0, 2, calibrate).unwrap(), [3., 120.]);
+        let bad = read_samples(&dtype, &[3, 121], 2, calibrate).unwrap();
+        assert_eq!(
+            bad.decode_ray(0, 2, calibrate).unwrap_err(),
+            "Unsupported ODIM reflectivity calibration"
+        );
+    }
+
+    #[test]
+    fn streams_multi_byte_integer_and_float_rays_and_validates_timestamps() {
+        let calibrate = |code: f64| {
+            if !code.is_finite() || code == 65535.0 || code == 0.0 {
+                return Some(f32::NAN);
+            }
+            let val = (code * 0.1 - 32.0) as f32;
+            (-100.0..=120.0).contains(&val).then_some(val)
         };
-        assert_eq!(codes, [3., 120.]);
+        // u16 LE & BE
+        let u16_vals = [0_u16, 65535, 500, 1520];
+        for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {
+            let mut raw = Vec::new();
+            for v in u16_vals {
+                raw.extend_from_slice(&match order {
+                    ByteOrder::LittleEndian => v.to_le_bytes(),
+                    ByteOrder::BigEndian => v.to_be_bytes(),
+                });
+            }
+            let dtype = Datatype::FixedPoint {
+                size: 2,
+                signed: false,
+                byte_order: order,
+            };
+            let samples = read_samples(&dtype, &raw, 4, calibrate).unwrap();
+            let ray0 = samples.decode_ray(0, 2, calibrate).unwrap();
+            let ray1 = samples.decode_ray(1, 2, calibrate).unwrap();
+            assert!(ray0[0].is_nan() && ray0[1].is_nan());
+            assert_eq!(ray1, [18.0, 120.0]);
+            assert!(read_samples(&dtype, &raw[..6], 4, calibrate).is_err());
+        }
+
+        // i16, f32, f64
+        let i16_raw: Vec<u8> = [-100_i16, 420]
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        let i16_samples = read_samples(
+            &Datatype::FixedPoint {
+                size: 2,
+                signed: true,
+                byte_order: ByteOrder::LittleEndian,
+            },
+            &i16_raw,
+            2,
+            calibrate,
+        )
+        .unwrap();
+        assert_eq!(
+            i16_samples.decode_ray(0, 2, calibrate).unwrap(),
+            [-42.0, 10.0]
+        );
+
+        let f32_raw: Vec<u8> = [f32::NAN, 500.0_f32]
+            .into_iter()
+            .flat_map(f32::to_be_bytes)
+            .collect();
+        let f32_samples = read_samples(
+            &Datatype::FloatingPoint {
+                size: 4,
+                byte_order: ByteOrder::BigEndian,
+            },
+            &f32_raw,
+            2,
+            calibrate,
+        )
+        .unwrap();
+        let f32_out = f32_samples.decode_ray(0, 2, calibrate).unwrap();
+        assert!(f32_out[0].is_nan() && f32_out[1] == 18.0);
+
+        let f64_raw: Vec<u8> = [500.0_f64, 2000.0_f64]
+            .into_iter()
+            .flat_map(f64::to_le_bytes)
+            .collect();
+        let f64_samples = read_samples(
+            &Datatype::FloatingPoint {
+                size: 8,
+                byte_order: ByteOrder::LittleEndian,
+            },
+            &f64_raw,
+            2,
+            calibrate,
+        )
+        .unwrap();
+        assert!(f64_samples.decode_ray(0, 2, calibrate).is_err());
+
+        assert!(parse_odim_datetime("20240229", "235959").is_ok());
+        for (d, t) in [
+            ("20260229", "120000"),
+            ("20261301", "120000"),
+            ("20261120", "235960"),
+            ("20261120", "240000"),
+            ("2026112a", "120000"),
+        ] {
+            assert!(parse_odim_datetime(d, t).is_err(), "{d} {t}");
+        }
+    }
+
+    #[test]
+    fn decodes_month_end_leap_second_odim_sweep_with_rfc3339_parity() {
+        let base_start = OffsetDateTime::parse("2016-12-31T23:59:59Z", &Rfc3339).unwrap();
+        let base_end = OffsetDateTime::parse("2016-12-31T23:59:60Z", &Rfc3339).unwrap();
+        assert_eq!(
+            parse_odim_datetime("20161231", "235959").unwrap(),
+            base_start
+        );
+        assert_eq!(parse_odim_datetime("20161231", "235960").unwrap(), base_end);
+        assert!(base_end > base_start);
+        assert!(parse_odim_datetime("20261120", "235960").is_err());
+
+        let mut bytes = include_bytes!("../../resources/opera_fianj_20261109_0345.h5").to_vec();
+        let mut date_hits = 0usize;
+        let mut pos = 0usize;
+        while let Some(rel) = bytes[pos..].windows(8).position(|w| w == b"20261109") {
+            let idx = pos + rel;
+            bytes[idx..idx + 8].copy_from_slice(b"20161231");
+            date_hits += 1;
+            pos = idx + 8;
+        }
+        assert_eq!(date_hits, 3);
+        let start_idx = bytes
+            .windows(6)
+            .position(|w| w == b"034504")
+            .expect("starttime attribute");
+        bytes[start_idx..start_idx + 6].copy_from_slice(b"235959");
+        let end_idx = bytes
+            .windows(6)
+            .position(|w| w == b"034527")
+            .expect("endtime attribute");
+        bytes[end_idx..end_idx + 6].copy_from_slice(b"235960");
+
+        let station = RadarSite {
+            id: "0-246-0-fianj".into(),
+            lat: 60.903870,
+            lon: 27.108060,
+            half_span_deg: 0.0,
+            products: vec!["reflectivity".into()],
+            name: None,
+            country: None,
+            wmo: None,
+            provider: Some("OPERA".into()),
+        };
+        let target = OffsetDateTime::parse("2017-01-01T00:00:30Z", &Rfc3339).unwrap();
+        let sweep = decode(&bytes, &station, target, time::Duration::minutes(10)).unwrap();
+        let expected_valid_time = base_end.format(&Rfc3339).unwrap();
+        assert_eq!(sweep.valid_time, expected_valid_time);
+        assert_eq!(sweep.valid_time, "2016-12-31T23:59:59.999999999Z");
+
+        let mut pos = 0usize;
+        while let Some(rel) = bytes[pos..].windows(8).position(|w| w == b"20161231") {
+            let idx = pos + rel;
+            bytes[idx..idx + 8].copy_from_slice(b"20261120");
+            pos = idx + 8;
+        }
+        let non_month_end_target = OffsetDateTime::parse("2026-11-21T00:00:30Z", &Rfc3339).unwrap();
+        assert!(decode(
+            &bytes,
+            &station,
+            non_month_end_target,
+            time::Duration::minutes(10)
+        )
+        .is_err());
     }
 }

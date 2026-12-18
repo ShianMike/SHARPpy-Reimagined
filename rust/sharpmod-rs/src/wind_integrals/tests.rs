@@ -43,6 +43,25 @@ fn helicity_retains_signed_cross_products_and_knots_conversion() {
 }
 
 #[test]
+fn helicity_handles_sublevel_thin_layers_without_interior_levels() {
+    let pressure = [1000.0_f64, 800.0, 600.0, 400.0];
+    let logp = pressure.map(f64::log10);
+    let u = [10.0, 25.0, 40.0, 60.0];
+    let v = [5.0, 35.0, 30.0, 40.0];
+    let winds = PressureWinds::new(&logp, &u, &v).unwrap();
+    let values = winds
+        .helicity(&pressure, &u, &v, [900.0, 850.0], [0.0; 2])
+        .unwrap();
+    let lower = winds.components(900.0);
+    let upper = winds.components(850.0);
+    let factor = 1.943_844_492_440_604_6_f64.powi(2);
+    let area = (upper[0] * lower[1] - lower[0] * upper[1]) / factor;
+    for (actual, expected) in values.into_iter().zip([area, area.max(0.0), area.min(0.0)]) {
+        assert!((actual - expected).abs() < 1e-12);
+    }
+}
+
+#[test]
 fn wind_integral_bindings_match_existing_python_sampling_and_masks() {
     let _backend = crate::lock_python_backend_test();
     Python::initialize();

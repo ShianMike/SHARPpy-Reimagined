@@ -2,6 +2,7 @@
 
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use rayon::prelude::*;
+use std::sync::OnceLock;
 use time::{OffsetDateTime, UtcOffset};
 
 pub const RDPS_WIDTH: usize = 1140;
@@ -188,17 +189,20 @@ pub fn hrdps_domain_outline_points(samples_per_edge: usize) -> Vec<(f64, f64)> {
 }
 
 pub fn hrdps_domain_bounds_tuple() -> (f64, f64, f64, f64) {
-    let mut west = f64::INFINITY;
-    let mut east = f64::NEG_INFINITY;
-    let mut south = f64::INFINITY;
-    let mut north = f64::NEG_INFINITY;
-    for (lon, lat) in hrdps_domain_outline_points(128) {
-        west = west.min(lon);
-        east = east.max(lon);
-        south = south.min(lat);
-        north = north.max(lat);
-    }
-    (west, east, south, north)
+    static HRDPS_DOMAIN_BOUNDS: OnceLock<(f64, f64, f64, f64)> = OnceLock::new();
+    *HRDPS_DOMAIN_BOUNDS.get_or_init(|| {
+        let mut west = f64::INFINITY;
+        let mut east = f64::NEG_INFINITY;
+        let mut south = f64::INFINITY;
+        let mut north = f64::NEG_INFINITY;
+        for (lon, lat) in hrdps_domain_outline_points(128) {
+            west = west.min(lon);
+            east = east.max(lon);
+            south = south.min(lat);
+            north = north.max(lat);
+        }
+        (west, east, south, north)
+    })
 }
 
 #[pyfunction]
@@ -374,5 +378,35 @@ mod tests {
         assert!(outline
             .iter()
             .all(|(lon, lat)| (-180.0..=180.0).contains(lon) && (-90.0..=90.0).contains(lat)));
+    }
+
+    #[test]
+    fn cached_hrdps_domain_bounds_matches_uncached_outline_extrema_bit_for_bit() {
+        let mut west = f64::INFINITY;
+        let mut east = f64::NEG_INFINITY;
+        let mut south = f64::INFINITY;
+        let mut north = f64::NEG_INFINITY;
+        for (lon, lat) in hrdps_domain_outline_points(128) {
+            west = west.min(lon);
+            east = east.max(lon);
+            south = south.min(lat);
+            north = north.max(lat);
+        }
+        for cached in [hrdps_domain_bounds_tuple(), hrdps_domain_bounds_tuple()] {
+            assert_eq!(
+                (
+                    cached.0.to_bits(),
+                    cached.1.to_bits(),
+                    cached.2.to_bits(),
+                    cached.3.to_bits()
+                ),
+                (
+                    west.to_bits(),
+                    east.to_bits(),
+                    south.to_bits(),
+                    north.to_bits()
+                )
+            );
+        }
     }
 }

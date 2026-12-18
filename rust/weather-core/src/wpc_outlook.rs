@@ -1,15 +1,18 @@
 //! WPC Excessive Rainfall Outlook (ERO) Day 1-3 GeoJSON & discussion client.
 
 use crate::format_rfc3339_utc;
+use crate::geojson_stream::skip::{IntOrText, IntOrTextSeed, MaybeStringSeed, ValidatedSkipSeed};
+use crate::geojson_stream::{stream_feature_collection, FeatureProperties};
 use crate::outlook_discussion::{
     parse_wpc_ero_page, parse_wpc_qpferd, OutlookDiscussion, ParsedWpcDayDiscussion,
 };
 use crate::spc_outlook::{
-    bounds_of, format_window_subtitle, rings_from_geometry, OutlookArea, OutlookLayer,
-    MAX_POINTS_PER_LAYER, MAX_SHAPES_PER_LAYER,
+    bounds_of, format_window_subtitle, OutlookArea, OutlookLayer, MAX_POINTS_PER_LAYER,
+    MAX_SHAPES_PER_LAYER,
 };
 use reqwest::{Client, StatusCode};
-use serde_json::Value;
+use serde::de::MapAccess;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -68,13 +71,15 @@ fn ero_category(
     }
 }
 
-fn parse_sql_or_epoch_time(value: Option<&Value>) -> Option<OffsetDateTime> {
-    let value = value?;
-    if let Some(ms) = value.as_i64() {
-        let secs = ms.div_euclid(1000);
-        return OffsetDateTime::from_unix_timestamp(secs).ok();
-    }
-    let text = value.as_str()?.trim();
+fn parse_sql_or_epoch_time(value: &IntOrText) -> Option<OffsetDateTime> {
+    let text = match value {
+        IntOrText::Int(ms) => {
+            let secs = ms.div_euclid(1000);
+            return OffsetDateTime::from_unix_timestamp(secs).ok();
+        }
+        IntOrText::Text(s) => s.trim(),
+        IntOrText::Other => return None,
+    };
     if text.is_empty() {
         return None;
     }
@@ -96,89 +101,135 @@ fn parse_sql_or_epoch_time(value: Option<&Value>) -> Option<OffsetDateTime> {
     Some(PrimitiveDateTime::new(date, time).assume_utc())
 }
 
+fn parse_ero_dn(value: &IntOrText) -> Option<i64> {
+    match value {
+        IntOrText::Int(v) => Some(*v),
+        IntOrText::Text(s) => s.trim().parse::<i64>().ok(),
+        IntOrText::Other => None,
+    }
+}
+
+#[derive(Default)]
+struct WpcEroProps {
+    start_time: IntOrText,
+    end_time: IntOrText,
+    issue_time: IntOrText,
+    dn: IntOrText,
+    outlook: Option<String>,
+}
+
+impl<'de> FeatureProperties<'de> for WpcEroProps {
+    fn deserialize_from_map<A: MapAccess<'de>>(
+        mut map: A,
+        field_depth: u8,
+    ) -> Result<Self, A::Error> {
+        let mut out = Self::default();
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            match key.as_ref() {
+                "start_time" => {
+                    out.start_time = map.next_value_seed(IntOrTextSeed(field_depth))?;
+                }
+                "end_time" => {
+                    out.end_time = map.next_value_seed(IntOrTextSeed(field_depth))?;
+                }
+                "issue_time" => {
+                    out.issue_time = map.next_value_seed(IntOrTextSeed(field_depth))?;
+                }
+                "dn" => {
+                    out.dn = map.next_value_seed(IntOrTextSeed(field_depth))?;
+                }
+                "outlook" => {
+                    out.outlook = map.next_value_seed(MaybeStringSeed(field_depth))?;
+                }
+                _ => {
+                    map.next_value_seed(ValidatedSkipSeed::new(field_depth))?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn wants_geometry(&self) -> bool {
+        let dn = parse_ero_dn(&self.dn);
+        let outlook_text = self.outlook.as_deref().map(str::trim).unwrap_or("");
+        ero_category(dn, outlook_text).is_some()
+    }
+}
+
 pub fn parse_wpc_geojson(
     payload: &[u8],
     day: u8,
     source_url: &str,
 ) -> Result<Option<OutlookLayer>, String> {
-    let text = std::str::from_utf8(payload)
-        .map_err(|error| format!("WPC outlook payload is not UTF-8: {error}"))?;
-    let document: Value = serde_json::from_str(text)
-        .map_err(|error| format!("WPC outlook payload is not valid JSON: {error}"))?;
-    let Some(obj) = document.as_object() else {
-        return Err("WPC outlook payload is not a GeoJSON object".into());
-    };
-    let Some(features) = obj.get("features").and_then(Value::as_array) else {
-        return Err("WPC outlook payload has no feature list".into());
-    };
-    if features.is_empty() {
-        return Ok(None);
-    }
-
     let mut areas: Vec<OutlookArea> = Vec::new();
     let mut total_points = 0usize;
-    let mut truncated = false;
     let mut valid_from: Option<OffsetDateTime> = None;
     let mut valid_to: Option<OffsetDateTime> = None;
     let mut issued: Option<OffsetDateTime> = None;
+    let mut prefix_valid_from: Option<OffsetDateTime> = None;
+    let mut prefix_valid_to: Option<OffsetDateTime> = None;
 
-    for feature in features.iter().take(MAX_SHAPES_PER_LAYER) {
-        if truncated {
-            break;
-        }
-        let Some(feature_obj) = feature.as_object() else {
-            continue;
-        };
-        let props = feature_obj.get("properties").and_then(Value::as_object);
-        if let Some(props) = props {
-            valid_from = valid_from.or_else(|| parse_sql_or_epoch_time(props.get("start_time")));
-            valid_to = valid_to.or_else(|| parse_sql_or_epoch_time(props.get("end_time")));
-            issued = issued.or_else(|| parse_sql_or_epoch_time(props.get("issue_time")));
-        }
-        let dn = props.and_then(|p| p.get("dn")).and_then(|v| {
-            if v.is_boolean() {
-                None
-            } else {
-                v.as_i64()
-                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+    let outcome = stream_feature_collection::<WpcEroProps, _>(
+        payload,
+        "WPC outlook payload",
+        Some(MAX_SHAPES_PER_LAYER),
+        |properties, geom| {
+            let props = properties.as_ref();
+            if let Some(props) = props {
+                let vf = parse_sql_or_epoch_time(&props.start_time);
+                let vt = parse_sql_or_epoch_time(&props.end_time);
+                valid_from = valid_from.or(vf);
+                valid_to = valid_to.or(vt);
+                issued = issued.or_else(|| parse_sql_or_epoch_time(&props.issue_time));
+                if geom.is_within_prefix() {
+                    prefix_valid_from = prefix_valid_from.or(vf);
+                    prefix_valid_to = prefix_valid_to.or(vt);
+                }
             }
-        });
-        let outlook_text = props
-            .and_then(|p| p.get("outlook"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        let Some((code, default_desc, rank, fill, stroke)) = ero_category(dn, outlook_text) else {
-            continue;
-        };
-        let description = if outlook_text.is_empty() {
-            default_desc.to_owned()
-        } else {
-            outlook_text.to_owned()
-        };
-
-        for rings in rings_from_geometry(feature_obj.get("geometry")) {
-            let Some(bounds) = bounds_of(&rings) else {
-                continue;
+            if !geom.is_admitted() {
+                return Ok(());
+            }
+            let dn = props.and_then(|p| parse_ero_dn(&p.dn));
+            let outlook_text = props
+                .and_then(|p| p.outlook.as_deref())
+                .map(str::trim)
+                .unwrap_or("");
+            let Some((code, default_desc, rank, fill, stroke)) = ero_category(dn, outlook_text)
+            else {
+                return Ok(());
             };
-            let points: usize = rings.iter().map(Vec::len).sum();
-            if total_points + points > MAX_POINTS_PER_LAYER {
-                truncated = true;
-                break;
-            }
-            total_points += points;
-            areas.push(OutlookArea {
-                rings,
-                bounds,
-                stroke: stroke.to_owned(),
-                fill: fill.to_owned(),
-                label: code.to_owned(),
-                description: description.clone(),
-                rank,
-                hatch: false,
-                hatch_level: 0,
-            });
-        }
+            let description = if outlook_text.is_empty() {
+                default_desc.to_owned()
+            } else {
+                outlook_text.to_owned()
+            };
+
+            geom.for_each_polygon(|rings| {
+                let Some(bounds) = bounds_of(&rings) else {
+                    return true;
+                };
+                let points: usize = rings.iter().map(Vec::len).sum();
+                if total_points + points > MAX_POINTS_PER_LAYER {
+                    return false;
+                }
+                total_points += points;
+                areas.push(OutlookArea {
+                    rings,
+                    bounds,
+                    stroke: stroke.to_owned(),
+                    fill: fill.to_owned(),
+                    label: code.to_owned(),
+                    description: description.clone(),
+                    rank,
+                    hatch: false,
+                    hatch_level: 0,
+                });
+                true
+            })
+        },
+    )?;
+    if outcome.total_count == 0 {
+        return Ok(None);
     }
 
     if !matches!((valid_from, valid_to), (Some(from), Some(to)) if from < to) {
@@ -202,7 +253,7 @@ pub fn parse_wpc_geojson(
         Some([min_lon, max_lon, min_lat, max_lat])
     };
 
-    Ok(Some(OutlookLayer::new(
+    let mut layer = OutlookLayer::new(
         "wpc_ero".into(),
         format!("WPC Day {day} Excessive Rainfall Outlook"),
         format_window_subtitle(&format!("Day {day}"), valid_from, valid_to),
@@ -216,7 +267,11 @@ pub fn parse_wpc_geojson(
         areas,
         valid_from,
         valid_to,
-    )))
+    );
+    layer.prefix_window_valid =
+        matches!((prefix_valid_from, prefix_valid_to), (Some(from), Some(to)) if from < to);
+    layer.geometry_truncated = outcome.geometry_truncated;
+    Ok(Some(layer))
 }
 
 fn empty_layer_from_discussion(day: u8, parsed: &ParsedWpcDayDiscussion) -> Option<OutlookLayer> {
@@ -260,6 +315,8 @@ pub struct WpcOutlookClient {
     layers: Mutex<HashMap<u8, LayerEntry>>,
     qpferd: Mutex<Option<DiscussionsEntry>>,
     prev_day1: Mutex<Option<PrevEntry>>,
+    #[cfg(test)]
+    responses: Option<HashMap<String, Option<Vec<u8>>>>,
 }
 
 pub fn client() -> &'static WpcOutlookClient {
@@ -270,21 +327,19 @@ pub fn client() -> &'static WpcOutlookClient {
 impl Default for WpcOutlookClient {
     fn default() -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let timeout = std::env::var("SHARPMOD_REMOTE_TIMEOUT")
-            .ok()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or(15.0);
+        let timeout = crate::http::remote_timeout(Duration::from_secs(15));
         Self {
             client: Client::builder()
                 .user_agent("SHARPpy-Reimagined")
                 .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs_f64(timeout))
+                .timeout(timeout)
                 .build()
                 .map_err(|error| error.to_string()),
             layers: Mutex::new(HashMap::new()),
             qpferd: Mutex::new(None),
             prev_day1: Mutex::new(None),
+            #[cfg(test)]
+            responses: None,
         }
     }
 }
@@ -303,6 +358,14 @@ impl WpcOutlookClient {
     }
 
     async fn download_text(&self, url: &str) -> Result<Option<String>, String> {
+        #[cfg(test)]
+        if let Some(ref map) = self.responses {
+            return Ok(map
+                .get(url)
+                .cloned()
+                .flatten()
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()));
+        }
         let response = self
             .client
             .as_ref()
@@ -322,6 +385,10 @@ impl WpcOutlookClient {
     }
 
     async fn download_bytes(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
+        #[cfg(test)]
+        if let Some(ref map) = self.responses {
+            return Ok(map.get(url).cloned().flatten());
+        }
         let response = self
             .client
             .as_ref()
@@ -357,15 +424,23 @@ impl WpcOutlookClient {
         let Some(bytes) = self.download_bytes(&url).await? else {
             return Ok(None);
         };
-        let layer = parse_wpc_geojson(&bytes, day, &page_url)?.map(Arc::new);
-        let mut cache = self.layers.lock().unwrap_or_else(PoisonError::into_inner);
-        cache.insert(
-            day,
-            LayerEntry {
-                expires_at: Instant::now() + CACHE_TTL,
-                layer: layer.clone(),
-            },
-        );
+        let parsed = parse_wpc_geojson(&bytes, day, &page_url)?;
+        let rejected_truncated = parsed
+            .as_ref()
+            .is_some_and(|layer| !layer.qualifies_for_client());
+        let layer = parsed
+            .filter(OutlookLayer::qualifies_for_client)
+            .map(Arc::new);
+        if !rejected_truncated {
+            let mut cache = self.layers.lock().unwrap_or_else(PoisonError::into_inner);
+            cache.insert(
+                day,
+                LayerEntry {
+                    expires_at: Instant::now() + CACHE_TTL,
+                    layer: layer.clone(),
+                },
+            );
+        }
         Ok(layer)
     }
 
@@ -618,6 +693,7 @@ mod tests {
             layers: Mutex::default(),
             qpferd: Mutex::default(),
             prev_day1: Mutex::default(),
+            responses: None,
         };
         let now = instant("2026-11-25T12:00:00Z");
         assert!(client
@@ -639,6 +715,7 @@ mod tests {
             layers: Mutex::default(),
             qpferd: Mutex::default(),
             prev_day1: Mutex::default(),
+            responses: None,
         };
         let layer = Arc::new(
             parse_wpc_geojson(
@@ -685,6 +762,7 @@ mod tests {
             layers: Mutex::default(),
             qpferd: Mutex::default(),
             prev_day1: Mutex::default(),
+            responses: None,
         };
         client.layers.lock().unwrap().insert(
             3,
@@ -708,5 +786,164 @@ mod tests {
             Some("2026-11-27T12:00:00Z")
         );
         assert_eq!(got_disc.unwrap().summary, "No heavy rain expected.");
+    }
+
+    #[tokio::test]
+    async fn post_cutoff_ero_timestamps_fall_back_to_discussion_or_covering_day() {
+        let now = instant("2026-11-25T12:00:00Z");
+        let valid_time = instant("2026-11-25T18:00:00Z");
+        let poly = serde_json::json!({
+            "type": "Polygon",
+            "coordinates": [[[-81.0, 25.0], [-80.0, 25.0], [-80.0, 26.0], [-81.0, 26.0], [-81.0, 25.0]]]
+        });
+        let qpferd_text = b"236 AM EST Wed Nov 25 2026\nDay 1\nValid 12Z Wed Nov 25 2026 - 12Z Thu Nov 26 2026\n...THERE IS A HIGH RISK OF EXCESSIVE RAINFALL...\nMajor flash flood threat.".to_vec();
+
+        // 1) 256-shape cap: Day 1 GeoJSON lacks timestamps in prefix and drops feature #257's
+        // HIGH polygon; client must fall back to WPC's QPFERD discussion instead of caching/returning
+        // the truncated 256-MRGL layer.
+        let mut capped_features: Vec<serde_json::Value> = (0..MAX_SHAPES_PER_LAYER)
+            .map(|_| {
+                serde_json::json!({
+                    "type": "Feature",
+                    "properties": { "dn": 1, "outlook": "Marginal (At Least 5%)" },
+                    "geometry": poly
+                })
+            })
+            .collect();
+        capped_features.push(serde_json::json!({
+            "type": "Feature",
+            "properties": {
+                "dn": 4,
+                "outlook": "High (At Least 70%)",
+                "start_time": "2026-11-25 12:00:00",
+                "end_time": "2026-11-26 12:00:00",
+                "issue_time": "2026-11-25 00:50:00"
+            },
+            "geometry": poly
+        }));
+        let capped_bytes = serde_json::json!({
+            "type": "FeatureCollection",
+            "features": capped_features
+        })
+        .to_string()
+        .into_bytes();
+
+        let mut disc_map = HashMap::new();
+        disc_map.insert(ero_geojson_url(1), Some(capped_bytes));
+        disc_map.insert(QPFERD_TXT_URL.to_owned(), Some(qpferd_text));
+        let disc_client = WpcOutlookClient {
+            client: Err("mocked".into()),
+            layers: Mutex::default(),
+            qpferd: Mutex::default(),
+            prev_day1: Mutex::default(),
+            responses: Some(disc_map),
+        };
+        let (latest_layer, latest_disc) = disc_client.fetch_latest(1).await.unwrap().unwrap();
+        assert!(latest_layer.areas.is_empty());
+        assert_eq!(latest_disc.unwrap().summary, "Major flash flood threat.");
+        assert!(!disc_client.layers.lock().unwrap().contains_key(&1));
+
+        let fetched_disc_layer = disc_client.fetch(valid_time, now).await.unwrap().unwrap();
+        assert!(fetched_disc_layer.areas.is_empty());
+        assert_eq!(
+            fetched_disc_layer.valid_from.as_deref(),
+            Some("2026-11-25T12:00:00Z")
+        );
+
+        // 2) Point-budget truncation on Day 1 yields to an intact covering Day 2 candidate in `fetch`.
+        let dense_ring: Vec<[f64; 2]> = (0..90_000)
+            .map(|i| {
+                let angle = (i as f64) * 0.00005;
+                [-95.0 + angle.cos(), 36.0 + angle.sin()]
+            })
+            .collect();
+        let point_trunc_bytes = serde_json::json!({
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": { "dn": 1, "outlook": "Marginal (At Least 5%)" },
+                    "geometry": {
+                        "type": "MultiPolygon",
+                        "coordinates": [
+                            [&dense_ring], [&dense_ring], [&dense_ring],
+                            [&dense_ring], [&dense_ring], [&dense_ring]
+                        ]
+                    }
+                },
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "dn": 4,
+                        "outlook": "High (At Least 70%)",
+                        "start_time": "2026-11-25 12:00:00",
+                        "end_time": "2026-11-26 12:00:00"
+                    },
+                    "geometry": poly
+                }
+            ]
+        })
+        .to_string()
+        .into_bytes();
+        let intact_day2_bytes = serde_json::json!({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {
+                    "dn": 2,
+                    "outlook": "Slight (At Least 15%)",
+                    "start_time": "2026-11-25 12:00:00",
+                    "end_time": "2026-11-26 12:00:00"
+                },
+                "geometry": poly
+            }]
+        })
+        .to_string()
+        .into_bytes();
+
+        let mut cand_map = HashMap::new();
+        cand_map.insert(ero_geojson_url(1), Some(point_trunc_bytes));
+        cand_map.insert(ero_geojson_url(2), Some(intact_day2_bytes));
+        let cand_client = WpcOutlookClient {
+            client: Err("mocked".into()),
+            layers: Mutex::default(),
+            qpferd: Mutex::default(),
+            prev_day1: Mutex::default(),
+            responses: Some(cand_map),
+        };
+        let selected = cand_client.fetch(valid_time, now).await.unwrap().unwrap();
+        assert_eq!(selected.areas.len(), 1);
+        assert_eq!(selected.areas[0].label, "SLGT");
+        assert!(!cand_client.layers.lock().unwrap().contains_key(&1));
+
+        // 3) Zero-polygon truncated ERO without discussion returns None instead of a false quiet layer.
+        let mut null_prefix = vec![serde_json::Value::Null; MAX_SHAPES_PER_LAYER];
+        null_prefix.push(serde_json::json!({
+            "type": "Feature",
+            "properties": {
+                "dn": 4,
+                "outlook": "High (At Least 70%)",
+                "start_time": "2026-11-25 12:00:00",
+                "end_time": "2026-11-26 12:00:00"
+            },
+            "geometry": poly
+        }));
+        let empty_trunc_bytes = serde_json::json!({
+            "type": "FeatureCollection",
+            "features": null_prefix
+        })
+        .to_string()
+        .into_bytes();
+        let mut empty_map = HashMap::new();
+        empty_map.insert(ero_geojson_url(1), Some(empty_trunc_bytes));
+        let empty_client = WpcOutlookClient {
+            client: Err("mocked".into()),
+            layers: Mutex::default(),
+            qpferd: Mutex::default(),
+            prev_day1: Mutex::default(),
+            responses: Some(empty_map),
+        };
+        assert!(empty_client.fetch_latest(1).await.unwrap().is_none());
+        assert!(empty_client.fetch(valid_time, now).await.unwrap().is_none());
     }
 }

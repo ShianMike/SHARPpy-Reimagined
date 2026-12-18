@@ -123,7 +123,7 @@ export function composeForecast(canvas: HTMLCanvasElement, captured: CapturedFor
     context.lineWidth = scale;
     context.strokeRect(rampLeft, rampTop, columnWidth, rampHeight);
     const unit = displayUnit(palette.units, options.units, palette.display);
-    const unitLabel = unit || (palette.units === "flag" ? "Present" : "Unitless");
+    const unitLabel = palette.units === "flag" ? "Present" : unit || "Unitless";
     context.fillStyle = foreground;
     context.font = `${String(font * 0.85)}px ${family}`;
     context.textAlign = "right";

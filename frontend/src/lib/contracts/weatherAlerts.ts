@@ -1,12 +1,22 @@
 import type { WeatherAlerts } from "../../types/weatherAlerts";
 import { at, ContractError, expectArray, expectExactKeys, expectFiniteNumber, expectLonLatRing, expectObject, expectOneOf, expectString, expectTimestamp } from "./guards";
 
+function diagnoseAlertCoordinate(value: unknown, path: string): readonly [number, number] {
+  const point = expectArray(value, path, expectFiniteNumber);
+  const [lon, lat] = point;
+  if (point.length !== 2 || lon === undefined || lat === undefined || Math.abs(lon) > 180 || Math.abs(lat) > 90) {
+    throw new ContractError(path, "invalid alert coordinate");
+  }
+  return [lon, lat];
+}
+
 /** Matches dto/weather_alerts.rs; never accept an incomplete alert collection. */
 export function parseWeatherAlerts(value: unknown, path = ""): WeatherAlerts {
   const obj = expectObject(value, path);
   expectExactKeys(obj, path, ["validTime", "fetchedAt", "alerts"]);
   const validTime = expectTimestamp(obj.validTime, at(path, "validTime"));
   const fetchedAt = expectTimestamp(obj.fetchedAt, at(path, "fetchedAt"));
+  const fetchedMs = Date.parse(fetchedAt);
   let points = 0;
   const seen = new Set<string>();
   const alerts = expectArray(obj.alerts, at(path, "alerts"), (value, p) => {
@@ -24,22 +34,53 @@ export function parseWeatherAlerts(value: unknown, path = ""): WeatherAlerts {
     if (url.protocol !== "https:" || url.hostname !== "api.weather.gov" || url.username !== "" || url.password !== "" || url.port !== "") throw new ContractError(at(p, "sourceUrl"), "unsupported alert URL");
     const issued = expectTimestamp(item.issued, at(p, "issued"));
     const expires = expectTimestamp(item.expires, at(p, "expires"));
-    if (!(Date.parse(issued) <= Date.parse(fetchedAt) && Date.parse(fetchedAt) < Date.parse(expires))) throw new ContractError(p, "alert must be active when fetched");
-    const polygons = expectArray(item.polygons, at(p, "polygons"), (value, p) => {
-      const polygon = expectArray(value, p, (value, p) => {
-        const ring = expectLonLatRing(value, p, (value, p): [number, number] => {
-          const point = expectArray(value, p, expectFiniteNumber);
-          const [lon, lat] = point;
-          if (point.length !== 2 || lon === undefined || lat === undefined || Math.abs(lon) > 180 || Math.abs(lat) > 90) throw new ContractError(p, "invalid alert coordinate");
-          return [lon, lat];
-        });
-        points += ring.length;
-        if (ring.length < 4 || points > 250_000 || ring[0]?.[0] !== ring.at(-1)?.[0] || ring[0]?.[1] !== ring.at(-1)?.[1]) throw new ContractError(p, "invalid or excessive alert boundary");
-        return ring;
-      });
-      if (polygon.length === 0) throw new ContractError(p, "empty alert polygon");
-      return polygon;
-    });
+    if (!(Date.parse(issued) <= fetchedMs && fetchedMs < Date.parse(expires))) throw new ContractError(p, "alert must be active when fetched");
+    const polygonsPath = at(p, "polygons");
+    const polygonsRaw = item.polygons;
+    if (!Array.isArray(polygonsRaw)) {
+      expectArray(polygonsRaw, polygonsPath, () => null);
+      throw new ContractError(polygonsPath, "an alert needs polygons");
+    }
+    const polygons = new Array<(readonly [number, number])[][]>(polygonsRaw.length);
+    for (let pi = 0; pi < polygonsRaw.length; pi += 1) {
+      const polyRaw: unknown = polygonsRaw[pi];
+      if (!Array.isArray(polyRaw)) {
+        expectArray(polyRaw, at(polygonsPath, pi), () => null);
+        throw new ContractError(at(polygonsPath, pi), "empty alert polygon");
+      }
+      if (polyRaw.length === 0) throw new ContractError(at(polygonsPath, pi), "empty alert polygon");
+      const polygon = new Array<(readonly [number, number])[]>(polyRaw.length);
+      for (let ri = 0; ri < polyRaw.length; ri += 1) {
+        const ringRaw: unknown = polyRaw[ri];
+        if (!Array.isArray(ringRaw)) {
+          expectLonLatRing(ringRaw, at(at(polygonsPath, pi), ri), diagnoseAlertCoordinate);
+          throw new ContractError(at(at(polygonsPath, pi), ri), "expected an array");
+        }
+        const ringLen = ringRaw.length;
+        const ring = new Array<readonly [number, number]>(ringLen);
+        for (let vi = 0; vi < ringLen; vi += 1) {
+          const point: unknown = ringRaw[vi];
+          if (Array.isArray(point) && point.length === 2) {
+            const lon: unknown = point[0];
+            const lat: unknown = point[1];
+            if (typeof lon === "number" && lon >= -180 && lon <= 180 &&
+                typeof lat === "number" && lat >= -90 && lat <= 90) {
+              ring[vi] = [lon, lat];
+              continue;
+            }
+          }
+          ring[vi] = diagnoseAlertCoordinate(point, at(at(at(polygonsPath, pi), ri), vi));
+        }
+        points += ringLen;
+        const first = ring[0];
+        const last = ring[ringLen - 1];
+        if (ringLen < 4 || points > 250_000 || first?.[0] !== last?.[0] || first?.[1] !== last?.[1]) {
+          throw new ContractError(at(at(polygonsPath, pi), ri), "invalid or excessive alert boundary");
+        }
+        polygon[ri] = ring;
+      }
+      polygons[pi] = polygon;
+    }
     if (polygons.length === 0) throw new ContractError(p, "an alert needs polygons");
     return { id, event: text("event", 120), kind: expectOneOf(item.kind, at(p, "kind"), ["warning", "watch"]), office: text("office", 20), issued, expires, colour, sourceUrl, polygons };
   });

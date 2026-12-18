@@ -57,11 +57,14 @@ pub(crate) fn to_rotated_core(
     let phi = lat.to_radians();
     let delta_lon = (((lon - north_pole_lon + 180.0).rem_euclid(360.0)) - 180.0).to_radians();
     let pole_lat = north_pole_lat.to_radians();
-    let rotated_lat = (phi.sin() * pole_lat.sin() + phi.cos() * pole_lat.cos() * delta_lon.cos())
+    let (sin_phi, cos_phi) = (phi.sin(), phi.cos());
+    let (sin_pole, cos_pole) = (pole_lat.sin(), pole_lat.cos());
+    let (sin_dlon, cos_dlon) = (delta_lon.sin(), delta_lon.cos());
+    let rotated_lat = (sin_phi * sin_pole + cos_phi * cos_pole * cos_dlon)
         .clamp(-1.0, 1.0)
         .asin();
-    let rotated_lon = -(phi.cos() * delta_lon.sin())
-        .atan2(phi.sin() * pole_lat.cos() - phi.cos() * pole_lat.sin() * delta_lon.cos());
+    let rotated_lon =
+        -(cos_phi * sin_dlon).atan2(sin_phi * cos_pole - cos_phi * sin_pole * cos_dlon);
     (rotated_lat.to_degrees(), rotated_lon.to_degrees())
 }
 
@@ -77,6 +80,26 @@ fn geomet_to_rotated(north_pole_lat: f64, north_pole_lon: f64, lat: f64, lon: f6
     to_rotated_core(north_pole_lat, north_pole_lon, lat, lon)
 }
 
+#[inline]
+fn to_geographic_with_pole(
+    sin_pole: f64,
+    cos_pole: f64,
+    north_pole_lon: f64,
+    rotated_lat: f64,
+    rotated_lon: f64,
+) -> (f64, f64) {
+    let phi_r = rotated_lat.to_radians();
+    let lon_r = rotated_lon.to_radians();
+    let (sin_phi, cos_phi) = (phi_r.sin(), phi_r.cos());
+    let (sin_lon, cos_lon) = (lon_r.sin(), lon_r.cos());
+    let lat = (sin_phi * sin_pole + cos_phi * cos_pole * cos_lon)
+        .clamp(-1.0, 1.0)
+        .asin();
+    let delta_lon = (-cos_phi * sin_lon).atan2(sin_phi * cos_pole - cos_phi * sin_pole * cos_lon);
+    let lon = (north_pole_lon + delta_lon.to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
+    (lat.to_degrees(), lon)
+}
+
 /// The pure half of ``RotatedGridDomain.to_geographic``: convert one
 /// rotated-grid coordinate back to ``(lat, lon)`` degrees.
 pub(crate) fn to_geographic_core(
@@ -85,16 +108,14 @@ pub(crate) fn to_geographic_core(
     rotated_lat: f64,
     rotated_lon: f64,
 ) -> (f64, f64) {
-    let phi_r = rotated_lat.to_radians();
-    let lon_r = rotated_lon.to_radians();
     let pole_lat = north_pole_lat.to_radians();
-    let lat = (phi_r.sin() * pole_lat.sin() + phi_r.cos() * pole_lat.cos() * lon_r.cos())
-        .clamp(-1.0, 1.0)
-        .asin();
-    let delta_lon = (-phi_r.cos() * lon_r.sin())
-        .atan2(phi_r.sin() * pole_lat.cos() - phi_r.cos() * pole_lat.sin() * lon_r.cos());
-    let lon = (north_pole_lon + delta_lon.to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
-    (lat.to_degrees(), lon)
+    to_geographic_with_pole(
+        pole_lat.sin(),
+        pole_lat.cos(),
+        north_pole_lon,
+        rotated_lat,
+        rotated_lon,
+    )
 }
 
 /// Convert one rotated-grid coordinate to geographic degrees.
@@ -190,32 +211,36 @@ pub(crate) fn rotated_outline_core(
     samples_per_edge: i64,
 ) -> Vec<(f64, f64)> {
     let count = samples_per_edge.max(2) as usize;
+    let pole_lat = north_pole_lat.to_radians();
+    let (sin_pole, cos_pole) = (pole_lat.sin(), pole_lat.cos());
 
     fn values(start: f64, stop: f64, count: usize) -> impl Iterator<Item = f64> {
         (0..count).map(move |index| start + (stop - start) * (index as f64) / (count as f64))
     }
 
-    let mut rotated: Vec<(f64, f64)> = Vec::new();
+    let project = |lat: f64, lon: f64| -> (f64, f64) {
+        let (geo_lat, geo_lon) =
+            to_geographic_with_pole(sin_pole, cos_pole, north_pole_lon, lat, lon);
+        (geo_lon, geo_lat)
+    };
+
+    let initial_cap = count.saturating_mul(4).saturating_add(1).min(16_385);
+    let mut outline: Vec<(f64, f64)> = Vec::with_capacity(initial_cap);
     for lon in values(rlon_min, rlon_max, count) {
-        rotated.push((rlat_min, lon));
+        outline.push(project(rlat_min, lon));
     }
     for lat in values(rlat_min, rlat_max, count) {
-        rotated.push((lat, rlon_max));
+        outline.push(project(lat, rlon_max));
     }
     for lon in values(rlon_max, rlon_min, count) {
-        rotated.push((rlat_max, lon));
+        outline.push(project(rlat_max, lon));
     }
     for lat in values(rlat_max, rlat_min, count) {
-        rotated.push((lat, rlon_min));
+        outline.push(project(lat, rlon_min));
     }
-    rotated.push(rotated[0]);
-    rotated
-        .into_iter()
-        .map(|(lat, lon)| {
-            let (geo_lat, geo_lon) = to_geographic_core(north_pole_lat, north_pole_lon, lat, lon);
-            (geo_lon, geo_lat)
-        })
-        .collect()
+    let first = outline[0];
+    outline.push(first);
+    outline
 }
 
 /// Return a rotated ECCC grid's geographic perimeter as ``(lon, lat)``
@@ -449,11 +474,16 @@ fn is_valid_xml_char_code(code: u32) -> bool {
 struct XmlScanner<'a> {
     bytes: &'a [u8],
     pos: usize,
+    seen_attrs: Vec<&'a str>,
 }
 
 impl<'a> XmlScanner<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        XmlScanner { bytes, pos: 0 }
+        XmlScanner {
+            bytes,
+            pos: 0,
+            seen_attrs: Vec::new(),
+        }
     }
 
     fn at_end(&self) -> bool {
@@ -508,7 +538,7 @@ impl<'a> XmlScanner<'a> {
     /// Parse one reference at ``&``, decoding the five predefined
     /// entities and numeric character references; any other name is not
     /// well-formed.
-    fn parse_reference(&mut self) -> XmlResult<String> {
+    fn parse_reference(&mut self) -> XmlResult<char> {
         self.pos += 1; // '&'
         match self.peek() {
             Some(b'#') => {
@@ -537,7 +567,7 @@ impl<'a> XmlScanner<'a> {
                 if !is_valid_xml_char_code(code) {
                     return Err(InvalidXml);
                 }
-                Ok(char::from_u32(code).ok_or(InvalidXml)?.to_string())
+                char::from_u32(code).ok_or(InvalidXml)
             }
             Some(_) => {
                 let name = self.parse_name()?;
@@ -546,14 +576,14 @@ impl<'a> XmlScanner<'a> {
                 }
                 self.pos += 1; // ';'
                 let decoded = match name {
-                    "amp" => "&",
-                    "lt" => "<",
-                    "gt" => ">",
-                    "quot" => "\"",
-                    "apos" => "'",
+                    "amp" => '&',
+                    "lt" => '<',
+                    "gt" => '>',
+                    "quot" => '"',
+                    "apos" => '\'',
                     _ => return Err(InvalidXml),
                 };
-                Ok(decoded.to_string())
+                Ok(decoded)
             }
             None => Err(InvalidXml),
         }
@@ -563,10 +593,19 @@ impl<'a> XmlScanner<'a> {
     /// reference, rejecting the forbidden ``]]>`` sequence.
     fn skip_char_data(&mut self) -> XmlResult<()> {
         loop {
-            match self.peek() {
-                None | Some(b'<') | Some(b'&') => return Ok(()),
-                Some(b']') if self.starts_with(b"]]>") => return Err(InvalidXml),
-                Some(_) => self.pos += 1,
+            let Some(offset) = memchr::memchr3(b'<', b'&', b']', &self.bytes[self.pos..]) else {
+                self.pos = self.bytes.len();
+                return Ok(());
+            };
+            self.pos += offset;
+            match self.bytes[self.pos] {
+                b'<' | b'&' => return Ok(()),
+                _ => {
+                    if self.starts_with(b"]]>") {
+                        return Err(InvalidXml);
+                    }
+                    self.pos += 1;
+                }
             }
         }
     }
@@ -644,16 +683,11 @@ impl<'a> XmlScanner<'a> {
     fn skip_quoted(&mut self) -> XmlResult<()> {
         let quote = self.peek().ok_or(InvalidXml)?;
         self.pos += 1;
-        loop {
-            match self.peek() {
-                None => return Err(InvalidXml),
-                Some(byte) if byte == quote => {
-                    self.pos += 1;
-                    return Ok(());
-                }
-                Some(_) => self.pos += 1,
-            }
-        }
+        let Some(offset) = memchr::memchr(quote, &self.bytes[self.pos..]) else {
+            return Err(InvalidXml);
+        };
+        self.pos += offset + 1;
+        Ok(())
     }
 
     /// Skip a DOCTYPE declaration, including its bracketed internal
@@ -687,6 +721,30 @@ impl<'a> XmlScanner<'a> {
         }
     }
 
+    /// Validate and skip one attribute value without allocating.
+    fn skip_attribute_value(&mut self) -> XmlResult<()> {
+        let Some(quote) = self.peek().filter(|byte| *byte == b'"' || *byte == b'\'') else {
+            return Err(InvalidXml);
+        };
+        self.pos += 1;
+        loop {
+            let Some(offset) = memchr::memchr3(quote, b'<', b'&', &self.bytes[self.pos..]) else {
+                return Err(InvalidXml);
+            };
+            self.pos += offset;
+            match self.bytes[self.pos] {
+                byte if byte == quote => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                b'<' => return Err(InvalidXml),
+                _ => {
+                    self.parse_reference()?;
+                }
+            }
+        }
+    }
+
     /// Parse one attribute value: single or double quoted, free of raw
     /// ``<``, with references decoded.
     fn parse_attribute_value(&mut self) -> XmlResult<String> {
@@ -694,26 +752,49 @@ impl<'a> XmlScanner<'a> {
             return Err(InvalidXml);
         };
         self.pos += 1;
-        let mut raw: Vec<u8> = Vec::new();
+        let first_start = self.pos;
+        let Some(first_offset) = memchr::memchr3(quote, b'<', b'&', &self.bytes[first_start..])
+        else {
+            return Err(InvalidXml);
+        };
+        self.pos += first_offset;
+        match self.bytes[self.pos] {
+            byte if byte == quote => {
+                let slice = &self.bytes[first_start..self.pos];
+                self.pos += 1;
+                return std::str::from_utf8(slice)
+                    .map(str::to_owned)
+                    .map_err(|_| InvalidXml);
+            }
+            b'<' => return Err(InvalidXml),
+            _ => {}
+        }
+        let mut out = String::from(
+            std::str::from_utf8(&self.bytes[first_start..self.pos]).map_err(|_| InvalidXml)?,
+        );
+        let first_ref = self.parse_reference()?;
+        out.push(first_ref);
         loop {
-            match self.peek() {
-                None => return Err(InvalidXml),
-                Some(byte) if byte == quote => {
+            let seg_start = self.pos;
+            let Some(offset) = memchr::memchr3(quote, b'<', b'&', &self.bytes[seg_start..]) else {
+                return Err(InvalidXml);
+            };
+            self.pos += offset;
+            out.push_str(
+                std::str::from_utf8(&self.bytes[seg_start..self.pos]).map_err(|_| InvalidXml)?,
+            );
+            match self.bytes[self.pos] {
+                byte if byte == quote => {
                     self.pos += 1;
-                    break;
+                    return Ok(out);
                 }
-                Some(b'<') => return Err(InvalidXml),
-                Some(b'&') => {
-                    let decoded = self.parse_reference()?;
-                    raw.extend_from_slice(decoded.as_bytes());
-                }
-                Some(byte) => {
-                    raw.push(byte);
-                    self.pos += 1;
+                b'<' => return Err(InvalidXml),
+                _ => {
+                    let ch = self.parse_reference()?;
+                    out.push(ch);
                 }
             }
         }
-        String::from_utf8(raw).map_err(|_| InvalidXml)
     }
 
     /// Parse one start tag with its attributes, rejecting duplicates
@@ -721,9 +802,10 @@ impl<'a> XmlScanner<'a> {
     fn parse_start_tag(&mut self) -> XmlResult<StartTag<'a>> {
         self.pos += 1; // '<'
         let name = self.parse_name()?;
+        let is_dimension = local_name(name) == "Dimension";
         let mut name_attr: Option<String> = None;
         let mut default_attr: Option<String> = None;
-        let mut seen: Vec<&str> = Vec::new();
+        self.seen_attrs.clear();
         let mut self_closing = false;
         loop {
             let whitespace_start = self.pos;
@@ -752,15 +834,25 @@ impl<'a> XmlScanner<'a> {
                     }
                     self.pos += 1;
                     self.skip_whitespace();
-                    let value = self.parse_attribute_value()?;
-                    if seen.contains(&attribute) {
-                        return Err(InvalidXml);
-                    }
-                    seen.push(attribute);
-                    if attribute == "name" {
-                        name_attr = Some(value);
-                    } else if attribute == "default" {
-                        default_attr = Some(value);
+                    if is_dimension && (attribute == "name" || attribute == "default") {
+                        let value = self.parse_attribute_value()?;
+                        if self.seen_attrs.contains(&attribute) {
+                            return Err(InvalidXml);
+                        }
+                        self.seen_attrs.try_reserve(1).map_err(|_| InvalidXml)?;
+                        self.seen_attrs.push(attribute);
+                        if attribute == "name" {
+                            name_attr = Some(value);
+                        } else {
+                            default_attr = Some(value);
+                        }
+                    } else {
+                        self.skip_attribute_value()?;
+                        if self.seen_attrs.contains(&attribute) {
+                            return Err(InvalidXml);
+                        }
+                        self.seen_attrs.try_reserve(1).map_err(|_| InvalidXml)?;
+                        self.seen_attrs.push(attribute);
                     }
                 }
             }
@@ -885,6 +977,7 @@ impl<'a> XmlScanner<'a> {
                 let tag = self.parse_start_tag()?;
                 record_dimension(tag.name, tag.name_attr, tag.default_attr, dimensions);
                 if !tag.self_closing {
+                    stack.try_reserve(1).map_err(|_| InvalidXml)?;
                     stack.push(tag.name);
                 }
             }
@@ -1425,6 +1518,94 @@ mod tests {
             "<!DOCTYPE>",
             "<!DOCTYPE wms [<!ENTITY x \"x\">]>",
             "<a></a >x</a>",
+        ] {
+            assert_eq!(
+                parse_dimension_defaults_core(broken).unwrap_err(),
+                INVALID_CAPABILITIES_XML,
+                "unexpectedly accepted: {broken:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rotated_outline_and_transforms_match_direct_trig_reference_bit_for_bit() {
+        let ref_to_geo = |p_lat: f64, p_lon: f64, r_lat: f64, r_lon: f64| -> (f64, f64) {
+            let phi_r = r_lat.to_radians();
+            let lon_r = r_lon.to_radians();
+            let pole_lat = p_lat.to_radians();
+            let lat = (phi_r.sin() * pole_lat.sin() + phi_r.cos() * pole_lat.cos() * lon_r.cos())
+                .clamp(-1.0, 1.0)
+                .asin();
+            let delta_lon = (-phi_r.cos() * lon_r.sin())
+                .atan2(phi_r.sin() * pole_lat.cos() - phi_r.cos() * pole_lat.sin() * lon_r.cos());
+            let lon = (p_lon + delta_lon.to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
+            (lat.to_degrees(), lon)
+        };
+        for count_arg in [-3_i64, 2, 64] {
+            let got = rotated_outline_core(
+                RDPS_NORTH_POLE_LAT,
+                RDPS_NORTH_POLE_LON,
+                RDPS_RLON_MIN,
+                RDPS_RLON_MAX,
+                RDPS_RLAT_MIN,
+                RDPS_RLAT_MAX,
+                count_arg,
+            );
+            let count = count_arg.max(2) as usize;
+            let mut rotated = Vec::new();
+            for i in 0..count {
+                rotated.push((
+                    RDPS_RLAT_MIN,
+                    RDPS_RLON_MIN + (RDPS_RLON_MAX - RDPS_RLON_MIN) * (i as f64) / (count as f64),
+                ));
+            }
+            for i in 0..count {
+                rotated.push((
+                    RDPS_RLAT_MIN + (RDPS_RLAT_MAX - RDPS_RLAT_MIN) * (i as f64) / (count as f64),
+                    RDPS_RLON_MAX,
+                ));
+            }
+            for i in 0..count {
+                rotated.push((
+                    RDPS_RLAT_MAX,
+                    RDPS_RLON_MAX + (RDPS_RLON_MIN - RDPS_RLON_MAX) * (i as f64) / (count as f64),
+                ));
+            }
+            for i in 0..count {
+                rotated.push((
+                    RDPS_RLAT_MAX + (RDPS_RLAT_MIN - RDPS_RLAT_MAX) * (i as f64) / (count as f64),
+                    RDPS_RLON_MIN,
+                ));
+            }
+            rotated.push(rotated[0]);
+            assert_eq!(got.len(), rotated.len());
+            for (&(glon, glat), &(rlat, rlon)) in got.iter().zip(&rotated) {
+                let (elat, elon) = ref_to_geo(RDPS_NORTH_POLE_LAT, RDPS_NORTH_POLE_LON, rlat, rlon);
+                assert_eq!(glon.to_bits(), elon.to_bits());
+                assert_eq!(glat.to_bits(), elat.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn dimension_defaults_validate_skipped_attributes_raw_lt_and_duplicate_names() {
+        let valid_with_skipped_entities = concat!(
+            "<WMS_Capabilities version=\"1.3.0\">",
+            "<OnlineResource xlink:href=\"https://geo.weather.gc.ca/geomet?SERVICE=WMS&amp;VERSION=1.3.0&amp;TAG=&#65;\"/>",
+            "<Dimension name=\"a&amp;b&lt;c\" units=\"ISO8601&amp;UTC\" default=\"1&#x3A;2&amp;3\"/>",
+            "</WMS_Capabilities>"
+        );
+        assert_eq!(
+            parse_dimension_defaults_core(valid_with_skipped_entities).unwrap(),
+            vec![("a&b<c".to_string(), "1:2&3".to_string())]
+        );
+        for broken in [
+            "<Layer title=\"a<b\"/>",
+            "<Dimension name=\"a<b\" default=\"1\"/>",
+            "<OnlineResource href=\"https://x?a=1&bad;b=2\"/>",
+            "<Dimension name=\"t\" name=\"t2\" default=\"1\"/>",
+            "<Dimension default=\"1\" default=\"2\" name=\"t\"/>",
+            "<!DOCTYPE wms [<!ENTITY a \"unterminated]><a/>",
         ] {
             assert_eq!(
                 parse_dimension_defaults_core(broken).unwrap_err(),

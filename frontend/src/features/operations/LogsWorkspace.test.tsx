@@ -75,4 +75,6 @@ it("handles a missing Clipboard API without claiming success", async () => {
   await user.click(screen.getByRole("button", { name: "Copy diagnostic summary" }));
   expect(screen.getByRole("alert").textContent).toContain("Clipboard access was refused");
   expect(screen.queryByText("Diagnostic summary copied.")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Clear session log" }));
+  expect(screen.queryByRole("alert")).toBeNull();
 });

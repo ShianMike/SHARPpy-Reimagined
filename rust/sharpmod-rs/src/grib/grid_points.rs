@@ -1,10 +1,23 @@
 //! Bounded reuse of ecCodes geometry lookups, never decoded field values.
 
-use super::{c_long, GridPoint, VecDeque};
+use super::{c_long, GridPoint};
+use std::collections::HashMap;
 
 const GRID_POINT_CACHE_MAX: usize = 256;
+const NONE: u16 = u16::MAX;
+const _: () = assert!(GRID_POINT_CACHE_MAX < NONE as usize);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[inline]
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct GridFingerprint {
     digest: [u8; 16],
     point_count: c_long,
@@ -17,9 +30,9 @@ impl GridFingerprint {
         }
         let mut digest = [0; 16];
         for (byte, pair) in digest.iter_mut().zip(hash.as_bytes().as_chunks::<2>().0) {
-            let high = char::from(pair[0]).to_digit(16)?;
-            let low = char::from(pair[1]).to_digit(16)?;
-            *byte = (high * 16 + low) as u8;
+            let high = hex_nibble(pair[0])?;
+            let low = hex_nibble(pair[1])?;
+            *byte = (high << 4) | low;
         }
         Some(Self {
             digest,
@@ -28,7 +41,7 @@ impl GridFingerprint {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct PointKey {
     grid: GridFingerprint,
     latitude_bits: u64,
@@ -45,12 +58,58 @@ impl PointKey {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug)]
+struct LruNode {
+    key: PointKey,
+    point: GridPoint,
+    prev: u16,
+    next: u16,
+}
+
+#[derive(Debug)]
 pub(super) struct GridPointCache {
-    entries: VecDeque<(PointKey, GridPoint)>,
+    nodes: Vec<LruNode>,
+    index: HashMap<PointKey, u16>,
+    head: u16,
+    tail: u16,
+}
+
+impl Default for GridPointCache {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            index: HashMap::new(),
+            head: NONE,
+            tail: NONE,
+        }
+    }
 }
 
 impl GridPointCache {
+    fn move_to_tail(&mut self, slot: u16) {
+        if self.tail == slot {
+            return;
+        }
+        let prev = self.nodes[slot as usize].prev;
+        let next = self.nodes[slot as usize].next;
+        if prev != NONE {
+            self.nodes[prev as usize].next = next;
+        } else {
+            self.head = next;
+        }
+        if next != NONE {
+            self.nodes[next as usize].prev = prev;
+        }
+        self.nodes[slot as usize].prev = self.tail;
+        self.nodes[slot as usize].next = NONE;
+        if self.tail != NONE {
+            self.nodes[self.tail as usize].next = slot;
+        } else {
+            self.head = slot;
+        }
+        self.tail = slot;
+    }
+
     pub(super) fn get(
         &mut self,
         grid: GridFingerprint,
@@ -58,14 +117,9 @@ impl GridPointCache {
         longitude: f64,
     ) -> Option<GridPoint> {
         let key = PointKey::new(grid, latitude, longitude);
-        let position = self
-            .entries
-            .iter()
-            .position(|(candidate, _)| *candidate == key)?;
-        let entry = self.entries.remove(position).unwrap();
-        let point = entry.1;
-        self.entries.push_back(entry);
-        Some(point)
+        let &slot = self.index.get(&key)?;
+        self.move_to_tail(slot);
+        Some(self.nodes[slot as usize].point)
     }
 
     pub(super) fn insert(
@@ -79,21 +133,43 @@ impl GridPointCache {
             return;
         }
         let key = PointKey::new(grid, latitude, longitude);
-        if let Some(position) = self
-            .entries
-            .iter()
-            .position(|(candidate, _)| *candidate == key)
-        {
-            self.entries.remove(position);
+        if let Some(&slot) = self.index.get(&key) {
+            self.nodes[slot as usize].point = point;
+            self.move_to_tail(slot);
+            return;
         }
-        self.entries.push_back((key, point));
-        if self.entries.len() > GRID_POINT_CACHE_MAX {
-            self.entries.pop_front();
+        if self.nodes.len() >= GRID_POINT_CACHE_MAX {
+            let evict = self.head;
+            debug_assert_ne!(evict, NONE);
+            let old_key = self.nodes[evict as usize].key;
+            self.index.remove(&old_key);
+            self.nodes[evict as usize].key = key;
+            self.nodes[evict as usize].point = point;
+            self.index.insert(key, evict);
+            self.move_to_tail(evict);
+            return;
         }
+        let slot = self.nodes.len() as u16;
+        self.nodes.push(LruNode {
+            key,
+            point,
+            prev: self.tail,
+            next: NONE,
+        });
+        if self.tail != NONE {
+            self.nodes[self.tail as usize].next = slot;
+        } else {
+            self.head = slot;
+        }
+        self.tail = slot;
+        self.index.insert(key, slot);
     }
 
     pub(super) fn clear(&mut self) {
-        self.entries.clear();
+        self.nodes.clear();
+        self.index.clear();
+        self.head = NONE;
+        self.tail = NONE;
     }
 }
 
@@ -182,9 +258,102 @@ mod tests {
                 longitude: 0.0,
             },
         );
-        assert_eq!(cache.entries.len(), GRID_POINT_CACHE_MAX);
+        assert_eq!(cache.nodes.len(), GRID_POINT_CACHE_MAX);
         assert!(cache.get(grid, 0.0, 1.0).is_none());
         assert!(cache.get(grid, 0.0, 0.0).is_some());
+        let inserted = cache
+            .get(grid, 1.0, 0.0)
+            .expect("newly inserted entry must remain retrievable after eviction");
+        assert_eq!(inserted.index, 500);
+        assert_eq!(inserted.latitude, 1.0);
+        assert_eq!(inserted.longitude, 0.0);
+    }
+
+    #[test]
+    fn intrusive_lru_matches_vec_deque_reference_over_mixed_workload() {
+        use std::collections::VecDeque;
+
+        #[derive(Default)]
+        struct RefCache(VecDeque<(PointKey, GridPoint)>);
+
+        impl RefCache {
+            fn get(&mut self, grid: GridFingerprint, lat: f64, lon: f64) -> Option<GridPoint> {
+                let key = PointKey::new(grid, lat, lon);
+                let pos = self.0.iter().position(|(c, _)| *c == key)?;
+                let entry = self.0.remove(pos).unwrap();
+                let point = entry.1;
+                self.0.push_back(entry);
+                Some(point)
+            }
+
+            fn insert(&mut self, grid: GridFingerprint, lat: f64, lon: f64, point: GridPoint) {
+                if point.index < 0 || i128::from(point.index) >= i128::from(grid.point_count) {
+                    return;
+                }
+                let key = PointKey::new(grid, lat, lon);
+                if let Some(pos) = self.0.iter().position(|(c, _)| *c == key) {
+                    self.0.remove(pos);
+                }
+                self.0.push_back((key, point));
+                if self.0.len() > GRID_POINT_CACHE_MAX {
+                    self.0.pop_front();
+                }
+            }
+        }
+
+        let g1 = GridFingerprint::new(HASH, 500).unwrap();
+        let g2 = GridFingerprint::new(&HASH.to_uppercase(), 501).unwrap();
+        assert_ne!(g1, g2);
+        let mut ref_cache = RefCache::default();
+        let mut opt_cache = GridPointCache::default();
+        let mut saw_capacity_eviction = false;
+
+        for step in 0_u64..1000 {
+            let g = if step % 3 == 0 { g1 } else { g2 };
+            let bucket = (step.wrapping_mul(37) % 320) as i32;
+            let lat = 30.0 + (bucket % 20) as f64 * 0.1;
+            let lon = -100.0 + (bucket / 20) as f64 * 0.1;
+            if step % 4 == 0 {
+                assert_eq!(
+                    opt_cache.get(g, lat, lon).map(|p| p.index),
+                    ref_cache.get(g, lat, lon).map(|p| p.index)
+                );
+            } else {
+                let idx = if step % 59 == 0 { 600 } else { bucket };
+                let pt = GridPoint {
+                    index: idx,
+                    latitude: lat,
+                    longitude: lon,
+                };
+                let prev_len = ref_cache.0.len();
+                let is_new_valid = i128::from(idx) < i128::from(g.point_count)
+                    && ref_cache
+                        .0
+                        .iter()
+                        .all(|(k, _)| *k != PointKey::new(g, lat, lon));
+                ref_cache.insert(g, lat, lon, pt);
+                opt_cache.insert(g, lat, lon, pt);
+                if is_new_valid && prev_len == GRID_POINT_CACHE_MAX {
+                    saw_capacity_eviction = true;
+                }
+            }
+            if step == 700 {
+                assert_eq!(opt_cache.nodes.len(), GRID_POINT_CACHE_MAX);
+                ref_cache.0.clear();
+                opt_cache.clear();
+            }
+        }
+        assert!(saw_capacity_eviction);
+        for g in [g1, g2] {
+            for bucket in 0..320 {
+                let lat = 30.0 + (bucket % 20) as f64 * 0.1;
+                let lon = -100.0 + (bucket / 20) as f64 * 0.1;
+                assert_eq!(
+                    opt_cache.get(g, lat, lon).map(|p| p.index),
+                    ref_cache.get(g, lat, lon).map(|p| p.index)
+                );
+            }
+        }
     }
 
     #[test]

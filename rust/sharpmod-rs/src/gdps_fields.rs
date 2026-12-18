@@ -1,7 +1,7 @@
 //! Published MSC Datamart addresses for Canadian forecast maps.
 
 use sharpmod_weather::model_http::Error;
-use std::collections::HashSet;
+use std::{collections::HashSet, fmt::Write};
 use time::{OffsetDateTime, UtcOffset};
 
 pub const WIDTH: usize = 2400;
@@ -96,21 +96,64 @@ pub struct Record {
     pub period: Period,
 }
 
+struct StemBuf {
+    buf: [u8; 64],
+    len: usize,
+}
+
+impl StemBuf {
+    fn new() -> Self {
+        Self {
+            buf: [0; 64],
+            len: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn as_str(&self) -> &str {
+        // SAFETY: `Write::write_str` only copies valid UTF-8 `&str` bytes.
+        unsafe { std::str::from_utf8_unchecked(&self.buf[..self.len]) }
+    }
+}
+
+impl Write for StemBuf {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len + s.len();
+        if end > self.buf.len() {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
 impl Record {
-    fn stem_for(self, model: Model) -> String {
-        let level = match self.level {
-            Level::Surface => "Sfc".into(),
-            Level::AboveGround(height) => format!("AGL-{height}m"),
+    fn write_stem(self, model: Model, out: &mut impl Write) -> std::fmt::Result {
+        out.write_str(self.variable)?;
+        out.write_str("_")?;
+        match self.level {
+            Level::Surface => out.write_str("Sfc"),
+            Level::AboveGround(height) => write!(out, "AGL-{height}m"),
             Level::Isobaric(pressure) => {
                 if model == Model::Hrdps {
-                    format!("ISBL_{pressure:04}")
+                    write!(out, "ISBL_{pressure:04}")
                 } else {
-                    format!("IsbL-{pressure:04}")
+                    write!(out, "IsbL-{pressure:04}")
                 }
             }
-            Level::MeanSea => "MSL".into(),
-        };
-        format!("{}_{level}", self.variable)
+            Level::MeanSea => out.write_str("MSL"),
+        }
+    }
+
+    #[cfg(test)]
+    fn stem_for(self, model: Model) -> String {
+        let mut out = String::with_capacity(32);
+        let _ = self.write_stem(model, &mut out);
+        out
     }
 }
 
@@ -292,49 +335,69 @@ impl Frame {
         })
     }
 
-    pub fn directory(&self) -> String {
-        match self.model {
-            Model::Gdps => format!(
+    fn write_directory(&self, out: &mut String) {
+        let _ = match self.model {
+            Model::Gdps => write!(
+                out,
                 "https://dd.weather.gc.ca/{:08}/WXO-DD/model_gdps/15km/{:02}/{:03}/",
                 self.date, self.cycle, self.hour
             ),
-            Model::Rdps => format!(
+            Model::Rdps => write!(
+                out,
                 "https://dd.weather.gc.ca/{:08}/WXO-DD/model_rdps/10km/{:02}/{:03}/",
                 self.date, self.cycle, self.hour
             ),
-            Model::Hrdps => format!(
+            Model::Hrdps => write!(
+                out,
                 "https://dd.weather.gc.ca/{:08}/WXO-DD/model_hrdps/continental/2.5km/{:02}/{:03}/",
                 self.date, self.cycle, self.hour
             ),
-        }
+        };
     }
 
-    fn prefix(&self) -> String {
+    pub fn directory(&self) -> String {
+        let mut out = String::with_capacity(80);
+        self.write_directory(&mut out);
+        out
+    }
+
+    fn write_prefix(&self, out: &mut String) {
         let model = match self.model {
             Model::Gdps => "GDPS",
             Model::Rdps => "RDPS",
             Model::Hrdps => "HRDPS",
         };
-        format!("{:08}T{:02}Z_MSC_{model}_", self.date, self.cycle)
+        let _ = write!(out, "{:08}T{:02}Z_MSC_{model}_", self.date, self.cycle);
     }
 
-    fn suffix(&self) -> String {
+    fn prefix(&self) -> String {
+        let mut out = String::with_capacity(24);
+        self.write_prefix(&mut out);
+        out
+    }
+
+    fn write_suffix(&self, out: &mut String) {
         let grid = match self.model {
             Model::Gdps => "LatLon0.15",
             Model::Rdps => "RLatLon0.09",
             Model::Hrdps => "RLatLon0.0225",
         };
-        format!("_{grid}_PT{:03}H.grib2", self.hour)
+        let _ = write!(out, "_{grid}_PT{:03}H.grib2", self.hour);
+    }
+
+    fn suffix(&self) -> String {
+        let mut out = String::with_capacity(28);
+        self.write_suffix(&mut out);
+        out
     }
 
     pub fn file_url(&self, record: Record) -> String {
-        format!(
-            "{}{}{}{}",
-            self.directory(),
-            self.prefix(),
-            record.stem_for(self.model),
-            self.suffix()
-        )
+        let mut out = String::with_capacity(160);
+        self.write_directory(&mut out);
+        self.write_prefix(&mut out);
+        let _ = record.write_stem(self.model, &mut out);
+        self.write_suffix(&mut out);
+        out
     }
 
     pub fn inventory(&self, listing: &str) -> HashSet<String> {
@@ -354,9 +417,17 @@ impl Frame {
     }
 
     pub fn has_records(&self, inventory: &HashSet<String>, records: &[Record]) -> bool {
-        records
-            .iter()
-            .all(|record| inventory.contains(&record.stem_for(self.model)))
+        let mut stem = StemBuf::new();
+        records.iter().all(|record| {
+            stem.clear();
+            if record.write_stem(self.model, &mut stem).is_ok() {
+                inventory.contains(stem.as_str())
+            } else {
+                let mut fallback = String::with_capacity(128);
+                let _ = record.write_stem(self.model, &mut fallback);
+                inventory.contains(&fallback)
+            }
+        })
     }
 }
 
@@ -485,5 +556,67 @@ mod tests {
             record("hgt1000").unwrap().level,
             Level::Isobaric(1000)
         ));
+    }
+
+    #[test]
+    fn stacked_stem_urls_match_expected_datamart_paths() {
+        let run = OffsetDateTime::parse("2026-11-23T06:00:00Z", &Rfc3339).unwrap();
+        let hrdps = Frame::for_model(Model::Hrdps, run, 24).unwrap();
+        assert_eq!(
+            hrdps.directory(),
+            "https://dd.weather.gc.ca/20261123/WXO-DD/model_hrdps/continental/2.5km/06/024/"
+        );
+        let recs = [
+            (hrdps_record("tmp2m").unwrap(), "TMP_AGL-2m"),
+            (hrdps_record("pres").unwrap(), "PRES_Sfc"),
+            (hrdps_record("mslp").unwrap(), "PRMSL_MSL"),
+            (hrdps_record("hgt1000").unwrap(), "HGT_ISBL_1000"),
+            (hrdps_record("qpf24h").unwrap(), "APCP-Accum24h_Sfc"),
+        ];
+        let mut inventory = HashSet::new();
+        for (rec, expected_stem) in recs {
+            assert_eq!(rec.stem_for(Model::Hrdps), expected_stem);
+            let url = hrdps.file_url(rec);
+            assert!(url.ends_with(&format!("_{expected_stem}_RLatLon0.0225_PT024H.grib2")));
+            inventory.insert(expected_stem.to_string());
+        }
+        let all_recs = recs.map(|(rec, _)| rec);
+        assert!(hrdps.has_records(&inventory, &all_recs));
+        assert!(!hrdps.has_records(&inventory, &[hrdps_record("sbcape").unwrap()]));
+
+        // Longest URLs fit within 160-byte pre-allocation without reallocation.
+        let gdps_run = run - time::Duration::hours(6);
+        for (frame, rec) in [
+            (hrdps, hrdps_record("qpf12h").unwrap()),
+            (hrdps, hrdps_record("qpf24h").unwrap()),
+            (hrdps, hrdps_record("hgt1000").unwrap()),
+            (
+                Frame::new(gdps_run, 24).unwrap(),
+                record("hgt1000").unwrap(),
+            ),
+            (
+                Frame::for_model(Model::Rdps, run, 24).unwrap(),
+                rdps_record("frzr6h").unwrap(),
+            ),
+        ] {
+            let url = frame.file_url(rec);
+            assert!(url.len() <= 160, "url len {} > 160: {url}", url.len());
+            assert_eq!(url.capacity(), 160, "reallocated for {url}");
+        }
+
+        // Exercise cold >64-byte StemBuf overflow fallback cleanly.
+        let long_var =
+            "SyntheticLongVariableNameExceedingSixtyFourBytesStackBufferLimitForFallbackTest";
+        let long_record = Record {
+            variable: long_var,
+            category: 0,
+            number: 0,
+            level: Level::Isobaric(1000),
+            period: Period::Instant,
+        };
+        let mut long_inv = HashSet::new();
+        assert!(!hrdps.has_records(&long_inv, &[long_record]));
+        long_inv.insert(long_record.stem_for(Model::Hrdps));
+        assert!(hrdps.has_records(&long_inv, &[long_record]));
     }
 }

@@ -1,5 +1,6 @@
 //! Sounding and forecast-model commands.
 
+use super::SharedJson;
 use crate::dto::analysis::SoundingAnalysis;
 use crate::dto::models::{ModelCatalog, ModelStatus};
 use crate::dto::sounding_progress::SoundingProgress;
@@ -40,9 +41,8 @@ pub async fn restore_sounding_snapshot(
 #[tauri::command]
 pub async fn get_model_catalog(
     state: tauri::State<'_, AppState>,
-) -> Result<ModelCatalog, BackendError> {
-    let catalog = state.router.model_catalog().await?;
-    Ok(ModelCatalog::clone(&catalog))
+) -> Result<SharedJson<ModelCatalog>, BackendError> {
+    Ok(SharedJson(state.router.model_catalog().await?))
 }
 
 #[tauri::command]
@@ -93,8 +93,12 @@ pub async fn get_sounding_progress(
 pub async fn get_sounding_analysis(
     state: tauri::State<'_, AppState>,
     sounding_id: String,
+    request_id: Option<String>,
 ) -> Result<SoundingAnalysis, BackendError> {
-    state.router.sounding_analysis(&sounding_id).await
+    state
+        .router
+        .sounding_analysis(&sounding_id, request_id.as_deref())
+        .await
 }
 
 /// The sounding image of an open sounding, as raw PNG bytes (an ArrayBuffer in JS).
@@ -128,6 +132,7 @@ pub async fn render_sounding_view(
     image_mode: ImageMode,
     view: serde_json::Value,
     color_style: Option<SoundingColorStyle>,
+    request_id: Option<String>,
 ) -> Result<serde_json::Value, BackendError> {
     state
         .router
@@ -137,6 +142,7 @@ pub async fn render_sounding_view(
             image_mode,
             view,
             color_style.unwrap_or_default(),
+            request_id.as_deref(),
         )
         .await
 }

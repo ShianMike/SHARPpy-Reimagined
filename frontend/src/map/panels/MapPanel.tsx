@@ -12,7 +12,7 @@ import { useGraphicsStore } from "../../stores/graphicsStore";
 import { useAppStore } from "../../stores/appStore";
 import { useBoxSoundingStore } from "../../stores/boxSoundingStore";
 import { useForecastDrawingStore } from "../../stores/forecastDrawingStore";
-import { boxBetween } from "../box/boxGeometry";
+import { boxBetween, wrapLongitude } from "../box/boxGeometry";
 import { mapProjection, panelLayers, panelWeather, useMapStore, type PanelLayout } from "../../stores/mapStore";
 import { RadarScale } from "../../features/tracking/RadarScale";
 import { useMapCatalog, usePanelRadar } from "../mapQueries";
@@ -108,7 +108,7 @@ function PanelChip({ panel, layout, field, mapTools }: { panel: number; layout: 
               {body}
             </button>
           </Surface>
-          {field.product !== null && context?.fieldsAvailable === true
+          {field.product !== null && (comparison !== null || context?.fieldsAvailable === true)
             ? <Surface elevation="chrome" className={styles.toggleSurface}><ModelLayerButton panel={panel} field={field} className={styles.layerToggle} hintSide="right" /></Surface>
             : null}
         </div>
@@ -132,13 +132,14 @@ export interface MapPanelProps {
 
 function LivePanelChip({ panel, layout }: { panel: number; layout: PanelLayout }): ReactNode {
   const active = useMapStore((state) => state.activePanel === panel);
-  const layers = useMapStore((state) => panelLayers(state, panel));
+  const radarVisible = useMapStore((state) => panelLayers(state, panel).radar.visible);
+  const satelliteVisible = useMapStore((state) => panelLayers(state, panel).satellite.visible);
   const options = useMapStore((state) => panelWeather(state, panel));
   const radar = usePanelRadar(panel);
   const catalog = useMapCatalog().data;
   const products = options.radarScope === "site" ? catalog?.siteProducts : catalog?.radarProducts;
   const product = products?.find((item) => item.key === radar.product) ?? products?.[0];
-  const title = layers.radar.visible ? product?.label ?? "Radar" : layers.satellite.visible ? `GOES ${options.satelliteChannel}` : "Live layers";
+  const title = radarVisible ? product?.label ?? "Radar" : satelliteVisible ? `GOES ${options.satelliteChannel}` : "Live layers";
   if (layout === 1) return null;
   return <div className={styles.headingStack} data-motion="fade"><Surface elevation="chrome" className={styles.chipSurface}><button type="button" className={styles.chip} aria-pressed={active} aria-label={`Panel ${String(panel + 1)}: ${title}. Select panel.`} data-testid={`panel-chip-${String(panel + 1)}`} onClick={() => {
     useMapStore.getState().setActivePanel(panel);
@@ -217,11 +218,12 @@ export function MapPanel({ panel, layout, onRuntime, mapTools }: MapPanelProps):
             }
             return;
           }
+          const lng = wrapLongitude(center.lng), lat = center.lat;
           if (useBoxSoundingStore.getState().mode === "box") {
-            useBoxSoundingStore.getState().commit(boxBetween([center.lng - 0.025, center.lat - 0.025], [center.lng + 0.025, center.lat + 0.025]));
+            useBoxSoundingStore.getState().commit(boxBetween([lng - 0.025, lat - 0.025], [lng + 0.025, lat + 0.025]));
             return;
           }
-          useAppStore.getState().selectPoint({ latitude: center.lat, longitude: center.lng });
+          useAppStore.getState().selectPoint({ latitude: lat, longitude: lng });
         }}
         onFocus={() => {
           // Clicking or tabbing into a panel makes it the one the layer panel edits.

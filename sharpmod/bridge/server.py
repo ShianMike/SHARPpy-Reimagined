@@ -153,8 +153,10 @@ class _Server:
             return "shutdown"
         if request.method == "cancel":
             target = request.params.get("id")
-            if type(target) is int and target in self._requests:
-                self._requests[target].set()
+            if type(target) is int:
+                event = self._requests.get(target)
+                if event is not None:
+                    event.set()
                 self._write({"id": request.id, "result": {"ok": True}})
             else:
                 # request_id belongs to the target, not this control frame.

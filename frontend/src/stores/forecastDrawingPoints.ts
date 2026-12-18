@@ -17,7 +17,7 @@ export function samePoints(first: ForecastPoints, second: ForecastPoints): boole
 /** The same vertices can start at any point and run in either direction around the outline. */
 export function sameOutline(first: ForecastPoints, second: ForecastPoints): boolean {
   if (first.length !== second.length) return false;
-  const start = second.findIndex((point) => samePoint(point, first[0]));
-  return start !== -1 && [1, -1].some((direction) => first.every((point, index) =>
-    samePoint(point, second[(start + second.length + index * direction) % second.length])));
+  return second.some((point, start) =>
+    samePoint(point, first[0]) && [1, -1].some((direction) => first.every((vertex, index) =>
+      samePoint(vertex, second[(start + second.length + index * direction) % second.length]))));
 }

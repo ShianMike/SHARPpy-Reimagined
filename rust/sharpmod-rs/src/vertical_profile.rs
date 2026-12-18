@@ -94,7 +94,13 @@ impl NativeVerticalInterpolator {
         if first_close < self.x.len() && (self.x[first_close] - target).abs() <= tolerance {
             return Some(self.y[first_close]);
         }
-        let upper = self.x.partition_point(|&xi| xi <= target);
+        // `target - tolerance <= target`, so every index before `first_close` already satisfies
+        // `xi <= target`; avoid repeating the full binary search when `self.x[first_close] > target`.
+        let upper = if first_close < self.x.len() && self.x[first_close] <= target {
+            first_close + 1 + self.x[first_close + 1..].partition_point(|&xi| xi <= target)
+        } else {
+            first_close
+        };
         if upper == 0 || upper >= self.x.len() {
             return None;
         }
@@ -123,26 +129,39 @@ pub(crate) fn compute_prepare_interpolator(
     let size = heights.len().min(values.len());
     let heights = &heights[..size];
     let values = &values[..size];
-    let finite = heights
+    let mut x = Vec::with_capacity(size);
+    let mut y = Vec::with_capacity(size);
+    let mut iter = heights
         .iter()
         .copied()
         .zip(values.iter().copied())
         .filter(|(h, v)| h.is_finite() && v.is_finite());
-    if heights.is_sorted_by(|a, b| a < b) {
-        let mut x = Vec::with_capacity(size);
-        let mut y = Vec::with_capacity(size);
-        for (h, v) in finite {
+    for (h, v) in iter.by_ref() {
+        if let Some(&last_h) = x.last() {
+            if last_h < h {
+                x.push(h);
+                y.push(v);
+            } else if last_h.total_cmp(&h) != std::cmp::Ordering::Greater && last_h == h {
+                continue;
+            } else {
+                let mut pairs: Vec<(f64, f64)> = Vec::with_capacity(size);
+                pairs.extend(x.drain(..).zip(y.drain(..)));
+                pairs.push((h, v));
+                pairs.extend(iter);
+                // Stable ascending order so duplicate heights keep the first value seen.
+                pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+                pairs.dedup_by(|a, b| a.0 == b.0);
+                for (px, py) in pairs {
+                    x.push(px);
+                    y.push(py);
+                }
+                return NativeVerticalInterpolator { x, y, max_gap_m };
+            }
+        } else {
             x.push(h);
             y.push(v);
         }
-        return NativeVerticalInterpolator { x, y, max_gap_m };
     }
-    let mut pairs: Vec<_> = finite.collect();
-    // Stable ascending order so duplicate heights keep the first value seen.
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    pairs.dedup_by(|a, b| a.0 == b.0);
-    let x = pairs.iter().map(|pair| pair.0).collect();
-    let y = pairs.iter().map(|pair| pair.1).collect();
     NativeVerticalInterpolator { x, y, max_gap_m }
 }
 
@@ -179,21 +198,60 @@ pub(crate) fn compute_native_six_km_cape_eligible(
     if !sfc_h.is_finite() {
         return false;
     }
-    if hght.is_sorted() {
-        // Levels below the surface index cannot contribute a positive AGL
-        // height. Stop at the cap, retaining the gap to the cap itself.
-        let mut previous = 0.0;
-        for &h in &hght[idx + 1..] {
-            let agl = h - sfc_h;
-            if agl >= 6000.0 {
+    if max_gap_m.is_nan() || max_gap_m < 0.0 {
+        return false;
+    }
+    // Check finite non-decreasing monotonicity in one pass so profiles with NaN
+    // entries still stay on the allocation-free fast path.
+    let mut prev_finite = f64::NEG_INFINITY;
+    let mut ordered = true;
+    for &h in &hght[..idx] {
+        if h.is_finite() {
+            if h < prev_finite {
+                ordered = false;
                 break;
             }
-            if agl - previous > max_gap_m {
-                return false;
-            }
-            previous = agl;
+            prev_finite = h;
         }
-        return 6000.0 - previous <= max_gap_m;
+    }
+    if ordered && sfc_h < prev_finite {
+        ordered = false;
+    }
+    if ordered {
+        prev_finite = sfc_h;
+        let mut previous = 0.0;
+        let mut gap_failed = false;
+        let mut reached_cap = false;
+        for &h in &hght[idx + 1..] {
+            if !h.is_finite() {
+                continue;
+            }
+            if h < prev_finite {
+                ordered = false;
+                break;
+            }
+            prev_finite = h;
+            if !reached_cap {
+                let agl = h - sfc_h;
+                if !agl.is_finite() || agl >= 6000.0 {
+                    if agl == 6000.0 {
+                        if agl - previous > max_gap_m {
+                            gap_failed = true;
+                        }
+                        previous = 6000.0;
+                    }
+                    reached_cap = true;
+                } else {
+                    if agl - previous > max_gap_m {
+                        gap_failed = true;
+                    }
+                    previous = agl;
+                }
+            }
+        }
+        if ordered {
+            return !gap_failed && 6000.0 - previous <= max_gap_m;
+        }
     }
     let mut levels: Vec<f64> = Vec::with_capacity(n + 2);
     levels.push(0.0);
@@ -484,5 +542,205 @@ mod tests {
         ));
         // Fewer than two levels cannot define a layer.
         assert!(!compute_native_six_km_cape_eligible(&[100.0], 0, 500.0));
+    }
+
+    fn ref_prepare_interpolator(
+        heights: &[f64],
+        values: &[f64],
+        max_gap_m: f64,
+    ) -> NativeVerticalInterpolator {
+        let size = heights.len().min(values.len());
+        let finite = heights[..size]
+            .iter()
+            .copied()
+            .zip(values[..size].iter().copied())
+            .filter(|(h, v)| h.is_finite() && v.is_finite());
+        if heights[..size].is_sorted_by(|a, b| a < b) {
+            let mut x = Vec::with_capacity(size);
+            let mut y = Vec::with_capacity(size);
+            for (h, v) in finite {
+                x.push(h);
+                y.push(v);
+            }
+            return NativeVerticalInterpolator { x, y, max_gap_m };
+        }
+        let mut pairs: Vec<_> = finite.collect();
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        pairs.dedup_by(|a, b| a.0 == b.0);
+        let x = pairs.iter().map(|pair| pair.0).collect();
+        let y = pairs.iter().map(|pair| pair.1).collect();
+        NativeVerticalInterpolator { x, y, max_gap_m }
+    }
+
+    fn ref_evaluate(interp: &NativeVerticalInterpolator, target: f64) -> Option<f64> {
+        if !target.is_finite() || interp.x.is_empty() {
+            return None;
+        }
+        let tolerance = 0.01 + 1e-5 * target.abs();
+        let first_close = interp.x.partition_point(|&xi| xi < target - tolerance);
+        if first_close < interp.x.len() && (interp.x[first_close] - target).abs() <= tolerance {
+            return Some(interp.y[first_close]);
+        }
+        let upper = interp.x.partition_point(|&xi| xi <= target);
+        if upper == 0 || upper >= interp.x.len() {
+            return None;
+        }
+        let lower = upper - 1;
+        if interp.x[upper] - interp.x[lower] > interp.max_gap_m {
+            return None;
+        }
+        let weight = (target - interp.x[lower]) / (interp.x[upper] - interp.x[lower]);
+        Some(interp.y[lower] + weight * (interp.y[upper] - interp.y[lower]))
+    }
+
+    fn ref_six_km_cape_eligible(hght: &[f64], sfc: isize, max_gap_m: f64) -> bool {
+        let n = hght.len();
+        if n < 2 {
+            return false;
+        }
+        let Some(idx) = resolve_index(n, sfc) else {
+            return false;
+        };
+        let sfc_h = hght[idx];
+        if !sfc_h.is_finite() {
+            return false;
+        }
+        let mut levels: Vec<f64> = Vec::with_capacity(n + 2);
+        levels.push(0.0);
+        for &h in hght {
+            let agl = h - sfc_h;
+            if agl.is_finite() && (0.0..=6000.0).contains(&agl) {
+                levels.push(agl);
+            }
+        }
+        levels.push(6000.0);
+        levels.sort_by(|a, b| a.total_cmp(b));
+        levels.dedup_by(|a, b| (*a - *b) == 0.0);
+        levels.len() >= 2
+            && levels
+                .windows(2)
+                .all(|window| (window[1] - window[0]) <= max_gap_m)
+    }
+
+    fn opt_bits(value: Option<f64>) -> Option<u64> {
+        value.map(f64::to_bits)
+    }
+
+    #[test]
+    fn fast_interpolator_matches_reference_to_bits_across_edge_cases() {
+        let cases: &[(&[f64], &[f64], f64)] = &[
+            (&[], &[], 500.0),
+            (&[0.0], &[-0.0], 500.0),
+            (
+                &[f64::NAN, -100.0, 0.0, 0.0, 500.0, f64::INFINITY, 1500.0],
+                &[1.0, -0.0, 2.5, 9.9, f64::NAN, 3.0, 4.5],
+                1600.0,
+            ),
+            (&[-0.0, 0.0, 100.0], &[1.25, 9.75, 2.5], 500.0),
+            (&[0.0, -0.0, 100.0], &[1.25, 9.75, 2.5], 500.0),
+            (
+                &[1000.0, 500.0, 1000.0, -0.0, 0.0],
+                &[1.0, 2.0, 3.0, 4.0, 5.0],
+                600.0,
+            ),
+        ];
+        let targets = [
+            -200.0,
+            -0.0,
+            0.0,
+            0.005,
+            0.02,
+            250.0,
+            499.985,
+            500.0,
+            500.015,
+            750.0,
+            1000.0,
+            1500.0,
+            1e15,
+            f64::MAX,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for &(heights, values, max_gap_m) in cases {
+            let opt = compute_prepare_interpolator(heights, values, max_gap_m);
+            let ref_i = ref_prepare_interpolator(heights, values, max_gap_m);
+            assert_eq!(
+                opt.x.iter().copied().map(f64::to_bits).collect::<Vec<_>>(),
+                ref_i
+                    .x
+                    .iter()
+                    .copied()
+                    .map(f64::to_bits)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                opt.y.iter().copied().map(f64::to_bits).collect::<Vec<_>>(),
+                ref_i
+                    .y
+                    .iter()
+                    .copied()
+                    .map(f64::to_bits)
+                    .collect::<Vec<_>>()
+            );
+            for &target in &targets {
+                assert_eq!(
+                    opt_bits(opt.evaluate(target)),
+                    opt_bits(ref_evaluate(&ref_i, target)),
+                    "target={target:?} x={:?}",
+                    opt.x
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fast_six_km_eligibility_matches_reference_across_nan_and_out_of_order_cases() {
+        let profiles: &[(&[f64], &[isize], &[f64])] = &[
+            (
+                &[
+                    f64::NAN,
+                    -200.0,
+                    0.0,
+                    1500.0,
+                    f64::NAN,
+                    3000.0,
+                    4500.0,
+                    6000.0,
+                    9000.0,
+                ],
+                &[0, 2, -1],
+                &[-1.0, -0.0, 0.0, 1500.0, 1499.9, f64::NAN, f64::INFINITY],
+            ),
+            (&[0.0, 4000.0, 7000.0, 2000.0], &[0, 1], &[2000.0, 3999.0]),
+            (
+                &[1000.0, 0.0, 2000.0, 4000.0, 6000.0],
+                &[1],
+                &[1000.0, 2000.0],
+            ),
+            (
+                &[0.0, 2000.0, 4000.0, 6000.0, 8000.0, 3000.0],
+                &[0],
+                &[1000.0, 2000.0],
+            ),
+            (
+                &[-1e308, -1e308 + 1e300, 1e308],
+                &[0, 1],
+                &[6000.0, f64::INFINITY],
+            ),
+            (&[0.0, -0.0, 3000.0, 6000.0], &[0, 1], &[3000.0, 6000.0]),
+        ];
+        for &(hght, sfcs, gaps) in profiles {
+            for &sfc in sfcs {
+                for &gap in gaps {
+                    assert_eq!(
+                        compute_native_six_km_cape_eligible(hght, sfc, gap),
+                        ref_six_km_cape_eligible(hght, sfc, gap),
+                        "sfc={sfc} gap={gap} hght={hght:?}"
+                    );
+                }
+            }
+        }
     }
 }

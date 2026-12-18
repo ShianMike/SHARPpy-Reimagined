@@ -1,7 +1,7 @@
-import { Marker, type Map as MapLibreMap } from "maplibre-gl";
+import { Marker, type LngLat, type Map as MapLibreMap } from "maplibre-gl";
 import type { Bounds } from "../../types/soundings";
 import { useBoxSoundingStore } from "../../stores/boxSoundingStore";
-import { resizeBox, type Position } from "./boxGeometry";
+import { resizeBox, wrapLongitude, type Position } from "./boxGeometry";
 import styles from "./BoxSelection.module.css";
 
 const corners = (box: Bounds): Position[] => [[box.west, box.south], [box.east, box.south], [box.east, box.north], [box.west, box.north]];
@@ -42,7 +42,7 @@ export function boxHandles(map: MapLibreMap): { update: (bounds: Bounds | null) 
         const preview = (): void => {
           if (dragging !== current || anchor === undefined) return;
           const point = current.getLngLat();
-          useBoxSoundingStore.getState().preview(resizeBox(anchor, index, [point.lng, point.lat]));
+          useBoxSoundingStore.getState().preview(resizeBox(anchor, index, [wrapLongitude(point.lng), point.lat]));
         };
         const finish = (): void => {
           if (dragging !== current) return;
@@ -59,10 +59,19 @@ export function boxHandles(map: MapLibreMap): { update: (bounds: Bounds | null) 
           const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
           if (delta === undefined) return;
           event.preventDefault(); event.stopPropagation();
-          begin();
           const point = map.project(current.getLngLat());
           const amount = event.shiftKey ? 10 : 1;
-          current.setLngLat(map.unproject([point.x + (delta[0] ?? 0) * amount, point.y + (delta[1] ?? 0) * amount]));
+          const target: [number, number] = [point.x + (delta[0] ?? 0) * amount, point.y + (delta[1] ?? 0) * amount];
+          const unprojected: unknown = map.unproject(target);
+          const coords: [number, number] = Array.isArray(unprojected)
+            ? [Number(unprojected[0]), Number(unprojected[1])]
+            : [(unprojected as LngLat).lng, (unprojected as LngLat).lat];
+          const projected = map.project({ lng: coords[0], lat: coords[1] });
+          if (!Number.isFinite(coords[0]) || !Number.isFinite(coords[1]) || Math.abs(coords[1]) >= 90
+            || !Number.isFinite(projected.x) || !Number.isFinite(projected.y)
+            || Math.hypot(projected.x - target[0], projected.y - target[1]) > 2) return;
+          begin();
+          current.setLngLat([wrapLongitude(coords[0]), coords[1]]);
           preview(); finish();
         });
         markers.push(marker);

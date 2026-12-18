@@ -96,6 +96,30 @@ struct TokioChild {
     job: Option<super::job_windows::Job>,
 }
 
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    use std::os::raw::c_int;
+    unsafe extern "C" {
+        fn kill(pid: c_int, sig: c_int) -> c_int;
+    }
+    if let Ok(pgid) = i32::try_from(pid) {
+        if pgid > 1 {
+            // SAFETY: `self.child.id()` was `Some`, so the leader is unreaped
+            // and `pgid` identifies the dedicated `process_group(0)` group.
+            unsafe { kill(-pgid, 9) };
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TokioChild {
+    fn drop(&mut self) {
+        if let Some(pid) = self.child.id() {
+            kill_process_group(pid);
+        }
+    }
+}
+
 impl ChildControl for TokioChild {
     fn wait(&mut self) -> ExitFuture<'_> {
         Box::pin(async move {
@@ -148,6 +172,10 @@ impl ChildControl for TokioChild {
     }
 
     fn start_kill(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            kill_process_group(pid);
+        }
         if let Err(err) = self.child.start_kill() {
             log::debug!("bridge child kill: {err}");
         }
@@ -240,5 +268,65 @@ impl ProcessLauncher for TokioLauncher {
                 job,
             }),
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn unix_forced_kill_terminates_process_group_and_cleans_session_cache() {
+        let dir =
+            std::env::temp_dir().join(format!("sharppy-unix-pgid-kill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = SessionCache::create(&dir).unwrap();
+        let cache_path = cache.path().to_path_buf();
+
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command
+            .args(["-c", "sleep 60 & printf 'r'; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = command.spawn().unwrap();
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let mut ready = [0_u8; 1];
+        stdout
+            .read_exact(&mut ready)
+            .await
+            .expect("grandchild ready");
+        assert_eq!(&ready, b"r");
+        let pid = child.id().expect("child pid");
+        cache.mark_managed(pid).unwrap();
+
+        let mut control = TokioChild { child, cache };
+        control.start_kill();
+        let _ = control.wait().await;
+
+        unsafe extern "C" {
+            fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
+        }
+        let pgid = i32::try_from(pid).unwrap();
+        let mut probe = 0;
+        for _ in 0..50 {
+            // SAFETY: signal 0 only probes whether any process remains in the group.
+            probe = unsafe { kill(-pgid, 0) };
+            if probe != 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_ne!(probe, 0);
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(3));
+        assert!(
+            !cache_path.exists(),
+            "session cache directory should be removed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

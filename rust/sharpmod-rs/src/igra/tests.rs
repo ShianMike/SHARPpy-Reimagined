@@ -93,6 +93,19 @@ fn matches_python_line_boundaries_and_header_missing_positions() {
         .position
         .iter()
         .all(|coordinate| coordinate.is_nan()));
+
+    // Verify prefix-window ASCII optimization when non-standard separators appear inside or after the window.
+    let lower = LEVEL.replace("97788", "95000");
+    let after_window = format!("{HEADER}\n{LEVEL}\n{lower}\n{HEADER}\r{LEVEL}");
+    let rows_prefix = sounding_rows(&after_window, 0, 2).unwrap();
+    assert_eq!(rows_prefix.columns[0], [977.88, 950.]);
+    let rows_tail = sounding_rows(&after_window, 3, 2).unwrap();
+    assert_eq!(rows_prefix.columns[0][..1], rows_tail.columns[0]);
+    assert!(matches!(sounding_rows("", 0, 1), Err(Error::PastEnd)));
+    assert!(matches!(
+        sounding_rows(&format!("{HEADER}\n"), 1, 1),
+        Err(Error::PastEnd)
+    ));
 }
 
 #[test]

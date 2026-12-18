@@ -38,6 +38,7 @@ async fn check(router: &Router, sample: PathBuf) -> Result<Value, BackendError> 
             ImageMode::Hd,
             json!({"mode": "winter", "edits": []}),
             SoundingColorStyle::Standard,
+            None,
         )
         .await?;
     // The interactive Winter renderer exercises the frozen QtSvg import.
@@ -53,8 +54,7 @@ async fn check(router: &Router, sample: PathBuf) -> Result<Value, BackendError> 
 
 fn view_png(view: &Value) -> Result<Value, String> {
     let encoded = view["image"].as_str().ok_or("missing PNG image")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
+    let bytes = crate::backend::convert::decode_standard_base64(encoded)
         .map_err(|error| error.to_string())?;
     if bytes.len() < 24 || &bytes[..16] != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" {
         return Err("missing PNG dimensions".into());

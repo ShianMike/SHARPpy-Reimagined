@@ -16,7 +16,7 @@ export function useGitHubStarPrompt(blocked: boolean): boolean {
   const lastCountedAtRef = useRef(-Infinity);
 
   useEffect(() => {
-    if (!eligible || blocked) return;
+    if (!eligible || blocked || ready) return;
     let timer: number | null = null;
     let pendingVisible = false;
 
@@ -65,21 +65,21 @@ export function useGitHubStarPrompt(blocked: boolean): boolean {
     };
 
     scheduleInactivity();
-    window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("wheel", onActivity, true);
-    window.addEventListener("input", onActivity, true);
+    window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
+    window.addEventListener("keydown", onKeyDown, { capture: true, passive: true });
+    window.addEventListener("wheel", onActivity, { capture: true, passive: true });
+    window.addEventListener("input", onActivity, { capture: true, passive: true });
     document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       clearTimer();
-      window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("wheel", onActivity, true);
-      window.removeEventListener("input", onActivity, true);
+      window.removeEventListener("pointerdown", onPointerDown, { capture: true });
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+      window.removeEventListener("wheel", onActivity, { capture: true });
+      window.removeEventListener("input", onActivity, { capture: true });
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [eligible, blocked]);
+  }, [eligible, blocked, ready]);
 
   return eligible && !blocked && ready;
 }

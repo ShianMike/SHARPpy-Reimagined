@@ -146,4 +146,8 @@ it("does not attach failure metadata to success logs and keeps updater warnings 
   recordLog("warning", "updater", "Could not release the previous update", "secret");
   expect(useLogStore.getState().entries[0]?.diagnostic?.code).toBe("UPDATE_FAILED");
   expect(diagnosticMetadata("__proto__")).toEqual({ operation: "Unknown operation", provider: "Not recorded", code: "UNKNOWN_ERROR" });
+  expect(diagnosticMetadata("github-star")).toEqual({ operation: "GitHub star", provider: "Frontend", code: "APPLICATION_ERROR" });
+  for (const op of ["retain_soundings", "encode_webp_frame"] as const) {
+    expect(diagnosticMetadata("", { operation: op, provider: "python-bridge", code: "INTERNAL" }).operation).toBe(op);
+  }
 });

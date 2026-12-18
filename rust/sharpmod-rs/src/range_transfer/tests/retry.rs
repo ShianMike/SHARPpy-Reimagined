@@ -180,3 +180,32 @@ fn oversized_body_is_counted_but_its_fragment_is_removed() {
     assert!(!directory.fragments().join("0-31.part").exists());
     assert_eq!(metrics.retry_count, 0);
 }
+
+#[test]
+fn nomads_locationless_302_rate_limit_retries_probe_and_fragment() {
+    let directory = Directory::new();
+    let data = payload();
+    let server = Fake::with(&data, |request, data| {
+        let mut response = answer(request, data);
+        if request.sequence == 0 || request.sequence == 2 {
+            response.status = 302;
+            response.headers.remove("location");
+            response.headers.remove("content-range");
+            response.headers.insert("retry-after".into(), "0".into());
+            response.body = Box::new(Chunks(VecDeque::from([Ok(b"Over Rate Limit".to_vec())])));
+        }
+        Ok(response)
+    });
+    let mut metrics = Metrics::default();
+    run(
+        &server,
+        &Record::default(),
+        &halves(&data),
+        &directory,
+        &options(2),
+        &mut metrics,
+    )
+    .unwrap();
+    assert_eq!(metrics.retry_count, 2);
+    assert_eq!(fs::read(directory.output()).unwrap(), data);
+}

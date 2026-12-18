@@ -6,6 +6,7 @@ use numpy::{
     PyReadonlyArrayDyn,
 };
 use pyo3::exceptions::PyValueError;
+use rayon::prelude::*;
 
 const SHEAR_LEVELS: [u16; 6] = [925, 850, 750, 650, 550, 450];
 
@@ -155,34 +156,53 @@ fn copy_shear_grid(view: ArrayViewD<'_, f32>) -> Vec<f32> {
     values
 }
 
+#[inline]
+fn shallow_shear_cell(grids: &[Vec<f32>], cell: usize) -> f32 {
+    let (surface, u, v) = (grids[0][cell], grids[1][cell], grids[2][cell]);
+    if surface.is_nan() {
+        return f32::NAN;
+    }
+    let target = surface + 1000.0;
+    let mut lower = (surface + 10.0, u, v);
+    for level in 0..SHEAR_LEVELS.len() {
+        let base = 3 + level * 3;
+        let upper = (
+            grids[base][cell],
+            grids[base + 1][cell],
+            grids[base + 2][cell],
+        );
+        // Below-ground and masked pressure levels never replace the surface anchor.
+        if !upper.0.is_finite() || upper.0 <= surface + 10.0 {
+            continue;
+        }
+        if lower.0 <= target && target <= upper.0 && upper.0 > lower.0 {
+            let weight = (target - lower.0) / (upper.0 - lower.0);
+            return ((lower.1 + weight * (upper.1 - lower.1) - u)
+                .hypot(lower.2 + weight * (upper.2 - lower.2) - v))
+                * 1.9438445;
+        }
+        lower = upper;
+    }
+    f32::NAN
+}
+
 fn shallow_shear(grids: &[Vec<f32>]) -> Vec<f32> {
-    (0..grids[0].len())
-        .map(|cell| {
-            let (surface, u, v) = (grids[0][cell], grids[1][cell], grids[2][cell]);
-            let target = surface + 1000.0;
-            let mut lower = (surface + 10.0, u, v);
-            for level in 0..SHEAR_LEVELS.len() {
-                let base = 3 + level * 3;
-                let upper = (
-                    grids[base][cell],
-                    grids[base + 1][cell],
-                    grids[base + 2][cell],
-                );
-                // Below-ground pressure levels never replace the surface anchor.
-                if upper.0 <= surface + 10.0 {
-                    continue;
-                }
-                if lower.0 <= target && target <= upper.0 && upper.0 > lower.0 {
-                    let weight = (target - lower.0) / (upper.0 - lower.0);
-                    return ((lower.1 + weight * (upper.1 - lower.1) - u)
-                        .hypot(lower.2 + weight * (upper.2 - lower.2) - v))
-                        * 1.9438445;
-                }
-                lower = upper;
+    let cells = grids[0].len();
+    if cells < 4096 {
+        return (0..cells)
+            .map(|cell| shallow_shear_cell(grids, cell))
+            .collect();
+    }
+    let mut out = vec![0.0_f32; cells];
+    out.par_chunks_mut(4096)
+        .enumerate()
+        .for_each(|(chunk_idx, dst)| {
+            let base = chunk_idx * 4096;
+            for (offset, slot) in dst.iter_mut().enumerate() {
+                *slot = shallow_shear_cell(grids, base + offset);
             }
-            f32::NAN
-        })
-        .collect()
+        });
+    out
 }
 
 #[cfg(test)]
@@ -222,5 +242,92 @@ mod tests {
         assert!((values[0] - 19.438445).abs() < 1e-5);
         assert!((values[1] - 48.59611).abs() < 1e-5);
         assert!(values[2].is_nan() && values[3].is_nan());
+
+        // Multi-chunk (>= 4,096 cells) parallel parity including +/-Infinity and NaN surfaces.
+        let cells = 9_991;
+        let mut big = Vec::with_capacity(21);
+        big.push(
+            (0..cells)
+                .map(|i| match i % 13 {
+                    0 => f32::NAN,
+                    1 => f32::INFINITY,
+                    2 => f32::NEG_INFINITY,
+                    _ => ((i * 37) % 2200) as f32,
+                })
+                .collect(),
+        );
+        big.push((0..cells).map(|i| ((i % 17) as f32) - 8.0).collect());
+        big.push(
+            (0..cells)
+                .map(|i| {
+                    if i % 29 == 0 {
+                        f32::NAN
+                    } else {
+                        (i % 11) as f32
+                    }
+                })
+                .collect(),
+        );
+        for (lvl, height) in [500.0_f32, 1000.0, 2000.0, 3000.0, 4000.0, 5000.0]
+            .into_iter()
+            .enumerate()
+        {
+            big.push((0..cells).map(|i| height + (i % 90) as f32).collect());
+            big.push(
+                (0..cells)
+                    .map(|i| (lvl as f32) * 4.0 + (i % 7) as f32)
+                    .collect(),
+            );
+            big.push(
+                (0..cells)
+                    .map(|i| (lvl as f32) * 3.0 - (i % 5) as f32)
+                    .collect(),
+            );
+        }
+        let got = shallow_shear(&big);
+        for cell in 0..cells {
+            let (surface, u, v) = (big[0][cell], big[1][cell], big[2][cell]);
+            let target = surface + 1000.0;
+            let mut lower = (surface + 10.0, u, v);
+            let mut exp = f32::NAN;
+            for level in 0..SHEAR_LEVELS.len() {
+                let base = 3 + level * 3;
+                let upper = (big[base][cell], big[base + 1][cell], big[base + 2][cell]);
+                if !upper.0.is_finite() || upper.0 <= surface + 10.0 {
+                    continue;
+                }
+                if lower.0 <= target && target <= upper.0 && upper.0 > lower.0 {
+                    let weight = (target - lower.0) / (upper.0 - lower.0);
+                    exp = ((lower.1 + weight * (upper.1 - lower.1) - u)
+                        .hypot(lower.2 + weight * (upper.2 - lower.2) - v))
+                        * 1.9438445;
+                    break;
+                }
+                lower = upper;
+            }
+            assert_eq!(got[cell].to_bits(), exp.to_bits(), "cell {cell}");
+        }
+    }
+
+    #[test]
+    fn shallow_shear_skips_missing_pressure_level_height_without_poisoning_bracket() {
+        let mut grids = vec![vec![200.0_f32], vec![0.0_f32], vec![0.0_f32]];
+        let levels = [
+            (f32::NAN, f32::NAN, f32::NAN), // 925 mb masked
+            (1500.0, 10.0, 0.0),            // 850 mb brackets 1 km AGL (1200 m)
+            (2500.0, 15.0, 0.0),
+            (3500.0, 20.0, 0.0),
+            (4500.0, 25.0, 0.0),
+            (5500.0, 30.0, 0.0),
+        ];
+        for (h, u, v) in levels {
+            grids.extend([vec![h], vec![u], vec![v]]);
+        }
+        let got = shallow_shear(&grids)[0];
+        let expected = ((1200.0_f32 - 210.0) / (1500.0 - 210.0)) * 10.0 * 1.9438445;
+        assert!(
+            (got - expected).abs() < 1e-4,
+            "got {got}, expected {expected}"
+        );
     }
 }

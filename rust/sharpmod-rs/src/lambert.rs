@@ -21,6 +21,8 @@ pub(crate) struct Grid {
     n: f64,
     f: f64,
     rho0: f64,
+    x1: f64,
+    y1: f64,
 }
 
 pub(crate) fn normalize_longitude(lon: f64) -> f64 {
@@ -58,12 +60,16 @@ impl Grid {
             / (FRAC_PI_4 + spec.lat_origin.to_radians() / 2.0)
                 .tan()
                 .powf(n);
+        let x1 = spec.x0 + (spec.shape.1 - 1) as f64 * spec.spacing;
+        let y1 = spec.y0 + (spec.shape.0 - 1) as f64 * spec.spacing;
         Ok(Self {
             spec,
             projection,
             n,
             f,
             rho0,
+            x1,
+            y1,
         })
     }
 
@@ -72,10 +78,7 @@ impl Grid {
     }
 
     pub fn extent(&self) -> (f64, f64) {
-        (
-            self.spec.x0 + (self.spec.shape.1 - 1) as f64 * self.spec.spacing,
-            self.spec.y0 + (self.spec.shape.0 - 1) as f64 * self.spec.spacing,
-        )
+        (self.x1, self.y1)
     }
 
     pub fn forward(&self, lon: f64, lat: f64) -> (f64, f64) {
@@ -140,17 +143,32 @@ impl Grid {
     }
 
     pub fn bounds(&self, count: usize) -> (f64, f64, f64, f64) {
-        self.outline(count).into_iter().fold(
-            (
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-            ),
-            |(west, east, south, north), (lon, lat)| {
-                (west.min(lon), east.max(lon), south.min(lat), north.max(lat))
-            },
-        )
+        let count = count.max(2);
+        let (x0, y0) = (self.spec.x0, self.spec.y0);
+        let (x1, y1) = self.extent();
+        let count_f = count as f64;
+        let along =
+            |start: f64, stop: f64, index: usize| start + (stop - start) * index as f64 / count_f;
+        let (mut west, mut east, mut south, mut north) = (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        );
+        let mut include = |x: f64, y: f64| {
+            let (lon, lat) = self.inverse(x, y);
+            west = west.min(lon);
+            east = east.max(lon);
+            south = south.min(lat);
+            north = north.max(lat);
+        };
+        for index in 0..count {
+            include(along(x0, x1, index), y0);
+            include(x1, along(y0, y1, index));
+            include(along(x1, x0, index), y1);
+            include(x0, along(y1, y0, index));
+        }
+        (west, east, south, north)
     }
 }
 

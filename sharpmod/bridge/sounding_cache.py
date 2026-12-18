@@ -97,7 +97,7 @@ class SoundingCache:
 
     def add(self, entry: Entry) -> None:
         if self._entries is None:
-            raise BridgeError("BACKEND_UNAVAILABLE", "Opening soundings requires the matching Rust backend.", False)
+            raise BridgeError("SOUNDING_UNAVAILABLE", "Opening soundings requires the matching Rust backend.", False)
         self._entries.add(entry)
 
     def get(self, sounding_id: Any) -> Entry:

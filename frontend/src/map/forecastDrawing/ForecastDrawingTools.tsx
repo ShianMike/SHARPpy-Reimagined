@@ -250,9 +250,9 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
             {result !== undefined && result.generatedContours.length > 0 ? <section className={styles.areas} aria-labelledby={`${id}-generated`}>
               <h3 id={`${id}-generated`}>Generated contours</h3>
               <ul className={styles.areaList}>
-                {result.generatedContours.map((contour) => {
+                {result.generatedContours.map((contour, contourIndex) => {
                   const source = polygons.findIndex((polygon) => polygon.id === contour.sourceId);
-                  return <li key={`${contour.sourceId}:${String(contour.level)}`}>
+                  return <li key={`${contour.sourceId}:${String(contour.level)}:${String(contourIndex)}`}>
                     <Action className={cx(styles.choice, styles.area)} disabled={active || busy || polygons.length >= MAX_FORECAST_POLYGONS}
                       onClick={() => {
                         if (!useForecastDrawingStore.getState().startEdit(contour)) return;

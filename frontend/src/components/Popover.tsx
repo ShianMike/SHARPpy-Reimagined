@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { Surface } from "../ui/Surface";
 import { GlassContextBoundary } from "./GlassSurface";
 import { cx } from "../lib/cx";
+import { firstPopoverFocus, focusables, isInsidePopoverTree, isTopmostPopoverEscape, popoverTrigger, registerPopoverAnchor } from "./popoverFocus";
 import styles from "./Popover.module.css";
 import { useUiStore } from "../stores/uiStore";
 
@@ -44,14 +45,6 @@ export interface PopoverProps {
   children: ReactNode;
 }
 
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-const POPOVER_ANCHORS = new WeakMap<Element, HTMLElement>();
-
-function focusables(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((item) => item.tabIndex >= 0);
-}
 
 export function Popover({
   open,
@@ -76,7 +69,7 @@ export function Popover({
   if (open && !present) setPresent(true);
   const ref = useRef<HTMLElement | null>(null);
   const moved = useRef<{ x: number; y: number } | null>(null);
-  const drag = useRef<{ x: number; y: number; pointer: number } | null>(null);
+  const drag = useRef<{ offsetX: number; offsetY: number; width: number; height: number; gap: number; pointer: number } | null>(null);
   const placeRef = useRef<() => void>(() => undefined);
   const onCloseRef = useRef(onClose);
   useLayoutEffect(() => {
@@ -101,7 +94,7 @@ export function Popover({
       return;
     }
     moved.current = movable && id !== undefined ? useUiStore.getState().popupPositions[id] ?? null : null;
-    POPOVER_ANCHORS.set(element, anchor);
+    registerPopoverAnchor(element, anchor);
     // Child menus are portalled beside their parent, so they need an explicit stacking level.
     const parent = anchor.closest<HTMLElement>("[data-popover]");
     element.dataset.nested = String(parent !== null);
@@ -111,28 +104,23 @@ export function Popover({
       const rect = anchor.getBoundingClientRect();
       // The trigger can still be returning from its pressed scale when the popup opens.
       const scale = movable ? 1 : Number.parseFloat(getComputedStyle(anchor).scale) || 1;
-      const centerX = rect.left + rect.width / 2;
-      const centerY = rect.top + rect.height / 2;
-      const targetWidth = rect.width / scale;
-      const targetHeight = rect.height / scale;
-      const left = centerX - targetWidth / 2;
-      const right = centerX + targetWidth / 2;
-      const top = centerY - targetHeight / 2;
-      const bottom = centerY + targetHeight / 2;
-      if (width === "anchor") element.style.setProperty("--popover-anchor-w", `${String(targetWidth)}px`);
       const gap = parseFloat(getComputedStyle(element).getPropertyValue("--chrome-gap")) || 0;
-      element.style.setProperty("--popover-bottom", `${String(window.innerHeight - top + gap)}px`);
-      // Measure the layout box so entry scaling cannot move the popup during a resize.
-      const boxWidth = element.offsetWidth;
-      const boxHeight = element.offsetHeight;
+      const boxWidth = element.offsetWidth, boxHeight = element.offsetHeight;
+      const viewW = window.innerWidth, viewH = window.innerHeight;
+      const centerX = rect.left + rect.width / 2, centerY = rect.top + rect.height / 2;
+      const targetWidth = rect.width / scale, targetHeight = rect.height / scale;
+      const left = centerX - targetWidth / 2, right = centerX + targetWidth / 2;
+      const top = centerY - targetHeight / 2, bottom = centerY + targetHeight / 2;
       const clamp = (value: number, extent: number, size: number): number => Math.max(gap, Math.min(value, extent - size - gap));
-      if (moved.current !== null) moved.current = { x: clamp(moved.current.x, window.innerWidth, boxWidth), y: clamp(moved.current.y, window.innerHeight, boxHeight) };
-      const flipped = side === "right" && right + gap + boxWidth > window.innerWidth - gap && left >= boxWidth + 2 * gap;
+      if (moved.current !== null) moved.current = { x: clamp(moved.current.x, viewW, boxWidth), y: clamp(moved.current.y, viewH, boxHeight) };
+      const flipped = side === "right" && right + gap + boxWidth > viewW - gap && left >= boxWidth + 2 * gap;
       const beside = flipped ? left - boxWidth - gap : right + gap;
-      const x = moved.current?.x ?? (movable ? (window.innerWidth - boxWidth) / 2 : side === "right" ? beside : align === "end" ? right - boxWidth : left);
-      const y = moved.current?.y ?? (movable ? (window.innerHeight - boxHeight) / 2 : side === "top" ? top - boxHeight - gap : side === "right" ? top : bottom);
+      const x = moved.current?.x ?? (movable ? (viewW - boxWidth) / 2 : side === "right" ? beside : align === "end" ? right - boxWidth : left);
+      const y = moved.current?.y ?? (movable ? (viewH - boxHeight) / 2 : side === "top" ? top - boxHeight - gap : side === "right" ? top : bottom);
       // Keep grouped cards steady when the description changes size.
       if (movable && unframed) moved.current = { x, y };
+      if (width === "anchor") element.style.setProperty("--popover-anchor-w", `${String(targetWidth)}px`);
+      element.style.setProperty("--popover-bottom", `${String(viewH - top + gap)}px`);
       if (!movable) {
         element.toggleAttribute("data-flipped", flipped);
         element.style.setProperty("--popover-anchor-x", `${String(centerX)}px`);
@@ -153,57 +141,47 @@ export function Popover({
     });
     observer?.observe(element);
     observer?.observe(anchor);
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Node && element.contains(event.target)) return;
+      place();
+    };
     window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
+    if (!movable) window.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => {
       observer?.disconnect();
       if (frame !== null) cancelAnimationFrame(frame);
       window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
+      if (!movable) window.removeEventListener("scroll", onScroll, { capture: true });
     };
   }, [open, anchor, align, side, width, movable, unframed, id]);
 
   // Initial focus when it opens.
   useEffect(() => {
     const element = ref.current;
-    if (!open || element === null || initialFocus === "none") {
-      return;
-    }
-    const first = initialFocus === "first" ? element.querySelector<HTMLElement>("[data-autofocus]") ?? focusables(element)[0] : undefined;
+    if (!open || element === null || initialFocus === "none") return;
+    const first = initialFocus === "first" ? firstPopoverFocus(element) : undefined;
     (first ?? element).focus();
   }, [open, initialFocus, unframed]);
 
-  // A press outside closes it; focus stays wherever the press put it.
+  // A press outside closes it; document-level Escape closes the topmost open popover.
   useEffect(() => {
-    if (!open) {
-      return;
-    }
+    if (!open) return;
     const onPointerDown = (event: PointerEvent): void => {
-      let target = event.target instanceof Node ? event.target : null;
-      const visited = new Set<Node>();
-      while (target !== null && !visited.has(target)) {
-        visited.add(target);
-        if (ref.current?.contains(target) === true || anchor?.contains(target) === true) return;
-        const popup = (target instanceof Element ? target : target.parentElement)?.closest("[data-popover]");
-        target = popup == null ? null : POPOVER_ANCHORS.get(popup) ?? null;
-      }
-      onCloseRef.current("outside");
+      if (!isInsidePopoverTree(ref.current, anchor, event.target)) onCloseRef.current("outside");
+    };
+    const onDocumentKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (!isTopmostPopoverEscape(ref.current, event)) return;
+      event.preventDefault(); event.stopPropagation(); popoverTrigger(anchor)?.focus(); onCloseRef.current("escape");
     };
     document.addEventListener("pointerdown", onPointerDown, true);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-    };
+    document.addEventListener("keydown", onDocumentKeyDown, true);
+    return () => { document.removeEventListener("pointerdown", onPointerDown, true); document.removeEventListener("keydown", onDocumentKeyDown, true); };
   }, [open, anchor]);
 
-  if (!open && !present) {
-    return null;
-  }
+  if (!open && !present) return null;
 
   const closeToAnchor = (event: KeyboardEvent, reason: PopoverCloseReason): void => {
-    event.preventDefault();
-    event.stopPropagation();
-    anchor?.focus();
-    onCloseRef.current(reason);
+    event.preventDefault(); event.stopPropagation(); popoverTrigger(anchor)?.focus(); onCloseRef.current(reason);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
@@ -224,7 +202,7 @@ export function Popover({
         const box = element.getBoundingClientRect();
         moved.current = delta === undefined ? null : { x: box.left + (delta[0] ?? 0), y: box.top + (delta[1] ?? 0) };
         placeRef.current();
-        if (id !== undefined) useUiStore.getState().setPopupPosition(id, moved.current);
+        if (id !== undefined) useUiStore.getState().setPopupPosition(id, delta === undefined ? null : moved.current);
         return;
       }
     }
@@ -247,10 +225,18 @@ export function Popover({
     if (handle === null || !event.currentTarget.contains(handle)) return;
     const control = target.closest("button, input, select, a");
     if (control !== null && !control.hasAttribute("data-popover-move")) return;
-    const box = event.currentTarget.getBoundingClientRect();
-    drag.current = { x: event.clientX - box.left, y: event.clientY - box.top, pointer: event.pointerId };
-    event.currentTarget.setPointerCapture(event.pointerId);
-    event.currentTarget.dataset.dragging = "true";
+    const el = event.currentTarget;
+    const box = el.getBoundingClientRect();
+    drag.current = {
+      offsetX: event.clientX - box.left,
+      offsetY: event.clientY - box.top,
+      width: el.offsetWidth,
+      height: el.offsetHeight,
+      gap: parseFloat(getComputedStyle(el).getPropertyValue("--chrome-gap")) || 0,
+      pointer: event.pointerId,
+    };
+    el.setPointerCapture(event.pointerId);
+    el.dataset.dragging = "true";
   };
   const endDrag = (event: ReactPointerEvent<HTMLElement>): void => {
     if (drag.current === null) return;
@@ -284,9 +270,16 @@ export function Popover({
         data-movable={movable}
         onPointerDown={onPointerDown}
         onPointerMove={(event) => {
-          if (drag.current === null || drag.current.pointer !== event.pointerId) return;
-          moved.current = { x: event.clientX - drag.current.x, y: event.clientY - drag.current.y };
-          placeRef.current();
+          const activeDrag = drag.current;
+          if (activeDrag === null || activeDrag.pointer !== event.pointerId) return;
+          const clamp = (value: number, extent: number, size: number): number =>
+            Math.max(activeDrag.gap, Math.min(value, extent - size - activeDrag.gap));
+          const x = clamp(event.clientX - activeDrag.offsetX, window.innerWidth, activeDrag.width);
+          const y = clamp(event.clientY - activeDrag.offsetY, window.innerHeight, activeDrag.height);
+          moved.current = { x, y };
+          const el = event.currentTarget;
+          el.style.setProperty("--popover-x", `${String(x)}px`);
+          el.style.setProperty("--popover-y", `${String(y)}px`);
         }}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}

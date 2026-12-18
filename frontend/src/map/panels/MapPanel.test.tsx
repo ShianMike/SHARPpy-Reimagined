@@ -8,8 +8,9 @@ import { renderWithBackend } from "../../test/backendHarness";
 import { MapPanel } from "./MapPanel";
 import { useGraphicsStore } from "../../stores/graphicsStore";
 
+const mockCenter = vi.hoisted(() => ({ lat: 35.2345, lng: -97.4567 }));
 vi.mock("../runtime/MapRuntime", () => ({ MapRuntime: class {
-  map = { getCenter: () => ({ lat: 35.2345, lng: -97.4567 }) };
+  map = { getCenter: () => mockCenter };
   constructor(container: HTMLElement) { const canvas = document.createElement("canvas"); canvas.tabIndex = 0; container.append(canvas); }
   dispose() {}
 } }));
@@ -17,7 +18,13 @@ vi.mock("../panelScene", () => ({ usePanelScene: () => ({ blocked: "hidden", req
 vi.mock("../controls/ParameterScale", () => ({ ParameterScale: () => null }));
 vi.mock("../hover/FieldTooltip", () => ({ FieldTooltip: () => null }));
 
-afterEach(() => { cleanup(); useAppStore.setState(useAppStore.getInitialState(), true); useMapStore.setState(useMapStore.getInitialState(), true); });
+afterEach(() => {
+  mockCenter.lat = 35.2345;
+  mockCenter.lng = -97.4567;
+  cleanup();
+  useAppStore.setState(useAppStore.getInitialState(), true);
+  useMapStore.setState(useMapStore.getInitialState(), true);
+});
 
 it("shows a failed secondary panel and recovers without clearing products or the camera", () => {
   const initial = useGraphicsStore.getState();
@@ -52,4 +59,18 @@ it("inspects the focused map centre on Enter while preserving Live Tracking's ke
   act(() => { useAppStore.getState().clearSelection(); useAppStore.getState().setActiveWorkspace("live"); });
   fireEvent.keyDown(canvas, { key: "Enter" });
   expect(useAppStore.getState().selectedPoint).toBeNull();
+});
+
+it("wraps multi-world longitudes before selecting a point with Enter", async () => {
+  mockCenter.lng = -457.4567;
+  useAppStore.getState().setActiveWorkspace("map");
+  renderWithBackend(<MapPanel panel={0} layout={1} />, createTransport());
+  const map = screen.getByTestId("map");
+  await waitFor(() => { expect(map.querySelector("canvas")).not.toBeNull(); });
+  const canvas = map.querySelector("canvas");
+  if (canvas === null) throw new Error("Map canvas missing");
+  fireEvent.keyDown(canvas, { key: "Enter" });
+  const point = useAppStore.getState().selectedPoint;
+  expect(point?.latitude).toBe(35.2345);
+  expect(point?.longitude).toBeCloseTo(-97.4567, 6);
 });

@@ -10,10 +10,13 @@
 //! at the PyO3 boundary; the scheme's rules are pure Rust so they stay
 //! testable without a Python interpreter.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyFloat, PyInt, PyString};
 
 pub(crate) type Rgb = (u8, u8, u8);
 pub(crate) type SemanticPalette = HashMap<String, String>;
@@ -155,6 +158,34 @@ fn py_repr_string(value: &str) -> String {
     out
 }
 
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+static LINEAR_CHANNEL_LUT: OnceLock<[f64; 256]> = OnceLock::new();
+
+#[inline]
+fn linear_channel_lut() -> &'static [f64; 256] {
+    LINEAR_CHANNEL_LUT.get_or_init(|| {
+        std::array::from_fn(|channel| {
+            let value = channel as f64 / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    })
+}
+
+#[inline]
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Parse a CSS-style hex colour without pulling Qt in: strip whitespace and
 /// an optional leading `#`, expand the 3-hex shorthand, then require exactly
 /// six hex digits (`colors._rgb`).
@@ -163,47 +194,62 @@ fn parse_rgb_core(color: &str) -> Option<Rgb> {
     if let Some(stripped) = value.strip_prefix('#') {
         value = stripped;
     }
-    let expanded: String = if value.chars().count() == 3 {
-        value.chars().flat_map(|ch| [ch, ch]).collect()
-    } else {
-        value.to_string()
-    };
-    if expanded.chars().count() != 6 || !expanded.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
+    match value.as_bytes() {
+        [r, g, b] => Some((
+            hex_nibble(*r)? * 17,
+            hex_nibble(*g)? * 17,
+            hex_nibble(*b)? * 17,
+        )),
+        [r0, r1, g0, g1, b0, b1] => Some((
+            (hex_nibble(*r0)? << 4) | hex_nibble(*r1)?,
+            (hex_nibble(*g0)? << 4) | hex_nibble(*g1)?,
+            (hex_nibble(*b0)? << 4) | hex_nibble(*b1)?,
+        )),
+        _ => None,
     }
-    Some((
-        u8::from_str_radix(&expanded[0..2], 16).ok()?,
-        u8::from_str_radix(&expanded[2..4], 16).ok()?,
-        u8::from_str_radix(&expanded[4..6], 16).ok()?,
-    ))
 }
 
 /// `colors._hex`: normalized lowercase `#rrggbb`.
 fn hex_core((r, g, b): Rgb) -> String {
-    format!("#{r:02x}{g:02x}{b:02x}")
+    let bytes = [
+        b'#',
+        HEX_DIGITS[usize::from(r >> 4)],
+        HEX_DIGITS[usize::from(r & 0x0f)],
+        HEX_DIGITS[usize::from(g >> 4)],
+        HEX_DIGITS[usize::from(g & 0x0f)],
+        HEX_DIGITS[usize::from(b >> 4)],
+        HEX_DIGITS[usize::from(b & 0x0f)],
+    ];
+    std::str::from_utf8(&bytes)
+        .expect("hex bytes are ASCII")
+        .to_owned()
 }
 
+#[cfg(test)]
+#[inline]
 fn linear_channel(channel: u8) -> f64 {
-    let value = channel as f64 / 255.0;
-    if value <= 0.04045 {
-        value / 12.92
-    } else {
-        ((value + 0.055) / 1.055).powf(2.4)
-    }
+    linear_channel_lut()[usize::from(channel)]
 }
 
-fn relative_luminance_core(rgb: Rgb) -> f64 {
-    let (r, g, b) = rgb;
-    0.2126 * linear_channel(r) + 0.7152 * linear_channel(g) + 0.0722 * linear_channel(b)
+#[inline]
+fn relative_luminance_with_lut(lut: &[f64; 256], (r, g, b): Rgb) -> f64 {
+    0.2126 * lut[usize::from(r)] + 0.7152 * lut[usize::from(g)] + 0.0722 * lut[usize::from(b)]
+}
+
+#[inline]
+fn contrast_ratio_from_luminance(first: f64, second: f64) -> f64 {
+    let lighter = first.max(second);
+    let darker = first.min(second);
+    (lighter + 0.05) / (darker + 0.05)
 }
 
 /// WCAG contrast ratio between two channels tuples (`colors.contrast_ratio`).
 fn contrast_ratio_core(foreground: Rgb, background: Rgb) -> f64 {
-    let first = relative_luminance_core(foreground);
-    let second = relative_luminance_core(background);
-    let lighter = first.max(second);
-    let darker = first.min(second);
-    (lighter + 0.05) / (darker + 0.05)
+    let lut = linear_channel_lut();
+    contrast_ratio_from_luminance(
+        relative_luminance_with_lut(lut, foreground),
+        relative_luminance_with_lut(lut, background),
+    )
 }
 
 /// `round(channel * (1.0 - fraction))` on one walk step: Python's `round` is
@@ -217,6 +263,50 @@ fn ramp_blend(start: u8, end: u8, weight: f64) -> u8 {
     (f64::from(start) + (f64::from(end) - f64::from(start)) * weight).round_ties_even() as u8
 }
 
+fn resolve_theme_color_precomputed(
+    source_rgb: Rgb,
+    bg_lum: f64,
+    foreground_rgb: Rgb,
+    fg_lum: Option<f64>,
+    threshold: f64,
+    lut: &[f64; 256],
+) -> String {
+    if bg_lum < 0.5 {
+        return hex_core(source_rgb);
+    }
+    let src_lum = relative_luminance_with_lut(lut, source_rgb);
+    if contrast_ratio_from_luminance(src_lum, bg_lum) >= threshold {
+        return hex_core(source_rgb);
+    }
+    if source_rgb == (255, 255, 255) {
+        let resolved_fg_lum =
+            fg_lum.unwrap_or_else(|| relative_luminance_with_lut(lut, foreground_rgb));
+        if contrast_ratio_from_luminance(resolved_fg_lum, bg_lum) >= threshold {
+            return hex_core(foreground_rgb);
+        }
+    }
+    let mut prev_rgb = source_rgb;
+    for step in 1..=255u16 {
+        let fraction = f64::from(step) / 255.0;
+        let fade = 1.0 - fraction;
+        let candidate_rgb = (
+            fade_to_black(source_rgb.0, fade),
+            fade_to_black(source_rgb.1, fade),
+            fade_to_black(source_rgb.2, fade),
+        );
+        if candidate_rgb == prev_rgb {
+            continue;
+        }
+        prev_rgb = candidate_rgb;
+        if contrast_ratio_from_luminance(relative_luminance_with_lut(lut, candidate_rgb), bg_lum)
+            >= threshold
+        {
+            return hex_core(candidate_rgb);
+        }
+    }
+    BLACK.to_string()
+}
+
 /// `colors._resolve_theme_color_cached` plus the `max(1.0, minimum)` clamp
 /// that `resolve_theme_color` applies before caching.  `None` means a
 /// malformed colour, where the caller falls back to the raw foreground
@@ -228,35 +318,20 @@ fn resolve_theme_color_core(
     minimum: f64,
 ) -> Option<String> {
     let source_rgb = parse_rgb_core(color)?;
-    let source = hex_core(source_rgb);
     let background_rgb = parse_rgb_core(bg_color)?;
     let foreground_rgb = parse_rgb_core(fg_color)?;
-    let foreground = hex_core(foreground_rgb);
     // NaN clamps to 1.0 like Python's max(1.0, minimum).
     let threshold = if minimum > 1.0 { minimum } else { 1.0 };
-
-    if relative_luminance_core(background_rgb) < 0.5 {
-        return Some(source);
-    }
-    if contrast_ratio_core(source_rgb, background_rgb) >= threshold {
-        return Some(source);
-    }
-    if source == WHITE && contrast_ratio_core(foreground_rgb, background_rgb) >= threshold {
-        return Some(foreground);
-    }
-    for step in 1..=255u16 {
-        let fraction = f64::from(step) / 255.0;
-        let fade = 1.0 - fraction;
-        let candidate_rgb = (
-            fade_to_black(source_rgb.0, fade),
-            fade_to_black(source_rgb.1, fade),
-            fade_to_black(source_rgb.2, fade),
-        );
-        if contrast_ratio_core(candidate_rgb, background_rgb) >= threshold {
-            return Some(hex_core(candidate_rgb));
-        }
-    }
-    Some(BLACK.to_string())
+    let lut = linear_channel_lut();
+    let bg_lum = relative_luminance_with_lut(lut, background_rgb);
+    Some(resolve_theme_color_precomputed(
+        source_rgb,
+        bg_lum,
+        foreground_rgb,
+        None,
+        threshold,
+        lut,
+    ))
 }
 
 /// `colors.resolve_theme_color`: never fails; malformed input returns the
@@ -503,28 +578,45 @@ fn tier_color_core(
 /// `colors.semantic_palette`: every documented role resolved against the
 /// current canvas theme with the default 4.5:1 minimum.
 fn semantic_palette_core(bg_color: &str, fg_color: &str) -> SemanticPalette {
-    SEMANTIC_COLORS
-        .iter()
-        .map(|&(role, value)| {
-            (
-                role.to_string(),
-                resolve_theme_color_fallback(value, bg_color, fg_color, 4.5),
-            )
-        })
-        .collect()
+    let mut palette = HashMap::with_capacity(SEMANTIC_COLORS.len());
+    let (Some(background_rgb), Some(foreground_rgb)) =
+        (parse_rgb_core(bg_color), parse_rgb_core(fg_color))
+    else {
+        for &(role, _) in &SEMANTIC_COLORS {
+            palette.insert(role.to_string(), fg_color.to_string());
+        }
+        return palette;
+    };
+    let lut = linear_channel_lut();
+    let bg_lum = relative_luminance_with_lut(lut, background_rgb);
+    let fg_lum = relative_luminance_with_lut(lut, foreground_rgb);
+    for &(role, value) in &SEMANTIC_COLORS {
+        let resolved = match parse_rgb_core(value) {
+            Some(source_rgb) => resolve_theme_color_precomputed(
+                source_rgb,
+                bg_lum,
+                foreground_rgb,
+                Some(fg_lum),
+                4.5,
+                lut,
+            ),
+            None => fg_color.to_string(),
+        };
+        palette.insert(role.to_string(), resolved);
+    }
+    palette
 }
 
-/// `box_field.ramp_color` body.  Stops arrive pre-parsed; an unparseable stop
-/// reads as `(0, 0, 0)` like an invalid `QColor`.  Empty stops have no first
-/// entry to interpolate, where the Python reference raises; this mirror
-/// returns black rather than crashing the paint path.
-fn ramp_rgb_core(position: f64, stops: &[(f64, Rgb)]) -> Rgb {
-    let Some(&(previous_stop, previous_color)) = stops.first() else {
+fn ramp_rgb_by<T>(position: f64, stops: &[T], mut entry: impl FnMut(&T) -> (f64, Rgb)) -> Rgb {
+    let Some((first, rest)) = stops.split_first() else {
         return (0, 0, 0);
     };
-    let mut previous_stop = previous_stop;
-    let mut previous_color = previous_color;
-    for &(stop, color) in stops {
+    let (mut previous_stop, mut previous_color) = entry(first);
+    if position <= previous_stop {
+        return previous_color;
+    }
+    for item in rest {
+        let (stop, color) = entry(item);
         if position <= stop {
             if stop <= previous_stop {
                 return color;
@@ -539,7 +631,16 @@ fn ramp_rgb_core(position: f64, stops: &[(f64, Rgb)]) -> Rgb {
         previous_stop = stop;
         previous_color = color;
     }
-    stops[stops.len() - 1].1
+    previous_color
+}
+
+/// `box_field.ramp_color` body.  Stops arrive pre-parsed; an unparseable stop
+/// reads as `(0, 0, 0)` like an invalid `QColor`.  Empty stops have no first
+/// entry to interpolate, where the Python reference raises; this mirror
+/// returns black rather than crashing the paint path.
+#[cfg(test)]
+fn ramp_rgb_core(position: f64, stops: &[(f64, Rgb)]) -> Rgb {
+    ramp_rgb_by(position, stops, |&pair| pair)
 }
 
 /// `FieldScale.normalize` body: value already known finite and coercible.
@@ -587,7 +688,11 @@ fn cell_vertices_core(
         (lon + half_lon, lat - half_lat),
         (lon - half_lon, lat - half_lat),
     ];
-    let mut points = Vec::new();
+    let cap = usize::try_from(segments)
+        .unwrap_or(0)
+        .saturating_mul(4)
+        .min(16_384);
+    let mut points = Vec::with_capacity(cap);
     for (start, end) in corners.iter().zip(corners.iter().cycle().skip(1)) {
         for step in 0..segments {
             let fraction = step as f64 / segments as f64;
@@ -613,11 +718,30 @@ fn builtin_float(py: Python<'_>) -> Option<Bound<'_, PyAny>> {
 
 /// Plain `float(value)`: never propagates Python errors.
 fn py_float(py: Python<'_>, value: &Bound<'_, PyAny>) -> Option<f64> {
+    if value.is_exact_instance_of::<PyFloat>() || value.is_exact_instance_of::<PyInt>() {
+        return value.extract::<f64>().ok();
+    }
+    if value.is_exact_instance_of::<PyBool>() {
+        return Some(if value.is_truthy().ok()? { 1.0 } else { 0.0 });
+    }
     builtin_float(py)?
         .call1((value,))
         .ok()?
         .extract::<f64>()
         .ok()
+}
+
+#[inline]
+fn is_exact_numeric_or_bool(value: &Bound<'_, PyAny>) -> bool {
+    value.is_exact_instance_of::<PyFloat>()
+        || value.is_exact_instance_of::<PyInt>()
+        || value.is_exact_instance_of::<PyBool>()
+}
+
+fn py_str_missing_check(value: &Bound<'_, PyAny>) -> Option<bool> {
+    let py_str = value.cast::<PyString>().ok()?;
+    let text = py_str.to_str().ok()?;
+    Some(is_missing_text(text))
 }
 
 /// `colors.is_missing`: `None`, blank/`"--"` strings, the NumPy masked
@@ -626,11 +750,13 @@ fn py_is_missing(py: Python<'_>, value: &Bound<'_, PyAny>) -> bool {
     if value.is_none() {
         return true;
     }
-    if let Ok(text) = value.extract::<String>() {
-        return is_missing_text(&text);
-    }
-    if masked_constant(value) {
-        return true;
+    if !is_exact_numeric_or_bool(value) {
+        if let Some(missing) = py_str_missing_check(value) {
+            return missing;
+        }
+        if masked_constant(value) {
+            return true;
+        }
     }
     match py_float(py, value) {
         Some(number) => !number.is_finite(),
@@ -644,13 +770,13 @@ fn py_as_float(py: Python<'_>, value: &Bound<'_, PyAny>) -> Option<f64> {
     if value.is_none() {
         return None;
     }
-    if let Ok(text) = value.extract::<String>() {
-        if is_missing_text(&text) {
+    if !is_exact_numeric_or_bool(value) {
+        if py_str_missing_check(value) == Some(true) {
             return None;
         }
-    }
-    if masked_constant(value) {
-        return None;
+        if masked_constant(value) {
+            return None;
+        }
     }
     let number = py_float(py, value)?;
     number.is_finite().then_some(number)
@@ -716,6 +842,21 @@ fn color_common_gradient(
     common_gradient_core(py_as_float(py, value), yellow, red, pink, higher).to_string()
 }
 
+fn normalized_tier_key<'a>(param: &'a str, scratch: &'a mut [u8; 16]) -> Cow<'a, str> {
+    let trimmed = param.trim();
+    if trimmed.is_ascii() && trimmed.len() <= scratch.len() {
+        let bytes = trimmed.as_bytes();
+        for (dst, &src) in scratch[..bytes.len()].iter_mut().zip(bytes) {
+            *dst = src.to_ascii_lowercase();
+        }
+        let text = std::str::from_utf8(&scratch[..bytes.len()])
+            .expect("ASCII bytes lowercased remain ASCII");
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(trimmed.to_lowercase())
+    }
+}
+
 /// Recompute the tier colour for `param` from the current `value`.
 #[pyfunction]
 #[pyo3(signature = (param, value, cape = None, has_positive_cape = true, bg_color = None, fg_color = None))]
@@ -728,7 +869,8 @@ fn color_tier_for_param(
     bg_color: Option<&str>,
     fg_color: Option<&str>,
 ) -> PyResult<String> {
-    let key = param.trim().to_lowercase();
+    let mut scratch = [0u8; 16];
+    let key = normalized_tier_key(param, &mut scratch);
     let value_number = py_as_float(py, value);
     let cape_number = cape.and_then(|cape_value| py_as_float(py, cape_value));
     let Some(resolved) = tier_color_core(&key, value_number, cape_number, has_positive_cape) else {
@@ -760,15 +902,13 @@ fn box_field_ramp_rgb(
     fraction: &Bound<'_, PyAny>,
     stops: RampStops,
 ) -> PyResult<Rgb> {
-    let parsed: Vec<(f64, Rgb)> = stops
-        .iter()
-        .map(|(position, color)| (*position, parse_rgb_core(color).unwrap_or((0, 0, 0))))
-        .collect();
     let position = py_float(py, fraction)
         .filter(|position| position.is_finite())
         .unwrap_or(0.0);
     let position = py_max(0.0, py_min(1.0, position));
-    Ok(ramp_rgb_core(position, &parsed))
+    Ok(ramp_rgb_by(position, &stops, |(stop, color)| {
+        (*stop, parse_rgb_core(color).unwrap_or((0, 0, 0)))
+    }))
 }
 
 /// `value`'s position in `[0, 1]`, or `None` when it is absent.
@@ -1383,5 +1523,122 @@ mod tests {
         // Degenerate segment counts clamp to one, like max(1, int(segments)).
         assert_eq!(cell_vertices_core(0.0, 0.0, 1.0, 1.0, 0).len(), 4);
         assert_eq!(cell_vertices_core(0.0, 0.0, 1.0, 1.0, -7).len(), 4);
+    }
+
+    #[test]
+    fn lut_and_theme_resolution_match_powf_reference_bit_for_bit() {
+        fn ref_linear_channel(channel: u8) -> f64 {
+            let value = f64::from(channel) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn ref_luminance((r, g, b): Rgb) -> f64 {
+            0.2126 * ref_linear_channel(r)
+                + 0.7152 * ref_linear_channel(g)
+                + 0.0722 * ref_linear_channel(b)
+        }
+        fn ref_contrast(fg: Rgb, bg: Rgb) -> f64 {
+            let a = ref_luminance(fg);
+            let b = ref_luminance(bg);
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+        fn ref_hex((r, g, b): Rgb) -> String {
+            format!("#{r:02x}{g:02x}{b:02x}")
+        }
+        fn ref_resolve(color: &str, bg: &str, fg: &str, minimum: f64) -> Option<String> {
+            let src = parse_rgb_core(color)?;
+            let bg_rgb = parse_rgb_core(bg)?;
+            let fg_rgb = parse_rgb_core(fg)?;
+            let thr = if minimum > 1.0 { minimum } else { 1.0 };
+            if ref_luminance(bg_rgb) < 0.5 || ref_contrast(src, bg_rgb) >= thr {
+                return Some(ref_hex(src));
+            }
+            if ref_hex(src) == WHITE && ref_contrast(fg_rgb, bg_rgb) >= thr {
+                return Some(ref_hex(fg_rgb));
+            }
+            for step in 1..=255u16 {
+                let fade = 1.0 - f64::from(step) / 255.0;
+                let cand = (
+                    fade_to_black(src.0, fade),
+                    fade_to_black(src.1, fade),
+                    fade_to_black(src.2, fade),
+                );
+                if ref_contrast(cand, bg_rgb) >= thr {
+                    return Some(ref_hex(cand));
+                }
+            }
+            Some(BLACK.to_string())
+        }
+
+        for c in 0..=255u8 {
+            assert_eq!(linear_channel(c).to_bits(), ref_linear_channel(c).to_bits());
+        }
+        for &(color, bg, fg, min) in &[
+            ("#ffff00", "#ffffff", "#111111", 4.5),
+            ("#ffffff", "#ffffff", "#111111", 4.5),
+            ("#050505", "#f0f0f0", "#000000", 7.0),
+            ("#0f0", "#000", "#fff", 4.5),
+            ("  #ABCDEF ", "#f8f9fa", "#102030", 3.0),
+            ("invalid", "#fff", "#000", 4.5),
+        ] {
+            assert_eq!(
+                resolve_theme_color_core(color, bg, fg, min),
+                ref_resolve(color, bg, fg, min)
+            );
+        }
+        assert_eq!(parse_rgb_core("#éab"), None);
+        assert_eq!(parse_rgb_core("ééé"), None);
+    }
+
+    #[test]
+    fn py_coercion_preserves_bool_masked_constant_and_str_semantics() {
+        Python::initialize();
+        Python::attach(|py| {
+            let locals = pyo3::types::PyDict::new(py);
+            py.run(
+                c"
+class MaskedConstant:
+    pass
+masked = MaskedConstant()
+class SubFloat(float):
+    def __float__(self):
+        return 99.0
+sub = SubFloat(1.0)
+huge_int = 10 ** 400
+surrogate = chr(0xD800)
+",
+                None,
+                Some(&locals),
+            )
+            .expect("test Python helper classes execute");
+            let t = pyo3::types::PyBool::new(py, true).to_owned().into_any();
+            let f = pyo3::types::PyBool::new(py, false).to_owned().into_any();
+            let s = pyo3::types::PyString::new(py, " 2500.5 ").into_any();
+            let dash = pyo3::types::PyString::new(py, " -- ").into_any();
+            let masked = locals.get_item("masked").unwrap().unwrap();
+            let sub = locals.get_item("sub").unwrap().unwrap();
+            let huge = locals.get_item("huge_int").unwrap().unwrap();
+            let surrogate = locals.get_item("surrogate").unwrap().unwrap();
+
+            assert!(!color_is_missing(py, &t));
+            assert!(!color_is_missing(py, &f));
+            assert!(!color_is_missing(py, &s));
+            assert!(color_is_missing(py, &dash));
+            assert!(color_is_missing(py, &masked));
+            assert!(color_is_missing(py, &huge));
+            assert!(color_is_missing(py, &surrogate));
+
+            assert_eq!(py_as_float(py, &t), Some(1.0));
+            assert_eq!(py_as_float(py, &f), Some(0.0));
+            assert_eq!(py_as_float(py, &s), Some(2500.5));
+            assert_eq!(py_as_float(py, &dash), None);
+            assert_eq!(py_as_float(py, &masked), None);
+            assert_eq!(py_as_float(py, &sub), Some(99.0));
+            assert_eq!(py_as_float(py, &huge), None);
+            assert_eq!(py_as_float(py, &surrogate), None);
+        });
     }
 }

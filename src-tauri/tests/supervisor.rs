@@ -278,6 +278,10 @@ async fn a_corrupt_stream_fails_pending_requests_and_restarts_the_child() {
     let corrupt: Vec<Vec<u8>> = vec![
         b"not json\n".to_vec(),
         b"{\"id\":1,\"result\":NaN}\n".to_vec(),
+        b"{\"id\":1,\"result\":\"\\uD800\"}\n".to_vec(),
+        b"{\"id\":1,\"result\":1e400}\n".to_vec(),
+        b"{\"id\":null,\"error\":{\"code\":\"BRIDGE_PROTOCOL\",\"message\":\"\\uD800\"}}\n"
+            .to_vec(),
         b"\xff\xfe\n".to_vec(),
         b"{\"id\":1,\"result\":{},\"extra\":1}\n".to_vec(),
         oversized,
@@ -659,4 +663,83 @@ fn synchronous_updater_exit_waits_for_backend_shutdown_from_a_runtime_worker() {
         .recv_timeout(6 * SECOND)
         .expect("updater shutdown blocked the only runtime worker");
     worker.join().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn request_preserves_serde_json_raw_value_sentinel_keys() {
+    let launcher = FakeLauncher::with(vec![script(|mut io| async move {
+        let first = io.expect("sentinel.nonjson").await.unwrap();
+        io.reply(
+            &first["id"],
+            json!({"$serde_json::private::RawValue": "not-json"}),
+        )
+        .await;
+        let second = io.expect("sentinel.number").await.unwrap();
+        io.reply(
+            &second["id"],
+            json!({"$serde_json::private::RawValue": "123"}),
+        )
+        .await;
+        io.expect("shutdown").await;
+        0
+    })]);
+    let (supervisor, sink) = start(launcher);
+    sink.wait_for(1, is_up).await;
+
+    let first = supervisor
+        .request("sentinel.nonjson", json!({}), 15 * SECOND)
+        .await
+        .unwrap();
+    assert_eq!(first, json!({"$serde_json::private::RawValue": "not-json"}));
+
+    let second = supervisor
+        .request("sentinel.number", json!({}), 15 * SECOND)
+        .await
+        .unwrap();
+    assert_eq!(second, json!({"$serde_json::private::RawValue": "123"}));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_generation_reply_with_colliding_wire_id_does_not_evict_active_request() {
+    let (gen1_hold_tx, gen1_hold_rx) = tokio::sync::oneshot::channel::<u64>();
+    let (gen1_done_tx, gen1_done_rx) = tokio::sync::oneshot::channel::<()>();
+    let launcher = FakeLauncher::with(vec![
+        script(move |mut io| async move {
+            let hello = io.expect("hello").await.unwrap();
+            io.reply(&hello["id"], hello_result()).await;
+            if let Ok(stale_id) = gen1_hold_rx.await {
+                // Keep generation 1's stdout open across restart and emit a stale frame
+                // reusing generation 2's in-flight wire id.
+                io.reply(&json!(stale_id), json!({"stale": true})).await;
+            }
+            let _ = gen1_done_rx.await;
+            0
+        }),
+        script(|mut io| async move {
+            let req = io.expect("stations.catalog").await.unwrap();
+            let id = req["id"].as_u64().unwrap();
+            let _ = gen1_hold_tx.send(id);
+            sleep(SECOND).await;
+            let result = fixture("bridge/stations.catalog.result.sample.json");
+            io.reply(&req["id"], result).await;
+            io.expect("shutdown").await;
+            0
+        }),
+    ]);
+    let (supervisor, sink) = start(launcher);
+    sink.wait_for(1, is_up).await;
+    assert!(matches!(
+        supervisor.restart().await,
+        BridgeStatus::Up { restarts: 1, .. }
+    ));
+
+    let reply = supervisor
+        .request("stations.catalog", json!({}), 15 * SECOND)
+        .await
+        .expect("stale reply from generation 1 must not evict generation 2's pending entry");
+    assert!(
+        reply.get("stations").is_some(),
+        "expected genuine catalog, got {reply}"
+    );
+    let _ = gen1_done_tx.send(());
 }

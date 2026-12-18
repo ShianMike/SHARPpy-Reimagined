@@ -127,16 +127,12 @@ fn decode(
     limits: Limits,
     cancelled: Option<&Py<PyAny>>,
 ) -> PyResult<area::Output> {
-    py.detach(|| {
-        area::decode(
-            Path::new(&path),
-            Path::new(&library),
-            bounds,
-            limits,
-            &|| is_cancelled(cancelled),
-        )
-    })
-    .map_err(|error| failure(py, error))
+    let stop = || is_cancelled(cancelled);
+    let _eccodes_guard = py
+        .detach(|| crate::grib::PyEccodesGuard::try_acquire_cancellable(&stop))
+        .map_err(|err| err.unwrap_or_else(|| failure(py, Error::Cancelled)))?;
+    py.detach(|| area::decode(Path::new(&path), Path::new(&library), bounds, limits, &stop))
+        .map_err(|error| failure(py, error))
 }
 
 #[pyfunction(signature=(path, eccodes_library_path, box_bounds, cancelled=None))]
@@ -184,7 +180,8 @@ fn extract_box_sounding<'py>(
     let started = Instant::now();
     let bounds = bounds(box_bounds)?;
     let (longitude, latitude) = bounds.center();
-    if (latitude - lat).abs() > 1e-6 || (longitude - lon).abs() > 1e-6 {
+    let lon_delta = crate::box_soundings::geometry::normalize_longitude(longitude - lon).abs();
+    if !lat.is_finite() || !lon.is_finite() || (latitude - lat).abs() > 1e-6 || lon_delta > 1e-6 {
         return Err(failure(
             py,
             Error::Invalid("The box centre must match the sounding coordinates".into()),

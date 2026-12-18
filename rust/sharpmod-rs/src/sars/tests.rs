@@ -105,6 +105,7 @@ fn parses_the_published_columns_and_reuses_only_current_source_data() {
     let path =
         std::env::temp_dir().join(format!("sharpmod-sars-{}-{nonce}.txt", std::process::id()));
     std::fs::write(&path, &text).unwrap();
+    let _sars_guard = catalogue::lock_test();
     let first = catalogue::hail(&path).unwrap();
     assert!(std::sync::Arc::ptr_eq(
         &first,

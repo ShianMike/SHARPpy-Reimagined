@@ -40,16 +40,14 @@ const MODELS: [Schedule; 2] = [
 const NOTES: &str = "Maps only. NOAA posts these runs to the NSSL archive after the forecasts finish, several hours after initialization.";
 
 impl Schedule {
-    fn limits(self) -> Vec<u32> {
-        (0..24)
-            .map(|hour| {
-                if self.cycles.contains(&hour) {
-                    self.limit
-                } else {
-                    0
-                }
-            })
-            .collect()
+    fn limits(self) -> [u32; 24] {
+        let mut out = [0u32; 24];
+        for &cycle in self.cycles {
+            if usize::from(cycle) < 24 {
+                out[usize::from(cycle)] = self.limit;
+            }
+        }
+        out
     }
 }
 
@@ -59,25 +57,28 @@ fn schedule(model: &str) -> Option<Schedule> {
 
 pub(crate) fn catalogue(py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
     let templates = PyModule::import(py, "sharpmod.providers.hrrr_products")?
-        .call_method1("available_products", ("hrrr",))?;
-    let replace = PyModule::import(py, "dataclasses")?.getattr("replace")?;
+        .call_method1(pyo3::intern!(py, "available_products"), ("hrrr",))?;
+    let replace = PyModule::import(py, "dataclasses")?.getattr(pyo3::intern!(py, "replace"))?;
+    let key_attr = pyo3::intern!(py, "key");
+    let max_hours_attr = pyo3::intern!(py, "max_hours");
+    let all_fields_attr = pyo3::intern!(py, "all_fields");
+    let name_attr = pyo3::intern!(py, "name");
+    let caveat_attr = pyo3::intern!(py, "caveat");
     let mut products = Vec::new();
     for template in templates.try_iter()? {
         let template = template?;
-        let key: String = template.getattr("key")?.extract()?;
-        if matches!(
-            key.as_str(),
-            "uh-0-3km-run" | "uh-2-5km-run" | "uh-2-5km-3h"
-        ) {
+        let key_obj = template.getattr(key_attr)?;
+        let key: &str = key_obj.extract()?;
+        if matches!(key, "uh-0-3km-run" | "uh-2-5km-run" | "uh-2-5km-3h") {
             // Each archive member is a large compressed file. Limit recipes
             // to a single member and use the published APCP run total.
             continue;
         }
-        let mut minimum = template.getattr("max_hours")?.extract::<u32>()?;
+        let mut minimum = template.getattr(max_hours_attr)?.extract::<u32>()?;
         let mut supported = true;
-        for field in template.getattr("all_fields")?.try_iter()? {
+        for field in template.getattr(all_fields_attr)?.try_iter()? {
             let field = field?;
-            let name = field.getattr("name")?;
+            let name = field.getattr(name_attr)?;
             let Some(record) = nssl_mpas_grid::record(name.extract()?) else {
                 supported = false;
                 break;
@@ -86,9 +87,10 @@ pub(crate) fn catalogue(py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
         }
         if supported {
             let updates = PyDict::new(py);
-            updates.set_item("max_hours", minimum)?;
-            let caveat: String = template.getattr("caveat")?.extract()?;
-            updates.set_item("caveat", caveat.replace("HRRR", "NSSL MPAS"))?;
+            updates.set_item(max_hours_attr, minimum)?;
+            let caveat_obj = template.getattr(caveat_attr)?;
+            let caveat: &str = caveat_obj.extract()?;
+            updates.set_item(caveat_attr, caveat.replace("HRRR", "NSSL MPAS"))?;
             products.push(replace.call((template,), Some(&updates))?.unbind());
         }
     }
@@ -125,12 +127,14 @@ pub(super) fn download_nssl_mpas_map_fields(
         .call0()?
         .extract()?;
     let stop = || cancelled(should_cancel.as_ref());
-    let data = py
-        .detach(|| {
-            let payload = archive::hour_grib(model, run, hour, timeout, &stop)?;
-            nssl_mpas_grid::decode(Path::new(&library), &payload, &records, hour, &stop)
-        })
+    let payload = py
+        .detach(|| archive::hour_grib(model, run, hour, timeout, &stop))
         .map_err(|error| field_error(py, error))?;
+    let eccodes_guard = crate::grib::PyEccodesGuard::acquire(py)?;
+    let data = py
+        .detach(|| nssl_mpas_grid::decode(Path::new(&library), &payload, &records, hour, &stop))
+        .map_err(|error| field_error(py, error))?;
+    drop(eccodes_guard);
     if data.len() != records.len() {
         return Err(field_error(py, Error::Unavailable(404)));
     }
@@ -142,8 +146,10 @@ pub(super) fn download_nssl_mpas_map_fields(
 }
 
 #[pyfunction]
-fn nssl_mpas_cycle_limits(model: &str) -> Vec<u32> {
-    schedule(model).map(Schedule::limits).unwrap_or_default()
+pub(super) fn nssl_mpas_cycle_limits(model: &str) -> Vec<u32> {
+    schedule(model)
+        .map(|entry| entry.limits().to_vec())
+        .unwrap_or_default()
 }
 
 #[pyfunction]
@@ -257,21 +263,30 @@ fn nssl_mpas_forecast_models(
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
             let row = PyDict::new(py);
-            row.set_item("key", model.key)?;
-            row.set_item("label", model.label)?;
-            row.set_item("soundings_available", false)?;
-            row.set_item("domain", "CONUS")?;
-            row.set_item("bounds", bounds)?;
-            row.set_item("outline", outline)?;
-            row.set_item("cycles", PyList::new(py, model.cycles.iter().copied())?)?;
-            row.set_item("forecast_hours", (0..=model.limit).collect::<Vec<_>>())?;
-            row.set_item("max_forecast_hours", model.limits())?;
-            row.set_item("default_forecast_hour", 1)?;
-            row.set_item("grid_spacing_km", 3.0)?;
-            row.set_item("notes", NOTES)?;
-            row.set_item("members", Vec::<String>::new())?;
-            row.set_item("suggested_run", &runs[0])?;
-            row.set_item("recent_runs", runs)?;
+            row.set_item(pyo3::intern!(py, "key"), model.key)?;
+            row.set_item(pyo3::intern!(py, "label"), model.label)?;
+            row.set_item(pyo3::intern!(py, "soundings_available"), false)?;
+            row.set_item(pyo3::intern!(py, "domain"), "CONUS")?;
+            row.set_item(pyo3::intern!(py, "bounds"), bounds)?;
+            row.set_item(pyo3::intern!(py, "outline"), outline)?;
+            row.set_item(
+                pyo3::intern!(py, "cycles"),
+                PyList::new(py, model.cycles.iter().copied())?,
+            )?;
+            row.set_item(
+                pyo3::intern!(py, "forecast_hours"),
+                PyList::new(py, 0..=model.limit)?,
+            )?;
+            row.set_item(
+                pyo3::intern!(py, "max_forecast_hours"),
+                PyList::new(py, model.limits())?,
+            )?;
+            row.set_item(pyo3::intern!(py, "default_forecast_hour"), 1)?;
+            row.set_item(pyo3::intern!(py, "grid_spacing_km"), 3.0)?;
+            row.set_item(pyo3::intern!(py, "notes"), NOTES)?;
+            row.set_item(pyo3::intern!(py, "members"), PyList::empty(py))?;
+            row.set_item(pyo3::intern!(py, "suggested_run"), &runs[0])?;
+            row.set_item(pyo3::intern!(py, "recent_runs"), runs)?;
             Ok(row.unbind())
         })
         .collect()

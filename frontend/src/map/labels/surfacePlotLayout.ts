@@ -12,6 +12,18 @@ interface SurfaceDetail {
 
 const surfacePriorities = new WeakMap<readonly SurfacePlot[], { ordered: SurfacePlot[]; longestId: number }>();
 
+/** Project a point and verify on Globe projection that it is on the visible hemisphere. */
+export function projectMapPoint(map: MapLibreMap, longitude: number, latitude: number, globe: boolean): ScreenPoint | null {
+  const point = map.project([longitude, latitude]);
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+  if (globe && typeof map.unproject === "function") {
+    // Projecting alone can place a far-side station on the visible disk.
+    const { lng, lat } = map.unproject(point);
+    if (!(Math.abs(lat - latitude) <= 0.01 && Math.abs(wrapLongitude(lng - longitude)) <= 0.01)) return null;
+  }
+  return point;
+}
+
 /**
  * Run on moveend. Cache priority per observation array, then project only the
  * stations within the geographic bounds. The screen grid checks neighboring
@@ -39,13 +51,8 @@ export function selectSurfaceDetails(
     const delta = longitude - west;
     // Bounds can straddle the date line, with the east or west edge outside ±180°.
     if (latitude < south || latitude > north || delta - Math.floor(delta / 360) * 360 > width) continue;
-    const point = map.project([longitude, latitude]);
-    if (!(point.x >= 0 && point.x <= viewport.width && point.y >= 0 && point.y <= viewport.height)) continue;
-    if (globe) {
-      // Projecting alone can place a far-side station on the visible disk.
-      const { lng, lat } = map.unproject(point);
-      if (!(Math.abs(lat - latitude) <= 0.01 && Math.abs(wrapLongitude(lng - longitude)) <= 0.01)) continue;
-    }
+    const point = projectMapPoint(map, longitude, latitude, globe);
+    if (point === null || !(point.x >= 0 && point.x <= viewport.width && point.y >= 0 && point.y <= viewport.height)) continue;
     candidates.push({ plot, point });
   }
   return declutterPoints(candidates, ({ point }) => point, viewport, Math.max(84, priorities.longestId * labelSize + 28));

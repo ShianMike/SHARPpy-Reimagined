@@ -173,8 +173,9 @@ export function resetLayerSettings(): void {
 export function resetAllSettings(): void {
   const { cameraSnapshot, focusRequest } = useMapStore.getState();
   useMapStore.setState({ ...useMapStore.getInitialState(), cameraSnapshot, focusRequest }, true);
-  useForecastStore.setState(useForecastStore.getInitialState(), true);
-  useUiStore.setState({ ...useUiStore.getInitialState(), lastVersion: useUiStore.getState().lastVersion, githubStar: useUiStore.getState().githubStar }, true);
+  useForecastStore.setState({ ...useForecastStore.getInitialState(), exporting: useForecastStore.getState().exporting }, true);
+  const { lastVersion, githubStar, lastUpdateCheckWindow } = useUiStore.getState();
+  useUiStore.setState({ ...useUiStore.getInitialState(), lastVersion, githubStar, lastUpdateCheckWindow }, true);
   useGraphicsStore.getState().setOverride(DEFAULT_PREFERENCES.graphicsOverride);
 }
 

@@ -12,8 +12,10 @@ pub(super) struct WindLevel {
 
 fn clip_at_pressure(levels: impl IntoIterator<Item = WindLevel>, top: u16) -> Vec<WindLevel> {
     let top = f64::from(top);
-    let mut trace: Vec<WindLevel> = Vec::new();
-    for level in levels {
+    let iter = levels.into_iter();
+    let (lower, upper) = iter.size_hint();
+    let mut trace: Vec<WindLevel> = Vec::with_capacity(upper.unwrap_or(lower));
+    for level in iter {
         if level.pressure >= top {
             trace.push(level);
             if level.pressure == top {
@@ -74,30 +76,50 @@ fn interpolate(a: [f64; 2], b: [f64; 2], fraction: f64) -> [f64; 2] {
 }
 
 fn band_paths(levels: &[WindLevel]) -> Vec<(usize, Vec<[f64; 2]>)> {
-    let mut paths: Vec<(usize, Vec<[f64; 2]>)> = Vec::new();
+    let mut paths: Vec<(usize, Vec<[f64; 2]>)> = Vec::with_capacity(5);
     for pair in levels.windows(2) {
         let (a, b) = (pair[0], pair[1]);
-        let mut boundaries = BAND_HEIGHTS;
-        if a.height > b.height {
-            boundaries.reverse();
+        let (lo, hi) = if a.height <= b.height {
+            (a.height, b.height)
+        } else {
+            (b.height, a.height)
+        };
+        let mut stops = [(0.0_f64, [0.0_f64; 2]); 5];
+        let mut stop_count = 0usize;
+        if a.height <= b.height {
+            for &height in &BAND_HEIGHTS {
+                if lo < height && height < hi {
+                    stops[stop_count] = (
+                        height,
+                        interpolate(a.wind, b.wind, (height - a.height) / (b.height - a.height)),
+                    );
+                    stop_count += 1;
+                }
+            }
+        } else {
+            for &height in BAND_HEIGHTS.iter().rev() {
+                if lo < height && height < hi {
+                    stops[stop_count] = (
+                        height,
+                        interpolate(a.wind, b.wind, (height - a.height) / (b.height - a.height)),
+                    );
+                    stop_count += 1;
+                }
+            }
         }
-        let crossings = boundaries
-            .into_iter()
-            .filter(|&height| a.height.min(b.height) < height && height < a.height.max(b.height))
-            .map(|height| {
-                (
-                    height,
-                    interpolate(a.wind, b.wind, (height - a.height) / (b.height - a.height)),
-                )
-            });
+        stops[stop_count] = (b.height, b.wind);
+        stop_count += 1;
         let (mut start_height, mut start) = (a.height, a.wind);
-        for (height, end) in crossings.chain(std::iter::once((b.height, b.wind))) {
+        for &(height, end) in &stops[..stop_count] {
             let band =
                 BAND_HEIGHTS.partition_point(|boundary| *boundary <= (start_height + height) * 0.5);
             if let Some((_, path)) = paths.last_mut().filter(|(last_band, _)| *last_band == band) {
                 path.push(end);
             } else {
-                paths.push((band, vec![start, end]));
+                let mut segment = Vec::with_capacity(16);
+                segment.push(start);
+                segment.push(end);
+                paths.push((band, segment));
             }
             (start_height, start) = (height, end);
         }
@@ -114,19 +136,25 @@ pub(super) fn draw_hodograph_trace(
     low_color: &Bound<'_, PyAny>,
     width: u16,
 ) -> PyResult<()> {
+    let py = hodo.py();
     let settings = super::style(hodo)?;
     let trace = profile_trace(prof, settings.top_pressure)?;
-    if prof.is(&hodo.getattr("prof")?) {
+    if prof.is(&hodo.getattr(pyo3::intern!(py, "prof"))?) {
         hodo.setattr(
-            "_sharpmod_hodo_top_height",
+            pyo3::intern!(py, "_sharpmod_hodo_top_height"),
             trace.last().map_or(f64::NEG_INFINITY, |point| point.height),
         )?;
     }
-    let origin: (f64, f64) = hodo.call_method1("uv_to_pix", (0., 0.))?.extract()?;
-    let step: (f64, f64) = hodo.call_method1("uv_to_pix", (1., 1.))?.extract()?;
-    let gui = PyModule::import(hodo.py(), "qtpy.QtGui")?;
-    let path_class = gui.getattr("QPainterPath")?;
-    let pen_class = gui.getattr("QPen")?;
+    let uv_to_pix = pyo3::intern!(py, "uv_to_pix");
+    let origin: (f64, f64) = hodo.call_method1(uv_to_pix, (0., 0.))?.extract()?;
+    let step: (f64, f64) = hodo.call_method1(uv_to_pix, (1., 1.))?.extract()?;
+    let gui = PyModule::import(py, "qtpy.QtGui")?;
+    let path_class = gui.getattr(pyo3::intern!(py, "QPainterPath"))?;
+    let pen_class = gui.getattr(pyo3::intern!(py, "QPen"))?;
+    let set_pen = pyo3::intern!(py, "setPen");
+    let move_to = pyo3::intern!(py, "moveTo");
+    let line_to = pyo3::intern!(py, "lineTo");
+    let draw_path = pyo3::intern!(py, "drawPath");
     for (band, winds) in band_paths(&trace) {
         let color = if band == 0 {
             low_color.clone()
@@ -134,14 +162,14 @@ pub(super) fn draw_hodograph_trace(
             colors.get_item(band - 1)?
         };
         let pen = pen_class.call1((color, width))?;
-        painter.call_method1("setPen", (pen,))?;
+        painter.call_method1(set_pen, (pen,))?;
         let path = path_class.call0()?;
         for (index, [u, v]) in winds.into_iter().enumerate() {
             let x = origin.0 + u * (step.0 - origin.0);
             let y = origin.1 + v * (step.1 - origin.1);
-            path.call_method1(if index == 0 { "moveTo" } else { "lineTo" }, (x, y))?;
+            path.call_method1(if index == 0 { move_to } else { line_to }, (x, y))?;
         }
-        painter.call_method1("drawPath", (path,))?;
+        painter.call_method1(draw_path, (path,))?;
     }
     Ok(())
 }
@@ -197,5 +225,41 @@ mod tests {
         assert_eq!(paths[0], (0, vec![[0., 0.], [5., 0.]]));
         assert_eq!(paths[1], (1, vec![[5., 0.], [30., 0.]]));
         assert_eq!(paths[4], (4, vec![[90., 0.], [150., 0.]]));
+    }
+
+    #[test]
+    fn descending_height_segments_cross_bands_in_reverse_and_merge_continuations() {
+        let levels = [
+            WindLevel {
+                pressure: 1000.,
+                height: 0.,
+                wind: [0., 0.],
+            },
+            WindLevel {
+                pressure: 500.,
+                height: 4_000.,
+                wind: [40., 0.],
+            },
+            WindLevel {
+                pressure: 600.,
+                height: 200.,
+                wind: [2., 38.],
+            },
+            WindLevel {
+                pressure: 700.,
+                height: 100.,
+                wind: [1., 39.],
+            },
+        ];
+        let paths = band_paths(&levels);
+        assert_eq!(paths.len(), 5);
+        assert_eq!(paths[0].0, 0);
+        assert_eq!(paths[1].0, 1);
+        assert_eq!(paths[2].0, 2);
+        assert_eq!(paths[3].0, 1);
+        assert_eq!(paths[1], (1, vec![[5., 0.], [30., 0.]]));
+        assert_eq!(paths[2], (2, vec![[30., 0.], [40., 0.], [30., 10.]]));
+        assert_eq!(paths[3], (1, vec![[30., 10.], [5., 35.]]));
+        assert_eq!(paths[4], (0, vec![[5., 35.], [2., 38.], [1., 39.]]));
     }
 }

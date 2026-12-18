@@ -66,13 +66,19 @@ function ProfileFileForm(): ReactNode {
       setReading(false);
     }
   };
+  const chooseFile = (): void => {
+    if (input.current !== null) {
+      input.current.value = "";
+      input.current.click();
+    }
+  };
   return (
     <div className={styles.form}>
       <div className={styles.fileField}>
         <FileArrowUpIcon aria-hidden="true" />
         <strong>{file === null ? "Import a sounding" : file.name}</strong>
         <span className={styles.hint}>{file === null ? "Files up to 5 MiB" : `${(file.size / 1024).toFixed(1)} KiB`}</span>
-        <Action onClick={() => { input.current?.click(); }}>{file === null ? "Browse files" : "Change file"}</Action>
+        <Action onClick={chooseFile}>{file === null ? "Browse files" : "Change file"}</Action>
         <input
           ref={input}
           hidden
@@ -103,7 +109,7 @@ function ProfileFileForm(): ReactNode {
         {(reading || open.isPending) && file !== null ? <span className={styles.busy} data-motion="fade" role="status">{`Reading ${file.name}`}</span> : null}
       </div>
       {problem === null ? null : <Notice tone="warning" role="alert" icon={FileArrowUpIcon} title={file?.size === 0 ? "File is empty" : file !== null && file.size > MAX_FILE_BYTES ? "File is too large" : "File could not be read"}
-        message={problem} actions={<Action onClick={() => { input.current?.click(); }}>Choose another file</Action>} />}
+        message={problem} actions={<Action onClick={chooseFile}>Choose another file</Action>} />}
       {open.isError ? (
         <SoundingErrorNotice
           error={open.error}

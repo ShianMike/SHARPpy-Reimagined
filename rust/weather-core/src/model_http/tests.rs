@@ -689,3 +689,271 @@ async fn mirror_batches_keep_input_order_with_four_concurrent_requests() {
     assert_eq!(peak.load(Ordering::SeqCst), 4);
     assert_eq!(active.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn range_headers_timeouts_and_identity_checks_match_e898e956_reference() {
+    for (start, end) in [
+        (0, 0),
+        (0, 65535),
+        (10, 13),
+        (0, u64::MAX),
+        (u64::MAX - 1, u64::MAX),
+        (u64::MAX, u64::MAX),
+    ] {
+        assert_eq!(
+            range_header(start, end).to_str().unwrap(),
+            format!("bytes={start}-{end}")
+        );
+    }
+
+    let server = Server::new(|_| Reply::new(200, b"ok"));
+    for bad_timeout in [
+        -0.0_f64,
+        0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        assert_eq!(
+            client()
+                .fetch(&server.url, bad_timeout, 16, None, || Ok(false))
+                .await,
+            Err(Error::Invalid("invalid model timeout".into()))
+        );
+    }
+    assert_eq!(
+        wait(async { 42usize }, Duration::MAX, &|| Ok(false)).await,
+        Err(Error::Invalid("model timeout is out of range".into()))
+    );
+    assert_eq!(
+        wait(async { 7usize }, Duration::from_millis(50), &|| Err(
+            "boom".into()
+        ))
+        .await,
+        Err(Error::Invalid("boom".into()))
+    );
+    assert_eq!(
+        wait(
+            std::future::pending::<usize>(),
+            Duration::from_nanos(1),
+            &|| Ok(false)
+        )
+        .await,
+        Err(Error::Offline("request timed out".into()))
+    );
+
+    assert_eq!(
+        wait(
+            async {
+                loop {
+                    tokio::task::yield_now().await;
+                }
+            },
+            Duration::from_millis(65),
+            &|| Ok(false),
+        )
+        .await,
+        Err(Error::Offline("request timed out".into()))
+    );
+
+    let id_server = Server::new(|request| {
+        let probe = request
+            .headers
+            .get("range")
+            .is_some_and(|range| range == "bytes=0-0");
+        let mut reply = Reply::new(206, if probe { vec![b'G'] } else { b"GRIB".to_vec() });
+        reply.headers.push((
+            "content-range",
+            if probe {
+                "bytes 0-0/100"
+            } else {
+                "bytes 0-3/100"
+            }
+            .into(),
+        ));
+        reply.headers.push(("etag", "\"v1\"".into()));
+        reply
+    });
+    let id = client()
+        .identity(&id_server.url, 1.0, || Ok(false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        id,
+        ObjectIdentity {
+            etag: "\"v1\"".into(),
+            length: 100
+        }
+    );
+    assert_eq!(
+        client()
+            .fetch_version(&id_server.url, 1.0, 16, Some((0, 3)), Some(&id), || Ok(
+                false
+            ))
+            .await
+            .unwrap(),
+        b"GRIB"
+    );
+    let raw_response = client()
+        .fetch_attempts(
+            &id_server.url,
+            1.0,
+            16,
+            Some((0, 3)),
+            Some(&id),
+            2,
+            false,
+            || Ok(false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raw_response.bytes, b"GRIB");
+    assert_eq!(raw_response.identity, None);
+
+    let single_payload: Vec<u8> = (0..1024).map(|idx| (idx % 251) as u8).collect();
+    let multi_payload: Vec<u8> = (0..(32 * 1024)).map(|idx| (idx % 241) as u8).collect();
+    let single_body = single_payload.clone();
+    let sized_body = multi_payload.clone();
+    let unsized_body = multi_payload.clone();
+    let body_server = Server::new(move |request| match request.path.as_str() {
+        "/single" => Reply::new(200, single_body.clone()),
+        "/sized-multi" => {
+            let mut reply = Reply::new(200, sized_body.clone());
+            reply.chunks = 4;
+            reply.pause = Duration::from_millis(2);
+            reply
+        }
+        "/unsized-multi" => {
+            let mut reply = Reply::new(200, unsized_body.clone());
+            reply.chunks = 4;
+            reply.pause = Duration::from_millis(2);
+            reply.close = true;
+            reply
+        }
+        _ => Reply::new(404, b""),
+    });
+    assert_eq!(
+        client()
+            .fetch(
+                &format!("{}/single", body_server.url),
+                2.0,
+                2048,
+                None,
+                || { Ok(false) }
+            )
+            .await
+            .unwrap(),
+        single_payload
+    );
+    assert_eq!(
+        client()
+            .fetch(
+                &format!("{}/sized-multi", body_server.url),
+                2.0,
+                64 * 1024,
+                None,
+                || Ok(false)
+            )
+            .await
+            .unwrap(),
+        multi_payload
+    );
+    assert_eq!(
+        client()
+            .fetch(
+                &format!("{}/unsized-multi", body_server.url),
+                2.0,
+                64 * 1024,
+                None,
+                || Ok(false)
+            )
+            .await
+            .unwrap(),
+        multi_payload
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_multi_tick_deadline_transition_times_out_at_exact_deadline() {
+    let start = tokio::time::Instant::now();
+    let calls = AtomicUsize::new(0);
+    let result = wait(
+        std::future::pending::<usize>(),
+        Duration::from_millis(120),
+        &|| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(false)
+        },
+    )
+    .await;
+    assert_eq!(result, Err(Error::Offline("request timed out".into())));
+    assert_eq!(start.elapsed(), Duration::from_millis(120));
+    // 1 initial entry check + 50 ms + 100 ms + 120 ms deadline tick = 4
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn nomads_locationless_302_rate_limit_retries_instead_of_budget_or_html() {
+    let html = vec![b'X'; 717];
+    // 1. Retries twice on locationless 302 during 1-byte identity probe, then succeeds on 3rd try.
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let html_probe = html.clone();
+    let server = Server::new(move |_| {
+        if count.fetch_add(1, Ordering::SeqCst) < 2 {
+            Reply {
+                headers: vec![("Retry-After", "0".into())],
+                ..Reply::new(302, html_probe.clone())
+            }
+        } else {
+            let mut reply = Reply::new(206, vec![7]);
+            reply
+                .headers
+                .push(("content-range", "bytes 0-0/100".into()));
+            reply.headers.push(("etag", "\"ok\"".into()));
+            reply
+        }
+    });
+    let identity = client()
+        .identity(&server.url, 2.0, || Ok(false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(identity.length, 100);
+    assert_eq!(server.count(), 3);
+
+    // 2. Exhausted locationless 302 reports rate-limit Offline error (never Budget or Ok(html)).
+    let html_exhausted = html.clone();
+    let exhausted = Server::new(move |_| Reply {
+        headers: vec![("Retry-After", "0".into())],
+        ..Reply::new(302, html_exhausted.clone())
+    });
+    let err = client()
+        .identity(&exhausted.url, 2.0, || Ok(false))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Offline(ref msg) if msg.contains("rate limited") && msg.contains("302")),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(exhausted.count(), 3);
+
+    // 3. Single-shot fetch_once maps locationless 302 to Http(429) without returning HTML.
+    let once_server = Server::new(move |_| Reply::new(302, html.clone()));
+    assert_eq!(
+        client().fetch_once(&once_server.url, 2.0, 4096).await,
+        Err(Error::Http(429))
+    );
+    assert_eq!(once_server.count(), 1);
+
+    // 4. Other unexpected non-2xx statuses (e.g. 304) fail with Http(status).
+    let non_2xx = Server::new(|_| Reply::new(304, b""));
+    assert_eq!(
+        client()
+            .fetch(&non_2xx.url, 2.0, 4096, None, || Ok(false))
+            .await,
+        Err(Error::Http(304))
+    );
+}

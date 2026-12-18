@@ -93,7 +93,7 @@ def fetch_layer(
             try:
                 layer = _api.parse_outlook(
                     from_disk, source_url=request.url, day=request.day,
-                    label=request.label, product=product)
+                    label=request.label, product=product, require_qualified=True)
             except _api.OutlookError:
                 layer = None
             if (layer is not None and layer.valid_from is not None
@@ -131,6 +131,7 @@ def fetch_layer(
                 day=request.day,
                 label=request.label,
                 product=product,
+                require_qualified=True,
             )
         except _api.OutlookError as exc:
             _api.logger.debug("spc_outlook.decode_failed url=%s err=%s",

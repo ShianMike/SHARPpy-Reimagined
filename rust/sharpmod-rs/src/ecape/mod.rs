@@ -56,7 +56,7 @@ pub(crate) fn building_blocks(columns: [Vec<f64>; 6]) -> Result<Option<Blocks>, 
     let Some(start) = buoyancy::most_unstable(&p, &t, &td) else {
         return Ok(None);
     };
-    let Some(cape) = buoyancy::cape(&p, &t, &td, start) else {
+    let Some((cape, cached_trace)) = buoyancy::cape_and_surface_trace(&p, &t, &td, start) else {
         return Ok(None);
     };
     if cape <= 0. {
@@ -67,8 +67,12 @@ pub(crate) fn building_blocks(columns: [Vec<f64>; 6]) -> Result<Option<Blocks>, 
             el_z: None,
         }));
     }
-    let Some(trace) = parcel_profile(&p, t[start], td[start]) else {
-        return Ok(None);
+    let trace = match cached_trace {
+        Some(trace) => trace,
+        None => match parcel_profile(&p, t[start], td[start]) {
+            Some(trace) => trace,
+            None => return Ok(None),
+        },
     };
     let Some((Some(lfc), Some(el))) = buoyancy::lfc_el(&p, &t, &td, &trace, false) else {
         return Ok(None);
@@ -108,8 +112,9 @@ fn dilution_profile(p: &[f64], z: &[f64], t: &[f64], humidity: &[f64]) -> Vec<f6
     let mut mse_sum = 0.;
     (0..p.len())
         .map(|i| {
-            mse_sum += CP * t[i] + G * z[i] + LV * humidity[i];
-            let saturated = CP * t[i] + G * z[i] + LV * thermodynamics::mixing_ratio(p[i], t[i]);
+            let dry_static = CP * t[i] + G * z[i];
+            mse_sum += dry_static + LV * humidity[i];
+            let saturated = dry_static + LV * thermodynamics::mixing_ratio(p[i], t[i]);
             -G / (CP * t[i]) * (mse_sum / (i + 1) as f64 - saturated)
         })
         .collect()

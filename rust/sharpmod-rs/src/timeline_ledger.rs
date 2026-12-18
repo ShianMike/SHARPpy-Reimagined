@@ -16,6 +16,8 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use std::collections::HashSet;
+use std::fmt::Write as _;
 use time::OffsetDateTime;
 
 /// Every canonical frame state, in lifecycle order.
@@ -42,24 +44,38 @@ fn state_label(state: &str) -> &'static str {
     }
 }
 
+fn normalize_state_static(value: &str) -> &'static str {
+    let trimmed = value.trim();
+    let mut stack = [0u8; 16];
+    let heap: String;
+    let lowered: &str = if trimmed.is_ascii() {
+        // Every recognized state name and synonym is at most 11 ASCII bytes.
+        if trimmed.len() > 11 {
+            return "unknown";
+        }
+        for (dst, &src) in stack.iter_mut().zip(trimmed.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        std::str::from_utf8(&stack[..trimmed.len()]).expect("ASCII lower is UTF-8")
+    } else {
+        heap = trimmed.to_lowercase();
+        heap.as_str()
+    };
+    match lowered {
+        "requested" | "pending" | "queued" => "requested",
+        "loading" | "working" => "loading",
+        "loaded" | "complete" | "completed" | "success" | "succeeded" => "loaded",
+        "failed" | "error" => "failed",
+        "canceled" | "cancelled" => "canceled",
+        "unavailable" | "missing" => "unavailable",
+        _ => "unknown",
+    }
+}
+
 /// Canonicalise a frame state, translating known synonyms (Python
 /// ``normalize_state``; anything unrecognised becomes ``unknown``).
 pub(crate) fn normalize_state_text(value: &str) -> String {
-    let lowered = value.trim().to_lowercase();
-    let mapped = match lowered.as_str() {
-        "cancelled" => "canceled",
-        "complete" | "completed" | "success" | "succeeded" => "loaded",
-        "error" => "failed",
-        "working" => "loading",
-        "pending" | "queued" => "requested",
-        "missing" => "unavailable",
-        _ => lowered.as_str(),
-    };
-    if FRAME_STATES.contains(&mapped) {
-        mapped.to_string()
-    } else {
-        "unknown".to_string()
-    }
+    normalize_state_static(value).to_string()
 }
 
 /// Inclusive, validated forecast-hour selection (Python ``forecast_hour_range``).
@@ -97,12 +113,13 @@ pub(crate) fn compute_forecast_hour_range(
 
 /// One line naming the hour, its state, and any reason (Python ``describe``).
 pub(crate) fn frame_describe(forecast_hour: i64, state: &str, reason: Option<&str>) -> String {
-    let state = normalize_state_text(state);
-    let mut text = format!("F{:03}: {}", forecast_hour, state_label(&state));
-    if let Some(reason_text) = reason {
-        if !reason_text.is_empty() {
-            text.push_str(&format!(" \u{2014} {reason_text}"));
-        }
+    let label = state_label(normalize_state_static(state));
+    let reason_text = reason.filter(|text| !text.is_empty());
+    let mut text = String::with_capacity(10 + label.len() + reason_text.map_or(0, |r| r.len() + 5));
+    let _ = write!(text, "F{forecast_hour:03}: {label}");
+    if let Some(reason_text) = reason_text {
+        text.push_str(" \u{2014} ");
+        text.push_str(reason_text);
     }
     text
 }
@@ -112,35 +129,33 @@ pub(crate) fn coverage_summary(states: &[String]) -> String {
     if states.is_empty() {
         return "No forecast hours were requested.".to_string();
     }
-    let normalized: Vec<String> = states
-        .iter()
-        .map(|state| normalize_state_text(state))
-        .collect();
-    let mut parts = vec![format!(
+    // Indices match FRAME_STATES: requested, loading, loaded, failed, canceled, unavailable, unknown.
+    let mut counts = [0usize; 7];
+    for state in states {
+        let slot = match normalize_state_static(state) {
+            "requested" => 0,
+            "loading" => 1,
+            "loaded" => 2,
+            "failed" => 3,
+            "canceled" => 4,
+            "unavailable" => 5,
+            _ => 6,
+        };
+        counts[slot] += 1;
+    }
+    let mut summary = String::with_capacity(160);
+    let _ = write!(
+        summary,
         "{} of {} requested hour(s) loaded",
-        normalized
-            .iter()
-            .filter(|state| state.as_str() == "loaded")
-            .count(),
-        normalized.len()
-    )];
-    for state in [
-        "loading",
-        "requested",
-        "failed",
-        "canceled",
-        "unavailable",
-        "unknown",
-    ] {
-        let count = normalized
-            .iter()
-            .filter(|item| item.as_str() == state)
-            .count();
+        counts[2],
+        states.len()
+    );
+    for slot in [1usize, 0, 3, 4, 5, 6] {
+        let count = counts[slot];
         if count > 0 {
-            parts.push(format!("{count} {}", state_label(state)));
+            let _ = write!(summary, "; {count} {}", state_label(FRAME_STATES[slot]));
         }
     }
-    let mut summary = parts.join("; ");
     summary.push('.');
     summary
 }
@@ -154,13 +169,19 @@ pub(crate) fn frame_caption(
     forecast_hour: Option<i64>,
 ) -> String {
     if mode == "forecast-timeline" {
-        let lead = match forecast_hour {
-            Some(hour) if label.trim().to_uppercase() != format!("F{hour:03}") => {
-                format!(" \u{00b7} F{hour:03}")
+        if let Some(hour) = forecast_hour {
+            let code = format!("F{hour:03}");
+            let trimmed = label.trim();
+            let matches_code = if trimmed.is_ascii() {
+                trimmed.eq_ignore_ascii_case(&code)
+            } else {
+                trimmed.to_uppercase() == code
+            };
+            if !matches_code {
+                return format!("{label} \u{00b7} valid {valid_text} \u{00b7} {code}");
             }
-            _ => String::new(),
-        };
-        return format!("{label} \u{00b7} valid {valid_text}{lead}");
+        }
+        return format!("{label} \u{00b7} valid {valid_text}");
     }
     format!("{label} \u{00b7} run {run_text} \u{00b7} valid {valid_text}")
 }
@@ -362,11 +383,21 @@ fn normalize_member_status(status: &str) -> Result<String, String> {
     }
 }
 
-fn has_duplicates<T: PartialEq>(items: &[T]) -> bool {
-    items
-        .iter()
-        .enumerate()
-        .any(|(index, item)| items.iter().skip(index + 1).any(|other| other == item))
+fn string_has_duplicates<'a>(items: impl ExactSizeIterator<Item = &'a str>) -> bool {
+    let count = items.len();
+    if count <= 8 {
+        let mut seen = [""; 8];
+        for (idx, item) in items.enumerate() {
+            if seen[..idx].contains(&item) {
+                return true;
+            }
+            seen[idx] = item;
+        }
+        false
+    } else {
+        let mut seen = HashSet::with_capacity(count);
+        items.into_iter().any(|item| !seen.insert(item))
+    }
 }
 
 /// Validate an ensemble acquisition ledger (Python ``EnsembleAcquisition``
@@ -397,36 +428,71 @@ pub(crate) fn compute_ensemble_ledger(
         loaded_members.push(normalize_member_label(&member)?);
     }
 
-    if has_duplicates(&requested_members) {
-        return Err("requested ensemble members must be unique".to_string());
-    }
-    if has_duplicates(&loaded_members) {
+    let requested_set: Option<HashSet<&str>> = if requested_members.len() > 8 {
+        let mut set = HashSet::with_capacity(requested_members.len());
+        for member in &requested_members {
+            if !set.insert(member.as_str()) {
+                return Err("requested ensemble members must be unique".to_string());
+            }
+        }
+        Some(set)
+    } else {
+        if string_has_duplicates(requested_members.iter().map(String::as_str)) {
+            return Err("requested ensemble members must be unique".to_string());
+        }
+        None
+    };
+
+    if string_has_duplicates(loaded_members.iter().map(String::as_str)) {
         return Err("loaded ensemble members must be unique".to_string());
     }
+    let requested_contains = |member: &str| match &requested_set {
+        Some(set) => set.contains(member),
+        None => requested_members.iter().any(|item| item == member),
+    };
     if loaded_members
         .iter()
-        .any(|member| !requested_members.contains(member))
+        .any(|member| !requested_contains(member.as_str()))
     {
         return Err("loaded members must belong to the original request".to_string());
     }
-    let failed_names: Vec<&str> = normalised_failures
-        .iter()
-        .map(|failure| failure.0.as_str())
-        .collect();
-    if has_duplicates(&failed_names) {
+    let failure_count = normalised_failures.len();
+    if string_has_duplicates(normalised_failures.iter().map(|f| f.0.as_str())) {
         return Err("each unavailable member needs one final status".to_string());
     }
-    if failed_names
+    if normalised_failures
         .iter()
-        .any(|member| !requested_members.iter().any(|item| item == member))
+        .any(|failure| !requested_contains(failure.0.as_str()))
     {
         return Err("failed members must belong to the original request".to_string());
     }
-    if loaded_members
-        .iter()
-        .any(|member| failed_names.contains(&member.as_str()))
-    {
-        return Err("a member cannot be both loaded and unavailable".to_string());
+    if !loaded_members.is_empty() && !normalised_failures.is_empty() {
+        if loaded_members.len().min(failure_count) > 8 {
+            if loaded_members.len() <= failure_count {
+                let loaded_set: HashSet<&str> = loaded_members.iter().map(String::as_str).collect();
+                if normalised_failures
+                    .iter()
+                    .any(|failure| loaded_set.contains(failure.0.as_str()))
+                {
+                    return Err("a member cannot be both loaded and unavailable".to_string());
+                }
+            } else {
+                let failed_set: HashSet<&str> =
+                    normalised_failures.iter().map(|f| f.0.as_str()).collect();
+                if loaded_members
+                    .iter()
+                    .any(|member| failed_set.contains(member.as_str()))
+                {
+                    return Err("a member cannot be both loaded and unavailable".to_string());
+                }
+            }
+        } else if loaded_members.iter().any(|member| {
+            normalised_failures
+                .iter()
+                .any(|failure| failure.0 == *member)
+        }) {
+            return Err("a member cannot be both loaded and unavailable".to_string());
+        }
     }
     Ok((requested_members, loaded_members, normalised_failures))
 }
@@ -1055,5 +1121,75 @@ mod tests {
         assert!(requested.is_empty());
         assert!(loaded.is_empty());
         assert!(failures.is_empty());
+    }
+
+    #[test]
+    fn normalize_caption_and_large_ensemble_ledger_edge_cases() {
+        assert_eq!(
+            normalize_state_text("very_long_unknown_state_name"),
+            "unknown"
+        );
+        assert_eq!(normalize_state_text("\u{0130}nvalid"), "unknown");
+        assert_eq!(
+            frame_caption(
+                "forecast-timeline",
+                " f018 ",
+                "12Z Sun",
+                "12Z Sat",
+                Some(18)
+            ),
+            " f018  \u{00b7} valid 12Z Sun"
+        );
+        assert_eq!(
+            frame_caption(
+                "forecast-timeline",
+                "\u{017f}018",
+                "12Z Sun",
+                "12Z Sat",
+                Some(18)
+            ),
+            "\u{017f}018 \u{00b7} valid 12Z Sun \u{00b7} F018"
+        );
+
+        // Exercise both <= 8 stack path and > 8 HashSet path in compute_ensemble_ledger.
+        for count in [8usize, 9, 12] {
+            let req: Vec<String> = (0..count).map(|i| format!("m{i:02}")).collect();
+            let ld: Vec<String> = (0..(count - 2)).map(|i| format!("m{i:02}")).collect();
+            let fail = vec![
+                (format!("m{:02}", count - 2), "failed".to_string(), None),
+                (format!("m{:02}", count - 1), "cancelled".to_string(), None),
+            ];
+            let (out_req, out_ld, out_fail) =
+                compute_ensemble_ledger(req.clone(), ld.clone(), fail).unwrap();
+            assert_eq!(out_req.len(), count);
+            assert_eq!(out_ld.len(), count - 2);
+            assert_eq!(out_fail.len(), 2);
+
+            let mut dup_req = req.clone();
+            dup_req[count - 1] = "m00".to_string();
+            assert_eq!(
+                compute_ensemble_ledger(dup_req, vec![], vec![]).unwrap_err(),
+                "requested ensemble members must be unique"
+            );
+
+            let mut overlap_fail = vec![("m00".to_string(), "failed".to_string(), None)];
+            if count > 8 {
+                for i in 0..9 {
+                    overlap_fail.push((format!("m{i:02}"), "failed".to_string(), None));
+                }
+                assert_eq!(
+                    compute_ensemble_ledger(req.clone(), ld.clone(), overlap_fail).unwrap_err(),
+                    "each unavailable member needs one final status"
+                );
+            }
+            let valid_large_fail: Vec<(String, String, Option<String>)> = (0..count)
+                .map(|i| (format!("m{i:02}"), "failed".to_string(), None))
+                .collect();
+            assert_eq!(
+                compute_ensemble_ledger(req, ld, valid_large_fail[..count - 1].to_vec(),)
+                    .unwrap_err(),
+                "a member cannot be both loaded and unavailable"
+            );
+        }
     }
 }

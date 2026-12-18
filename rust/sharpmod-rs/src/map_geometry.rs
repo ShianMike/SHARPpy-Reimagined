@@ -55,7 +55,8 @@ fn build_forecast_drawing<'py>(
     let drawing = py
         .detach(move || {
             let mut args: Map<String, Value> =
-                serde_json::from_str(&params).map_err(|error| error.to_string())?;
+                sharpmod_weather::bridge_cache::deserialize_literal_json_map(params.as_bytes())
+                    .map_err(|error| error.to_string())?;
             if args.len() != 2 {
                 return Err("expected product and polygons".to_owned());
             }

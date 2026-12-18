@@ -49,3 +49,25 @@ it("keeps an unavailable original value explicit", () => {
     busy={false} onApply={() => undefined} />);
   expect(screen.getByLabelText("U wind before").textContent).toBe("Unavailable");
 });
+
+it("accepts exact outward-rounded display bounds and clamps them into canonical limits", async () => {
+  useUiStore.getState().setUnits({ temperature: "°C", wind: "m/s" });
+  const onApply = vi.fn();
+  render(<PointEditor point={{ id: "wind:0", label: "Wind", x: 0.5, y: 0.5,
+    values: [{ key: "u", label: "U wind", value: 10, original: 10, unit: "kt", min: -350, max: 350 }] }}
+    busy={false} onApply={onApply} />);
+  const user = userEvent.setup();
+  const wind = screen.getByRole<HTMLInputElement>("spinbutton", { name: "U wind m/s" });
+  await user.clear(wind);
+  await user.type(wind, "180.06");
+  await user.click(screen.getByRole("button", { name: "Apply changes" }));
+  expect(onApply).toHaveBeenLastCalledWith({ u: 350 });
+  await user.clear(wind);
+  await user.type(wind, "-180.06");
+  await user.click(screen.getByRole("button", { name: "Apply changes" }));
+  expect(onApply).toHaveBeenLastCalledWith({ u: -350 });
+  await user.clear(wind);
+  await user.type(wind, "180.07");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Apply changes" }).disabled).toBe(true);
+  expect(screen.getByRole("alert").textContent).toBe("Range: -180.06 to 180.06 m/s.");
+});

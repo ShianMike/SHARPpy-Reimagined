@@ -104,6 +104,7 @@ mod profile_fingerprints;
 mod profile_input;
 mod profile_statistics;
 mod profile_statistics_bindings;
+mod python_repr;
 pub mod quality_control;
 mod radar_rules;
 pub mod radar_sampling;
@@ -845,6 +846,7 @@ fn py_decode_grib_point<'py>(
     longitude: f64,
     missing: Option<f64>,
 ) -> PyResult<PyDecodedPoint<'py>> {
+    let _eccodes_guard = grib::PyEccodesGuard::acquire(py)?;
     let decoded = py
         .detach(move || {
             grib::decode_grib_point(
@@ -881,6 +883,7 @@ fn py_decode_grib_points<'py>(
         )));
     }
     let points: Vec<(f64, f64)> = latitudes.into_iter().zip(longitudes).collect();
+    let _eccodes_guard = grib::PyEccodesGuard::acquire(py)?;
     let decoded = py
         .detach(move || {
             grib::decode_grib_points(

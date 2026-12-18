@@ -6,16 +6,21 @@ export interface AnimationFrame {
     image: Blob;
     label: string;
 }
-export async function encodeAnimation(frames: readonly AnimationFrame[], width: number, height: number, format: AnimationFormat, delay: number, client: BackendClient, signal: AbortSignal, progress: (done: number) => void, preview: HTMLCanvasElement, ramp?: Uint8Array): Promise<Blob> {
+export async function encodeAnimation(frames: readonly AnimationFrame[], width: number, height: number, format: AnimationFormat, delay: number, client: BackendClient, signal: AbortSignal, progress: (done: number) => void, preview?: HTMLCanvasElement | null, ramp?: Uint8Array): Promise<Blob> {
     signal.throwIfAborted();
     if (frames.length < 2)
         throw new Error("Select at least two animation frames.");
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (context === null)
-        throw new Error("Animation export is unavailable.");
+    const previewTarget = preview !== undefined && preview !== null && !preview.hidden ? preview : null;
+    const needsCanvas = format === "gif" || previewTarget !== null;
+    const canvas = needsCanvas ? document.createElement("canvas") : null;
+    let context: CanvasRenderingContext2D | null = null;
+    if (canvas !== null) {
+        canvas.width = width;
+        canvas.height = height;
+        context = canvas.getContext("2d", { willReadFrequently: true });
+        if (context === null)
+            throw new Error("Animation export is unavailable.");
+    }
     const perFrame = Math.max(1, Math.min(4096, Math.floor(131072 / frames.length)));
     const sample = new Uint8Array(perFrame * frames.length * 4 + (ramp?.length ?? 0));
     if (format === "gif") {
@@ -48,25 +53,29 @@ export async function encodeAnimation(frames: readonly AnimationFrame[], width: 
     const gif = format === "gif" ? new GifWriter(signal) : null;
     const webp = format === "webp" ? new WebpWriter(client, signal, width, height) : null;
     try {
-        preview.width = width;
-        preview.height = height;
+        if (previewTarget !== null) {
+            previewTarget.width = width;
+            previewTarget.height = height;
+        }
         for (const [index, frame] of frames.entries()) {
             signal.throwIfAborted();
-            const bitmap = await createImageBitmap(frame.image);
-            try {
-                context.drawImage(bitmap, 0, 0, width, height);
+            if (canvas !== null && context !== null) {
+                const bitmap = await createImageBitmap(frame.image);
+                try {
+                    context.drawImage(bitmap, 0, 0, width, height);
+                }
+                finally {
+                    bitmap.close();
+                }
             }
-            finally {
-                bitmap.close();
-            }
-            if (gif !== null) {
+            if (gif !== null && context !== null) {
                 const rgba = context.getImageData(0, 0, width, height).data;
                 await gif.write({ rgba: rgba.buffer, width, height, delay, ...(index === 0 ? { paletteSample: sample } : {}) });
             }
             else if (webp !== null)
                 await webp.write(frame.image, delay);
             signal.throwIfAborted();
-            preview.getContext("2d")?.drawImage(canvas, 0, 0);
+            if (previewTarget !== null && canvas !== null) previewTarget.getContext("2d")?.drawImage(canvas, 0, 0);
             progress(index + 1);
         }
         if (gif !== null)
@@ -78,7 +87,9 @@ export async function encodeAnimation(frames: readonly AnimationFrame[], width: 
     finally {
         gif?.close();
         webp?.close();
-        canvas.width = 0;
-        canvas.height = 0;
+        if (canvas !== null) {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
     }
 }

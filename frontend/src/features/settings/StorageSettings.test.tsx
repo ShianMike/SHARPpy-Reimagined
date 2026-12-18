@@ -136,3 +136,26 @@ it("retries the same cache category after a transient cleanup failure", async ()
   await screen.findByText("12 MiB cleared.");
   expect(call.mock.calls.filter(([command]) => command === "clear_cache").map(([, args]) => args)).toEqual([{ cache: "maps" }, { cache: "maps" }]);
 });
+
+it("evicts cached TanStack Query entries for cleared live categories and all caches", async () => {
+  const user = userEvent.setup();
+  const rendered = renderWithBackend(<StorageSettings />, createTransport(null));
+  const { queryClient } = rendered;
+  queryClient.setQueryData(["outlooks", "day1", "2026-11-20T12:00:00Z"], { ok: true });
+  queryClient.setQueryData(["wpc-latest", "ero", "auto"], { ok: true });
+  queryClient.setQueryData(["radar", "mosaic", "2026-11-20T12:00:00Z"], { ok: true });
+  queryClient.setQueryData(["radar", "sites"], { sites: [] });
+  queryClient.setQueryData(["weather-alerts", "2026-11-20T12:00:00Z"], { ok: true });
+
+  await screen.findByText("144 MiB");
+  await user.click(screen.getByRole("button", { name: "Clear radar data" }));
+  await waitFor(() => { expect(queryClient.getQueryData(["radar", "mosaic", "2026-11-20T12:00:00Z"])).toBeUndefined(); });
+  expect(queryClient.getQueryData(["radar", "sites"])).toBeDefined();
+  expect(queryClient.getQueryData(["outlooks", "day1", "2026-11-20T12:00:00Z"])).toBeDefined();
+
+  await user.click(screen.getByRole("button", { name: "Clear all caches…" }));
+  await user.click(screen.getByRole("button", { name: "Clear now" }));
+  await waitFor(() => { expect(queryClient.getQueryData(["wpc-latest", "ero", "auto"])).toBeUndefined(); });
+  expect(queryClient.getQueryData(["outlooks", "day1", "2026-11-20T12:00:00Z"])).toBeUndefined();
+  expect(queryClient.getQueryData(["weather-alerts", "2026-11-20T12:00:00Z"])).toBeUndefined();
+});

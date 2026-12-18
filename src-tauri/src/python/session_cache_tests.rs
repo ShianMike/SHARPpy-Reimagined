@@ -249,10 +249,71 @@ fn unknown_old_and_linked_directories_are_preserved() {
     };
     #[cfg(unix)]
     assert!(linked.path().exists());
+    #[cfg(windows)]
+    let (linked_win, junction, target_saved) = {
+        use std::os::windows::process::CommandExt;
+
+        let linked = SessionCache::create(&root).unwrap();
+        let (mut child, job) = live_group(&linked);
+        linked.mark_managed(child.id()).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        job.terminate_remaining().unwrap();
+        drop(job);
+        for _ in 0..100 {
+            if super::super::job_windows::is_gone(&linked.job_name()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let target_dir = root.join("target_dir");
+        fs::create_dir(&target_dir).unwrap();
+        let target_saved = target_dir.join("saved_in_target.npz");
+        fs::write(&target_saved, b"keep").unwrap();
+        let junction = linked.path().join("junction");
+        let status = Command::new("cmd.exe")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &target_dir.to_string_lossy(),
+            ])
+            .creation_flags(0x0800_0000)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed: {status}");
+        assert!(!no_reparse_points(linked.path()).unwrap());
+        (linked, junction, target_saved)
+    };
     assert_eq!(recover_after(&root, std::time::Duration::ZERO).unwrap(), 0);
     for path in [unmarked.path(), malformed.path(), &legacy] {
         assert!(path.exists(), "{}", path.display());
     }
+    #[cfg(windows)]
+    {
+        assert!(linked_win.path().exists());
+        assert_eq!(fs::read(&target_saved).unwrap(), b"keep");
+        fs::remove_dir(&junction).unwrap();
+    }
     assert_eq!(fs::read(saved).unwrap(), b"keep");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn recover_ignores_other_entries_and_verifies_nested_trees() {
+    let root = scratch();
+    for i in 0..40 {
+        fs::write(root.join(format!("unrelated-{i}.tmp")), b"data").unwrap();
+    }
+    let dir_tree = root.join("nested_tree");
+    fs::create_dir(&dir_tree).unwrap();
+    let sub = dir_tree.join("sub");
+    fs::create_dir(&sub).unwrap();
+    for j in 0..20 {
+        fs::write(sub.join(format!("f-{j}.bin")), b"ok").unwrap();
+    }
+    assert!(no_reparse_points(&dir_tree).unwrap());
+    assert_eq!(recover_after(&root, std::time::Duration::ZERO).unwrap(), 0);
     fs::remove_dir_all(root).unwrap();
 }

@@ -42,6 +42,14 @@ impl RangeClient {
         headers: &[(String, String)],
         cancel: impl Fn() -> bool,
     ) -> Result<RangeResponse, String> {
+        const EXTRACTED_HEADERS: [(header::HeaderName, &str); 5] = [
+            (header::CONTENT_RANGE, "content-range"),
+            (header::CONTENT_LENGTH, "content-length"),
+            (header::ETAG, "etag"),
+            (header::LAST_MODIFIED, "last-modified"),
+            (header::RETRY_AFTER, "retry-after"),
+        ];
+
         if cancel() {
             return Err("__cancelled__".into());
         }
@@ -55,23 +63,19 @@ impl RangeClient {
             header::HeaderValue::from_static("identity"),
         );
         let response = cancellable(self.client.execute(request), &cancel).await?;
-        let headers = [
-            "content-range",
-            "content-length",
-            "etag",
-            "last-modified",
-            "retry-after",
-        ]
-        .into_iter()
-        .filter_map(|name| {
-            response
-                .headers()
-                .get(name)?
-                .to_str()
-                .ok()
-                .map(|value| (name.to_string(), value.to_string()))
-        })
-        .collect();
+        let raw_headers = response.headers();
+        let mut matched = [("", ""); 5];
+        let mut count = 0;
+        for (key, name) in EXTRACTED_HEADERS {
+            if let Some(value) = raw_headers.get(key).and_then(|value| value.to_str().ok()) {
+                matched[count] = (name, value);
+                count += 1;
+            }
+        }
+        let mut headers = HashMap::with_capacity(count);
+        for &(name, value) in &matched[..count] {
+            headers.insert(name.to_owned(), value.to_owned());
+        }
         Ok(RangeResponse {
             status: response.status().as_u16(),
             headers,
@@ -83,30 +87,69 @@ impl RangeClient {
 impl RangeResponse {
     pub async fn chunk(&mut self, cancel: impl Fn() -> bool) -> Result<Option<Vec<u8>>, String> {
         let chunk = cancellable(self.response.chunk(), &cancel).await?;
-        Ok(chunk.map(|bytes| bytes.to_vec()))
+        Ok(chunk.map(Vec::from))
     }
+}
+
+fn poll_cancel_timer(
+    sleep: &mut std::pin::Pin<Box<tokio::time::Sleep>>,
+    cx: &mut std::task::Context<'_>,
+    cancel: &impl Fn() -> bool,
+) -> Result<bool, String> {
+    while sleep.as_mut().poll(cx).is_ready() {
+        if cancel() {
+            return Err("__cancelled__".into());
+        }
+        let Some(next) = tokio::time::Instant::now().checked_add(Duration::from_millis(50)) else {
+            return Ok(false);
+        };
+        sleep.as_mut().reset(next);
+    }
+    Ok(true)
 }
 
 async fn cancellable<T>(
     future: impl Future<Output = Result<T, reqwest::Error>>,
     cancel: &impl Fn() -> bool,
 ) -> Result<T, String> {
-    tokio::pin!(future);
-    loop {
-        if cancel() {
-            return Err("__cancelled__".into());
-        }
-        tokio::select! {
-            result = &mut future => {
-                return if cancel() {
-                    Err("__cancelled__".into())
-                } else {
-                    result.map_err(|error| error.to_string())
-                };
-            }
-            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
-        }
+    if cancel() {
+        return Err("__cancelled__".into());
     }
+    tokio::pin!(future);
+    let mut timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+    std::future::poll_fn(|cx| {
+        if let Some(mut sleep) = timer.take() {
+            match poll_cancel_timer(&mut sleep, cx, cancel) {
+                Ok(true) => timer = Some(sleep),
+                Ok(false) => {}
+                Err(error) => return std::task::Poll::Ready(Err(error)),
+            }
+        }
+        if let std::task::Poll::Ready(result) = future.as_mut().poll(cx) {
+            return std::task::Poll::Ready(if cancel() {
+                Err("__cancelled__".into())
+            } else {
+                result.map_err(|error| error.to_string())
+            });
+        }
+        if timer.is_none() {
+            if let Some(first) = tokio::time::Instant::now().checked_add(Duration::from_millis(50))
+            {
+                let mut sleep = Box::pin(tokio::time::sleep_until(first));
+                match poll_cancel_timer(&mut sleep, cx, cancel) {
+                    Ok(true) => timer = Some(sleep),
+                    Ok(false) => cx.waker().wake_by_ref(),
+                    Err(error) => return std::task::Poll::Ready(Err(error)),
+                }
+            } else if cancel() {
+                return std::task::Poll::Ready(Err("__cancelled__".into()));
+            } else {
+                cx.waker().wake_by_ref();
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }
 
 #[cfg(test)]

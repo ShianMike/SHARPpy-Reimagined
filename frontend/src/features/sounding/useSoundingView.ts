@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useBackendClient } from "../../lib/backend/BackendProvider";
 import { BASE_QUERY_OPTIONS } from "../../lib/backend/queryOptions";
@@ -27,9 +28,11 @@ export function useSoundingView(id: string, choice: RenderChoice, quality: Image
     ...(reserveLocator ? { reserveLocator } : {}),
     ...(timeIndex === 0 ? {} : { timeIndex }),
   };
+  const viewContext = JSON.stringify([id, timeIndex, mode, choice, quality, colorStyle, parcelColumns, hodograph, reserveLocator]);
   const mutationKey = ["sounding-edit", id, timeIndex] as const;
   const pending = useIsMutating({ mutationKey }) > 0;
-  const key = (view: ViewRequest, style = colorStyle) => ["soundings", id, "view", timeIndex, choice, quality, style, view] as const;
+  const key = (view: ViewRequest, ascent = choice, imageQuality = quality, style = colorStyle) =>
+    ["soundings", id, "view", timeIndex, ascent, imageQuality, style, view] as const;
   const image = useQuery({ ...BASE_QUERY_OPTIONS,
     queryKey: key(request), queryFn: () => client.renderSoundingView(id, choice, quality, request, colorStyle),
     staleTime: Infinity, gcTime: 5 * 60_000,
@@ -38,21 +41,26 @@ export function useSoundingView(id: string, choice: RenderChoice, quality: Image
   const edit = useMutation({
     mutationKey,
     onMutate: () => useSoundingStore.getState().views[viewId] ?? INITIAL_VIEW,
-    mutationFn: ({ view, style }: { view: ViewRequest; style: SoundingColorStyle }) => {
+    mutationFn: (input: { view: ViewRequest; choice: RenderChoice; quality: ImageMode; style: SoundingColorStyle; context: string }) => {
       useUpdateStore.getState().noteSoundingWork();
-      return client.renderSoundingView(id, choice, quality, view, style);
+      return client.renderSoundingView(id, input.choice, input.quality, input.view, input.style);
     },
     onSuccess: (result, input, original) => {
       const current = useSoundingStore.getState();
       if (!current.open.some((item) => item.soundingId === id) || (current.views[viewId] ?? INITIAL_VIEW) !== original) return;
       const resolved = { ...input.view, edits: result.edits };
       delete resolved.drag;
-      cache.setQueryData(key(resolved, input.style), result);
+      cache.setQueryData(key(resolved, input.choice, input.quality, input.style), result);
       setView(viewId, appendEdit(original, result.edits));
     },
   });
-  return { image, edit: { ...edit, variables: edit.variables?.view, mutate: (view: ViewRequest) => { edit.mutate({ view, style: colorStyle }); } }, state, edits, request,
-    ready: image.isSuccess && !image.isPlaceholderData && !image.isFetching && !pending && !edit.isError && image.data.image.size > 0,
+  const { isError, isSuccess, reset, variables } = edit;
+  useEffect(() => {
+    if ((isError || isSuccess) && variables.context !== viewContext) reset();
+  }, [isError, isSuccess, reset, variables, viewContext]);
+  const editError = isError && variables.context === viewContext;
+  return { image, edit: { ...edit, isError: editError, error: editError ? edit.error : null, variables: editError ? edit.variables.view : undefined, mutate: (view: ViewRequest) => { edit.mutate({ view, choice, quality, style: colorStyle, context: viewContext }); } }, state, edits, request,
+    ready: image.isSuccess && !image.isPlaceholderData && !image.isFetching && !pending && !editError && image.data.image.size > 0,
     busy: image.isFetching || pending,
     update: (next: typeof state) => { edit.reset(); setView(viewId, next); },
   };

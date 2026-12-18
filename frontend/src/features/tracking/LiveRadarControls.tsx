@@ -4,6 +4,7 @@ import { cx } from "../../lib/cx";
 import { useMapCatalog, usePanelRadar, useRadarSiteFrame, useRadarSites } from "../../map/mapQueries";
 import { nearestRadarSite } from "../../map/nearestSite";
 import { radarNetwork, radarNetworkLabel, radarSiteCode, radarSiteOption } from "../../map/panelRadar";
+import { DEFAULT_CAMERA_CENTER } from "../../map/runtime/camera";
 import { panelWeather, useMapStore } from "../../stores/mapStore";
 import { Surface } from "../../ui/Surface";
 import { RadarTiltSelect } from "./RadarTiltSelect";
@@ -17,7 +18,11 @@ export function LiveRadarControls({ className, scansRef }: { className?: string 
   const { radarScope: scope, radarSite: site } = useMapStore((state) => panelWeather(state));
   const catalog = useMapCatalog();
   const sites = useRadarSites(true);
-  const [network, setNetwork] = useState("all");
+  const [networksByPanel, setNetworksByPanel] = useState<Readonly<Record<number, string>>>({});
+  const network = networksByPanel[panel] ?? "all";
+  const setNetwork = (country: string): void => {
+    setNetworksByPanel((current) => current[panel] === country ? current : { ...current, [panel]: country });
+  };
   const entries = sites.data?.sites ?? [];
   const selectedSite = entries.find((item) => item.id === site);
   const activeNetwork = selectedSite !== undefined && network !== "all" && radarNetwork(selectedSite) !== network ? "all" : network;
@@ -39,7 +44,7 @@ export function LiveRadarControls({ className, scansRef }: { className?: string 
         setNetwork(country);
         if (country === "all") return;
         const state = useMapStore.getState();
-        const center = state.cameraSnapshot?.center ?? [0, 0];
+        const center = state.cameraSnapshot?.center ?? DEFAULT_CAMERA_CENTER;
         const id = nearestRadarSite(entries.filter((item) => radarNetwork(item) === country), center[1], center[0]);
         const target = entries.find((item) => item.id === id);
         if (target !== undefined) {
@@ -57,6 +62,7 @@ export function LiveRadarControls({ className, scansRef }: { className?: string 
           .map(radarSiteOption).sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value)),
       ]}
       onChange={(value) => {
+        if (value === "nearest" || value === "mosaic") setNetwork("all");
         const state = useMapStore.getState();
         const next = value === "mosaic" ? "mosaic" : "site";
         if (panelWeather(state).radarScope !== next) state.setRadarScope(next);

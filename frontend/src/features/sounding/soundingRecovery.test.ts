@@ -131,19 +131,22 @@ it("keeps the previous session available until discarding it is saved", async ()
   const saved = captureRecoverySession({ ...useSoundingStore.getState(), open: [summary], activeId: summary.soundingId });
   await disk.repository.save(saved, [await client.getSoundingSnapshot(summary.soundingId)]);
   const service = createSoundingRecovery(client, disk.repository);
-  await service.start();
-  useSoundingStore.getState().add({ ...summary, soundingId: "current" });
-  await service.flush();
-  vi.mocked(disk.repository.save).mockRejectedValueOnce(new Error("Storage unavailable"));
-  await useSoundingRecoveryStore.getState().discard();
-  expect(useSoundingRecoveryStore.getState()).toMatchObject({ status: "error", prompt: true, previous: saved });
-  expect(disk.previous()).toEqual(saved);
-  await useSoundingRecoveryStore.getState().discard();
-  expect(useSoundingRecoveryStore.getState()).toMatchObject({ prompt: false, previous: null });
-  expect(disk.previous()).toBeNull();
-  expect(disk.current()?.open.map(item => item.soundingId)).toEqual(["current"]);
-  expect(useSoundingStore.getState().activeId).toBe("current");
-  service.stop();
+  try {
+    await service.start();
+    useSoundingStore.getState().add({ ...summary, soundingId: "current" });
+    await service.flush();
+    vi.mocked(disk.repository.save).mockRejectedValueOnce(new Error("Storage unavailable"));
+    await useSoundingRecoveryStore.getState().discard();
+    expect(useSoundingRecoveryStore.getState()).toMatchObject({ status: "error", prompt: true, previous: saved });
+    expect(disk.previous()).toEqual(saved);
+    await useSoundingRecoveryStore.getState().discard();
+    expect(useSoundingRecoveryStore.getState()).toMatchObject({ prompt: false, previous: null });
+    expect(disk.previous()).toBeNull();
+    expect(disk.current()?.open.map(item => item.soundingId)).toEqual(["current"]);
+    expect(useSoundingStore.getState().activeId).toBe("current");
+  } finally {
+    service.stop();
+  }
 });
 
 it("preserves the saved session when a backend restart clears invalid sounding IDs", async () => {
@@ -175,4 +178,24 @@ it("stops saving when disposed and preserves the recovery source if initial stor
   service.stop();
   useSoundingStore.getState().add(summary);
   expect(client.getSoundingSnapshot).not.toHaveBeenCalled();
+});
+
+it("preserves restore errors even when open soundings change mid-restore", async () => {
+  const disk = storage(), client = backend();
+  await disk.repository.save({ ...captureRecoverySession({ ...useSoundingStore.getState(), open: [summary], activeId: summary.soundingId }) } as RecoverySession, [await client.getSoundingSnapshot(summary.soundingId)]);
+  const service = createSoundingRecovery(client, disk.repository);
+  try {
+    await service.start();
+    let rejectRestore: ((err: Error) => void) | undefined;
+    client.restoreSoundingSnapshot.mockImplementationOnce(() => new Promise((_, reject) => { rejectRestore = reject; }));
+    const restoring = useSoundingRecoveryStore.getState().restore();
+    await vi.waitFor(() => { expect(client.restoreSoundingSnapshot).toHaveBeenCalledOnce(); });
+    useSoundingStore.getState().add({ ...summary, soundingId: "current" });
+    rejectRestore?.(new Error("Corrupt saved profile"));
+    await restoring;
+    await Promise.resolve();
+    expect(useSoundingRecoveryStore.getState()).toMatchObject({ status: "error", message: "Corrupt saved profile" });
+  } finally {
+    service.stop();
+  }
 });

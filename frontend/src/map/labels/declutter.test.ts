@@ -57,4 +57,15 @@ describe("declutter", () => {
     declutter(stations, { ...base, selectedId: null });
     expect(ids(stations)).toEqual(["b", "a"]);
   });
+
+  it("handles viewport edges, degenerate viewports, and the sparse-grid fallback identically", () => {
+    const edgeStations = [station("a", 0, 0), station("b", 200, 200), station("c", 0, 63), station("d", 64, 0)];
+    expect(ids(declutter(edgeStations, { ...base, selectedId: null }))).toEqual(["a", "b", "d"]);
+    expect(declutter(edgeStations, { ...base, viewport: { width: -1, height: 100 }, selectedId: null })).toEqual([]);
+    expect(declutter(edgeStations, { ...base, viewport: { width: Number.NaN, height: 100 }, selectedId: null })).toEqual([]);
+
+    // Exercises the sparse Map fallback (cols * rows > 262,144).
+    const sparse = [station("a", 10, 10), station("b", 10.5, 10.5), station("c", 12, 10)];
+    expect(ids(declutter(sparse, { project: base.project, viewport: { width: 1000, height: 1000 }, cell: 1, selectedId: null }))).toEqual(["a", "c"]);
+  });
 });

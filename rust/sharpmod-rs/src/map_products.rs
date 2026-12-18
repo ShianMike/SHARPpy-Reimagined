@@ -18,6 +18,7 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyTuple},
 };
+use rayon::prelude::*;
 
 use palettes::{
     ehi_stops, isotach_stops, lcl_stops, DEEP_SHEAR_MAX_KT, EHI_FLOOR, EHI_TICKS, ISOTACH_MIN_KT,
@@ -35,10 +36,22 @@ fn record_for_model(model: &str) -> Option<&'static str> {
 
 // Convert while the input is borrowed. This avoids materializing a full
 // f64 grid before the conversion and keeps nonstandard views in logical order.
-fn convert_field(values: ArrayViewD<'_, f64>, convert: impl Fn(f64) -> f32) -> ArrayD<f32> {
+fn convert_field(values: ArrayViewD<'_, f64>, convert: impl Fn(f64) -> f32 + Sync) -> ArrayD<f32> {
     let shape = values.raw_dim();
     let output = if let Some(slice) = values.as_slice() {
-        slice.iter().copied().map(convert).collect()
+        if slice.len() >= 4096 {
+            let mut out = vec![0.0_f32; slice.len()];
+            out.par_chunks_mut(4096)
+                .zip(slice.par_chunks(4096))
+                .for_each(|(dst, src)| {
+                    for (d, &v) in dst.iter_mut().zip(src) {
+                        *d = convert(v);
+                    }
+                });
+            out
+        } else {
+            slice.iter().copied().map(convert).collect()
+        }
     } else {
         let mut out = Vec::with_capacity(values.len());
         for row in values.rows() {
@@ -690,6 +703,22 @@ mod tests {
             convert_field(scalar.view(), pressure_hpa)[IxDyn(&[])],
             1013.25
         );
+
+        // Multi-chunk (>= 4,096 cells) parallel conversion parity across C and strided views.
+        let large = numpy::ndarray::Array2::from_shape_fn((97, 103), |(r, c)| match (r + c) % 7 {
+            0 => f64::NAN,
+            1 => f64::INFINITY,
+            2 => -100.0,
+            _ => 95_000.0 + ((r * 103 + c) % 9000) as f64,
+        });
+        for view in [large.view(), large.t(), large.slice(s![..;-1, ..])] {
+            let result = convert_field(view.into_dyn(), pressure_hpa);
+            assert_eq!(result.shape(), view.shape());
+            assert!(result
+                .iter()
+                .map(|v| v.to_bits())
+                .eq(view.iter().map(|&v| pressure_hpa(v).to_bits())));
+        }
     }
 
     #[test]

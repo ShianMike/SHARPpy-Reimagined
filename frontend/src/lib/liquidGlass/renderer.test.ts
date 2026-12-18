@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
-import { isRelevantMotionTarget } from "./motionTargets";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LiquidGlassRenderer } from "./renderer";
+import { classifyMutation, isGeometryTransition, isRelevantMotionTarget } from "./motionTargets";
 import { PanelFingerprint } from "./panelFingerprint";
-import { panelGeometryStale } from "./surfaceCollector";
+import { collectLiquidPanels, panelGeometryStale } from "./surfaceCollector";
 import type { LiquidPanelSnapshot } from "./surfaceCollector";
 import { registerGlassSurface } from "./surfaceRegistry";
 
@@ -89,6 +90,31 @@ describe("isRelevantMotionTarget", () => {
     cleanups.push(() => { svg.remove(); });
     expect(isRelevantMotionTarget(svg)).toBe(false);
     expect(isRelevantMotionTarget(document.createTextNode(""))).toBe(false);
+
+    const tooltip = document.createElement("div");
+    tooltip.setAttribute("role", "tooltip");
+    tooltip.style.opacity = "1";
+    tooltip.getBoundingClientRect = () => new DOMRect(10, 10, 100, 40);
+    document.body.appendChild(tooltip);
+    const unregTooltip = registerGlassSurface(tooltip, "popover");
+    cleanups.push(() => { unregTooltip(); tooltip.remove(); });
+    expect(isRelevantMotionTarget(tooltip)).toBe(false);
+    expect(collectLiquidPanels(true, 1280, 800, 1).cssOnly).toContain(tooltip);
+
+    const paintEvent = Object.assign(new Event("transitionrun"), { propertyName: "background-color" });
+    Object.defineProperty(paintEvent, "target", { value: child });
+    expect(isGeometryTransition(paintEvent)).toBe(false);
+
+    const childOpacityEvent = Object.assign(new Event("transitionrun"), { propertyName: "opacity" });
+    Object.defineProperty(childOpacityEvent, "target", { value: child });
+    expect(isGeometryTransition(childOpacityEvent)).toBe(false);
+
+    const rootWidthEvent = Object.assign(new Event("transitionrun"), { propertyName: "width" });
+    Object.defineProperty(rootWidthEvent, "target", { value: glass });
+    expect(isGeometryTransition(rootWidthEvent)).toBe(true);
+
+    expect(classifyMutation({ type: "attributes", target: child } as unknown as MutationRecord)).toBe("probe");
+    expect(classifyMutation({ type: "attributes", target: glass } as unknown as MutationRecord)).toBe("dirty");
   });
 });
 
@@ -120,5 +146,30 @@ describe("panelGeometryStale", () => {
     expect(panelGeometryStale(hiddenCollected(-120, 100, -119.25, 100), 1280, 800, 2)).toBe(true);
     expect(panelGeometryStale(hiddenCollected(100, -80, 100, -79.25), 1280, 800, 2)).toBe(true);
     expect(panelGeometryStale(hiddenCollected(-130, 100, -129.5, 100), 1280, 800, 2)).toBe(false);
+  });
+
+  it("clears the 2D overlay canvas on context loss or empty panels", () => {
+    const base = document.createElement("canvas");
+    const overlay = document.createElement("canvas");
+    overlay.width = 400; overlay.height = 300;
+    const clearRect = vi.fn();
+    const gl = {
+      isContextLost: () => false,
+      createProgram: () => ({}), createShader: () => ({}), shaderSource: () => undefined,
+      compileShader: () => undefined, getShaderParameter: () => true, attachShader: () => undefined,
+      linkProgram: () => undefined, getProgramParameter: () => true, deleteShader: () => undefined,
+      getUniformLocation: () => ({}), createVertexArray: () => ({}), createTexture: () => ({}),
+      bindTexture: () => undefined, texParameteri: () => undefined, deleteTexture: () => undefined,
+      createFramebuffer: () => ({}), deleteFramebuffer: () => undefined,
+      deleteProgram: () => undefined, deleteVertexArray: () => undefined,
+    } as unknown as WebGL2RenderingContext;
+    vi.spyOn(base, "getContext").mockReturnValue(gl);
+    vi.spyOn(overlay, "getContext").mockReturnValue({ clearRect } as unknown as CanvasRenderingContext2D);
+    const renderer = new LiquidGlassRenderer(base);
+    renderer.resize(400, 300);
+    expect(renderer.renderFrame([], [], overlay, { dpr: 1, darkMode: true, quality: 1, keyFillAngle: 0, mapBgRgb: [0, 0, 0] })).toBe(false);
+    expect(clearRect).toHaveBeenCalledWith(0, 0, 400, 300);
+    renderer.dispose();
+    vi.restoreAllMocks();
   });
 });

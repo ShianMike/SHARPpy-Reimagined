@@ -7,9 +7,10 @@ fn instant(value: &str) -> OffsetDateTime {
 #[test]
 fn filenames_choose_only_preceding_scans_from_the_requested_site() {
     let html = br#"<a href="/polling/ABRD/ABRD_20261029_113000.ar2v">x</a>
-    <a href="ABRD_20261029_113500.ar2v">x</a>
+    <!-- note href=" --><a href="ABRD_20261029_113500.ar2v">x</a>
     <a href="KTLX_20261029_113100.ar2v">x</a>
     <a href="ABRD_bad.ar2v">x</a>
+    <a href="ABRD_20260230_113000.ar2v">invalid calendar date</a>
     <a href="ABRD_20261029_113000.ar2v">duplicate</a>"#;
     let scans = parse_listing(html, "ABRD");
     assert_eq!(scans.len(), 2);

@@ -53,6 +53,7 @@ struct CoverageCollection {
 }
 #[derive(Deserialize)]
 struct Coverage {
+    #[serde(deserialize_with = "crate::bridge_cache::deserialize_literal_value_map")]
     parameters: HashMap<String, serde_json::Value>,
     links: Vec<Link>,
     domain: Domain,
@@ -474,6 +475,44 @@ fn parse_sites(bytes: &[u8]) -> Result<Vec<RadarSite>, String> {
     Ok(sites)
 }
 
+fn opera_palette() -> Palette {
+    static PALETTE: OnceLock<Palette> = OnceLock::new();
+    PALETTE
+        .get_or_init(|| {
+            let mut palette: Palette = serde_json::from_str(include_str!(
+                "../resources/australian_reflectivity.palette.json"
+            ))
+            .expect("bundled radar palette");
+            palette.floor = Some(0.0);
+            palette
+        })
+        .clone()
+}
+
+fn parse_nominal_compact_utc(stamp: &str) -> Option<OffsetDateTime> {
+    let b = stamp.as_bytes();
+    if b.len() != 13
+        || b[8] != b'T'
+        || !b
+            .iter()
+            .enumerate()
+            .all(|(i, c)| i == 8 || c.is_ascii_digit())
+    {
+        return None;
+    }
+    let year = (i32::from(b[0] - b'0') * 1000)
+        + (i32::from(b[1] - b'0') * 100)
+        + (i32::from(b[2] - b'0') * 10)
+        + i32::from(b[3] - b'0');
+    let month = time::Month::try_from((b[4] - b'0') * 10 + (b[5] - b'0')).ok()?;
+    let day = (b[6] - b'0') * 10 + (b[7] - b'0');
+    let hour = (b[9] - b'0') * 10 + (b[10] - b'0');
+    let minute = (b[11] - b'0') * 10 + (b[12] - b'0');
+    let date = time::Date::from_calendar_date(year, month, day).ok()?;
+    let clock = time::Time::from_hms(hour, minute, 0).ok()?;
+    Some(OffsetDateTime::new_utc(date, clock))
+}
+
 fn parse_scans(bytes: &[u8], site: &RadarSite) -> Result<Vec<Scan>, Error> {
     let collection: CoverageCollection =
         serde_json::from_slice(bytes).map_err(|e| Error::Fetch(e.to_string()))?;
@@ -541,46 +580,62 @@ fn parse_scans(bytes: &[u8], site: &RadarSite) -> Result<Vec<Scan>, Error> {
             {
                 continue;
             }
-            let Some(parts) = url.path_segments().map(|parts| parts.collect::<Vec<_>>()) else {
+            let Some(mut segs) = url.path_segments() else {
                 continue;
             };
-            if parts.len() != 8 || parts[0] != bucket || !parts[5].eq_ignore_ascii_case(nod) {
+            let (
+                Some(p0),
+                Some(_p1),
+                Some(_p2),
+                Some(_p3),
+                Some(_p4),
+                Some(p5),
+                Some(_p6),
+                Some(p7),
+                None,
+            ) = (
+                segs.next(),
+                segs.next(),
+                segs.next(),
+                segs.next(),
+                segs.next(),
+                segs.next(),
+                segs.next(),
+                segs.next(),
+                segs.next(),
+            )
+            else {
+                continue;
+            };
+            if p0 != bucket || !p5.eq_ignore_ascii_case(nod) {
                 continue;
             }
-            let file = parts[7].split('@').collect::<Vec<_>>();
-            if file.len() != 4
-                || !file[0].eq_ignore_ascii_case(nod)
-                || !file[3]
+            let mut file_parts = p7.split('@');
+            let (Some(f0), Some(f1), Some(_f2), Some(f3), None) = (
+                file_parts.next(),
+                file_parts.next(),
+                file_parts.next(),
+                file_parts.next(),
+                file_parts.next(),
+            ) else {
+                continue;
+            };
+            if !f0.eq_ignore_ascii_case(nod)
+                || !f3
                     .strip_suffix(".h5")
                     .is_some_and(|q| q.split('_').any(|x| x == "DBZH"))
             {
                 continue;
             }
-            if file[1].len() != 13
-                || file[1].as_bytes()[8] != b'T'
-                || !file[1]
-                    .bytes()
-                    .enumerate()
-                    .all(|(i, b)| i == 8 || b.is_ascii_digit())
-            {
-                continue;
-            }
-            let nominal_stamp = format!(
-                "{}-{}-{}T{}:{}:00Z",
-                &file[1][0..4],
-                &file[1][4..6],
-                &file[1][6..8],
-                &file[1][9..11],
-                &file[1][11..13]
-            );
-            let Ok(nominal_time) = OffsetDateTime::parse(&nominal_stamp, &Rfc3339) else {
+            let Some(nominal_time) = parse_nominal_compact_utc(f1) else {
                 continue;
             };
+            let f1_owned = f1.to_owned();
             scans.push((
                 angle,
-                file[1].to_owned(),
+                f1_owned,
                 Scan {
-                    url: url.to_string(),
+                    url: url.into(),
                     interval_s,
                     attribution,
                     nominal_time,
@@ -619,11 +674,7 @@ fn make_frame(
     })?;
     let actual = OffsetDateTime::parse(&sweep.valid_time, &Rfc3339)
         .map_err(|e| Error::Fetch(e.to_string()))?;
-    let mut palette: Palette = serde_json::from_str(include_str!(
-        "../resources/australian_reflectivity.palette.json"
-    ))
-    .expect("bundled radar palette");
-    palette.floor = Some(0.0);
+    let palette = opera_palette();
     let (bounds, png) = polar_radar::render(&sweep, site, &palette).map_err(Error::Fetch)?;
     let elevation_angle = sweep
         .radials

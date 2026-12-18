@@ -68,3 +68,26 @@ it("keeps radar toolbar choices in the active live panel and reports the source'
   expect(screen.getByRole("button", { name: "Site Tilt" }).textContent).toContain("Not applicable");
   view.unmount(); queryClient.clear();
 });
+
+it("keeps network filters separate across live radar panels", async () => {
+  useAppStore.getState().setActiveWorkspace("live");
+  useMapStore.getState().setPanelLayout(2);
+  const { view, queryClient } = renderWithBackend(<LiveRadarControls />, createTransport());
+  try {
+    await waitFor(() => { expect(screen.getByRole("combobox", { name: "Site Product" }).textContent).toContain("Composite Reflectivity"); });
+    fireEvent.click(screen.getByRole("combobox", { name: "Network" }));
+    const otherOption = await waitFor(() => {
+      const found = screen.getAllByRole("option").find((option) => !option.textContent.includes("All networks"));
+      if (found === undefined) throw new Error("Waiting for network options");
+      return found;
+    });
+    fireEvent.click(otherOption);
+    act(() => { useMapStore.getState().setActivePanel(1); });
+    expect(screen.getByRole("combobox", { name: "Network" }).textContent).toContain("All networks");
+    act(() => { useMapStore.getState().setActivePanel(0); });
+    expect(screen.getByRole("combobox", { name: "Network" }).textContent).not.toContain("All networks");
+  } finally {
+    view.unmount();
+    queryClient.clear();
+  }
+});

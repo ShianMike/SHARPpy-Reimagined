@@ -228,31 +228,43 @@ fn parse_listing(bytes: &[u8], wmo: &str, code: &str) -> Vec<(OffsetDateTime, St
     let text = String::from_utf8_lossy(bytes);
     let prefix = format!("raa00-dx_{wmo}-");
     let suffix = format!("-{code}---bin");
-    let mut scans = text
-        .split("href=\"")
-        .skip(1)
-        .filter_map(|entry| {
-            let file = entry.split_once('"')?.0;
-            let stamp = file.strip_prefix(&prefix)?.strip_suffix(&suffix)?;
-            if stamp.len() != 10 || !stamp.bytes().all(|byte| byte.is_ascii_digit()) {
-                return None;
-            }
-            let date = format!(
-                "20{}-{}-{}T{}:{}:00Z",
-                &stamp[0..2],
-                &stamp[2..4],
-                &stamp[4..6],
-                &stamp[6..8],
-                &stamp[8..10]
-            );
-            Some((
-                OffsetDateTime::parse(&date, &Rfc3339).ok()?,
-                file.to_owned(),
-            ))
-        })
-        .collect::<Vec<_>>();
-    scans.sort_unstable();
-    scans.dedup();
+    let mut scans = Vec::with_capacity(64);
+    for entry in text.split("href=\"").skip(1) {
+        let Some((file, _)) = entry.split_once('"') else {
+            continue;
+        };
+        let Some(stamp) = file
+            .strip_prefix(&prefix)
+            .and_then(|s| s.strip_suffix(&suffix))
+        else {
+            continue;
+        };
+        let b = stamp.as_bytes();
+        if b.len() != 10 {
+            continue;
+        }
+        let (Some(yy), Some(mo), Some(dy), Some(hr), Some(mn)) = (
+            crate::radar_time::parse_ascii_digits::<2>(&b[0..2]),
+            crate::radar_time::parse_ascii_digits::<2>(&b[2..4]),
+            crate::radar_time::parse_ascii_digits::<2>(&b[4..6]),
+            crate::radar_time::parse_ascii_digits::<2>(&b[6..8]),
+            crate::radar_time::parse_ascii_digits::<2>(&b[8..10]),
+        ) else {
+            continue;
+        };
+        if let Some(time) = crate::radar_time::utc_from_parts(
+            2000 + yy as i32,
+            mo as u8,
+            dy as u8,
+            hr as u8,
+            mn as u8,
+            0,
+            0,
+        ) {
+            scans.push((time, file.to_owned()));
+        }
+    }
+    crate::radar_time::sort_and_dedup_scans(&mut scans);
     scans
 }
 

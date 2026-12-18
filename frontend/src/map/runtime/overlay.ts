@@ -29,6 +29,9 @@ function cursor({ isDragging, isHovering }: { isDragging: boolean; isHovering: b
   return isHovering ? "pointer" : "grab";
 }
 
+type DeckPickerHandle = { setProps: (props: { _pickable: boolean }) => void };
+interface OverlayInternal { _deck?: { deckPicker?: DeckPickerHandle | undefined } | undefined; }
+
 export function createOverlay(options: OverlayOptions, handlers: OverlayHandlers): MapLibreOverlay {
   let canvasContext: CanvasContext | null = null;
   let lastWidth = -1;
@@ -77,12 +80,17 @@ export function createOverlay(options: OverlayOptions, handlers: OverlayHandlers
   });
   if (interleaved && typeof overlay.pickObject === "function") {
     const pickObject = overlay.pickObject.bind(overlay);
+    const setPickable = (pickable: boolean): void => {
+      const picker = (overlay as unknown as OverlayInternal)._deck?.deckPicker;
+      if (picker !== undefined) picker.setProps({ _pickable: pickable });
+      else overlay.setProps({ _pickable: pickable });
+    };
     overlay.pickObject = (params) => {
-      overlay.setProps({ _pickable: true });
+      setPickable(true);
       try {
         return pickObject(params);
       } finally {
-        overlay.setProps({ _pickable: false });
+        setPickable(false);
       }
     };
   }

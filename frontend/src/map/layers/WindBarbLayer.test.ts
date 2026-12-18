@@ -78,4 +78,23 @@ describe("zoom-aware model wind barbs", () => {
     expect(selectWindBarbs(grid, offDomain)).toEqual([]);
     expect(offDomain.project).not.toHaveBeenCalled();
   });
+
+  it("recovers from NaN sample projections and wrapped Mercator viewport bounds", () => {
+    const wrappedBounds = view(24, [265, 37.5]);
+    const wrappedProject = wrappedBounds.project;
+    wrappedBounds.project = vi.fn((position: Parameters<MapLibreMap["project"]>[0]) => {
+      const [lon, lat] = Array.isArray(position) ? position : "lng" in position ? [position.lng, position.lat] : [position.lon, position.lat];
+      const shifted = lon + Math.round((265 - lon) / 360) * 360;
+      return wrappedProject([shifted, lat]);
+    });
+    expect(selectWindBarbs(grid, wrappedBounds).length).toBeGreaterThan(20);
+    const partialGlobe = view(24);
+    const baseProject = partialGlobe.project;
+    let call = 0;
+    partialGlobe.project = vi.fn((position: Parameters<MapLibreMap["project"]>[0]) => {
+      call += 1;
+      return call <= 3 ? { x: Number.NaN, y: Number.NaN } as ReturnType<typeof baseProject> : baseProject(position);
+    });
+    expect(selectWindBarbs(grid, partialGlobe).length).toBeGreaterThan(0);
+  });
 });

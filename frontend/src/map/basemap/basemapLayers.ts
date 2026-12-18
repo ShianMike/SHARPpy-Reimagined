@@ -20,6 +20,7 @@ export function basemapLayerId(family: BasemapFamily): string {
 export const BASEMAP_LINE_LAYER_IDS: readonly string[] = BASEMAP_FAMILIES.map(basemapLayerId);
 
 const nativeStyles = new WeakMap<MapLibreMap, { layers: LayerSpecification[]; opacity: number | undefined }>();
+const riverFilterState = new WeakMap<MapLibreMap, boolean>();
 
 /** Keep native roads; land edges and political borders stay above weather. */
 export function prepareBasemap(map: MapLibreMap): string | undefined {
@@ -91,6 +92,7 @@ export function prepareBasemap(map: MapLibreMap): string | undefined {
     beforeId ??= layer.id;
   }
   for (const layer of layers) if (layer.type === "symbol") map.moveLayer(layer.id);
+  riverFilterState.delete(map);
   nativeStyles.set(map, { layers: map.getStyle().layers, opacity: undefined });
   return beforeId;
 }
@@ -198,16 +200,18 @@ export function applyRoadNetworkState(map: MapLibreMap, state: LayerState): void
 /** Wide rivers are also drawn as polygons in the provider's shared water fill. */
 export function applyRiverState(map: MapLibreMap, state: LayerState): void {
   const layers = nativeStyles.get(map)?.layers ?? map.getStyle().layers;
+  const filterChanged = riverFilterState.get(map) !== state.visible;
   for (const layer of layers) {
     if (!("source-layer" in layer) || layer.source !== "openmaptiles") continue;
     if (layer.type === "line" && layer["source-layer"] === "waterway") {
       applyNativeVisibility(map, layer, state.visible);
-    } else if (layer.type === "fill" && layer["source-layer"] === "water") {
+    } else if (filterChanged && layer.type === "fill" && layer["source-layer"] === "water") {
       // Both provider styles use expression filters.
       const original = (layer.filter ?? true) as ExpressionFilterSpecification;
       map.setFilter(layer.id, state.visible ? layer.filter : ["all", original, ["!=", ["get", "class"], "river"]]);
     }
   }
+  riverFilterState.set(map, state.visible);
 }
 
 /** Place labels are independent of the road network's own names and shields. */

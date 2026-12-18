@@ -6,22 +6,39 @@ use pyo3::{
     prelude::*,
     types::{PyBytes, PyString, PyTuple},
 };
-use ring::digest::{digest, SHA256};
+use ring::digest::{digest, Context, Digest, SHA256};
 
-const COLUMNS: [&str; 8] = ["pres", "hght", "tmpc", "dwpc", "wdir", "wspd", "u", "v"];
+fn interned_columns(py: Python<'_>) -> [&Bound<'_, PyString>; 8] {
+    [
+        pyo3::intern!(py, "pres"),
+        pyo3::intern!(py, "hght"),
+        pyo3::intern!(py, "tmpc"),
+        pyo3::intern!(py, "dwpc"),
+        pyo3::intern!(py, "wdir"),
+        pyo3::intern!(py, "wspd"),
+        pyo3::intern!(py, "u"),
+        pyo3::intern!(py, "v"),
+    ]
+}
 
 enum Buffer<'py> {
     Python(Bound<'py, PyBytes>),
     Owned(Vec<u8>),
+    Zeroes(usize),
 }
 
-impl Buffer<'_> {
-    fn as_bytes(&self) -> &[u8] {
-        match self {
-            Self::Python(bytes) => bytes.as_bytes(),
-            Self::Owned(bytes) => bytes,
-        }
+fn sha256_zeroes(count: usize) -> Digest {
+    const ZEROS: [u8; 4096] = [0u8; 4096];
+    let mut ctx = Context::new(&SHA256);
+    let mut remaining = count;
+    while remaining >= ZEROS.len() {
+        ctx.update(&ZEROS);
+        remaining -= ZEROS.len();
     }
+    if remaining > 0 {
+        ctx.update(&ZEROS[..remaining]);
+    }
+    ctx.finish()
 }
 
 struct Arrays<'py> {
@@ -43,7 +60,10 @@ enum Column<'py> {
     },
 }
 
-fn attribute<'py>(profile: &Bound<'py, PyAny>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+fn attribute<'py>(
+    profile: &Bound<'py, PyAny>,
+    name: &Bound<'py, PyString>,
+) -> PyResult<Bound<'py, PyAny>> {
     match profile.getattr(name) {
         Ok(value) => Ok(value),
         Err(error) if error.is_instance_of::<PyAttributeError>(profile.py()) => {
@@ -58,6 +78,7 @@ fn snapshot<'py>(arrays: &Arrays<'py>, raw: &Bound<'py, PyAny>) -> PyResult<Colu
     if raw.is_none() {
         return Ok(Column::Absent);
     }
+    let py = raw.py();
     let converted = || -> PyResult<Column<'py>> {
         let kind = raw.get_type();
         let plain = kind.is(&arrays.ndarray_type);
@@ -65,22 +86,32 @@ fn snapshot<'py>(arrays: &Arrays<'py>, raw: &Bound<'py, PyAny>) -> PyResult<Colu
             let parsed: PyResult<PyReadonlyArrayDyn<'_, f64>> = raw.extract().map_err(Into::into);
             match parsed {
                 Ok(values) => {
-                    let data = values
-                        .as_array()
-                        .iter()
-                        .flat_map(|value| value.to_ne_bytes())
-                        .collect();
-                    let mask = if plain {
-                        Buffer::Owned(vec![0; values.len()])
+                    let count = values.len();
+                    let mut data = Vec::with_capacity(count.saturating_mul(size_of::<f64>()));
+                    if let Some(slice) = values
+                        .is_c_contiguous()
+                        .then(|| values.as_slice().ok())
+                        .flatten()
+                    {
+                        for &value in slice {
+                            data.extend_from_slice(&value.to_ne_bytes());
+                        }
                     } else {
-                        let mask = raw.getattr("_mask")?;
+                        for &value in values.as_array() {
+                            data.extend_from_slice(&value.to_ne_bytes());
+                        }
+                    }
+                    let mask = if plain {
+                        Buffer::Zeroes(count)
+                    } else {
+                        let mask = raw.getattr(pyo3::intern!(py, "_mask"))?;
                         if mask.is(&arrays.nomask) {
-                            Buffer::Owned(vec![0; values.len()])
+                            Buffer::Zeroes(count)
                         } else {
                             Buffer::Python(
                                 numpy
-                                    .call_method1("ascontiguousarray", (mask,))?
-                                    .call_method0("tobytes")?
+                                    .call_method1(pyo3::intern!(py, "ascontiguousarray"), (mask,))?
+                                    .call_method0(pyo3::intern!(py, "tobytes"))?
                                     .cast_into::<PyBytes>()?,
                             )
                         }
@@ -90,50 +121,78 @@ fn snapshot<'py>(arrays: &Arrays<'py>, raw: &Bound<'py, PyAny>) -> PyResult<Colu
                         shape.push(1);
                     }
                     let dtype = if cfg!(target_endian = "little") {
-                        "<f8"
+                        pyo3::intern!(py, "<f8")
                     } else {
-                        ">f8"
+                        pyo3::intern!(py, ">f8")
                     };
                     return Ok(Column::Numeric {
-                        shape: PyTuple::new(raw.py(), shape)?.into_any(),
-                        dtype: PyString::new(raw.py(), dtype).into_any(),
+                        shape: PyTuple::new(py, shape)?.into_any(),
+                        dtype: dtype.clone().into_any(),
                         data: Buffer::Owned(data),
                         mask,
                     });
                 }
-                Err(error) if error.is_instance_of::<PyTypeError>(raw.py()) => (),
+                Err(error) if error.is_instance_of::<PyTypeError>(py) => (),
                 Err(error) => return Err(error),
             }
         }
         let masked = &arrays.masked;
-        let column = masked.call_method1("asarray", (raw,))?;
+        let ascontiguous = pyo3::intern!(py, "ascontiguousarray");
+        let tobytes = pyo3::intern!(py, "tobytes");
+        let column = masked.call_method1(pyo3::intern!(py, "asarray"), (raw,))?;
         let data = numpy.call_method1(
-            "ascontiguousarray",
-            (masked.call_method1("getdata", (&column,))?,),
+            ascontiguous,
+            (masked.call_method1(pyo3::intern!(py, "getdata"), (&column,))?,),
         )?;
         let mask = numpy.call_method1(
-            "ascontiguousarray",
-            (masked.call_method1("getmaskarray", (&column,))?,),
+            ascontiguous,
+            (masked.call_method1(pyo3::intern!(py, "getmaskarray"), (&column,))?,),
         )?;
         Ok(Column::Numeric {
-            shape: data.getattr("shape")?,
-            dtype: data.getattr("dtype")?.getattr("str")?,
-            data: Buffer::Python(data.call_method0("tobytes")?.cast_into::<PyBytes>()?),
-            mask: Buffer::Python(mask.call_method0("tobytes")?.cast_into::<PyBytes>()?),
+            shape: data.getattr(pyo3::intern!(py, "shape"))?,
+            dtype: data
+                .getattr(pyo3::intern!(py, "dtype"))?
+                .getattr(pyo3::intern!(py, "str"))?,
+            data: Buffer::Python(data.call_method0(tobytes)?.cast_into::<PyBytes>()?),
+            mask: Buffer::Python(mask.call_method0(tobytes)?.cast_into::<PyBytes>()?),
         })
     };
     match converted() {
         Ok(column) => Ok(column),
         Err(error)
-            if error.is_instance_of::<PyTypeError>(numpy.py())
-                || error.is_instance_of::<PyValueError>(numpy.py()) =>
+            if error.is_instance_of::<PyTypeError>(py)
+                || error.is_instance_of::<PyValueError>(py) =>
         {
             Ok(Column::Opaque(
-                PyModule::import(numpy.py(), "builtins")?.call_method1("id", (raw,))?,
+                PyModule::import(py, "builtins")?.call_method1(pyo3::intern!(py, "id"), (raw,))?,
                 raw.repr()?.into_any(),
             ))
         }
         Err(error) => Err(error),
+    }
+}
+
+enum OwnedSlice<'a> {
+    Bytes(&'a [u8]),
+    Zeroes(usize),
+}
+
+impl OwnedSlice<'_> {
+    fn sha256(&self) -> Digest {
+        match self {
+            Self::Bytes(slice) => digest(&SHA256, slice),
+            Self::Zeroes(count) => sha256_zeroes(*count),
+        }
+    }
+}
+
+impl<'py> Buffer<'py> {
+    fn as_input(&self) -> OwnedSlice<'_> {
+        match self {
+            Self::Python(bytes) => OwnedSlice::Bytes(bytes.as_bytes()),
+            Self::Owned(bytes) => OwnedSlice::Bytes(bytes),
+            Self::Zeroes(count) => OwnedSlice::Zeroes(*count),
+        }
     }
 }
 
@@ -143,22 +202,24 @@ fn profile_metric_signature<'py>(
     profile: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let numpy = PyModule::import(py, "numpy")?;
-    let masked = numpy.getattr("ma")?;
+    let masked = numpy.getattr(pyo3::intern!(py, "ma"))?;
     let arrays = Arrays {
-        ndarray_type: numpy.getattr("ndarray")?,
-        masked_type: masked.getattr("MaskedArray")?,
-        nomask: masked.getattr("nomask")?,
+        ndarray_type: numpy.getattr(pyo3::intern!(py, "ndarray"))?,
+        masked_type: masked.getattr(pyo3::intern!(py, "MaskedArray"))?,
+        nomask: masked.getattr(pyo3::intern!(py, "nomask"))?,
         numpy,
         masked,
     };
-    let columns = COLUMNS
-        .iter()
-        .map(|name| snapshot(&arrays, &attribute(profile, name)?))
-        .collect::<PyResult<Vec<_>>>()?;
+    let column_names = interned_columns(py);
+    let mut columns = Vec::with_capacity(column_names.len());
+    for name in column_names {
+        let attr = attribute(profile, name)?;
+        columns.push(snapshot(&arrays, &attr)?);
+    }
     let bytes: Vec<_> = columns
         .iter()
         .filter_map(|column| match column {
-            Column::Numeric { data, mask, .. } => Some((data.as_bytes(), mask.as_bytes())),
+            Column::Numeric { data, mask, .. } => Some((data.as_input(), mask.as_input())),
             _ => None,
         })
         .collect();
@@ -167,29 +228,39 @@ fn profile_metric_signature<'py>(
     let digests: Vec<_> = py.detach(|| {
         bytes
             .iter()
-            .map(|(data, mask)| (digest(&SHA256, data), digest(&SHA256, mask)))
+            .map(|(data, mask)| (data.sha256(), mask.sha256()))
             .collect()
     });
     let mut digests = digests.into_iter();
-    let mut signatures = vec![attribute(profile, "_sharpmod_metrics_revision")?];
-    for (name, column) in COLUMNS.iter().zip(columns) {
-        let mut fields = vec![name.into_pyobject(py)?.into_any()];
-        match column {
-            Column::Absent => fields.push(py.None().into_bound(py)),
-            Column::Opaque(identity, representation) => fields.extend([identity, representation]),
+    let mut signatures = Vec::with_capacity(column_names.len() + 1);
+    signatures.push(attribute(
+        profile,
+        pyo3::intern!(py, "_sharpmod_metrics_revision"),
+    )?);
+    for (py_name, column) in column_names.into_iter().zip(columns) {
+        let py_name = py_name.clone().into_any();
+        let entry = match column {
+            Column::Absent => PyTuple::new(py, [py_name, py.None().into_bound(py)])?,
+            Column::Opaque(identity, representation) => {
+                PyTuple::new(py, [py_name, identity, representation])?
+            }
             Column::Numeric { shape, dtype, .. } => {
                 let (data, mask) = digests
                     .next()
                     .expect("one digest for each numeric snapshot");
-                fields.extend([
-                    shape,
-                    dtype,
-                    PyBytes::new(py, data.as_ref()).into_any(),
-                    PyBytes::new(py, mask.as_ref()).into_any(),
-                ]);
+                PyTuple::new(
+                    py,
+                    [
+                        py_name,
+                        shape,
+                        dtype,
+                        PyBytes::new(py, data.as_ref()).into_any(),
+                        PyBytes::new(py, mask.as_ref()).into_any(),
+                    ],
+                )?
             }
-        }
-        signatures.push(PyTuple::new(py, fields)?.into_any());
+        };
+        signatures.push(entry.into_any());
     }
     PyTuple::new(py, signatures)
 }
@@ -219,10 +290,16 @@ class General(np.ndarray):
     pass
 class GeneralMasked(np.ma.MaskedArray):
     pass
-for raw in [np.array(3.), np.empty((0, 2)), np.arange(30.).reshape(5,6).T[:,::-1], np.array([-0., np.nan, np.inf]),
-            np.ma.array([1.,2.,3.]), np.ma.array([1.,2.,3.],mask=[False,True,False]), np.ma.array(3.,mask=True)]:
+for raw in [np.array(3.), np.empty((0, 2)), np.arange(30.).reshape(5,6).T[:,::-1],
+            np.arange(30.).reshape(5,6).T, np.asfortranarray(np.arange(30.).reshape(5,6)),
+            np.array([-0., np.nan, np.inf]),
+            np.ma.array([1.,2.,3.]), np.ma.array([1.,2.,3.],mask=[False,True,False]),
+            np.ma.array(np.arange(30.).reshape(5,6).T),
+            np.ma.array(np.arange(30.).reshape(5,6).T, mask=(np.arange(30)%2==0).reshape(5,6).T),
+            np.ma.array(3.,mask=True)]:
     general = raw.view(GeneralMasked if isinstance(raw,np.ma.MaskedArray) else General)
     assert native.profile_metric_signature(SimpleNamespace(tmpc=raw)) == native.profile_metric_signature(SimpleNamespace(tmpc=general))
+assert native.profile_metric_signature(SimpleNamespace(tmpc=np.arange(6.).reshape(3, 2))) != native.profile_metric_signature(SimpleNamespace(tmpc=np.arange(6.).reshape(2, 3).T))
 "#), Some(&scope), Some(&scope)).unwrap();
         });
     }
@@ -274,5 +351,17 @@ assert native.profile_metric_signature(profile) == native.profile_metric_signatu
 assert native.profile_metric_signature(SimpleNamespace()) == (None,) + tuple((field, None) for field in ['pres','hght','tmpc','dwpc','wdir','wspd','u','v'])
 "#), Some(&scope), Some(&scope)).unwrap();
         });
+    }
+
+    #[test]
+    fn sha256_zeroes_matches_full_zero_buffer_across_chunk_boundaries() {
+        for count in [0, 1, 63, 64, 65, 4095, 4096, 4097, 8192, 10_000] {
+            let full = vec![0u8; count];
+            assert_eq!(
+                sha256_zeroes(count).as_ref(),
+                digest(&SHA256, &full).as_ref(),
+                "mismatch at {count}"
+            );
+        }
     }
 }

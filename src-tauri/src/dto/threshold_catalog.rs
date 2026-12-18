@@ -12,7 +12,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::checks::{check_text, unique};
+use std::collections::HashSet;
+
+use crate::dto::stations::{chars_within_fast, check_text_fast};
 use crate::dto::thresholds::{MAX_CONDITIONS, MAX_METRIC, OPERATORS};
 
 pub const MAX_CSV_CHARS: usize = 300_000;
@@ -38,11 +40,11 @@ pub struct ThresholdMetric {
 
 impl ThresholdMetric {
     fn validate(&self) -> Result<(), String> {
-        check_text("key", &self.key, 1, MAX_METRIC)?;
-        check_text("label", &self.label, 1, 120)?;
-        check_text("units", &self.units, 0, 40)?;
-        check_text("displayLabel", &self.display_label, 1, 160)?;
-        check_text("guidance", &self.guidance, 1, 300)?;
+        check_text_fast("key", &self.key, 1, MAX_METRIC)?;
+        check_text_fast("label", &self.label, 1, 120)?;
+        check_text_fast("units", &self.units, 0, 40)?;
+        check_text_fast("displayLabel", &self.display_label, 1, 160)?;
+        check_text_fast("guidance", &self.guidance, 1, 300)?;
         if self.decimals > 6 {
             return Err("decimals must be at most 6".into());
         }
@@ -84,8 +86,15 @@ impl ThresholdMetrics {
         if self.metrics.is_empty() || self.metrics.len() > 64 {
             return Err("metrics must hold 1 to 64 rows".into());
         }
-        let keys: Vec<String> = self.metrics.iter().map(|m| m.key.clone()).collect();
-        unique(&keys, "metrics")?;
+        let mut seen_keys = HashSet::with_capacity(self.metrics.len());
+        for metric in &self.metrics {
+            if !seen_keys.insert(metric.key.as_str()) {
+                return Err(format!(
+                    "metrics must be unique; {:?} appears twice",
+                    metric.key
+                ));
+            }
+        }
         for metric in &self.metrics {
             metric.validate()?;
         }
@@ -95,9 +104,16 @@ impl ThresholdMetrics {
         if self.default_metrics.is_empty() || self.default_metrics.len() > MAX_CONDITIONS {
             return Err("defaultMetrics must hold 1 to 3 diagnostics".into());
         }
-        unique(&self.default_metrics, "defaultMetrics")?;
+        for i in 1..self.default_metrics.len() {
+            let key = &self.default_metrics[i];
+            if self.default_metrics[..i].iter().any(|prev| prev == key) {
+                return Err(format!(
+                    "defaultMetrics must be unique; {key:?} appears twice"
+                ));
+            }
+        }
         for key in &self.default_metrics {
-            if !keys.contains(key) {
+            if !seen_keys.contains(key.as_str()) {
                 return Err("a default metric must come from the catalog".into());
             }
         }
@@ -118,13 +134,17 @@ pub struct ThresholdCsv {
 
 impl ThresholdCsv {
     pub fn validate(&self) -> Result<(), String> {
-        check_text("fileName", &self.file_name, 1, 80)?;
-        if self.csv.is_empty() || self.csv.chars().count() > MAX_CSV_CHARS {
+        check_text_fast("fileName", &self.file_name, 1, 80)?;
+        if self.csv.is_empty() || !chars_within_fast(&self.csv, 1, MAX_CSV_CHARS) {
             return Err("csv must hold 1 to 300000 characters".into());
         }
-        if !self.csv.contains('\n') {
+        if !self.csv.as_bytes().contains(&b'\n') {
             return Err("csv must carry its rows".into());
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "threshold_catalog_tests.rs"]
+mod tests;

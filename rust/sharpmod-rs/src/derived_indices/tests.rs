@@ -200,6 +200,7 @@ fn moshe_max_tevv_handles_valid_and_masked_omega() {
 fn bundled_oax_fast_stp_matches_sharppy_parity() {
     use pyo3::prelude::*;
     use std::ffi::CString;
+    Python::initialize();
     Python::attach(|py| {
         let code = CString::new(
             r#"
@@ -273,4 +274,209 @@ RESULT = (
             "rust={rust_val} vs sharppy={ref_val}"
         );
     });
+}
+
+#[test]
+fn stp_and_tevv_early_exits_and_partial_windows_match_contract() {
+    let hght: Vec<f64> = (0..16).map(|i| 200.0 + i as f64 * 600.0).collect();
+    let pres: Vec<f64> = hght
+        .iter()
+        .map(|&z| 1000.0 * (-(z - 200.0) / 8000.0).exp())
+        .collect();
+    let tmpc: Vec<f64> = (0..16).map(|i| 25.0 - i as f64 * 3.0).collect();
+    let dwpc: Vec<f64> = (0..16).map(|i| 20.0 - i as f64 * 3.2).collect();
+    let missing_vec = vec![-9999.0; 16];
+
+    // Missing winds short-circuits cleanly as Ok(None).
+    assert_eq!(
+        compute_fast_effective_stp_cin(
+            &pres,
+            &hght,
+            &missing_vec,
+            &missing_vec,
+            Some(0),
+            Some(-9999.0),
+            980.0,
+            500.0,
+            2500.0,
+            -10.0,
+            11000.0,
+            2000.0,
+            -20.0,
+            800.0,
+            35.0,
+        )
+        .unwrap(),
+        None
+    );
+
+    // Inverted pressure bounds (`raw_count <= 0` and `> MAX_ARANGE_SAMPLES`) inside `mean_wind_1hpa_desc` return Ok(None) cleanly.
+    let sheared_u: Vec<f64> = (0..16).map(|i| 5.0 + i as f64 * 2.5).collect();
+    let sheared_v: Vec<f64> = (0..16).map(|i| -5.0 + i as f64 * 2.0).collect();
+    assert_eq!(
+        compute_fast_effective_stp_cin(
+            &pres,
+            &hght,
+            &sheared_u,
+            &sheared_v,
+            Some(0),
+            Some(-9999.0),
+            800.0,
+            500.0,
+            2500.0,
+            -10.0,
+            50.0,
+            2000.0,
+            -20.0,
+            800.0,
+            35.0,
+        )
+        .unwrap(),
+        None
+    );
+
+    let wide_p = [6000.0, 4000.0, 2000.0, 1000.0, 500.0, 200.0];
+    let wide_h = [0.0, 2000.0, 4000.0, 6000.0, 9000.0, 12000.0];
+    let wide_u = [0.0, 10.0, 20.0, 30.0, 40.0, 50.0];
+    let wide_v = [5.0, 10.0, 15.0, 20.0, 25.0, 30.0];
+    assert!(compute_fast_effective_stp_cin(
+        &wide_p,
+        &wide_h,
+        &wide_u,
+        &wide_v,
+        Some(0),
+        Some(-9999.0),
+        2500.0,
+        1500.0,
+        2500.0,
+        -10.0,
+        11500.0,
+        2000.0,
+        -20.0,
+        800.0,
+        35.0,
+    )
+    .unwrap()
+    .is_some());
+    assert_eq!(
+        compute_fast_effective_stp_cin(
+            &wide_p,
+            &wide_h,
+            &wide_u,
+            &wide_v,
+            Some(0),
+            Some(-9999.0),
+            5900.0,
+            500.0,
+            2500.0,
+            -10.0,
+            11500.0,
+            2000.0,
+            -20.0,
+            800.0,
+            35.0,
+        )
+        .unwrap(),
+        None
+    );
+
+    // All-missing omega returns Ok(None) early; full-depth finite omega matches uncached reference bit-for-bit.
+    assert_eq!(
+        compute_max_tevv(&pres, &hght, &tmpc, &dwpc, &missing_vec, 0, Some(-9999.0)).unwrap(),
+        None
+    );
+    let full_omeg: Vec<f64> = (0..16).map(|i| -0.4 - (i as f64) * 0.3).collect();
+    let got_tevv = compute_max_tevv(&pres, &hght, &tmpc, &dwpc, &full_omeg, 0, Some(-9999.0))
+        .unwrap()
+        .unwrap();
+    let logp: Vec<f64> = pres.iter().map(|&p| p.log10()).collect();
+    let h_to_logp =
+        crate::interpolation::PreparedInterpolation::new(&hght, &logp, Some(-9999.0)).unwrap();
+    let h_to_t =
+        crate::interpolation::PreparedInterpolation::new(&hght, &tmpc, Some(-9999.0)).unwrap();
+    let h_to_td =
+        crate::interpolation::PreparedInterpolation::new(&hght, &dwpc, Some(-9999.0)).unwrap();
+    let h_to_w =
+        crate::interpolation::PreparedInterpolation::new(&hght, &full_omeg, Some(-9999.0)).unwrap();
+    let sfc_hght = hght[0];
+    let mut expected_tevv: Option<f64> = None;
+    for step in 0..9 {
+        let top = 2000.0 + (step as f64) * 500.0;
+        let bottom = top - 2000.0;
+        let te_at = |h_agl: f64| {
+            let h_msl = sfc_hght + h_agl;
+            let p = h_to_logp.scalar_sharppy(h_msl, true);
+            let t = h_to_t.scalar_sharppy(h_msl, false);
+            let td = h_to_td.scalar_sharppy(h_msl, false);
+            crate::parcels::theta_e(p, t, td)
+        };
+        let te_bot = te_at(bottom);
+        let te_top = te_at(top);
+        let omega_top = h_to_w.scalar_sharppy(sfc_hght + top, false);
+        let val = ((te_bot - te_top) / 2.0) * (-omega_top);
+        expected_tevv = Some(match expected_tevv {
+            Some(prev) => prev.max(val),
+            None => val,
+        });
+    }
+    assert_eq!(got_tevv.to_bits(), expected_tevv.unwrap().to_bits());
+
+    // Partial missing omega and shallow profile top (storing and reusing `cached[step] = Some(None)`) match uncached reference bit-for-bit.
+    let partial_omeg = [-9999.0, -9999.0, -9999.0, -9999.0, -1.5, -2.0, -1.5];
+    let got_partial = compute_max_tevv(
+        &pres[..7],
+        &hght[..7],
+        &tmpc[..7],
+        &dwpc[..7],
+        &partial_omeg,
+        0,
+        Some(-9999.0),
+    )
+    .unwrap()
+    .unwrap();
+    let h_to_logp_s =
+        crate::interpolation::PreparedInterpolation::new(&hght[..7], &logp[..7], Some(-9999.0))
+            .unwrap();
+    let h_to_t_s =
+        crate::interpolation::PreparedInterpolation::new(&hght[..7], &tmpc[..7], Some(-9999.0))
+            .unwrap();
+    let h_to_td_s =
+        crate::interpolation::PreparedInterpolation::new(&hght[..7], &dwpc[..7], Some(-9999.0))
+            .unwrap();
+    let partial_clean: Vec<f64> = partial_omeg
+        .iter()
+        .map(|&w| if w > -9000.0 { w } else { f64::NAN })
+        .collect();
+    let h_to_w_s =
+        crate::interpolation::PreparedInterpolation::new(&hght[..7], &partial_clean, Some(-9999.0))
+            .unwrap();
+    let mut expected_partial: Option<f64> = None;
+    for step in 0..9 {
+        let top = 2000.0 + (step as f64) * 500.0;
+        let bottom = top - 2000.0;
+        let te_at = |h_agl: f64| -> Option<f64> {
+            let h_msl = sfc_hght + h_agl;
+            let p = h_to_logp_s.scalar_sharppy(h_msl, true);
+            let t = h_to_t_s.scalar_sharppy(h_msl, false);
+            let td = h_to_td_s.scalar_sharppy(h_msl, false);
+            if !p.is_finite() || !t.is_finite() || !td.is_finite() {
+                return None;
+            }
+            let te = crate::parcels::theta_e(p, t, td);
+            te.is_finite().then_some(te)
+        };
+        let (Some(te_bot), Some(te_top)) = (te_at(bottom), te_at(top)) else {
+            continue;
+        };
+        let omega_top = h_to_w_s.scalar_sharppy(sfc_hght + top, false);
+        if !omega_top.is_finite() {
+            continue;
+        }
+        let val = ((te_bot - te_top) / 2.0) * (-omega_top);
+        expected_partial = Some(match expected_partial {
+            Some(prev) => prev.max(val),
+            None => val,
+        });
+    }
+    assert_eq!(got_partial.to_bits(), expected_partial.unwrap().to_bits());
 }

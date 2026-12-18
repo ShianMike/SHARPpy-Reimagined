@@ -6,13 +6,14 @@ use super::*;
 pub(super) fn phase(
     data: &WinterProfile,
     source: Option<Level>,
+    source_section: Option<&[Level]>,
     clouds: &[Layer],
     thermal: &[Layer],
 ) -> &'static str {
     let Some(source) = source else {
         return "No saturated source";
     };
-    let Some(section) = data.section(0., source.z) else {
+    let Some(section) = source_section else {
         return "Unavailable";
     };
     if !source.t.is_finite() || section.iter().any(|l| !l.tw.is_finite()) {

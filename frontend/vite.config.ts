@@ -7,13 +7,14 @@ import { defineConfig } from "vite";
 import { sharppyBasemap } from "./tooling/basemapPlugin.ts";
 import { cspHeaderFromTauriConfig } from "./tooling/csp.ts";
 import { liveBackend } from "./tooling/liveBackendPlugin.ts";
+import { phosphorIcons } from "./tooling/phosphorPlugin.ts";
 
 const frontendRoot = fileURLToPath(new URL(".", import.meta.url));
 const contractsDir = resolve(frontendRoot, "..", "src-tauri", "contracts");
 const tauriConfig = resolve(frontendRoot, "..", "src-tauri", "tauri.conf.json");
 
 export default defineConfig(({ command, isPreview, mode }) => ({
-  plugins: [react(), sharppyBasemap(), ...(mode === "live" ? [liveBackend()] : [])],
+  plugins: [react(), phosphorIcons(frontendRoot), sharppyBasemap(), ...(mode === "live" ? [liveBackend()] : [])],
   // Keep Rust output visible under `tauri dev`.
   clearScreen: false,
   resolve: {

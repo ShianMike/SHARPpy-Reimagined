@@ -63,11 +63,11 @@ fn box_mean_error(py: Python<'_>, message: String) -> PyErr {
     }
 }
 
-/// Read a 1-D read-only array as a ``Vec``, contiguous or strided.
-fn readonly_array1(array: &PyReadonlyArray1<'_, f64>) -> Vec<f64> {
+/// Read a 1-D read-only array without copying when contiguous.
+fn readonly_array1<'a>(array: &'a PyReadonlyArray1<'_, f64>) -> std::borrow::Cow<'a, [f64]> {
     match array.as_slice() {
-        Ok(slice) => slice.to_vec(),
-        Err(_) => array.as_array().iter().copied().collect(),
+        Ok(slice) => std::borrow::Cow::Borrowed(slice),
+        Err(_) => std::borrow::Cow::Owned(array.as_array().iter().copied().collect()),
     }
 }
 
@@ -298,18 +298,25 @@ pub(crate) fn interpolate_log_pressure_core(
             values.len()
         ));
     }
-    let mut pairs: Vec<(f64, f64)> = source_log
-        .iter()
-        .zip(values.iter())
-        .filter(|(source, value)| source.is_finite() && value.is_finite())
-        .map(|(&source, &value)| (source, value))
-        .collect();
+    let mut pairs: Vec<(f64, f64)> = Vec::with_capacity(source_log.len());
+    for (&source, &value) in source_log.iter().zip(values.iter()) {
+        if source.is_finite() && value.is_finite() {
+            pairs.push((source, value));
+        }
+    }
     if pairs.len() < 2 {
         return Ok(vec![f64::NAN; target_log.len()]);
     }
-    // np.interp needs an increasing coordinate; log-pressure decreases
-    // upward, and a stable sort keeps duplicate sources in input order.
-    pairs.sort_by(|left, right| left.0.total_cmp(&right.0));
+    // Real pressure soundings are normally strictly decreasing in log10(p)
+    // (1000 hPa -> 100 hPa) or already sorted; reverse in-place only when
+    // strictly decreasing so duplicate keys never change relative order.
+    if pairs.windows(2).all(|w| w[0].0.total_cmp(&w[1].0).is_le()) {
+        // Already sorted in ascending log-pressure order.
+    } else if pairs.windows(2).all(|w| w[0].0 > w[1].0) {
+        pairs.reverse();
+    } else {
+        pairs.sort_by(|left, right| left.0.total_cmp(&right.0));
+    }
     let last = pairs.len() - 1;
     let first_source = pairs[0].0;
     let last_source = pairs[last].0;
@@ -367,9 +374,9 @@ fn box_mean_interpolate_log_pressure<'py>(
     source_log: PyReadonlyArray1<'py, f64>,
     values: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let target: Vec<f64> = readonly_array1(&target_log);
-    let source: Vec<f64> = readonly_array1(&source_log);
-    let column: Vec<f64> = readonly_array1(&values);
+    let target = readonly_array1(&target_log);
+    let source = readonly_array1(&source_log);
+    let column = readonly_array1(&values);
     let interpolated =
         interpolate_log_pressure_core(&target, &source, &column).map_err(PyValueError::new_err)?;
     Ok(interpolated.into_pyarray(py))
@@ -382,25 +389,25 @@ fn box_mean_interpolate_log_pressure<'py>(
 /// The pure half of ``_nanmean``: for each column of a stack, the count of
 /// finite entries and their mean, NaN when nothing in the column is finite.
 pub(crate) fn nanmean_stack_core(stack: ArrayView2<'_, f64>) -> (Vec<f64>, Vec<i64>) {
-    let mut means: Vec<f64> = Vec::new();
-    let mut counts: Vec<i64> = Vec::new();
-    for column in stack.axis_iter(Axis(1)) {
-        let mut total = 0.0;
-        let mut count: i64 = 0;
-        for &value in column.iter() {
+    let ncols = stack.ncols();
+    let mut totals = vec![0.0; ncols];
+    let mut counts = vec![0i64; ncols];
+    for row in stack.axis_iter(Axis(0)) {
+        for ((total, count), &value) in totals.iter_mut().zip(counts.iter_mut()).zip(row.iter()) {
             if value.is_finite() {
-                total += value;
-                count += 1;
+                *total += value;
+                *count += 1;
             }
         }
-        counts.push(count);
-        means.push(if count > 0 {
-            total / count as f64
+    }
+    for (total, &count) in totals.iter_mut().zip(&counts) {
+        *total = if count > 0 {
+            *total / count as f64
         } else {
             f64::NAN
-        });
+        };
     }
-    (means, counts)
+    (totals, counts)
 }
 
 /// Mean and contributor count down a stack of columns, ignoring NaN
@@ -926,5 +933,33 @@ mod tests {
              averaged area is unknown; pass lat and lon"
         );
         assert!(circular_centre_core(&[36.0], &[]).is_err());
+    }
+
+    #[test]
+    fn interpolate_decreasing_duplicates_and_strided_nanmean_preserve_order() {
+        // Descending with duplicate keys must NOT reverse duplicate run order:
+        // np.interp keeps (2.0, 10.0) before (2.0, 20.0) after sorting, so exact
+        // hit 2.0 returns 20.0 while interior 1.5 interpolates 0.0..=10.0 -> 5.0
+        // (reversal would instead yield [10.0, 10.0]).
+        let out = interpolate_log_pressure_core(
+            &[2.0, 1.5],
+            &[3.0, 2.0, 2.0, 1.0],
+            &[30.0, 10.0, 20.0, 0.0],
+        )
+        .unwrap();
+        assert_eq!(out, vec![20.0, 5.0]);
+
+        // Signed zeros must sort via total_cmp (-0.0 before +0.0) without
+        // triggering strictly-decreasing reversal; at +0.0 the later +0.0 entry wins.
+        let zero_out =
+            interpolate_log_pressure_core(&[0.0], &[1.0, 0.0, -0.0], &[5.0, 1.0, 9.0]).unwrap();
+        assert_eq!(zero_out, vec![1.0]);
+
+        // Strided (transposed) array matches transposed row-major sequential sum order.
+        let base = Array2::from_shape_vec((2, 3), vec![1.0, 2.0, f64::NAN, 3.0, 6.0, 9.0]).unwrap();
+        let transposed = base.t();
+        let (means, counts) = nanmean_stack_core(transposed);
+        assert_eq!(counts, vec![2, 3]);
+        assert_eq!(means, vec![1.5, 6.0]);
     }
 }

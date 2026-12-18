@@ -90,8 +90,6 @@ pub struct MosaicFrame {
 
 impl MosaicFrame {
     pub fn to_json(&self) -> Result<String, String> {
-        use base64::{engine::general_purpose::STANDARD, Engine};
-
         #[derive(serde::Serialize)]
         struct Metadata<'a> {
             product: &'a str,
@@ -119,16 +117,16 @@ impl MosaicFrame {
         // Reopen the derived object. Standard base64 needs no JSON escaping,
         // so both images can go straight into the final string.
         json.pop();
-        let encoded_len = |bytes: &[u8]| bytes.len().div_ceil(3) * 4;
+        let encoded_len = |bytes: &[u8]| base64_simd::STANDARD.encoded_length(bytes.len());
         let legend = self.legend_png_bytes.as_deref();
         let overhead = r#","png_base64":"","legend_png_base64":null}"#.len();
         json.reserve(encoded_len(&self.png_bytes) + legend.map_or(0, encoded_len) + overhead);
         json.push_str(r#","png_base64":""#);
-        STANDARD.encode_string(&self.png_bytes, &mut json);
+        base64_simd::STANDARD.encode_append(&self.png_bytes, &mut json);
         json.push_str(r#"","legend_png_base64":"#);
         if let Some(legend) = legend {
             json.push('"');
-            STANDARD.encode_string(legend, &mut json);
+            base64_simd::STANDARD.encode_append(legend, &mut json);
             json.push('"');
         } else {
             json.push_str("null");
@@ -173,16 +171,12 @@ pub fn client() -> &'static MosaicClient {
 impl Default for MosaicClient {
     fn default() -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let timeout = std::env::var("SHARPMOD_REMOTE_TIMEOUT")
-            .ok()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or(15.0);
+        let timeout = crate::http::remote_timeout(Duration::from_secs(15));
         Self {
             client: Client::builder()
                 .user_agent("SHARPpy-Reimagined")
                 .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs_f64(timeout))
+                .timeout(timeout)
                 .build()
                 .map_err(|error| error.to_string()),
             frames: Mutex::new(VecDeque::new()),

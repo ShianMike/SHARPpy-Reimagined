@@ -47,4 +47,8 @@ it("changes only complete reading tokens, preserving missing values, direction, 
   expect(displayReading(text, { temperature: "°F", wind: "km/h" }))
     .toBe("2026-10-04 21:00Z · -4 °F · missing · 270° at 37 km/h, gusting 51.9 km/h · 6 °C/km");
   expect(displayReading(text, DEFAULT_UNITS)).toBe(text);
+  expect(displayReading("10-20 °C · +10 °F · +50 °F", { temperature: "°C", wind: "kt" }))
+    .toBe("10-20 °C · -12.2 °C · +10 °C");
+  expect(displayReading("10-20 °C · 15-25 kt", { temperature: "°F", wind: "mph" }))
+    .toBe("10-20 °C · 15-25 kt");
 });

@@ -1,7 +1,8 @@
 import type { Bounds } from "../../types/soundings";
 
 export type Position = readonly [longitude: number, latitude: number];
-export const wrapLongitude = (longitude: number): number => ((longitude + 180) % 360 + 360) % 360 - 180;
+export const wrapLongitude = (longitude: number): number =>
+  longitude >= -180 && longitude < 180 ? longitude : ((longitude + 180) % 360 + 360) % 360 - 180;
 export const boxWidth = (box: Bounds): number => box.east > box.west ? box.east - box.west : 360 + box.east - box.west;
 export const boxCentre = (box: Bounds): Position => [wrapLongitude(box.west + boxWidth(box) / 2), (box.south + box.north) / 2];
 export function boxDimensions(box: Bounds): readonly [number, number] {

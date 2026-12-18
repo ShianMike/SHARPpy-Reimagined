@@ -55,7 +55,7 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
   const [copying, setCopying] = useState(false);
   const [result, setResult] = useState<{ blob: Blob; filename: string; format: AnimationFormat } | null>(null);
   const controller = useRef<AbortController | null>(null);
-  const preview = useRef<HTMLCanvasElement>(null);
+  const copyToken = useRef(0);
   const url = useObjectUrl(result?.blob ?? prepared?.frames[index]?.image);
   useEffect(() => () => { controller.current?.abort(); }, []);
   useEffect(() => {
@@ -63,12 +63,14 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
     const timer = window.setInterval(() => { setIndex((current) => (current + 1) % prepared.frames.length); }, delay);
     return () => { window.clearInterval(timer); };
   }, [playing, prepared, delay]);
-  const close = (): void => { controller.current?.abort(); onClose(); anchor.focus(); };
-  const reset = (): void => { setPrepared(null); setResult(null); setProgress(null); setError(""); setCopied(false); setPlaying(false); setIndex(0); };
+  const dismiss = (): void => { controller.current?.abort(); onClose(); };
+  const close = (): void => { dismiss(); anchor.focus(); };
+  const reset = (): void => { copyToken.current += 1; setPrepared(null); setResult(null); setProgress(null); setError(""); setCopied(false); setCopying(false); setPlaying(false); setIndex(0); };
   const start = (format?: AnimationFormat): void => {
-    if (busy || !valid || preview.current === null) return;
-    const canvas = preview.current, job = new AbortController();
-    controller.current = job; setBusy(true); setError(""); setResult(null); setCopied(false); setPlaying(false);
+    if (busy || !valid) return;
+    const job = new AbortController();
+    copyToken.current += 1;
+    controller.current = job; setBusy(true); setError(""); setResult(null); setCopied(false); setCopying(false); setPlaying(false);
     const run = async (): Promise<void> => {
       const frames = prepared ?? await prepareSoundingAnimation({ summary, model, selected: choices.filter((item) => chosen.includes(item.value)),
         choice, quality, colorStyle, view }, client, job.signal, (value) => { if (!job.signal.aborted) setProgress(value); });
@@ -76,7 +78,7 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
       if (format === undefined) { setPlaying(true); return; }
       setProgress({ phase: "encoding", done: 0, total: frames.frames.length });
       const blob = await encodeAnimation(frames.frames, frames.width, frames.height, format, delay, client, job.signal,
-        (done) => { if (!job.signal.aborted) setProgress({ phase: "encoding", done, total: frames.frames.length }); }, canvas);
+        (done) => { if (!job.signal.aborted) setProgress({ phase: "encoding", done, total: frames.frames.length }); });
       job.signal.throwIfAborted();
       const label = (view.mode ?? "severe") === "winter" ? "winter" : "severe";
       const range = [frames.frames[0]?.label, frames.frames.at(-1)?.label].join("-");
@@ -91,9 +93,12 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
   };
   const copy = (): void => {
     if (result?.format !== "gif" || copying) return;
+    const token = ++copyToken.current;
     setCopying(true);
-    void copyForecastGif(result.blob).then(() => { setCopied(true); }, () => { setError("This device could not copy the GIF. Save the GIF instead."); })
-      .finally(() => { setCopying(false); });
+    void copyForecastGif(result.blob).then(
+      () => { if (copyToken.current === token) setCopied(true); },
+      () => { if (copyToken.current === token) setError("This device could not copy the GIF. Save the GIF instead."); },
+    ).finally(() => { if (copyToken.current === token) setCopying(false); });
   };
   const exportReady = !busy && result !== null && url !== null;
   const formatLabel = result?.format === "webp" ? "WebP" : "GIF";
@@ -101,7 +106,7 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
     : prepared !== null ? `${String(prepared.frames.length)} frames ready · ${String(prepared.width)} × ${String(prepared.height)}`
     : atLimit ? `${frameLimit} selected. Deselect a frame to choose another.`
     : hasFrames ? `Choose 2–${frameLimit} frames to preview or export.` : "";
-  return <Popover id="sounding-animation" open anchor={anchor} onClose={close} role="dialog" label="Animate sounding" initialFocus="container" movable backdrop className={styles.dialog}>
+  return <Popover id="sounding-animation" open anchor={anchor} onClose={dismiss} role="dialog" label="Animate sounding" initialFocus="container" movable backdrop className={styles.dialog}>
     <header className={styles.header} data-popover-drag>
       <IconAction icon={DotsSixIcon} size="sm" label="Move sounding animation screen" data-popover-move />
       <div><h2>Animate sounding</h2><p>{summary.location ?? summary.title} · {view.mode === "winter" ? "Winter" : "Severe"}</p></div>
@@ -148,7 +153,7 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
         </fieldset>
         <hr className={local.separator} />
         <SourceSelect label="Time per sounding" value={delay} disabled={busy} options={[{ value: 250, label: "0.25 seconds" }, { value: 500, label: "0.5 seconds" }, { value: 750, label: "0.75 seconds" }, { value: 1000, label: "1 second" }]}
-          onChange={(value) => { setResult(null); setCopied(false); setDelay(value); }} />
+          onChange={(value) => { copyToken.current += 1; setResult(null); setCopied(false); setCopying(false); setDelay(value); }} />
         <p className={styles.help}>{quality === "uhd" ? "UHD" : "HD"} · Original rendered PNG frames · Looping playback with discrete forecast hours.</p>
       </div>
       <section className={styles.previewSection} aria-label="Sounding animation preview">
@@ -156,7 +161,6 @@ export function SoundingAnimationDialog({ anchor, summary, choice, quality, view
           {url === null ? <div className={styles.placeholder}><FilmStripIcon aria-hidden="true" /><strong>Your sounding animation</strong>
             {hasFrames ? <p>Prepare frames to play every selected hour.</p> : null}
           </div> : <img src={url} alt="Selected sounding animation frame" />}
-          <canvas ref={preview} hidden aria-label="Sounding encoding preview" />
         </div>
         {prepared === null || result !== null ? null : <div className={local.playback}>
           <Action disabled={busy} onClick={() => { setPlaying(!playing); }}>{playing ? <PauseIcon className="icon-sm" /> : <PlayIcon className="icon-sm" />}{playing ? "Pause" : "Play"}</Action>

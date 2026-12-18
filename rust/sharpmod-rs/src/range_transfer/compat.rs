@@ -91,17 +91,21 @@ pub(crate) fn download(
         let result = (|| {
             let mut completed = 0_u64;
             if url.starts_with("https://") || url.starts_with("http://") {
-                let groups: Vec<_> = if full {
-                    vec![None]
-                } else {
-                    plan.iter().copied().map(Some).collect()
-                };
+                let groups = std::iter::repeat_n(None, usize::from(full))
+                    .chain(plan.iter().filter(|_| !full).copied().map(Some));
                 for range in groups {
                     check()?;
-                    let headers = range
-                        .map(|r| vec![("Range".into(), format!("bytes={}-{}", r.start, r.end))])
-                        .unwrap_or_default();
-                    let mut response = transport.get(0, url, &headers, chunk_size.max(1))?;
+                    let mut header_slot = [(String::new(), String::new()); 1];
+                    let headers: &[(String, String)] = if let Some(r) = range {
+                        header_slot[0] = (
+                            "Range".to_owned(),
+                            super::requests::format_range_header(r.start, r.end),
+                        );
+                        &header_slot
+                    } else {
+                        &[]
+                    };
+                    let mut response = transport.get(0, url, headers, chunk_size.max(1))?;
                     if (full && response.status != 200)
                         || (!full && ![200, 206].contains(&response.status))
                     {
@@ -151,7 +155,14 @@ pub(crate) fn download(
                 }
             } else {
                 let mut source = File::open(url).map_err(disk::io_error)?;
-                let mut buffer = vec![0; chunk_size.clamp(1, 16 * 1024 * 1024)];
+                let max_range = plan
+                    .iter()
+                    .map(|r| r.end - r.start + 1)
+                    .max()
+                    .unwrap_or(0)
+                    .min(usize::MAX as u64) as usize;
+                let mut buffer =
+                    vec![0; chunk_size.clamp(1, 16 * 1024 * 1024).min(max_range.max(1))];
                 for range in plan {
                     check()?;
                     source

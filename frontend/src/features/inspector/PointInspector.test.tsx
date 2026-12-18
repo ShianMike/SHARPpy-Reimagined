@@ -105,3 +105,26 @@ it("does not attach old clipboard success to a newly selected point", async () =
   await waitFor(() => { expect(within(screen.getByRole("complementary", { name: "Inspector" })).getByText("40.00° N, 90.00° W")).toBeTruthy(); });
   queryClient.clear();
 });
+
+it("keeps a new point's clipboard action independent of an earlier pending copy", async () => {
+  const user = userEvent.setup();
+  let resolveFirst: (() => void) | undefined;
+  let resolveSecond: (() => void) | undefined;
+  vi.spyOn(navigator.clipboard, "writeText")
+    .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveFirst = resolve; }))
+    .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveSecond = resolve; }));
+  const { queryClient } = renderWithBackend(<Inspector />, createTransport());
+  try {
+    await user.click(screen.getByRole("button", { name: "Copy coordinates" }));
+    act(() => { useAppStore.getState().selectPoint({ latitude: 40, longitude: -90 }); });
+    const buttonB = screen.getByRole<HTMLButtonElement>("button", { name: "Copy coordinates" });
+    expect(buttonB.disabled).toBe(false);
+    await user.click(buttonB);
+    await act(async () => { resolveSecond?.(); await Promise.resolve(); });
+    expect(screen.getByRole("status").textContent).toBe("Coordinates copied.");
+    await act(async () => { resolveFirst?.(); await Promise.resolve(); });
+    expect(screen.getByRole("status").textContent).toBe("Coordinates copied.");
+  } finally {
+    queryClient.clear();
+  }
+});

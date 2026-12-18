@@ -102,3 +102,13 @@ export function normalizeParameterSearch(value: string): string {
     .replace(/[^a-z0-9]+/gu, " ")
     .trim();
 }
+
+const searchTextCache = new WeakMap<FieldProduct, string>();
+
+export function parameterSearchText(product: FieldProduct): string {
+  const cached = searchTextCache.get(product);
+  if (cached !== undefined) return cached;
+  const text = normalizeParameterSearch(`${product.label} ${product.shortLabel} ${product.key} ${product.description}`);
+  searchTextCache.set(product, text);
+  return text;
+}

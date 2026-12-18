@@ -24,6 +24,7 @@
 
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyTuple};
+use std::fmt::Write as _;
 
 /// Missing-value sentinel shared by every board/inset formatter
 /// (`colors.MISSING_STR`).
@@ -108,14 +109,37 @@ fn scaled_rounded_abs(y: f64, precision: usize) -> ScaledRound {
 }
 
 /// Render the `|x| * 10^p`-scaled integer digits with `p` decimal places.
-fn render_fixed_digits(scaled: u128, precision: usize) -> String {
+fn push_fixed_digits(out: &mut String, scaled: u128, precision: usize) {
     if precision == 0 {
-        return scaled.to_string();
+        let _ = write!(out, "{scaled}");
+        return;
     }
     let scale = 10u128.pow(precision as u32);
     let whole = scaled / scale;
     let fraction = scaled % scale;
-    format!("{whole}.{fraction:0width$}", width = precision)
+    let _ = write!(out, "{whole}.{fraction:0width$}", width = precision);
+}
+
+fn push_py_fixed(out: &mut String, x: f64, precision: usize) {
+    if x.is_nan() {
+        out.push_str("nan");
+        return;
+    }
+    if x.is_infinite() {
+        out.push_str(if x < 0.0 { "-inf" } else { "inf" });
+        return;
+    }
+    if x.is_sign_negative() {
+        out.push('-');
+    }
+    match scaled_rounded_abs(x.abs(), precision) {
+        ScaledRound::Exact(scaled) => push_fixed_digits(out, scaled, precision),
+        // Integral at these magnitudes, so Rust's exact fixed-precision
+        // digits equal CPython's; the sign is already written above.
+        ScaledRound::Native => {
+            let _ = write!(out, "{:.*}", precision, x.abs());
+        }
+    }
 }
 
 /// Bit-exact CPython `"%.*f"` / `f"{x:.{p}f}"` fixed-point formatting.
@@ -127,22 +151,31 @@ fn render_fixed_digits(scaled: u128, precision: usize) -> String {
 /// (`"%.1f" % -0.04` -> `"-0.0"`); non-finite values render as `nan`,
 /// `inf`, and `-inf` like CPython.
 pub(crate) fn py_fixed(x: f64, precision: usize) -> String {
-    if x.is_nan() {
-        return "nan".to_string();
+    let mut out = String::with_capacity(16);
+    push_py_fixed(&mut out, x, precision);
+    out
+}
+
+fn push_py_round_int(out: &mut String, x: f64) {
+    if !x.is_finite() {
+        out.push_str(MISS);
+        return;
     }
-    if x.is_infinite() {
-        return if x < 0.0 { "-inf" } else { "inf" }.to_string();
-    }
-    let body = match scaled_rounded_abs(x.abs(), precision) {
-        ScaledRound::Exact(scaled) => render_fixed_digits(scaled, precision),
-        // Integral at these magnitudes, so Rust's exact fixed-precision
-        // digits equal CPython's; the sign is appended once below.
-        ScaledRound::Native => format!("{:.*}", precision, x.abs()),
-    };
-    if x.is_sign_negative() {
-        format!("-{body}")
-    } else {
-        body
+    match scaled_rounded_abs(x.abs(), 0) {
+        ScaledRound::Exact(0) => out.push('0'),
+        ScaledRound::Exact(rounded) => {
+            if x.is_sign_negative() {
+                out.push('-');
+            }
+            let _ = write!(out, "{rounded}");
+        }
+        ScaledRound::Native => {
+            if x.is_sign_negative() {
+                let _ = write!(out, "-{:.0}", x.abs());
+            } else {
+                let _ = write!(out, "{x:.0}");
+            }
+        }
     }
 }
 
@@ -153,28 +186,9 @@ pub(crate) fn py_fixed(x: f64, precision: usize) -> String {
 /// from the board paths (Python raises there); it formats as the `"--"`
 /// sentinel instead of panicking.
 pub(crate) fn py_round_int_str(x: f64) -> String {
-    if !x.is_finite() {
-        return MISS.to_string();
-    }
-    let scaled = scaled_rounded_abs(x.abs(), 0);
-    match scaled {
-        ScaledRound::Exact(rounded) => {
-            if rounded == 0 {
-                "0".to_string()
-            } else if x.is_sign_negative() {
-                format!("-{rounded}")
-            } else {
-                rounded.to_string()
-            }
-        }
-        ScaledRound::Native => {
-            if x.is_sign_negative() {
-                format!("-{:.0}", x.abs())
-            } else {
-                format!("{x:.0}")
-            }
-        }
-    }
+    let mut out = String::with_capacity(12);
+    push_py_round_int(&mut out, x);
+    out
 }
 
 /// `round(x)` truncated to `i64`, saturating at the integer bounds where
@@ -188,7 +202,9 @@ fn py_round_i64(x: f64) -> i64 {
 fn dirspd_text(direction: f64, speed: f64) -> String {
     let dir = py_round_i64(direction).rem_euclid(360);
     let spd = py_round_i64(speed);
-    format!("{dir:03}/{spd:02}")
+    let mut out = String::with_capacity(8);
+    let _ = write!(out, "{dir:03}/{spd:02}");
+    out
 }
 
 /// `"%03d/%02d" % (int(round((270 - degrees(atan2(w, u))) % 360)) % 360, int(round(hypot(u, w) * factor)))`.
@@ -233,11 +249,15 @@ fn format_temp_core(x: Option<f64>, celsius: bool) -> String {
     let Some(value) = x else {
         return MISS.to_string();
     };
+    let mut out = String::with_capacity(12);
     if celsius {
-        format!("{}\u{b0}C", py_round_int_str((value - 32.0) * 5.0 / 9.0))
+        push_py_round_int(&mut out, (value - 32.0) * 5.0 / 9.0);
+        out.push_str("\u{b0}C");
     } else {
-        format!("{} \u{b0}F", py_round_int_str(value))
+        push_py_round_int(&mut out, value);
+        out.push_str(" \u{b0}F");
     }
+    out
 }
 
 /// `index_board._pwat`: inches (with a no-break space) by default, cm
@@ -246,11 +266,15 @@ fn format_pwat_core(x: Option<f64>, centimetres: bool) -> String {
     let Some(value) = x else {
         return MISS.to_string();
     };
+    let mut out = String::with_capacity(12);
     if centimetres {
-        format!("{} cm", py_fixed(value * IN_TO_CM, 1))
+        push_py_fixed(&mut out, value * IN_TO_CM, 1);
+        out.push_str(" cm");
     } else {
-        format!("{}\u{a0}in", py_fixed(value, 2))
+        push_py_fixed(&mut out, value, 2);
+        out.push_str("\u{a0}in");
     }
+    out
 }
 
 /// Wind-unit conversion factor of `IndexBoard._wind_speed`
@@ -360,16 +384,23 @@ pub(crate) fn ship_format_value_core(value: Option<f64>) -> String {
 /// `unitless`, and `none` spellings (case-insensitive) become empty; any
 /// other string is kept unchanged, whitespace included.
 fn normalise_unit_core(unit: Option<&str>) -> String {
-    match unit {
-        Some(text) => {
-            let folded = text.trim().to_lowercase();
-            if folded.is_empty() || folded == "unitless" || folded == "none" {
-                String::new()
-            } else {
-                text.to_string()
-            }
-        }
-        None => String::new(),
+    let Some(text) = unit else {
+        return String::new();
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let clear = if trimmed.is_ascii() {
+        trimmed.eq_ignore_ascii_case("unitless") || trimmed.eq_ignore_ascii_case("none")
+    } else {
+        let folded = trimmed.to_lowercase();
+        folded == "unitless" || folded == "none"
+    };
+    if clear {
+        String::new()
+    } else {
+        text.to_string()
     }
 }
 
@@ -925,5 +956,27 @@ mod tests {
         assert!(negative_huge[1..]
             .chars()
             .all(|c| c.is_ascii_digit() || c == '.'));
+    }
+
+    #[test]
+    fn temp_pwat_and_unit_normalisation_handle_edge_cases() {
+        assert_eq!(normalise_unit_core(Some(" \u{212a} ")), " \u{212a} ");
+        assert_eq!(
+            normalise_unit_core(Some(" \u{017f}omething ")),
+            " \u{017f}omething "
+        );
+        assert_eq!(normalise_unit_core(Some("  UnItLeSs  ")), "");
+        assert_eq!(normalise_unit_core(Some("  NoNe  ")), "");
+
+        assert_eq!(format_temp_core(Some(f64::NAN), true), "--\u{b0}C");
+        assert_eq!(format_temp_core(Some(-0.4), false), "0 \u{b0}F");
+        assert_eq!(format_temp_core(Some(-0.4), true), "-18\u{b0}C");
+
+        assert_eq!(
+            format_pwat_core(Some(f64::NEG_INFINITY), false),
+            "-inf\u{a0}in"
+        );
+        assert_eq!(format_pwat_core(Some(f64::NAN), true), "nan cm");
+        assert_eq!(format_pwat_core(Some(-0.0), false), "-0.00\u{a0}in");
     }
 }

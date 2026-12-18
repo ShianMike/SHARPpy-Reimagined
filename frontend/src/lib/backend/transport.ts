@@ -49,6 +49,8 @@ export type EventName = "bridge-status-changed";
 export interface Transport {
   /** Resolves with the raw response, or rejects with the raw rejection value. */
   call(command: CommandName, args?: Readonly<Record<string, unknown>>): Promise<unknown>;
+  /** Optional signal-aware call so HTTP transports abort in-flight requests cleanly. */
+  callAbortable?(command: CommandName, args: Readonly<Record<string, unknown>>, signal: AbortSignal): Promise<unknown>;
   /** Resolves with an unlisten function once the handler is registered. */
   listen(event: EventName, handler: (payload: unknown) => void): Promise<() => void>;
 }
@@ -69,6 +71,10 @@ export async function callWithSignal(transport: Transport, command: CommandName,
     };
     signal.addEventListener("abort", abort, { once: true });
   });
-  try { return await Promise.race([transport.call(command, { ...args, requestId }), stopped]); }
+  const payload = { ...args, requestId };
+  const pending = transport.callAbortable === undefined
+    ? transport.call(command, payload)
+    : transport.callAbortable(command, payload, signal);
+  try { return await Promise.race([pending, stopped]); }
   finally { signal.removeEventListener("abort", abort); }
 }

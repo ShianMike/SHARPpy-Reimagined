@@ -1,22 +1,16 @@
-import { CloudLightningIcon, HandIcon, PencilSimpleIcon, ArrowUUpRightIcon, ArrowCounterClockwiseIcon, SnowflakeIcon, ArrowUUpLeftIcon } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Action } from "../../ui/Controls";
 import type { ImageMode, RenderChoice } from "../../types/soundings";
+import type { ViewPoint } from "../../types/soundingView";
 import { convertUnit, displayUnit } from "../../lib/displayUnits";
 import { useUiStore } from "../../stores/uiStore";
 import { useUpdateStore } from "../../stores/updateStore";
 import { useSoundingStore } from "../../stores/soundingStore";
-import { AscentPicker } from "./AscentPicker";
 import { SoundingErrorNotice } from "./SoundingErrorNotice";
-import { SoundingExport } from "./SoundingExport";
-import { SoundingAnimation } from "./SoundingAnimation";
-import { HodographControls } from "./HodographControls";
 import { useObjectUrl } from "./soundingQueries";
-import { LevelEditor } from "./LevelEditor";
 import { LevelReadout } from "./LevelReadout";
+import { SoundingControls } from "./SoundingControls";
 import { SourceSelect } from "./SourceFields";
-import { SoundingViewControls } from "./SoundingViewControls";
 import { useSoundingView } from "./useSoundingView";
 import { useSoundingLocator, useSoundingLocatorSource } from "./useSoundingLocator";
 import { replaceValues } from "./viewHistory";
@@ -54,8 +48,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
   const unavailable = busy || image.isError;
   const statusPhase: SoundingRenderPhase | null = busy ? (data === undefined ? "initial" : edit.isPending ? "recalculating" : "updating")
     : data !== undefined && locatorPending ? "refining" : null;
-  const allHeightCharts = (state.options.panel ?? data?.selection.panel) === "HEIGHT CHARTS";
-  const allHeightChoice = data?.options.find((group) => group.key === "panel")?.choices.find((option) => option.key === "HEIGHT CHARTS");
+  const pointsById = useMemo(() => new Map((data?.points ?? []).map((point) => [point.id, point])), [data?.points]);
   const levelIndex = inspected?.image === data?.image ? inspected?.index ?? 0 : 0;
   const level = data?.inspection.levels[levelIndex];
   const windLevels = useMemo(() => data?.inspection.levels.filter((level) => level.hodograph !== null) ?? [], [data?.inspection.levels]);
@@ -90,13 +83,31 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
   const box = inspected?.box;
   const linkedPosition = (chart: "skew" | "hodograph"): { x: number; y: number } => {
     if (inspected?.chart === chart) return inspected;
-    const point = chart === "skew" ? data?.points.find((point) => point.id === `tmpc:${String(level?.index)}` || point.id === `dwpc:${String(level?.index)}`) : level?.hodograph;
+    const point = chart === "skew"
+      ? pointsById.get(`tmpc:${String(level?.index)}`) ?? pointsById.get(`dwpc:${String(level?.index)}`)
+      : level?.hodograph;
     return { x: (box?.left ?? 0) + (point?.x ?? (chart === "skew" ? data?.inspection.bounds.right ?? 0 : 0.75)) * (box?.width ?? 0),
       y: (box?.top ?? 0) + (chart === "skew" ? level?.y ?? 0 : point?.y ?? data?.inspection.bounds.top ?? 0) * (box?.height ?? 0) };
   };
-  const zoomTo = (value: number): void => { setZoom(Math.max(0.1, Math.min(2 / ratio, value))); };
-  const undo = (): void => { if (!busy && state.cursor > 0) update({ ...state, cursor: state.cursor - 1 }); };
-  const redo = (): void => { if (!busy && state.cursor < state.history.length - 1) update({ ...state, cursor: state.cursor + 1 }); };
+  const zoomTo = useCallback((value: number): void => { setZoom(Math.max(0.1, Math.min(2 / ratio, value))); }, [ratio]);
+  const undo = useCallback((): void => { if (!busy && state.cursor > 0) update({ ...state, cursor: state.cursor - 1 }); }, [busy, state, update]);
+  const redo = useCallback((): void => { if (!busy && state.cursor < state.history.length - 1) update({ ...state, cursor: state.cursor + 1 }); }, [busy, state, update]);
+  const cancelGesture = useCallback((): void => { gesture.current = null; setPreview(null); }, []);
+  const handleInspectMode = useCallback((): void => { cancelGesture(); setEditing(false); setSelected(null); }, [cancelGesture]);
+  const firstPointId = data?.points[0]?.id ?? null;
+  const handleStartEdit = useCallback((): void => { setEditing(true); setSelected((current) => current ?? firstPointId); }, [firstPointId]);
+  const { mutate: mutateEdit } = edit;
+  const handleResetEdit = useCallback((): void => { mutateEdit({ ...request, edits: [] }); }, [mutateEdit, request]);
+  const handleSelectHistory = useCallback((cursor: number): void => { update({ ...state, cursor }); }, [state, update]);
+  const handleApplyPointEdit = useCallback((point: ViewPoint, values: Record<string, number>): void => {
+    mutateEdit({ ...request, edits: replaceValues(edits, Number(point.id.split(":")[1]), values) });
+  }, [mutateEdit, request, edits]);
+  const handleOptionChange = useCallback((groupKey: string, value: string, allHeights: boolean): void => {
+    const options = { ...state.options, [groupKey === "chart" && value === "HEIGHT CHARTS" ? "panel" : groupKey]: value };
+    if (groupKey === "chart" && value !== "HEIGHT CHARTS" && allHeights) delete options.panel;
+    update({ ...state, options });
+  }, [state, update]);
+  const handleFit = useCallback((nextFitWidth: boolean): void => { setFitWidth(nextFitWidth); setZoom(null); }, []);
 
   useEffect(() => {
     const element = viewport.current;
@@ -117,7 +128,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
 
   useEffect(() => {
     if (!inspecting) return;
-    const dismiss = (event: KeyboardEvent): void => { if (event.key === "Escape") setInspected(null); };
+    const dismiss = (event: KeyboardEvent): void => { if (event.key === "Escape") { event.preventDefault(); setInspected(null); } };
     window.addEventListener("keydown", dismiss);
     return () => { window.removeEventListener("keydown", dismiss); };
   }, [inspecting]);
@@ -168,74 +179,67 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
     }
   };
   const finish = (event: PointerEvent<HTMLDivElement>): void => {
-    const active = gesture.current; gesture.current = null; setPreview(null);
+    const active = gesture.current; cancelGesture();
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    if (active?.id && !unavailable && active.view === image.data
+    if (editing && active?.id && !unavailable && active.view === image.data
       && preview !== null && Math.hypot(event.clientX - active.x, event.clientY - active.y) > 3) {
       edit.mutate({ ...active.request, drag: { target: active.id, x: preview.x, y: preview.y } });
     }
   };
-  const controls = <>
-    <div className={styles.tools} data-docked={controlsTarget !== undefined} role="toolbar" aria-label="Sounding image controls">
-      <div className={styles.weatherModes} role="group" aria-label="Sounding weather mode">
-        <Action aria-pressed={mode === "severe"} disabled={busy} onClick={() => { useSoundingStore.getState().setMode("severe"); }}><CloudLightningIcon className="icon-sm" />Severe</Action>
-        <Action aria-pressed={mode === "winter"} disabled={busy} onClick={() => { useSoundingStore.getState().setMode("winter"); }}><SnowflakeIcon className="icon-sm" />Winter</Action>
-      </div>
-      <div className={styles.toolGroup} role="group" aria-label="Profile controls">
-        <span className={styles.groupLabel}>Profile</span>
-        {timeControl}
-        <div className={styles.profileMode} data-selection-track="horizontal" style={{ "--selection-index": editing ? 1 : 0 } as CSSProperties}>
-          <Action ref={inspectButton} aria-pressed={!editing} onClick={() => { setEditing(false); setSelected(null); }}><HandIcon className="icon-sm" />Inspect</Action>
-          <Action aria-pressed={editing} onClick={() => { setEditing(true); setSelected((current) => current ?? data?.points[0]?.id ?? null); }} disabled={data === undefined || unavailable}><PencilSimpleIcon className="icon-sm" />Edit profile</Action>
-        </div>
-        {mode === "severe" ? <AscentPicker /> : null}
-        {state.history.length < 2 ? null : <><SourceSelect label="Undo history" value={state.cursor} disabled={busy}
-          options={state.history.map((snapshot, index) => ({ value: index, label: snapshot.length === 0 ? index === 0 ? "Original profile" : `${String(index)} · Reset profile`
-            : `${String(index)} · ${String(snapshot.length)} edited ${snapshot.length === 1 ? "level" : "levels"}` }))}
-          onChange={(cursor) => { update({ ...state, cursor }); }} />
-        <div className={styles.historyActions}>
-          <Action aria-label="Undo edit" disabled={busy || state.cursor === 0} onClick={undo}><ArrowUUpLeftIcon className="icon-sm" />Undo</Action>
-          <Action aria-label="Redo edit" disabled={busy || state.cursor >= state.history.length - 1} onClick={redo}><ArrowUUpRightIcon className="icon-sm" />Redo</Action>
-          <Action aria-label="Reset profile" disabled={busy || edits.length === 0} onClick={() => { edit.mutate({ ...request, edits: [] }); }}><ArrowCounterClockwiseIcon className="icon-sm" />Reset</Action>
-        </div></>}
-      </div>
-      {!editing || data === undefined ? null : <LevelEditor points={data.points} selected={selected} edited={editedLevels} busy={unavailable} onSelect={setSelected}
-        onApply={(point, values) => { edit.mutate({ ...request, edits: replaceValues(edits, Number(point.id.split(":")[1]), values) }); }}
-        onDone={() => { setEditing(false); setSelected(null); inspectButton.current?.focus(); }} />}
-      {mode !== "severe" || !data?.options.length ? null : <section className={styles.panelPicker} aria-label="Chart panels">
-        <h2 className={styles.panelHeading}>Chart panels</h2>
-        <div className={styles.options}>
-          {data.options.map((group) => <SourceSelect key={group.key} label={group.label} disabled={busy}
-            value={group.key === "chart" && allHeightCharts ? "HEIGHT CHARTS" : state.options[group.key] ?? data.selection[group.key]}
-            options={[
-              ...(group.key === "panel" && allHeightCharts ? [{ value: "HEIGHT CHARTS", label: "All height charts shown" }] : []),
-              ...group.choices.filter((option) => option.key !== "HEIGHT CHARTS").map((option) => ({ value: option.key, label: option.label })),
-              ...(group.key === "chart" && allHeightChoice !== undefined ? [{ value: allHeightChoice.key, label: allHeightChoice.label }] : []),
-            ]}
-            onChange={(value) => {
-              const options = { ...state.options, [group.key === "chart" && value === "HEIGHT CHARTS" ? "panel" : group.key]: value };
-              if (group.key === "chart" && value !== "HEIGHT CHARTS" && allHeightCharts) delete options.panel;
-              update({ ...state, options });
-            }} />)}
-        </div>
-        <SourceSelect label="Parcel table columns" value={parcelColumns} options={[
-          { value: "cape", label: "ECAPE / 3CAPE / 6CAPE" },
-          { value: "levels", label: "LFC / EL / MPL" },
-        ]} onChange={setParcelColumns} />
-      </section>}
-      <HodographControls mode={mode} />
-      <SoundingViewControls open={!editing} scale={scale} ratio={ratio} fitted={zoom === null} fitWidth={fitWidth}
-        onZoom={zoomTo} onFit={(width) => { setFitWidth(width); setZoom(null); }} />
-      <div className={styles.exportTools}>
-        <SoundingAnimation id={soundingId} choice={choice} quality={quality} view={request} ready={ready} />
-        <SoundingExport view={data} quality={quality} onQualityChange={setQuality} ready={ready && !locatorPending} busy={busy || locatorPending}
-          filename={title.replace(/[^a-zA-Z0-9_-]+/g, "-") + (mode === "winter" ? "-winter" : "-" + choice) + (timeIndex > 0 ? `-time-${String(timeIndex + 1)}` : "") + (edits.length ? "-edited" : "") + ".png"} />
-      </div>
-    </div>
-  </>;
+  const parcelColumnControl = useMemo(() => (
+    <SourceSelect label="Parcel table columns" value={parcelColumns} options={[
+      { value: "cape", label: "ECAPE / 3CAPE / 6CAPE" },
+      { value: "levels", label: "LFC / EL / MPL" },
+    ]} onChange={setParcelColumns} />
+  ), [parcelColumns, setParcelColumns]);
+  const exportFilename = useMemo(
+    () => title.replace(/[^a-zA-Z0-9_-]+/g, "-") + (mode === "winter" ? "-winter" : "-" + choice) + (timeIndex > 0 ? `-time-${String(timeIndex + 1)}` : "") + (edits.length ? "-edited" : "") + ".png",
+    [title, mode, choice, timeIndex, edits.length],
+  );
+  const controls = <SoundingControls
+    docked={controlsTarget !== undefined}
+    inspectButton={inspectButton}
+    mode={mode}
+    busy={busy}
+    unavailable={unavailable}
+    ready={ready}
+    locatorPending={locatorPending}
+    editing={editing}
+    selected={selected}
+    data={data}
+    state={state}
+    edits={edits}
+    editedLevels={editedLevels}
+    soundingId={soundingId}
+    choice={choice}
+    quality={quality}
+    request={request}
+    scale={scale}
+    ratio={ratio}
+    fitted={zoom === null}
+    fitWidth={fitWidth}
+    filename={exportFilename}
+    timeControl={timeControl}
+    parcelColumnControl={parcelColumnControl}
+    onStartEdit={handleStartEdit}
+    onInspect={handleInspectMode}
+    onUndo={undo}
+    onRedo={redo}
+    onReset={handleResetEdit}
+    onSelectHistory={handleSelectHistory}
+    onSelectPoint={setSelected}
+    onApplyPointEdit={handleApplyPointEdit}
+    onOptionChange={handleOptionChange}
+    onZoom={zoomTo}
+    onFit={handleFit}
+    onQualityChange={setQuality}
+  />;
   return <div className={styles.imageViewer} onKeyDown={(event) => {
-    if ((event.target as HTMLElement).closest("input,select,textarea,[role=combobox],[role=listbox]")) return;
-    if (event.key === "Escape") { setEditing(false); setSelected(null); setInspected(null); }
+    if ((event.target as HTMLElement).closest("input,select,textarea,[role=combobox],[role=listbox],[data-popover]")) return;
+    if (event.key === "Escape") {
+      if (editing || selected !== null || inspected !== null || gesture.current !== null) event.preventDefault();
+      cancelGesture(); setEditing(false); setSelected(null); setInspected(null);
+    }
     if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) {
       event.preventDefault(); if (event.shiftKey || event.key.toLowerCase() === "y") redo(); else undo();
     }
@@ -247,7 +251,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
         <div className={styles.canvasSpace}>
           {url !== null && data !== undefined ? <div ref={frame} className={styles.imageFrame} data-editing={editing}
             style={{ "--image-width": String(Math.floor(data.width * scale)) + "px", "--image-height": String(Math.floor(data.height * scale)) + "px" } as CSSProperties}
-            onPointerDown={start} onPointerMove={move} onPointerLeave={(event) => { if (!(event.relatedTarget instanceof Element) || event.relatedTarget.closest("[data-sounding-level]") === null) setInspected(null); }} onPointerUp={finish} onPointerCancel={() => { gesture.current = null; setPreview(null); setInspected(null); }}>
+            onPointerDown={start} onPointerMove={move} onPointerLeave={(event) => { if (!(event.relatedTarget instanceof Element) || event.relatedTarget.closest("[data-sounding-level]") === null) setInspected(null); }} onPointerUp={finish} onPointerCancel={() => { cancelGesture(); setInspected(null); }} onLostPointerCapture={cancelGesture}>
             <img className={styles.image} src={url} alt={"Sounding: " + title} draggable={false} data-testid="sounding-image" />
             {editing || unavailable || data.inspection.levels.length === 0 ? null : <svg className={styles.inspectionOverlay} viewBox={`0 0 ${String(data.width)} ${String(data.height)}`}>
               <rect x={data.inspection.bounds.left * data.width} y={data.inspection.bounds.top * data.height}
@@ -270,7 +274,8 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
                 }} />}
               {!inspecting ? null : <g aria-hidden="true" data-testid="level-highlights">
                 <line x1={data.inspection.bounds.left * data.width} x2={data.inspection.bounds.right * data.width} y1={level.y * data.height} y2={level.y * data.height} />
-                {data.points.filter((point) => point.id === `tmpc:${String(level.index)}` || point.id === `dwpc:${String(level.index)}`).map((point) => <circle key={point.id} cx={point.x * data.width} cy={point.y * data.height} r={4 / scale} />)}
+                {[pointsById.get(`tmpc:${String(level.index)}`), pointsById.get(`dwpc:${String(level.index)}`)].map((point) =>
+                  point === undefined ? null : <circle key={point.id} cx={point.x * data.width} cy={point.y * data.height} r={4 / scale} />)}
                 {level.hodograph === null ? null : <circle data-kind="hodograph" cx={level.hodograph.x * data.width} cy={level.hodograph.y * data.height} r={8 / scale} />}
               </g>}
             </svg>}

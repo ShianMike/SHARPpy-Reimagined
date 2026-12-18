@@ -41,16 +41,39 @@ export function registerMapCapture(panel: number, map: MapLibreMap, overlay: Map
   });
 }
 
+const activeCaptures = new WeakMap<MapLibreMap, Promise<unknown>>();
+
 /** Copy WebGL buffers inside their render callbacks, without retaining drawing buffers during normal use. */
 export async function captureMapFrame(map: MapLibreMap, overlay: MapLibreOverlay, ready: () => boolean,
   onOverlayRender: (listener: () => void) => () => void, signal: AbortSignal, resolution?: MapCaptureResolution,
   drawing?: UnofficialForecastDrawingCapture): Promise<HTMLCanvasElement> {
-  if (drawing !== undefined) signal = AbortSignal.any([signal, drawing.signal]);
-  signal.throwIfAborted();
+  const activeSignal = drawing === undefined ? signal : AbortSignal.any([signal, drawing.signal]);
+  activeSignal.throwIfAborted();
   if (drawing === undefined) assertPlainMapCapture();
-  const crop = resolution?.crop;
   const canvas = map.getCanvas();
   if (!(canvas.clientWidth > 0 && canvas.clientHeight > 0)) throw new Error("The map has no visible size. Open the map and try again.");
+  const previous = activeCaptures.get(map);
+  const next = previous === undefined
+    ? runCaptureMapFrame(map, overlay, ready, onOverlayRender, activeSignal, resolution, drawing)
+    : previous.catch(() => undefined).then(() => {
+      activeSignal.throwIfAborted();
+      if (drawing === undefined) assertPlainMapCapture();
+      const current = map.getCanvas();
+      if (!(current.clientWidth > 0 && current.clientHeight > 0)) throw new Error("The map has no visible size. Open the map and try again.");
+      return runCaptureMapFrame(map, overlay, ready, onOverlayRender, activeSignal, resolution, drawing);
+    });
+  const tracked = next.finally(() => {
+    if (activeCaptures.get(map) === tracked) activeCaptures.delete(map);
+  });
+  activeCaptures.set(map, tracked);
+  void tracked.catch(() => undefined);
+  return next;
+}
+
+function runCaptureMapFrame(map: MapLibreMap, overlay: MapLibreOverlay, ready: () => boolean,
+  onOverlayRender: (listener: () => void) => () => void, signal: AbortSignal, resolution?: MapCaptureResolution,
+  drawing?: UnofficialForecastDrawingCapture): Promise<HTMLCanvasElement> {
+  const crop = resolution?.crop;
   return new Promise((resolve, reject) => {
     const base = document.createElement("canvas"), weather = document.createElement("canvas");
     const baseContext = base.getContext("2d"), weatherContext = weather.getContext("2d");

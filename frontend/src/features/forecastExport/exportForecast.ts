@@ -120,7 +120,11 @@ export async function exportForecast(options: ForecastExportOptions, client: Bac
                 throw new Error("The selected forecast changed during export. Try again.");
             if (mapState.panelLayout !== captureState.panelLayout || mapState.view !== captureState.view)
                 throw new Error("The map layout changed during export. Try again.");
-            if (mapState.layerOrder !== captureState.layerOrder || panels.some(({ panel }) =>
+            if (mapState.layerOrder !== captureState.layerOrder
+                || mapState.wpcOutlookDay !== captureState.wpcOutlookDay
+                || mapState.wpcWinterDay !== captureState.wpcWinterDay
+                || mapState.wpcWinterProduct !== captureState.wpcWinterProduct
+                || panels.some(({ panel }) =>
                 panelLayers(mapState, panel) !== panelLayers(captureState, panel)
                 || panelProduct(mapState, panel) !== panelProduct(captureState, panel)
                 || panelReports(mapState, panel).reportFilter !== panelReports(captureState, panel).reportFilter

@@ -51,16 +51,18 @@ impl Request {
         let mut buffer = Vec::new();
         let mut bytes = 0;
         let mut count = 0;
-        while let Some(boundary) = read_message(input, &mut buffer, bytes)? {
-            digest.update(&buffer);
+        while let Some(boundary) = read_message_untruncated(input, &mut buffer, bytes)? {
+            let message = &buffer[..boundary.length];
+            digest.update(message);
             // Never hold the ecCodes lock while waiting for network bytes.
+            let _py_guard = super::PyEccodesGuard::acquire_optional();
             let _guard = ECCODES_CALL_LOCK
                 .lock()
                 .map_err(|_| GribError::new("ecCodes call lock was poisoned"))?;
             let api = EccodesApi::cached(&self.library)?;
             let _multi = api.enable_multi_support();
-            decoder.message(api, &buffer, boundary)?;
-            bytes += buffer.len();
+            decoder.message(api, message, boundary)?;
+            bytes += boundary.length;
             count += 1;
         }
         if count == 0 {
@@ -86,15 +88,29 @@ impl Prepared {
             }
         }
         let (_file, mapping, _) = open_grib_mapping(path)?;
-        if mapping.len() < self.bytes
-            || point_cache::fingerprint(&mapping[..self.bytes]).as_slice()
-                != self.digest.clone().finish().as_ref()
-        {
+        if mapping.len() < self.bytes {
             return Ok(false);
         }
-        if mapping.len() > self.bytes {
+        let content: point_cache::Fingerprint = if mapping.len() == self.bytes {
+            let expected: point_cache::Fingerprint = self
+                .digest
+                .finish()
+                .as_ref()
+                .try_into()
+                .expect("SHA-256 has 32 bytes");
+            if point_cache::fingerprint(&mapping) != expected {
+                return Ok(false);
+            }
+            expected
+        } else {
+            if point_cache::fingerprint(&mapping[..self.bytes]).as_slice()
+                != self.digest.clone().finish().as_ref()
+            {
+                return Ok(false);
+            }
             let suffix = &mapping[self.bytes..];
             let boundaries = scan_message_boundaries(suffix)?;
+            let _py_guard = super::PyEccodesGuard::acquire_optional();
             let _guard = ECCODES_CALL_LOCK
                 .lock()
                 .map_err(|_| GribError::new("ecCodes call lock was poisoned"))?;
@@ -106,16 +122,15 @@ impl Prepared {
                 self.decoder.message(api, message, boundary)?;
             }
             self.digest.update(suffix);
-        }
+            self.digest
+                .finish()
+                .as_ref()
+                .try_into()
+                .expect("SHA-256 has 32 bytes")
+        };
         let point = assemble_decoded_points(self.decoder.states, self.request.missing)?
             .pop()
             .expect("one requested GRIB point");
-        let content = self
-            .digest
-            .finish()
-            .as_ref()
-            .try_into()
-            .expect("SHA-256 has 32 bytes");
         let mut cache = inventory_cache();
         if cache.enabled && cache.generation == self.request.generation {
             cache.decoded_points.insert(
@@ -129,17 +144,22 @@ impl Prepared {
     }
 }
 
-fn read_message(
+fn read_message_untruncated(
     input: &mut dyn Read,
     buffer: &mut Vec<u8>,
     offset: usize,
 ) -> Result<Option<MessageBoundary>, GribError> {
     let read_error = |error| GribError::new(format!("GRIB stream at byte {offset}: {error}"));
     let mut header = [0; 16];
-    if input.read(&mut header[..1]).map_err(read_error)? == 0 {
+    let first_read = input.read(&mut header[..8]).map_err(read_error)?;
+    if first_read == 0 {
         return Ok(None);
     }
-    input.read_exact(&mut header[1..8]).map_err(read_error)?;
+    if first_read < 8 {
+        input
+            .read_exact(&mut header[first_read..8])
+            .map_err(read_error)?;
+    }
     if &header[..4] != b"GRIB" {
         return Err(GribError::new(format!(
             "GRIB stream has an invalid indicator at byte {offset}"
@@ -163,12 +183,15 @@ fn read_message(
             "GRIB{edition} length {length} is outside the streaming buffer budget"
         )));
     }
-    buffer.resize(length, 0);
-    buffer[..header_len].copy_from_slice(&header[..header_len]);
+    if buffer.len() < length {
+        buffer.resize(length, 0);
+    }
+    let message = &mut buffer[..length];
+    message[..header_len].copy_from_slice(&header[..header_len]);
     input
-        .read_exact(&mut buffer[header_len..])
+        .read_exact(&mut message[header_len..])
         .map_err(read_error)?;
-    if &buffer[length - 4..] != b"7777" {
+    if &message[length - 4..] != b"7777" {
         return Err(GribError::new(format!(
             "corrupt GRIB{edition} message at byte {offset}: missing 7777 terminator"
         )));
@@ -178,6 +201,19 @@ fn read_message(
         length,
         edition,
     }))
+}
+
+#[cfg(test)]
+fn read_message(
+    input: &mut dyn Read,
+    buffer: &mut Vec<u8>,
+    offset: usize,
+) -> Result<Option<MessageBoundary>, GribError> {
+    let boundary = read_message_untruncated(input, buffer, offset)?;
+    if let Some(boundary) = boundary {
+        buffer.truncate(boundary.length);
+    }
+    Ok(boundary)
 }
 
 #[cfg(test)]
@@ -387,5 +423,186 @@ mod tests {
             .unwrap()
             .to_string()
             .contains("no complete"));
+    }
+
+    #[test]
+    fn parity_streaming_untruncated_framing_and_digest_match_verbatim_reference() {
+        fn read_message_ref(
+            input: &mut dyn Read,
+            buffer: &mut Vec<u8>,
+            offset: usize,
+        ) -> Result<Option<MessageBoundary>, GribError> {
+            let read_error =
+                |error| GribError::new(format!("GRIB stream at byte {offset}: {error}"));
+            let mut header = [0; 16];
+            if input.read(&mut header[..1]).map_err(read_error)? == 0 {
+                return Ok(None);
+            }
+            input.read_exact(&mut header[1..8]).map_err(read_error)?;
+            if &header[..4] != b"GRIB" {
+                return Err(GribError::new(format!(
+                    "GRIB stream has an invalid indicator at byte {offset}"
+                )));
+            }
+            let edition = header[7];
+            let (length, header_len, minimum) = match edition {
+                1 => (read_be_u24(&header[4..7]), 8, 12),
+                2 => {
+                    input.read_exact(&mut header[8..]).map_err(read_error)?;
+                    (read_be_u64(&header[8..])?, 16, 20)
+                }
+                value => {
+                    return Err(GribError::new(format!(
+                        "unsupported GRIB edition {value} at byte {offset}"
+                    )))
+                }
+            };
+            if !(minimum..=MAX_MESSAGE_BYTES).contains(&length) {
+                return Err(GribError::new(format!(
+                    "GRIB{edition} length {length} is outside the streaming buffer budget"
+                )));
+            }
+            buffer.resize(length, 0);
+            buffer[..header_len].copy_from_slice(&header[..header_len]);
+            input
+                .read_exact(&mut buffer[header_len..])
+                .map_err(read_error)?;
+            if &buffer[length - 4..] != b"7777" {
+                return Err(GribError::new(format!(
+                    "corrupt GRIB{edition} message at byte {offset}: missing 7777 terminator"
+                )));
+            }
+            Ok(Some(MessageBoundary {
+                offset,
+                length,
+                edition,
+            }))
+        }
+
+        struct ChunkedReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            step: usize,
+        }
+        impl Read for ChunkedReader<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                let avail = self.data.len() - self.pos;
+                let n = avail.min(out.len()).min(self.step);
+                out[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let make_grib1 = |len: usize, fill: u8| -> Vec<u8> {
+            let mut m = vec![fill; len];
+            m[..4].copy_from_slice(b"GRIB");
+            m[4] = ((len >> 16) & 0xff) as u8;
+            m[5] = ((len >> 8) & 0xff) as u8;
+            m[6] = (len & 0xff) as u8;
+            m[7] = 1;
+            m[len - 4..].copy_from_slice(b"7777");
+            m
+        };
+        let make_grib2 = |len: usize, fill: u8| -> Vec<u8> {
+            let mut m = vec![fill; len];
+            m[..4].copy_from_slice(b"GRIB");
+            m[7] = 2;
+            m[8..16].copy_from_slice(&(len as u64).to_be_bytes());
+            m[len - 4..].copy_from_slice(b"7777");
+            m
+        };
+
+        let mut stream = Vec::new();
+        stream.extend(make_grib2(4096, 0xA5));
+        stream.extend(make_grib1(12, 0x11));
+        stream.extend(make_grib2(8192, 0x5A));
+        stream.extend(make_grib2(20, 0x22));
+        stream.extend(make_grib1(333, 0xCC));
+
+        for chunk_step in [1_usize, 2, 3, 7, 8, 15, 16, 64, 65536] {
+            let mut r_ref = ChunkedReader {
+                data: &stream,
+                pos: 0,
+                step: chunk_step,
+            };
+            let mut r_opt = ChunkedReader {
+                data: &stream,
+                pos: 0,
+                step: chunk_step,
+            };
+            let mut b_ref = Vec::new();
+            let mut b_opt = Vec::new();
+            let mut d_ref = Context::new(&SHA256);
+            let mut d_opt = Context::new(&SHA256);
+            let mut off_ref = 0;
+            let mut off_opt = 0;
+
+            loop {
+                let res_ref = read_message_ref(&mut r_ref, &mut b_ref, off_ref).unwrap();
+                let res_opt = read_message_untruncated(&mut r_opt, &mut b_opt, off_opt).unwrap();
+                assert_eq!(res_opt, res_ref, "step={chunk_step}");
+                let Some(bnd) = res_opt else { break };
+                assert_eq!(&b_opt[..bnd.length], b_ref.as_slice());
+                d_ref.update(&b_ref);
+                d_opt.update(&b_opt[..bnd.length]);
+                off_ref += bnd.length;
+                off_opt += bnd.length;
+            }
+            assert_eq!(d_opt.finish().as_ref(), d_ref.finish().as_ref());
+        }
+
+        let mut malformed_cases: Vec<Vec<u8>> = (1..stream.len().min(40))
+            .map(|n| stream[..n].to_vec())
+            .collect();
+        malformed_cases.extend([
+            b"XRIB\0\0\x0c\x017777".to_vec(),
+            b"GRIB\0\0\x0b\x017777".to_vec(),
+            b"GRIB\0\0\0\x02\0\0\0\0\0\0\0\x137777".to_vec(),
+            b"GRIB\0\0\0\x02\0\0\0\0\x04\x00\x00\x01".to_vec(),
+            b"GRIB\0\0\0\x02\xff\xff\xff\xff\xff\xff\xff\xff".to_vec(),
+            b"GRIB\0\0\0\x99\0\0\0\0".to_vec(),
+            b"GRIB\0\0\x0c\x017776".to_vec(),
+        ]);
+
+        for wire in malformed_cases {
+            for step in [1_usize, 3, 64] {
+                let mut r1 = ChunkedReader {
+                    data: &wire,
+                    pos: 0,
+                    step,
+                };
+                let mut r2 = ChunkedReader {
+                    data: &wire,
+                    pos: 0,
+                    step,
+                };
+                let mut b1 = Vec::new();
+                let mut b2 = Vec::new();
+                let e1 = loop {
+                    match read_message_ref(&mut r1, &mut b1, 0) {
+                        Ok(Some(_)) => continue,
+                        other => break other,
+                    }
+                };
+                let e2 = loop {
+                    match read_message_untruncated(&mut r2, &mut b2, 0) {
+                        Ok(Some(_)) => continue,
+                        other => break other,
+                    }
+                };
+                assert_eq!(e2, e1, "step={step} len={}", wire.len());
+            }
+        }
+
+        let fp = point_cache::fingerprint(&stream);
+        assert_ne!(
+            point_cache::Key::new(fp, (-0.0, 0.0), Some(-0.0)),
+            point_cache::Key::new(fp, (0.0, 0.0), Some(0.0))
+        );
+        assert_eq!(
+            point_cache::Key::new(fp, (35.0, -97.0), Some(f64::NAN)),
+            point_cache::Key::new(fp, (35.0, -97.0), Some(f64::NAN))
+        );
     }
 }

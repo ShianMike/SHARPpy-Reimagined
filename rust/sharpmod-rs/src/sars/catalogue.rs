@@ -48,3 +48,11 @@ pub(crate) fn supercell(path: &Path) -> Result<Arc<Vec<Record<9>>>, String> {
     static SUPERCELL: Cache<9> = Mutex::new(None);
     load(&SUPERCELL, path, [3, 5, 9, 11, 7, 6, 12, 13, 14], 1, "%%%%")
 }
+
+#[cfg(test)]
+pub(crate) fn lock_test() -> std::sync::MutexGuard<'static, ()> {
+    static SARS_CACHE_TESTS: Mutex<()> = Mutex::new(());
+    SARS_CACHE_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

@@ -90,7 +90,7 @@ export function Shell(): ReactNode {
   const drawing = useForecastDrawingStore((state) => state.enabled) && workspace.id === "map";
   const drawingProduct = useForecastDrawingStore((state) => state.product);
   const backend = useBackendClient();
-  const pointDetailsOpen = detailsOpen && sideTab === "point" && !drawing;
+  const pointDetailsOpen = detailsOpen && sideTab === "point" && !drawing && (!isLive || hasSelection);
   useEffect(() => {
     if (drawing) void useForecastDrawingStore.getState().restore(backend);
   }, [drawing, drawingProduct, backend]);
@@ -131,8 +131,9 @@ export function Shell(): ReactNode {
   }, [isMap, panelWorkspace]);
   useEffect(() => { if (workspace.id !== "map") useForecastStore.getState().setPlaying(false); }, [workspace.id]);
   useEffect(() => useAppStore.subscribe(
-    (state) => state.selectedPoint ?? state.selectedStationId,
-    (selection) => { setDetailsOpen(selection !== null); if (selection !== null) setSideTab("point"); },
+    (state) => ({ selection: state.selectedPoint ?? state.selectedStationId, seq: state.selectionSeq }),
+    ({ selection }) => { setDetailsOpen(selection !== null); if (selection !== null) setSideTab("point"); },
+    { equalityFn: (a, b) => a.selection === b.selection && a.seq === b.seq },
   ), []);
   useEffect(() => useBoxSoundingStore.subscribe((state) => state.mode, (mode) => {
     if (mode === "box") { setDetailsOpen(true); setSideTab("point"); }

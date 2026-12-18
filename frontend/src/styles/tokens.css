@@ -395,3 +395,4 @@
   --track-fill: rgb(30 45 60 / 0.2);
   --border-subtle: rgb(30 45 60 / 0.16);
 }
+:root[data-graphics-profile="balanced"] { --accent-glass-filter: none; --popover-focus-filter: none; --glass-icon-shadow: none; }

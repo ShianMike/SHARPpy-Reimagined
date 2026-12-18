@@ -34,6 +34,7 @@ pub(super) fn decode(
         .collect();
     let indexes: Vec<_> = points.iter().map(|point| point.index).collect();
     let mut states: Vec<_> = cells.iter().map(|_| PointDecodeState::default()).collect();
+    let mut values = Vec::new();
     let mut unpack = Duration::ZERO;
     let extraction_started = Instant::now();
     for message in &inventory.messages {
@@ -59,7 +60,7 @@ pub(super) fn decode(
                     ));
                 }
                 let reading = Instant::now();
-                let values = api.get_elements(handle.as_ptr(), &indexes)?;
+                api.get_elements_into(handle.as_ptr(), &indexes, &mut values)?;
                 unpack += reading.elapsed();
                 apply_field_values(field, &points, &values, &mut states, Some(-9999.0))?;
                 selected += 1;
@@ -76,6 +77,9 @@ pub(super) fn decode(
         .iter()
         .zip(cells)
         .map(|(state, cell)| {
+            if !state.assembler.saw_vorticity {
+                return Vec::new();
+            }
             let mut values: Vec<_> = state
                 .assembler
                 .levels

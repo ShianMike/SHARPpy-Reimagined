@@ -81,6 +81,24 @@ impl Drop for Permit {
     }
 }
 
+fn read_bounded_grib(path: &Path, max_bytes: usize) -> PyResult<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let meta_len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    if meta_len > max_bytes as u64 {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "companion is not eligible for bounded reuse",
+        ));
+    }
+    let mut bytes = Vec::with_capacity((meta_len as usize).saturating_add(1));
+    file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes || !bytes.starts_with(b"GRIB") || !bytes.ends_with(b"7777") {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "companion is not eligible for bounded reuse",
+        ));
+    }
+    Ok(bytes)
+}
+
 fn materialize(py: Python<'_>, directory: &Path, blob: &Blob) -> PyResult<Py<PyAny>> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(directory)?;
@@ -130,14 +148,20 @@ impl ModelCompanionFetch {
         if !surface && !height {
             return Ok(Self { stop, worker: None });
         }
-        let model: String = config.bind(py).getattr("key")?.extract()?;
+        let model: String = config
+            .bind(py)
+            .getattr(pyo3::intern!(py, "key"))?
+            .extract()?;
         let product: String = config
             .bind(py)
-            .getattr("product")?
+            .getattr(pyo3::intern!(py, "product"))?
             .str()?
             .to_str()?
             .to_string();
-        let time: String = run.bind(py).call_method0("isoformat")?.extract()?;
+        let time: String = run
+            .bind(py)
+            .call_method0(pyo3::intern!(py, "isoformat"))?
+            .extract()?;
         let key = format!(
             "{model}/{product}/{time}/{}/{}/{height}/{:p}",
             if height { 0 } else { hour },
@@ -162,11 +186,18 @@ impl ModelCompanionFetch {
                 }
                 let api = PyModule::import(py, "sharpmod.tools.model_extract")?;
                 let kwargs = PyDict::new(py);
-                kwargs.set_item("on_bytes", on_bytes.as_ref().map(|value| value.bind(py)))?;
+                kwargs.set_item(
+                    pyo3::intern!(py, "on_bytes"),
+                    on_bytes.as_ref().map(|value| value.bind(py)),
+                )?;
                 let method = if height {
                     "_surface_height_companion"
                 } else {
                     "_surface_companion"
+                };
+                let dir_arg = match &directory {
+                    Some(path) => path.into_pyobject(py)?.into_any().unbind(),
+                    None => py.None(),
                 };
                 let args = if height {
                     PyTuple::new(
@@ -176,7 +207,7 @@ impl ModelCompanionFetch {
                             config.clone_ref(py),
                             run.clone_ref(py),
                             member.clone_ref(py),
-                            directory.clone().into_pyobject(py)?.into_any().unbind(),
+                            dir_arg,
                             callback.clone_ref(py).into_any(),
                         ],
                     )?
@@ -189,7 +220,7 @@ impl ModelCompanionFetch {
                             run.clone_ref(py),
                             hour.into_pyobject(py)?.into_any().unbind(),
                             member.clone_ref(py),
-                            directory.clone().into_pyobject(py)?.into_any().unbind(),
+                            dir_arg,
                             callback.clone_ref(py).into_any(),
                         ],
                     )?
@@ -223,18 +254,7 @@ impl ModelCompanionFetch {
                 let blob = Python::attach(|py| -> PyResult<Blob> {
                     let value = value.bind(py);
                     let path: PathBuf = value.get_item(0)?.extract()?;
-                    let mut bytes = Vec::new();
-                    std::fs::File::open(path)?
-                        .take(MAX_BYTES as u64 + 1)
-                        .read_to_end(&mut bytes)?;
-                    if bytes.len() > MAX_BYTES
-                        || !bytes.starts_with(b"GRIB")
-                        || !bytes.ends_with(b"7777")
-                    {
-                        return Err(pyo3::exceptions::PyValueError::new_err(
-                            "companion is not eligible for bounded reuse",
-                        ));
-                    }
+                    let bytes = read_bounded_grib(&path, MAX_BYTES)?;
                     Ok(Blob {
                         bytes,
                         url: value.get_item(2)?.extract()?,
@@ -474,5 +494,23 @@ mod tests {
         assert_eq!(follower.wait(|| Ok(false)).unwrap().bytes, bytes);
         cache.clear();
         assert!(cache.reserve(Some("run/terrain".into())).leader);
+    }
+
+    #[test]
+    fn bounded_companion_reader_preserves_grib_and_size_guards() {
+        let dir = std::env::temp_dir().join(format!("sharpmod-comp-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let valid = dir.join("ok.grib2");
+        let over = dir.join("over.grib2");
+        let invalid = dir.join("bad.grib2");
+        std::fs::write(&valid, b"GRIB12347777").unwrap();
+        std::fs::write(&over, b"GRIB1234567897777").unwrap();
+        std::fs::write(&invalid, b"NOT_A_GRIB__").unwrap();
+
+        assert_eq!(read_bounded_grib(&valid, 12).unwrap(), b"GRIB12347777");
+        assert!(read_bounded_grib(&over, 12).is_err());
+        assert!(read_bounded_grib(&invalid, 128).is_err());
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

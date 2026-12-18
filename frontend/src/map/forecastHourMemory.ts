@@ -1,7 +1,7 @@
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { failureOf } from "../lib/backend/errors";
 import { mapKeys } from "../lib/backend/queryOptions";
-import type { DrawnField } from "./panelField";
+import { fieldAuxiliaries, type DrawnField } from "./panelField";
 
 type MemoryState = "cached" | "loading" | "failed" | "unavailable";
 const EMPTY = new Map<number, MemoryState>();
@@ -27,7 +27,7 @@ function stateOf(client: QueryClient, keys: readonly QueryKey[]): MemoryState | 
 
 /** Track only the in-memory cache rows used by the forecast-hour picker and status. */
 export function forecastHourMemory(client: QueryClient, model: string, run: string,
-  hours: readonly number[], products: readonly DrawnField[], minimum: number) {
+  hours: readonly number[], products: readonly DrawnField[], minimum: number, countCachedOnly = false) {
   if (products.length === 0) return idleForecastHourMemory;
   const rows: { hour: number; keys: QueryKey[] }[] = [];
   const rowByQuery = new Map<string, typeof rows[number]>();
@@ -35,7 +35,7 @@ export function forecastHourMemory(client: QueryClient, model: string, run: stri
     if (hour < minimum) continue;
     const keys = products.flatMap(({ product, key }): QueryKey[] => [
       mapKeys.field(key, run, hour, model),
-      ...(product.contour !== null || product.wind ? [mapKeys.contours(product.key, run, hour, model)] : []),
+      ...(fieldAuxiliaries(product) ? [mapKeys.contours(product.key, run, hour, model)] : []),
     ]);
     const row = { hour, keys };
     for (const key of keys) rowByQuery.set(hashKey(key), row);
@@ -59,11 +59,12 @@ export function forecastHourMemory(client: QueryClient, model: string, run: stri
         if (row === undefined) return;
         const { hour, keys } = row;
         const next = stateOf(client, keys);
-        if (states.get(hour) === next) return;
+        const prev = states.get(hour);
+        if (prev === next) return;
         states = new Map(states);
         if (next === undefined) states.delete(hour);
         else states.set(hour, next);
-        changed();
+        if (!countCachedOnly || (prev === "cached") !== (next === "cached")) changed();
       });
       // Bridge the gap between the render's first read and React's subscription.
       const current = readAll();

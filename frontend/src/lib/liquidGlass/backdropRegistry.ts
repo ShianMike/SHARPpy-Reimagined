@@ -2,6 +2,9 @@
 
 import type { Map as MapLibreMap } from "maplibre-gl";
 import type { MapLibreOverlay } from "@deck.gl/maplibre";
+import { isCameraLinkMoving } from "../../map/runtime/cameraLink";
+
+const PAN_CAPTURE_INTERVAL_MS = 32;
 
 export type BackdropLayerKind = "base" | "overlay";
 
@@ -87,37 +90,59 @@ export function registerLiquidGlassBackdrop(
   }
 
   let disposed = false;
-  let lastHighResCaptureMs = 0;
+  let baseContextLost = false;
+  let overlayContextLost = false;
+  let lastBasePanCaptureMs = 0;
+  let lastOverlayPanCaptureMs = 0;
   let baseRect: DOMRect | null = null;
   let baseCanvasW = -1;
   let baseCanvasH = -1;
+  let baseCanvasRef: HTMLCanvasElement | null = null;
   let overlayRect: DOMRect | null = null;
   let overlayCanvasRef: HTMLCanvasElement | null = null;
+  let overlayListenerCanvas: HTMLCanvasElement | null = null;
   let overlayCanvasW = -1;
   let overlayCanvasH = -1;
   const mapEvents: OptionalMapEvents = map;
 
-  const invalidateRects = (): void => {
-    baseRect = null;
-    overlayRect = null;
+  const invalidateRects = (): void => { baseRect = null; overlayRect = null; };
+  const onBaseLost = (): void => { baseContextLost = true; invalidateRects(); };
+  const onBaseRestored = (): void => { baseContextLost = false; invalidateRects(); };
+  const onOverlayLost = (): void => { overlayContextLost = true; overlayRect = null; };
+  const onOverlayRestored = (): void => { overlayContextLost = false; overlayRect = null; };
+  const setCtxListeners = (el: HTMLCanvasElement, lost: EventListener, restored: EventListener, add: boolean): void => {
+    if (add) { el.addEventListener("webglcontextlost", lost); el.addEventListener("webglcontextrestored", restored); }
+    else { el.removeEventListener("webglcontextlost", lost); el.removeEventListener("webglcontextrestored", restored); }
+  };
+  const syncOverlayCanvas = (nextCanvas: HTMLCanvasElement | null): void => {
+    if (nextCanvas === overlayListenerCanvas) return;
+    if (overlayListenerCanvas !== null && overlayListenerCanvas !== baseCanvasRef) {
+      setCtxListeners(overlayListenerCanvas, onOverlayLost, onOverlayRestored, false);
+    }
+    overlayListenerCanvas = nextCanvas;
+    overlayContextLost = false;
+    if (nextCanvas !== null && nextCanvas !== baseCanvasRef) {
+      setCtxListeners(nextCanvas, onOverlayLost, onOverlayRestored, true);
+    }
   };
 
   const resizeObserver =
     typeof ResizeObserver === "function" ? new ResizeObserver(() => { invalidateRects(); }) : null;
 
   const handleBaseRender = (): void => {
-    if (disposed || frameSubscriptions.size === 0) {
+    if (disposed || baseContextLost || frameSubscriptions.size === 0) {
       return;
     }
     const canvas = map.getCanvas();
-    if (canvas.width * canvas.height > 2_600_000 && typeof mapEvents.isMoving === "function" && mapEvents.isMoving()) {
+    if (canvas.width < 1 || canvas.height < 1) {
+      return;
+    }
+    if ((typeof mapEvents.isMoving === "function" && mapEvents.isMoving()) || isCameraLinkMoving()) {
       const now = performance.now();
-      if (now - lastHighResCaptureMs < 32) {
-        return;
-      }
-      lastHighResCaptureMs = now;
+      if (now - lastBasePanCaptureMs < PAN_CAPTURE_INTERVAL_MS) return;
+      lastBasePanCaptureMs = now;
     } else {
-      lastHighResCaptureMs = 0;
+      lastBasePanCaptureMs = 0;
     }
     if (baseRect === null || canvas.width !== baseCanvasW || canvas.height !== baseCanvasH) {
       const measured = canvas.getBoundingClientRect();
@@ -143,6 +168,17 @@ export function registerLiquidGlassBackdrop(
     const mapCanvas = map.getCanvas();
     if (overlayCanvas === null || overlayCanvas === mapCanvas) {
       return;
+    }
+    syncOverlayCanvas(overlayCanvas);
+    if (overlayContextLost || overlayCanvas.width < 1 || overlayCanvas.height < 1) {
+      return;
+    }
+    if ((typeof mapEvents.isMoving === "function" && mapEvents.isMoving()) || isCameraLinkMoving()) {
+      const now = performance.now();
+      if (now - lastOverlayPanCaptureMs < PAN_CAPTURE_INTERVAL_MS) return;
+      lastOverlayPanCaptureMs = now;
+    } else {
+      lastOverlayPanCaptureMs = 0;
     }
     if (
       overlayRect === null ||
@@ -176,10 +212,11 @@ export function registerLiquidGlassBackdrop(
   };
 
   const handleMoveEnd = (): void => {
-    if (disposed || lastHighResCaptureMs === 0) {
+    if (disposed || (lastBasePanCaptureMs === 0 && lastOverlayPanCaptureMs === 0)) {
       return;
     }
-    lastHighResCaptureMs = 0;
+    lastBasePanCaptureMs = 0;
+    lastOverlayPanCaptureMs = 0;
     if (typeof mapEvents.triggerRepaint === "function") {
       mapEvents.triggerRepaint();
     }
@@ -194,8 +231,14 @@ export function registerLiquidGlassBackdrop(
     disposed = true;
     map.off("render", handleBaseRender);
     map.off("remove", handleRemove);
+    if (baseCanvasRef !== null) {
+      setCtxListeners(baseCanvasRef, onBaseLost, onBaseRestored, false);
+    }
+    syncOverlayCanvas(null);
     if (typeof mapEvents.off === "function") {
       mapEvents.off("moveend", handleMoveEnd);
+      mapEvents.off("webglcontextlost", onBaseLost);
+      mapEvents.off("webglcontextrestored", onBaseRestored);
     }
     removeResizeInvalidation();
     resizeObserver?.disconnect();
@@ -211,11 +254,16 @@ export function registerLiquidGlassBackdrop(
   records.set(panel, record);
   map.on("render", handleBaseRender);
   map.on("remove", handleRemove);
+  const mapCanvas = map.getCanvas();
+  baseCanvasRef = mapCanvas;
+  setCtxListeners(mapCanvas, onBaseLost, onBaseRestored, true);
+  syncOverlayCanvas(overlay.getCanvas());
   if (typeof mapEvents.on === "function") {
     mapEvents.on("moveend", handleMoveEnd);
+    mapEvents.on("webglcontextlost", onBaseLost);
+    mapEvents.on("webglcontextrestored", onBaseRestored);
   }
   if (resizeObserver !== null) {
-    const mapCanvas = map.getCanvas();
     resizeObserver.observe(mapCanvas);
     const initialOverlayCanvas = overlay.getCanvas();
     if (initialOverlayCanvas !== null && initialOverlayCanvas !== mapCanvas) {

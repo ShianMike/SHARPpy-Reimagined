@@ -50,6 +50,29 @@ fn discards_only_rows_with_bad_position_time_or_hazard() {
     assert_eq!(parse(&data).len(), 1);
     assert!(parse("").is_empty());
     assert!(parse("TYPECODE,LAT,LON\nH,35,-97\n").is_empty());
+
+    let edge_dates = format!(
+        "{HEADER}{}",
+        concat!(
+            "202402292359,35,-97,,OUN,T\n",
+            "000101010000,35,-97,,OUN,H\n",
+            "202602290000,35,-97,,OUN,H\n",
+            "202612312400,35,-97,,OUN,H\n",
+            "202612312360,35,-97,,OUN,H\n",
+            "202609070500,35,-97,,OUN,TOR\n",
+            "202609070500,35,-97,,OUN,\n"
+        )
+    );
+    let parsed_edges = parse(&edge_dates);
+    assert_eq!(parsed_edges.len(), 2);
+    assert_eq!(
+        crate::format_rfc3339_utc(parsed_edges[0].valid),
+        "2024-02-29T23:59:00Z"
+    );
+    assert_eq!(
+        crate::format_rfc3339_utc(parsed_edges[1].valid),
+        "0001-01-01T00:00:00Z"
+    );
 }
 
 #[test]

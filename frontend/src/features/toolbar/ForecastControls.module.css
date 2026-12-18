@@ -1,5 +1,7 @@
 .fields { --fields-gap: var(--space-1); position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--fields-gap); min-height: var(--toolbar-h); padding: var(--space-1); border-radius: var(--radius-pill); }
+.fields:has(> .retry) { grid-template-columns: repeat(4, minmax(0, 1fr)) auto; }
 .fields.fieldsWithVariant { grid-template-columns: minmax(0, 0.95fr) minmax(0, 0.95fr) minmax(0, 1.05fr) minmax(0, 0.95fr) minmax(0, 1.35fr); flex-basis: calc(var(--forecast-w) * 1.35); }
+.fields.fieldsWithVariant:has(> .retry) { grid-template-columns: minmax(0, 0.95fr) minmax(0, 0.95fr) minmax(0, 1.05fr) minmax(0, 0.95fr) minmax(0, 1.35fr) auto; }
 .select { display: contents; }
 .trigger { position: relative; display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4); border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--text-primary); text-align: left; line-height: var(--line-height-tight); transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard); }
 :is(.trigger + .trigger, .trigger + .select > .trigger, .select + .select > .trigger, .select + .trigger)::before { content: ""; position: absolute; inset-inline-start: calc(var(--fields-gap) / -2); top: 50%; width: var(--hairline); height: 52%; transform: translateY(-50%); background: var(--border-subtle); pointer-events: none; transition: opacity var(--motion-fast) var(--ease-standard); }
@@ -36,7 +38,7 @@
 .name { display: block; color: var(--text-secondary); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); }
 .copy { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .copy > svg { color: var(--accent-bright); }
-.retry { position: absolute; right: var(--space-3); bottom: var(--space-2); border: var(--hairline) solid var(--accent-glass-border); border-radius: var(--radius-pill); background: var(--accent-solid-sheen), var(--accent); color: var(--accent-text); box-shadow: var(--accent-solid-shadow); padding: var(--space-1) var(--space-3); }
+.retry { align-self: center; margin-inline-end: var(--space-2); border: var(--hairline) solid var(--accent-glass-border); border-radius: var(--radius-pill); background: var(--accent-solid-sheen), var(--accent); color: var(--accent-text); box-shadow: var(--accent-solid-shadow); padding: var(--space-1) var(--space-3); white-space: nowrap; }
 .loadError { display: flex; flex-direction: column; gap: var(--space-3); width: var(--notice-max-w); padding: var(--space-5); }
 .loadError h2 { font-size: var(--font-size-title); }
 .loadError p { color: var(--text-secondary); overflow-wrap: anywhere; text-wrap: pretty; }

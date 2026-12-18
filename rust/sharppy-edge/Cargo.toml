@@ -1,6 +1,6 @@
 [package]
 name = "sharppy-edge"
-version = "3.11.4"
+version = "3.11.5"
 edition = "2024"
 rust-version = "1.91"
 publish = false

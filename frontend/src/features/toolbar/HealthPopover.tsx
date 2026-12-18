@@ -83,6 +83,7 @@ export function HealthPopover(props: HealthPopoverProps): ReactNode {
     : scientific?.status === "unavailable" ? { code: scientific.code, message: scientific.message, retryable: false }
     : scientific?.status === "unknown" ? scientific.error : null);
   const copy = failure === null ? null : errorCopy(failure);
+  const starting = health?.bridge.status === "starting" && copy === null;
   const restarts = health?.bridge.status === "up" ? health.bridge.restarts : 0;
   return (
     <Popover
@@ -101,8 +102,8 @@ export function HealthPopover(props: HealthPopoverProps): ReactNode {
           <StatusDot tone={view.tone} />
           <span>{view.label}</span>
         </p>}
-        {problem === null ? null : <Notice tone={copy?.tone ?? "warning"} title={copy?.title ?? (view.tone === "warning" ? "Reconnecting weather service" : "Calculation engine needs attention")}
-          message={copy?.message ?? (health?.bridge.status === "restarting" ? `Reconnection attempt ${String(health.bridge.attempt)}.` : problem)}
+        {problem === null ? null : <Notice tone={copy?.tone ?? (starting ? "info" : "warning")} title={copy?.title ?? (starting ? "Starting weather service" : view.tone === "warning" ? "Reconnecting weather service" : "Calculation engine needs attention")}
+          message={copy?.message ?? problem}
           {...(copy === null ? {} : { icon: copy.icon })} />}
         {copy !== null && problem !== copy.message ? <p className={styles.problem}>{problem}</p> : null}
         {health === undefined ? null : (

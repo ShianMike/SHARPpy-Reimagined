@@ -748,3 +748,127 @@ fn place_labels_and_pre_archive_spc_outlooks_run_natively_without_python() {
     );
     assert_eq!(surface_bad_time.code, ErrorCode::InvalidArgument);
 }
+
+#[test]
+fn sounding_analysis_and_render_view_forward_request_id() {
+    let seen = Arc::new(std::sync::Mutex::new(
+        Vec::<(String, serde_json::Value)>::new(),
+    ));
+    let recorded = Arc::clone(&seen);
+    let launcher = FakeLauncher::with(vec![script(move |mut io| async move {
+        while let Some(request) = io.next_request().await {
+            let id = request["id"].clone();
+            match request["method"].as_str() {
+                Some("hello") => io.reply(&id, common::hello_result()).await,
+                Some("soundings.analysis") => {
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push(("soundings.analysis".into(), request["params"].clone()));
+                    io.reply(
+                        &id,
+                        fixture("bridge/soundings/analysis.result.example.json"),
+                    )
+                    .await;
+                }
+                Some("soundings.view") => {
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push(("soundings.view".into(), request["params"].clone()));
+                    io.reply(
+                        &id,
+                        serde_json::json!({
+                            "image": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                            "edits": []
+                        }),
+                    )
+                    .await;
+                }
+                Some("shutdown") => {
+                    io.reply(&id, serde_json::json!({"ok": true})).await;
+                    return 0;
+                }
+                other => panic!("unexpected method {other:?}"),
+            }
+        }
+        0
+    })]);
+    let (_app, webview) = window(launcher);
+    invoke_args(
+        &webview,
+        "get_sounding_analysis",
+        serde_json::json!({"soundingId": "snd1", "requestId": "cancel123"}),
+    )
+    .unwrap();
+    invoke_args(
+        &webview,
+        "render_sounding_view",
+        serde_json::json!({
+            "soundingId": "snd1",
+            "ascent": "MU",
+            "imageMode": "hd",
+            "view": {"edits": []},
+            "requestId": "cancel123"
+        }),
+    )
+    .unwrap();
+    invoke_args(
+        &webview,
+        "render_sounding_view",
+        serde_json::json!({
+            "soundingId": "snd1",
+            "ascent": "MU",
+            "imageMode": "hd",
+            "view": {"edits": []}
+        }),
+    )
+    .unwrap();
+
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].0, "soundings.analysis");
+    assert_eq!(calls[0].1["request_id"], "cancel123");
+    assert_eq!(calls[1].0, "soundings.view");
+    assert_eq!(calls[1].1["request_id"], "cancel123");
+    assert_eq!(calls[2].0, "soundings.view");
+    assert!(calls[2].1.get("request_id").is_none());
+}
+
+#[test]
+fn clear_cache_accepts_outlooks_and_observations_scopes() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let recorded = Arc::clone(&seen);
+    let launcher = FakeLauncher::with(vec![script(move |mut io| async move {
+        while let Some(request) = io.next_request().await {
+            let id = request["id"].clone();
+            match request["method"].as_str() {
+                Some("hello") => io.reply(&id, common::hello_result()).await,
+                Some("storage.clear") => {
+                    recorded.lock().unwrap().push(request["params"].clone());
+                    io.reply(&id, fixture("bridge/storage/clear.json")).await;
+                }
+                Some("shutdown") => {
+                    io.reply(&id, serde_json::json!({"ok": true})).await;
+                    return 0;
+                }
+                other => panic!("unexpected method {other:?}"),
+            }
+        }
+        0
+    })]);
+    let (_app, webview) = window(launcher);
+    for scope in ["outlooks", "observations", "all"] {
+        assert_eq!(
+            invoke_args(&webview, "clear_cache", serde_json::json!({"cache": scope})).unwrap(),
+            fixture("public/storage/clear.json")
+        );
+    }
+    let scopes: Vec<_> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| p["cache"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(scopes, ["outlooks", "observations", "all"]);
+}

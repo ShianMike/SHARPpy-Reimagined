@@ -117,7 +117,7 @@ function isCssOnlySurface(
   popoverEl: HTMLElement | null,
   isMapWorkspace: boolean,
 ): boolean {
-  if (el.hasAttribute("data-sounding-level")) {
+  if (el.hasAttribute("data-sounding-level") || el.getAttribute("role") === "tooltip") {
     return true;
   }
   if (el.closest("[data-sounding-render-status], [data-overlay-kind='sounding']") !== null) {
@@ -132,7 +132,7 @@ function isCssOnlySurface(
       return true;
     }
   }
-  if (!isMapWorkspace && (el.getAttribute("role") === "tooltip" || elevation === "popover")) {
+  if (!isMapWorkspace && elevation === "popover") {
     return true;
   }
   return false;
@@ -189,27 +189,28 @@ export function collectLiquidPanels(
     }
 
     const rect = el.getBoundingClientRect();
-    const style = getComputedStyle(el);
-    const fastHidden =
-      style.display === "none" || style.visibility === "hidden" || rect.width < 2 || rect.height < 2;
-    const opacity = fastHidden ? 0 : effectiveOpacity(el, style, opacityCache);
-    const hidden =
-      fastHidden ||
-      opacity <= 0.005 ||
+    if (
+      rect.width < 2 ||
+      rect.height < 2 ||
       rect.right <= 0 ||
       rect.bottom <= 0 ||
       rect.left >= viewportW ||
-      rect.top >= viewportH;
-
-    if (hidden) {
+      rect.top >= viewportH
+    ) {
+      webglHidden.push(el);
+      hiddenRects.set(el, { left: rect.left, top: rect.top, width: rect.width, height: rect.height });
+      continue;
+    }
+    const style = getComputedStyle(el);
+    const fastHidden = style.display === "none" || style.visibility === "hidden";
+    const opacity = fastHidden ? 0 : effectiveOpacity(el, style, opacityCache);
+    if (fastHidden || opacity <= 0.005) {
       webglHidden.push(el);
       hiddenRects.set(el, { left: rect.left, top: rect.top, width: rect.width, height: rect.height });
       continue;
     }
 
-    const isOverlay =
-      isMapWorkspace &&
-      (popoverEl !== null || el.getAttribute("role") === "tooltip" || elevation === "popover");
+    const isOverlay = isMapWorkspace && (popoverEl !== null || elevation === "popover");
     const layer = isOverlay ? "overlay" : "base";
     const halfW = rect.width * 0.5 * dpr;
     const halfH = rect.height * 0.5 * dpr;

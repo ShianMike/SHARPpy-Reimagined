@@ -10,68 +10,34 @@
 ![Python 3.11–3.13 + Rust](https://img.shields.io/badge/Analysis-Python_+_Rust-3776AB)
 [![BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue)](LICENSE)
 
-[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3114---2026-12-15)
+[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3115---2026-12-18)
 
 If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of this GitHub page to support the project.
 
 </div>
 
-## What's new in 3.11.4
+## What's new in 3.11.5
 
 The [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
 shows the version available to download.
 
-- **HRRR soundings.** When a near-surface pressure level overlaps the ground,
-  the decoder keeps the model surface and skips the overlapping level.
-  The rest of the sounding still has to pass physical quality checks.
+- **Weather maps, radar and satellite.** GOES satellite images, radar scans,
+  contours, reprojected forecast grids, outlooks and live reports load with less
+  copying and fewer repeated passes. Large GOES files open reliably while
+  keeping missing pixels transparent and blocking broken quality masks, and map
+  panning, hover readouts, popup dragging and glass panels stay smoother.
+- **Soundings and exports.** Forecast profile loading across GRIB, Zarr, MPAS,
+  ICON and box soundings is faster, and parcel, ECAPE, SARS, hodograph, Winter
+  and GIF/CSV export work reuses existing data. Simultaneous GRIB reads,
+  RRFS North America rotated-grid winds, NOMADS rate-limit retries and canceled
+  sounding requests are now handled cleanly.
+- **Map controls and reliability.** WPC rainfall and winter layers stay in sync
+  during playback and export, radar source credits stay in the Layers legend
+  instead of overlapping map panels, clearing the cache resets all live
+  overlays, `Escape` closes open popups without wiping map selections, and map
+  labels and glass panels recover cleanly on load and after graphics resets.
 
-**Highlights from the published 3.11.3 release**
-
-- **Radar.** NEXRAD Level II scans decode in parallel on multicore systems.
-  Matching radar frames share the work of projecting measurements onto the map.
-- **Weather maps.** GOES imagery, model fields, contours and outlook labels
-  use fewer intermediate copies and repeated calculations.
-- **Soundings and exports.** Parcel and wind calculations reuse profile data.
-  Opening a sounding file and exporting an animation require fewer data copies.
-
-**Highlights from the published 3.11.2 release**
-
-- **Parcel table columns.** Compare ECAPE, 3CAPE, and 6CAPE across the surface,
-  mixed-layer, forecast, and most-unstable parcels. Choose **LFC / EL / MPL**
-  in Soundings Controls to see the parcel heights.
-- **Winter soundings.** Read larger precipitation estimates and a clearer
-  thermal-layer table. Cloud, icing, and warm layers share the DGZ bracket
-  style, with one label per diagnostic across separated segments.
-
-**Highlights from the published 3.11.1 release**
-
-- **Hodograph controls.** Plot winds to 200, 150, or 100 mb, with 150 mb as the
-  default. Choose which storm movers appear and automatically fit the trace
-  around a center you select.
-- **Forecast run comparison.** Compare two or four runs at the same valid time
-  in Model Viewer, with each panel labeled by run and lead time.
-- **Forecast image export.** Save a separate PNG for each selected forecast
-  hour, with individual download links and a save-all button.
-
-**Highlights from the published 3.11.0 release**
-
-- **Liquid Glass interface and shared motion.** Floating toolbars, timelines,
-  panels, and popovers use the WebGL2 QuartzCore Liquid Glass pipeline with
-  calibrated dark and light theme legibility while keeping Low graphics and
-  reduced-transparency modes opaque, alongside background Overview outlook
-  preloading and shared workspace transitions.
-- **Global height anomalies, NSSL MPAS archives, and organized parameters.**
-  Adds global `500 mb Height Anomaly` maps against 1990–2019 ERA5 climatology,
-  archive-backed NSSL MPAS-HTPO and MPAS-RN CONUS maps, precipitation-type
-  composites with automated `H`/`L` pressure centers and 1000–500 mb thickness,
-  unified category ordering across models, and retirement of NOAA HiResW
-  selectors.
-- **Smoother fields, contours, and expanded Rust backend (`sharpmod-rs`, M15–M44).**
-  Upgrades map reprojection and Smooth WebGL shading to monotone cubic
-  interpolation, smooths pressure, thickness, and height contours with bolder
-  labels, and moves map overlay geometry, geography decluttering, locator
-  tiles, Skew-T layout and buoyancy fills, provider rules, cache pruning, and
-  bridge protocol validation into tested native Rust modules.
+See the [changelog](CHANGELOG.md) for earlier releases.
 
 ## Sounding and forecast tools
 

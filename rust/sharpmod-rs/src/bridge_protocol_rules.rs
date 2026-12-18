@@ -259,7 +259,8 @@ pub(crate) fn decode_request_frame_core(line: &[u8]) -> Result<DecodedRequest, P
             None,
         ));
     }
-    let parsed: Value = match serde_json::from_slice(frame) {
+    let parsed: Value = match sharpmod_weather::bridge_cache::deserialize_literal_json_slice(frame)
+    {
         Ok(parsed) => parsed,
         Err(_) => {
             return Err(ProtocolReject::protocol(
@@ -848,6 +849,36 @@ mod tests {
             "Request envelope keys are wrong (missing ['method', 'params'], unexpected ['extra'])."
         );
         assert_eq!(reject.request_id, Some(4));
+    }
+
+    #[test]
+    fn raw_value_sentinel_frame_is_decoded_literally_not_unwrapped() {
+        let sentinel =
+            br#"{"$serde_json::private::RawValue":"{\"id\":1,\"method\":\"ping\",\"params\":{}}"}"#;
+        let reject = decode_request_frame_core(sentinel).unwrap_err();
+        assert_eq!(reject.code, "BRIDGE_PROTOCOL");
+        assert_eq!(reject.message, "Request frame has no valid id.");
+        assert_eq!(reject.request_id, None);
+
+        let with_id = br#"{"id":1,"$serde_json::private::RawValue":"{\"id\":1,\"method\":\"ping\",\"params\":{}}"}"#;
+        let reject = decode_request_frame_core(with_id).unwrap_err();
+        assert_eq!(reject.code, "BRIDGE_PROTOCOL");
+        assert_eq!(
+            reject.message,
+            "Request envelope keys are wrong (missing ['method', 'params'], unexpected ['$serde_json::private::RawValue'])."
+        );
+        assert_eq!(reject.request_id, Some(1));
+
+        // Nested sentinel objects inside params also survive untouched.
+        let nested = br#"{"id":2,"method":"soundings.snapshot","params":{"$serde_json::private::RawValue":"not-json"}}"#;
+        let decoded = decode_request_frame_core(nested).unwrap();
+        assert_eq!(
+            decoded
+                .params
+                .get("$serde_json::private::RawValue")
+                .and_then(Value::as_str),
+            Some("not-json")
+        );
     }
 
     #[test]

@@ -106,6 +106,15 @@ pub(crate) fn compute_max_tevv(
         return Ok(None);
     }
     let sfc_hght = hght[sfc];
+    let valid_omeg = |w: f64| w.is_finite() && w > -9000.0 && !missing.is_some_and(|m| w == m);
+    if !omeg.iter().copied().any(valid_omeg) {
+        return Ok(None);
+    }
+    let omeg_clean: Vec<f64> = omeg
+        .iter()
+        .map(|&w| if valid_omeg(w) { w } else { f64::NAN })
+        .collect();
+
     let logp: Vec<f64> = pres
         .iter()
         .map(|&p| {
@@ -116,19 +125,6 @@ pub(crate) fn compute_max_tevv(
             }
         })
         .collect();
-    let omeg_clean: Vec<f64> = omeg
-        .iter()
-        .map(|&w| {
-            if w.is_finite() && w > -9000.0 && !missing.is_some_and(|m| w == m) {
-                w
-            } else {
-                f64::NAN
-            }
-        })
-        .collect();
-    if omeg_clean.iter().all(|w| !w.is_finite()) {
-        return Ok(None);
-    }
 
     let h_to_logp = PreparedInterpolation::new(hght, &logp, missing)?;
     let h_to_t = PreparedInterpolation::new(hght, tmpc, missing)?;
@@ -140,24 +136,42 @@ pub(crate) fn compute_max_tevv(
         let p = h_to_logp.scalar_sharppy(h_msl, true);
         let t = h_to_t.scalar_sharppy(h_msl, false);
         let td = h_to_td.scalar_sharppy(h_msl, false);
-        if ![p, t, td].iter().all(|v| v.is_finite()) {
+        if !p.is_finite() || !t.is_finite() || !td.is_finite() {
             return None;
         }
         let te = theta_e(p, t, td);
         te.is_finite().then_some(te)
     };
 
+    let mut cached: [Option<Option<f64>>; 13] = [None; 13];
     let mut best: Option<f64> = None;
+    let mut omega_hint = usize::MAX;
     for step in 0..9 {
         let top = 2000.0 + (step as f64) * 500.0;
         let bottom = top - MOSHE_LAYER_DEPTH_KM * 1000.0;
-        let Some(te_bot) = thetae_agl(bottom) else {
+        let te_bot = match cached[step] {
+            Some(v) => v,
+            None => {
+                let v = thetae_agl(bottom);
+                cached[step] = Some(v);
+                v
+            }
+        };
+        let Some(te_bot) = te_bot else {
             continue;
         };
-        let Some(te_top) = thetae_agl(top) else {
+        let te_top = match cached[step + 4] {
+            Some(v) => v,
+            None => {
+                let v = thetae_agl(top);
+                cached[step + 4] = Some(v);
+                v
+            }
+        };
+        let Some(te_top) = te_top else {
             continue;
         };
-        let omega_top = h_to_w.scalar_sharppy(sfc_hght + top, false);
+        let omega_top = h_to_w.scalar_sharppy_hinted(sfc_hght + top, false, &mut omega_hint);
         if !omega_top.is_finite() {
             continue;
         }

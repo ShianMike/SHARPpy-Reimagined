@@ -113,7 +113,7 @@ Additional Météo-France sites in France and its overseas territories are
 available via MRRL. These converted scans offer reflectivity at the lowest
 available elevation; they do not offer velocity or selectable tilts. The
 displayed scan time is the time supplied in the converted file. The source credit
-for the displayed radar appears at the bottom left of Live Tracking.
+for the displayed radar appears in Layers under Legend.
 Enhanced Echo Tops uses the full volume, so its tilt control is disabled. The
 toolbar and Layers controls edit the active panel.
 

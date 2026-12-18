@@ -16,15 +16,21 @@ export interface DiagnosticMetadata {
   reason?: "historyUnavailable" | "scanMissing";
 }
 
-const OPERATIONS = new Set<string>([
-  "get_storage_usage", "clear_cache", "cancel_request", "get_backend_health", "get_station_catalog", "restart_backend",
-  "get_model_catalog", "get_model_status", "open_sounding", "get_sounding_progress", "inspect_wrf", "get_sounding_analysis", "get_sounding_snapshot", "restore_sounding_snapshot",
-  "get_threshold_metrics", "evaluate_threshold", "export_threshold_csv", "render_sounding", "render_sounding_view",
-  "get_map_catalog", "get_weather_field", "get_cached_forecast_hours", "get_spc_outlook", "get_wpc_outlook", "get_weather_alerts", "get_radar_frame",
-  "build_forecast_drawing",
-  "get_radar_site_frame", "get_radar_sites", "get_radar_tilts", "get_satellite_frame", "get_storm_reports", "get_report_options",
-  "get_field_contours", "get_surface_plots", "get_latest_surface_plots", "get_spotter_positions", "get_place_labels", "get_station_availability", "start_backend", "bridge-status-changed",
-] satisfies (CommandName | EventName | "start_backend")[]);
+const OPERATION_FLAGS: Record<CommandName | EventName | "start_backend", true> = {
+  retain_soundings: true, encode_webp_frame: true,
+  get_storage_usage: true, clear_cache: true, cancel_request: true, get_backend_health: true,
+  get_station_catalog: true, restart_backend: true, get_model_catalog: true, get_model_status: true,
+  open_sounding: true, get_sounding_progress: true, inspect_wrf: true, get_sounding_analysis: true,
+  get_sounding_snapshot: true, restore_sounding_snapshot: true, get_threshold_metrics: true,
+  evaluate_threshold: true, export_threshold_csv: true, render_sounding: true, render_sounding_view: true,
+  get_map_catalog: true, get_weather_field: true, get_cached_forecast_hours: true, get_spc_outlook: true,
+  get_wpc_outlook: true, get_weather_alerts: true, get_radar_frame: true, build_forecast_drawing: true,
+  get_radar_site_frame: true, get_radar_sites: true, get_radar_tilts: true, get_satellite_frame: true,
+  get_storm_reports: true, get_report_options: true, get_field_contours: true, get_surface_plots: true,
+  get_latest_surface_plots: true, get_spotter_positions: true, get_place_labels: true,
+  get_station_availability: true, start_backend: true, "bridge-status-changed": true,
+};
+const OPERATIONS = new Set<string>(Object.keys(OPERATION_FLAGS));
 const PROVIDERS: Readonly<Record<string, string>> = {
   "python-bridge": "Python backend",
   rust: "Rust backend",
@@ -102,6 +108,7 @@ const FALLBACKS: Readonly<Record<string, DiagnosticMetadata>> = {
   Window: { operation: "Window control", provider: "Frontend", code: "WINDOW_FAILED" },
   "Map renderer": { operation: "Map rendering", provider: "Frontend", code: "MAP_RENDER_FAILED" },
   updater: { operation: "Application update", provider: "Updater", code: "UPDATE_FAILED" },
+  "github-star": { operation: "GitHub star", provider: "Frontend", code: "APPLICATION_ERROR" },
 };
 const UNKNOWN: DiagnosticMetadata = { operation: "Unknown operation", provider: "Not recorded", code: "UNKNOWN_ERROR" };
 const FRONTEND_OPERATIONS = new Set(Object.values(FALLBACKS).map(({ operation }) => operation));

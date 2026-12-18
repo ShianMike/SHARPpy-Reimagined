@@ -31,9 +31,9 @@ export function ForecastDrawingOutlinePicker({ disabled, label = "Copy outline",
       choices.push({ value: "authored-" + polygon.id, label: String(FORECAST_CATEGORIES[polygon.level]) + suffix,
         level: polygon.level, target: polygon.id });
     }
-    for (const contour of generated ?? []) {
+    for (const [contourIndex, contour] of (generated ?? []).entries()) {
       if (contour.sourceId !== polygon.id || contour.level === 0) continue;
-      choices.push({ value: "generated-" + polygon.id + "-" + String(contour.level), label: String(FORECAST_CATEGORIES[contour.level]) + suffix,
+      choices.push({ value: "generated-" + polygon.id + "-" + String(contour.level) + "-" + String(contourIndex), label: String(FORECAST_CATEGORIES[contour.level]) + suffix,
         level: contour.level, target: contour });
     }
   }

@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import radar from "@contracts/public/map/radar.shrf?url&inline";
-import { act, cleanup, screen } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Shell } from "../../app/Shell";
 import { createTransport } from "../../lib/backend/fixtureTransport";
 import { encodeShrf, parseShrf } from "../../lib/contracts/frames";
+import { LayerPanel } from "../../map/controls/LayerPanel";
 import { useAppStore } from "../../stores/appStore";
 import { useForecastStore } from "../../stores/forecastStore";
 import { useGraphicsStore } from "../../stores/graphicsStore";
@@ -29,10 +28,12 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it("displays radar source attribution at the bottom left following the visible frame in Live Tracking only", async () => {
+it("omits radar source attribution from map panels and shows it in the Layers legend", async () => {
   useAppStore.getState().setActiveWorkspace("live");
+  useMapStore.getState().setPanelLayout(4);
   useMapStore.getState().setRadarScope("site");
   useMapStore.getState().setRadarSite("DESS");
+  useMapStore.getState().setLayerPanelGroup("legend");
   const transport = createTransport(), original = transport.call.bind(transport);
   const decoded = parseShrf(Uint8Array.from(atob(radar.split(",")[1] ?? ""), (character) => character.charCodeAt(0)).buffer);
   transport.call = (command, args) => {
@@ -56,30 +57,34 @@ it("displays radar source attribution at the bottom left following the visible f
     }
     return original(command, args);
   };
-  const { view, queryClient } = renderWithBackend(<RadarScale panel={0} />, transport);
-  expect((await screen.findByTestId("radar-attribution")).textContent).toContain("Deutscher Wetterdienst");
+  const { view, queryClient } = renderWithBackend(
+    <>
+      <RadarScale panel={0} />
+      <RadarScale panel={1} />
+      <RadarScale panel={2} />
+      <RadarScale panel={3} />
+      <LayerPanel availabilities={new Set()} />
+    </>,
+    transport,
+  );
+  const legendRadar = screen.getByTestId("legend-radar");
+  expect((await within(legendRadar).findByTestId("radar-attribution")).textContent).toContain("Deutscher Wetterdienst");
+  expect(screen.getAllByTestId("radar-attribution")).toHaveLength(1);
 
   act(() => { useMapStore.getState().setRadarScope("mosaic"); });
-  expect((await screen.findByTestId("radar-attribution")).textContent).toBe("Mosaic: NOAA / MRMS");
+  expect((await within(legendRadar).findByTestId("radar-attribution")).textContent).toBe("Mosaic: NOAA / MRMS");
+  expect(screen.getAllByTestId("radar-attribution")).toHaveLength(1);
 
   act(() => { useMapStore.getState().setLayerVisible("radar", false); });
   expect(screen.queryByTestId("radar-attribution")).toBeNull();
   act(() => { useMapStore.getState().setLayerVisible("radar", true); });
-  expect((await screen.findByTestId("radar-attribution")).textContent).toBe("Mosaic: NOAA / MRMS");
-
-  act(() => { useAppStore.getState().setActiveWorkspace("map"); });
-  expect(screen.queryByTestId("radar-attribution")).toBeNull();
-  act(() => { useAppStore.getState().setActiveWorkspace("sounding"); });
-  expect(screen.queryByTestId("radar-attribution")).toBeNull();
-  act(() => { useAppStore.getState().setActiveWorkspace("live"); });
-  expect((await screen.findByTestId("radar-attribution")).textContent).toBe("Mosaic: NOAA / MRMS");
+  expect((await within(screen.getByTestId("legend-radar")).findByTestId("radar-attribution")).textContent).toBe("Mosaic: NOAA / MRMS");
 
   act(() => { useMapStore.getState().setRadarScope("site"); useMapStore.getState().setRadarSite("NONE"); });
   await act(async () => { await Promise.resolve(); });
   expect(screen.queryByTestId("radar-attribution")).toBeNull();
+  expect(screen.getByTestId("legend-radar")).toBeTruthy();
 
-  const radarCss = readFileSync(resolve(process.cwd(), "src/features/tracking/RadarScale.module.css"), "utf8");
-  expect(radarCss).toMatch(/\.attribution\s*\{[^}]*left:\s*max\(var\(--chrome-gap\),\s*env\(safe-area-inset-left\)\)[^}]*bottom:\s*max\(var\(--chrome-gap\),\s*env\(safe-area-inset-bottom\)\)[^}]*text-align:\s*left/s);
   view.unmount();
   queryClient.clear();
 });

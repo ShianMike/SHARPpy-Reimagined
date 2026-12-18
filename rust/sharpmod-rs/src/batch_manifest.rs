@@ -389,7 +389,8 @@ pub(crate) fn parse_manifest_file(
             manifest_resolved.display()
         )
     })?;
-    let manifest_val: Value = serde_json::from_str(&text).map_err(|err| {
+    let manifest_val: Value = sharpmod_weather::bridge_cache::deserialize_literal_json_str(&text)
+        .map_err(|err| {
         format!(
             "could not read batch manifest {}: {err}",
             manifest_resolved.display()

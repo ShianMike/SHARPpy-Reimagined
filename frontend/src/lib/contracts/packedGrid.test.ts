@@ -33,5 +33,14 @@ describe.each([true, false])("packed grids with native decoding %s", (native) =>
     expect(decodePackedGrid("//8=", 1, { max: 65534 })).toBe("value");
     expect(decodePackedGrid("//8=", 1, { max: 65535 })).toEqual(new Uint16Array([65535]));
     expect(() => decodePackedGrid("!bad", 1, wind)).toThrow(expect.objectContaining({ name: "InvalidCharacterError" }));
+
+    // Exercise both the 4-cell unrolled path and trailing cells (count = 7) with valid and out-of-range codes.
+    const seven = new Uint16Array([0, 10, 20, 30, 40, 50, 511]);
+    const sevenB64 = btoa(String.fromCharCode(...new Uint8Array(seven.buffer)));
+    expect(decodePackedGrid(sevenB64, 7, { max: 511 })).toEqual(seven);
+    expect(decodePackedGrid(sevenB64, 7, { max: 65535 })).toEqual(seven);
+    expect(decodePackedGrid(sevenB64, 7, { max: 510 })).toBe("value");
+    const badEarly = new Uint16Array([0, 512, 20, 30, 40, 50, 60]);
+    expect(decodePackedGrid(btoa(String.fromCharCode(...new Uint8Array(badEarly.buffer))), 7, { max: 511 })).toBe("value");
   });
 });

@@ -31,14 +31,15 @@ impl Router {
         if ids.len() > 24 || ids.iter().any(|id| !sounding_id_ok(id)) {
             return Err(invalid(&context, "Expected up to 24 valid sounding IDs"));
         }
-        let result: serde_json::Value = self
-            .call(
+        let result = self
+            .call::<sharpmod_weather::bridge_cache::LiteralValue>(
                 &context,
                 "soundings.retain",
                 json!({"sounding_ids": ids}),
                 Duration::from_secs(10),
             )
-            .await?;
+            .await?
+            .0;
         if result != json!({"retained": true}) {
             return Err(rejected(
                 &context,

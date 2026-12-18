@@ -226,6 +226,27 @@ pub(super) fn eccc_ptype_offset(code: f64) -> f64 {
     }
 }
 
+#[inline]
+fn categorical_offset_f32(cfrzr: f32, cicep: f32, csnow: f32) -> f64 {
+    if cfrzr > 0.0 {
+        RATE_OFFSETS[2]
+    } else if cicep > 0.0 {
+        RATE_OFFSETS[3]
+    } else if csnow > 0.0 {
+        RATE_OFFSETS[1]
+    } else {
+        RATE_OFFSETS[0]
+    }
+}
+
+fn grid_shape(fields: &Bound<'_, PyDict>, name: &str) -> PyResult<Vec<usize>> {
+    let value = fields
+        .get_item(name)?
+        .ok_or_else(|| PyKeyError::new_err(format!("decoded field {name} is missing")))?;
+    let grid = value.extract::<PyReadonlyArrayDyn<'_, f32>>()?;
+    Ok(grid.shape().to_vec())
+}
+
 fn grid<'py>(fields: &Bound<'py, PyDict>, name: &str) -> PyResult<(Vec<usize>, Vec<f32>)> {
     let value = fields
         .get_item(name)?
@@ -257,15 +278,24 @@ fn output<'py>(
     py: Python<'py>,
     shape: &[usize],
     cells: usize,
-    encode: impl Fn(usize) -> f64 + Sync,
+    encode: impl Fn(usize) -> f32 + Sync + Send,
 ) -> Bound<'py, PyArrayDyn<f32>> {
-    // Keep rate thresholds and band offsets in f64 until the final cast.
+    // Keep rate thresholds and band offsets in f64 inside `encode` until the final f32 cast.
     let values: Vec<f32> = py.detach(|| {
-        (0..cells)
-            .into_par_iter()
-            .with_min_len(4096)
-            .map(|cell| encode(cell) as f32)
-            .collect()
+        if cells >= 4096 {
+            let mut out = vec![0.0_f32; cells];
+            out.par_chunks_mut(4096)
+                .enumerate()
+                .for_each(|(chunk_idx, dst)| {
+                    let base = chunk_idx * 4096;
+                    for (offset, slot) in dst.iter_mut().enumerate() {
+                        *slot = encode(base + offset);
+                    }
+                });
+            out
+        } else {
+            (0..cells).map(encode).collect()
+        }
     });
     numpy::ndarray::ArrayD::from_shape_vec(IxDyn(shape), values)
         .expect("provider grids keep their validated dimensions")
@@ -279,7 +309,7 @@ fn derive_gfs_prate_ptype<'py>(
     fields: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
     let (shape, rate) = grid(fields, "prate")?;
-    let (crain_shape, crain) = grid(fields, "crain")?;
+    let crain_shape = grid_shape(fields, "crain")?;
     let (csnow_shape, csnow) = grid(fields, "csnow")?;
     let (cfrzr_shape, cfrzr) = grid(fields, "cfrzr")?;
     let (cicep_shape, cicep) = grid(fields, "cicep")?;
@@ -289,15 +319,18 @@ fn derive_gfs_prate_ptype<'py>(
         &[&crain_shape, &csnow_shape, &cfrzr_shape, &cicep_shape],
     )?;
     Ok(output(py, &shape, rate.len(), |cell| {
+        let raw = rate[cell];
+        if !raw.is_finite() || raw <= 0.0 {
+            return f32::NAN;
+        }
+        let rate_in_h = f64::from(raw) * 3600.0 / 25.4;
+        if rate_in_h < RATE_FLOOR {
+            return f32::NAN;
+        }
         encode_ptype_rate(
-            f64::from(rate[cell]) * 3600.0 / 25.4,
-            categorical_offset(
-                f64::from(cfrzr[cell]),
-                f64::from(cicep[cell]),
-                f64::from(csnow[cell]),
-                f64::from(crain[cell]),
-            ),
-        )
+            rate_in_h,
+            categorical_offset_f32(cfrzr[cell], cicep[cell], csnow[cell]),
+        ) as f32
     }))
 }
 
@@ -311,10 +344,15 @@ fn derive_ecmwf_prate_ptype<'py>(
     let (ptype_shape, ptype) = grid(fields, "ptype")?;
     equal_shapes("ECMWF precipitation type", &shape, &[&ptype_shape])?;
     Ok(output(py, &shape, rate.len(), |cell| {
-        encode_ptype_rate(
-            f64::from(rate[cell]) * 3600.0 / 25.4,
-            ecmwf_ptype_offset(f64::from(ptype[cell])),
-        )
+        let raw = rate[cell];
+        if !raw.is_finite() || raw <= 0.0 {
+            return f32::NAN;
+        }
+        let rate_in_h = f64::from(raw) * 3600.0 / 25.4;
+        if rate_in_h < RATE_FLOOR {
+            return f32::NAN;
+        }
+        encode_ptype_rate(rate_in_h, ecmwf_ptype_offset(f64::from(ptype[cell]))) as f32
     }))
 }
 
@@ -326,7 +364,7 @@ fn derive_refs_member_qpf_ptype<'py>(
     fields: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
     let (shape, apcp) = grid(fields, "apcp")?;
-    let (crain_shape, crain) = grid(fields, "crain")?;
+    let crain_shape = grid_shape(fields, "crain")?;
     let (csnow_shape, csnow) = grid(fields, "csnow")?;
     let (cfrzr_shape, cfrzr) = grid(fields, "cfrzr")?;
     let (cicep_shape, cicep) = grid(fields, "cicep")?;
@@ -336,15 +374,18 @@ fn derive_refs_member_qpf_ptype<'py>(
         &[&crain_shape, &csnow_shape, &cfrzr_shape, &cicep_shape],
     )?;
     Ok(output(py, &shape, apcp.len(), |cell| {
+        let raw = apcp[cell];
+        if !raw.is_finite() || raw <= 0.0 {
+            return f32::NAN;
+        }
+        let rate_in_h = f64::from(raw) / 25.4;
+        if rate_in_h < RATE_FLOOR {
+            return f32::NAN;
+        }
         encode_ptype_rate(
-            f64::from(apcp[cell]) / 25.4,
-            categorical_offset(
-                f64::from(cfrzr[cell]),
-                f64::from(cicep[cell]),
-                f64::from(csnow[cell]),
-                f64::from(crain[cell]),
-            ),
-        )
+            rate_in_h,
+            categorical_offset_f32(cfrzr[cell], cicep[cell], csnow[cell]),
+        ) as f32
     }))
 }
 
@@ -355,7 +396,7 @@ fn derive_hrrr_refd_ptype<'py>(
     fields: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
     let (shape, dbz) = grid(fields, "refd1km")?;
-    let (crain_shape, crain) = grid(fields, "crain")?;
+    let crain_shape = grid_shape(fields, "crain")?;
     let (csnow_shape, csnow) = grid(fields, "csnow")?;
     let (cfrzr_shape, cfrzr) = grid(fields, "cfrzr")?;
     let (cicep_shape, cicep) = grid(fields, "cicep")?;
@@ -365,13 +406,17 @@ fn derive_hrrr_refd_ptype<'py>(
         &[&crain_shape, &csnow_shape, &cfrzr_shape, &cicep_shape],
     )?;
     Ok(output(py, &shape, dbz.len(), |cell| {
+        let raw = dbz[cell];
+        if !raw.is_finite() || f64::from(raw) < DBZ_FLOOR {
+            return f32::NAN;
+        }
         encode_ptype_dbz(
-            f64::from(dbz[cell]),
-            f64::from(crain[cell]),
+            f64::from(raw),
+            0.0,
             f64::from(csnow[cell]),
             f64::from(cfrzr[cell]),
             f64::from(cicep[cell]),
-        )
+        ) as f32
     }))
 }
 
@@ -408,15 +453,19 @@ fn derive_gdps_prate_ptype<'py>(
         &[&snow_shape, &frzr_shape, &sleet_shape],
     )?;
     Ok(output(py, &shape, rain.len(), |cell| {
+        let (r, s, f, i) = (rain[cell], snow[cell], frzr[cell], sleet[cell]);
+        if !(r > 1.0 || s > 1.0 || f > 1.0 || i > 1.0) {
+            return f32::NAN;
+        }
         let rates = [
-            f64::from(rain[cell]) / (6.0 * 25.4),
-            f64::from(snow[cell]) / (6.0 * 25.4),
-            f64::from(frzr[cell]) / (6.0 * 25.4),
-            f64::from(sleet[cell]) / (6.0 * 25.4),
+            f64::from(r) / (6.0 * 25.4),
+            f64::from(s) / (6.0 * 25.4),
+            f64::from(f) / (6.0 * 25.4),
+            f64::from(i) / (6.0 * 25.4),
         ];
         dominant_type(rates)
             .map(|group| encode_ptype_rate(rates[group], RATE_OFFSETS[group]))
-            .unwrap_or(f64::NAN)
+            .unwrap_or(f64::NAN) as f32
     }))
 }
 
@@ -857,5 +906,139 @@ mod tests {
         assert!(thickness_dam(f64::NAN, 0.0).is_nan());
         assert!(thickness_dam(5400.0, f64::NAN).is_nan());
         assert!(thickness_dam(f64::INFINITY, 0.0).is_nan());
+    }
+
+    #[test]
+    fn multi_chunk_ptype_derivations_match_scalar_reference_and_validate_crain() {
+        use numpy::{ndarray::Array2, PyArrayMethods};
+        let _guard = crate::lock_python_backend_test();
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let shape = (97, 103); // 9,991 cells (> 2 x 4,096 chunks)
+            let prate = Array2::from_shape_fn(shape, |(r, c)| match (r * 103 + c) % 11 {
+                0..=6 => 0.0_f32,
+                7 => f32::NAN,
+                8 => f32::INFINITY,
+                9 => -0.0_f32,
+                _ => ((r + c) % 30 + 1) as f32 * 0.0001,
+            });
+            let crain = Array2::from_shape_fn(shape, |(r, c)| ((r + c) % 2) as f32);
+            let csnow = Array2::from_shape_fn(shape, |(r, c)| ((r + 2 * c) % 2) as f32);
+            let cfrzr = Array2::from_shape_fn(shape, |(r, c)| ((2 * r + c) % 3 == 0) as u8 as f32);
+            let cicep = Array2::from_shape_fn(shape, |(r, c)| ((r * c) % 5 == 0) as u8 as f32);
+
+            let fields = PyDict::new(py);
+            fields.set_item("prate", prate.clone().into_pyarray(py))?;
+            fields.set_item("crain", crain.clone().into_pyarray(py))?;
+            fields.set_item("csnow", csnow.clone().into_pyarray(py))?;
+            fields.set_item("cfrzr", cfrzr.clone().into_pyarray(py))?;
+            fields.set_item("cicep", cicep.clone().into_pyarray(py))?;
+
+            let gfs = derive_gfs_prate_ptype(py, &fields)?.readonly();
+            let gfs_v = gfs.as_array();
+            for ((r, c), &raw) in prate.indexed_iter() {
+                let expected = encode_ptype_rate(
+                    f64::from(raw) * 3600.0 / 25.4,
+                    categorical_offset(
+                        f64::from(cfrzr[[r, c]]),
+                        f64::from(cicep[[r, c]]),
+                        f64::from(csnow[[r, c]]),
+                        f64::from(crain[[r, c]]),
+                    ),
+                ) as f32;
+                assert_eq!(gfs_v[[r, c]].to_bits(), expected.to_bits());
+            }
+
+            // Validate shape mismatch and missing key on `crain` even though values aren't copied.
+            fields.set_item("crain", Array2::<f32>::zeros((10, 10)).into_pyarray(py))?;
+            assert!(derive_gfs_prate_ptype(py, &fields).is_err());
+            fields.del_item("crain")?;
+            assert!(derive_gfs_prate_ptype(py, &fields).is_err());
+            fields.set_item("crain", crain.clone().into_pyarray(py))?;
+
+            // REFS member QPF + P-Type & HRRR REFD + P-Type
+            let apcp = Array2::from_shape_fn(shape, |(r, c)| match (r + c) % 9 {
+                0..=5 => 0.0_f32,
+                6 => f32::NAN,
+                _ => ((r * 3 + c) % 40) as f32 * 0.25,
+            });
+            let dbz = Array2::from_shape_fn(shape, |(r, c)| match (r + c) % 8 {
+                0..=4 => 2.0_f32,
+                5 => f32::NAN,
+                6 => f32::INFINITY,
+                _ => 5.0 + ((r * 5 + c) % 60) as f32,
+            });
+            fields.set_item("apcp", apcp.clone().into_pyarray(py))?;
+            fields.set_item("refd1km", dbz.clone().into_pyarray(py))?;
+
+            let refs = derive_refs_member_qpf_ptype(py, &fields)?.readonly();
+            let refs_v = refs.as_array();
+            let hrrr = derive_hrrr_refd_ptype(py, &fields)?.readonly();
+            let hrrr_v = hrrr.as_array();
+            for r in 0..shape.0 {
+                for c in 0..shape.1 {
+                    let exp_refs = encode_ptype_rate(
+                        f64::from(apcp[[r, c]]) / 25.4,
+                        categorical_offset(
+                            f64::from(cfrzr[[r, c]]),
+                            f64::from(cicep[[r, c]]),
+                            f64::from(csnow[[r, c]]),
+                            f64::from(crain[[r, c]]),
+                        ),
+                    ) as f32;
+                    assert_eq!(refs_v[[r, c]].to_bits(), exp_refs.to_bits());
+
+                    let exp_hrrr = encode_ptype_dbz(
+                        f64::from(dbz[[r, c]]),
+                        f64::from(crain[[r, c]]),
+                        f64::from(csnow[[r, c]]),
+                        f64::from(cfrzr[[r, c]]),
+                        f64::from(cicep[[r, c]]),
+                    ) as f32;
+                    assert_eq!(hrrr_v[[r, c]].to_bits(), exp_hrrr.to_bits());
+                }
+            }
+
+            // GDPS 6-h accumulations across dry, boundary (1.0 mm vs 1.524 mm), NaN, and Infinity.
+            let gdps_fields = PyDict::new(py);
+            let rain6h = Array2::from_shape_fn(shape, |(r, c)| match (r + c) % 10 {
+                0..=5 => 0.0,
+                6 => 1.0,
+                7 => 1.53,
+                8 => f32::INFINITY,
+                _ => 8.0,
+            });
+            let snow6h = Array2::from_shape_fn(shape, |(r, c)| ((r * 7 + c) % 5) as f32 * 0.6);
+            let frzr6h = Array2::from_shape_fn(shape, |(r, c)| {
+                if (r + c) % 17 == 0 {
+                    f32::NAN
+                } else {
+                    ((r + c * 3) % 4) as f32 * 0.7
+                }
+            });
+            let sleet6h = Array2::from_shape_fn(shape, |(r, c)| ((r + c) % 3) as f32 * 0.9);
+            gdps_fields.set_item("rain6h", rain6h.clone().into_pyarray(py))?;
+            gdps_fields.set_item("snow6h", snow6h.clone().into_pyarray(py))?;
+            gdps_fields.set_item("frzr6h", frzr6h.clone().into_pyarray(py))?;
+            gdps_fields.set_item("sleet6h", sleet6h.clone().into_pyarray(py))?;
+            let gdps = derive_gdps_prate_ptype(py, &gdps_fields)?.readonly();
+            let gdps_v = gdps.as_array();
+            for r in 0..shape.0 {
+                for c in 0..shape.1 {
+                    let rates = [
+                        f64::from(rain6h[[r, c]]) / (6.0 * 25.4),
+                        f64::from(snow6h[[r, c]]) / (6.0 * 25.4),
+                        f64::from(frzr6h[[r, c]]) / (6.0 * 25.4),
+                        f64::from(sleet6h[[r, c]]) / (6.0 * 25.4),
+                    ];
+                    let exp = dominant_type(rates)
+                        .map(|g| encode_ptype_rate(rates[g], RATE_OFFSETS[g]))
+                        .unwrap_or(f64::NAN) as f32;
+                    assert_eq!(gdps_v[[r, c]].to_bits(), exp.to_bits());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 }

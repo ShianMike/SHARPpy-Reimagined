@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::checks::{check_lat_lon, check_text};
+use crate::dto::checks::check_lat_lon;
 use crate::dto::models::Bounds;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38,16 +38,26 @@ impl RadarTilts {
             return Err("invalid radar site or product".into());
         }
         crate::dto::weather_alerts::alert_time(&self.checked_at)?;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = 0u8;
         for cut in &self.tilts {
-            if !matches!(cut.tilt.as_str(), "z" | "0" | "a" | "1" | "b" | "2" | "3")
-                || !matches!(cut.status.as_str(), "available" | "unavailable" | "unknown")
-                || !seen.insert(&cut.tilt)
+            let bit = match cut.tilt.as_str() {
+                "z" => 1 << 0,
+                "0" => 1 << 1,
+                "a" => 1 << 2,
+                "1" => 1 << 3,
+                "b" => 1 << 4,
+                "2" => 1 << 5,
+                "3" => 1 << 6,
+                _ => return Err("invalid or duplicate radar cut status".into()),
+            };
+            if !matches!(cut.status.as_str(), "available" | "unavailable" | "unknown")
+                || seen & bit != 0
             {
                 return Err("invalid or duplicate radar cut status".into());
             }
+            seen |= bit;
         }
-        if seen.len() != 7 {
+        if seen != 0x7f {
             return Err("radar availability must check all seven visible cuts".into());
         }
         Ok(())
@@ -154,6 +164,20 @@ pub struct RadarSite {
     pub provider: Option<String>,
 }
 
+impl From<sharpmod_weather::radar_sites::RadarSite> for RadarSite {
+    fn from(site: sharpmod_weather::radar_sites::RadarSite) -> Self {
+        Self {
+            products: site.country.as_ref().map(|_| site.products),
+            id: site.id,
+            latitude: site.lat,
+            longitude: site.lon,
+            name: site.name,
+            country: site.country,
+            provider: site.provider,
+        }
+    }
+}
+
 impl From<&sharpmod_weather::radar_sites::RadarSite> for RadarSite {
     fn from(site: &sharpmod_weather::radar_sites::RadarSite) -> Self {
         Self {
@@ -166,6 +190,24 @@ impl From<&sharpmod_weather::radar_sites::RadarSite> for RadarSite {
             products: site.country.as_ref().map(|_| site.products.clone()),
             provider: site.provider.clone(),
         }
+    }
+}
+
+fn text_ok(field: &str, value: &str, low: usize, high: usize) -> Result<(), String> {
+    let bytes = value.len();
+    let ok = if bytes < low {
+        false
+    } else if bytes <= high && value.is_ascii() {
+        true
+    } else if bytes > high.saturating_mul(4) {
+        false
+    } else {
+        (low..=high).contains(&value.chars().count())
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{field} must be {low} to {high} characters"))
     }
 }
 
@@ -188,9 +230,9 @@ impl RadarSiteResult {
             palette.validate()?;
         }
         crate::dto::checks::check_radar_legend(self.legend_png_base64.as_ref())?;
-        check_text("product", &self.product, 1, 40)?;
-        check_text("siteId", &self.site_id, 1, 16)?;
-        check_text("label", &self.label, 1, 120)?;
+        text_ok("product", &self.product, 1, 40)?;
+        text_ok("siteId", &self.site_id, 1, 16)?;
+        text_ok("label", &self.label, 1, 120)?;
         if !bounds_ok(&self.bounds) || !self.update_interval_s.is_finite() {
             return Err("bounds or the update interval are out of range".into());
         }
@@ -224,10 +266,15 @@ impl RadarSiteCatalog {
             return Err("too many radar sites".into());
         }
         for site in &self.sites {
-            check_text("id", &site.id, 1, 16)?;
-            check_lat_lon(Some(site.lat), Some(site.lon))?;
+            text_ok("id", &site.id, 1, 16)?;
+            if !(-90.0..=90.0).contains(&site.lat) {
+                return Err("latitude must be within [-90, 90]".into());
+            }
+            if !(-180.0..=180.0).contains(&site.lon) {
+                return Err("longitude must be within [-180, 180]".into());
+            }
             if let Some(name) = &site.name {
-                check_text("name", name, 1, 120)?;
+                text_ok("name", name, 1, 120)?;
             }
             if let Some(country) = &site.country {
                 if country.len() != 2 || !country.bytes().all(|c| c.is_ascii_uppercase()) {
@@ -235,20 +282,35 @@ impl RadarSiteCatalog {
                 }
             }
             if let Some(products) = &site.products {
-                if products.is_empty()
-                    || products.iter().any(|product| {
-                        !matches!(
-                            product.as_str(),
-                            "reflectivity" | "velocity" | "correlation-coefficient"
-                        )
-                    })
-                {
+                if products.is_empty() {
                     return Err("radar products must name supported single-site products".into());
                 }
-                crate::dto::checks::unique(products, "radar products")?;
+                let mut seen = 0u8;
+                let mut first_dup = None;
+                for product in products {
+                    let bit = match product.as_str() {
+                        "reflectivity" => 1,
+                        "velocity" => 2,
+                        "correlation-coefficient" => 4,
+                        _ => {
+                            return Err(
+                                "radar products must name supported single-site products".into()
+                            )
+                        }
+                    };
+                    if seen & bit != 0 && first_dup.is_none() {
+                        first_dup = Some(product);
+                    }
+                    seen |= bit;
+                }
+                if let Some(dup) = first_dup {
+                    return Err(format!(
+                        "radar products must be unique; {dup:?} appears twice"
+                    ));
+                }
             }
             if let Some(provider) = &site.provider {
-                check_text("provider", provider, 1, 40)?;
+                text_ok("provider", provider, 1, 40)?;
             }
         }
         Ok(())

@@ -1,7 +1,7 @@
 //! SHARPpy maximum-parcel-level energy integration using the existing lift routines.
 
 use super::{
-    dry_lift, is_missing, virtual_temperature, wet_lift, PressureSeries, GRAVITY,
+    dry_lift, is_missing, virtual_temperature, wet_lift, Level, PressureSeries, GRAVITY,
     MAX_PRESSURE_SPAN, ZERO_C_K,
 };
 
@@ -31,8 +31,18 @@ pub fn maximum_parcel_level(
     {
         return Ok(absent);
     }
-    let heights = PressureSeries::new(pressure, height, missing);
-    let virtuals = PressureSeries::new(pressure, environment, missing);
+    let log10_pressure: Vec<f64> = pressure
+        .iter()
+        .map(|&p| {
+            if !is_missing(p, missing) && p > 0. {
+                p.log10()
+            } else {
+                f64::NAN
+            }
+        })
+        .collect();
+    let heights = PressureSeries::from_log_pressure(&log10_pressure, height, missing);
+    let virtuals = PressureSeries::from_log_pressure(&log10_pressure, environment, missing);
     let (lcl_pressure, lcl_temperature) = dry_lift(start.0, start.1, start.2);
     let bottom = pressure[sfc].min(start.0).min(lcl_pressure);
     if !bottom.is_finite()
@@ -45,6 +55,12 @@ pub fn maximum_parcel_level(
     let mut previous_height = heights.at(bottom);
     let mut previous_environment = virtuals.at(bottom);
     let mut previous_temperature = wet_lift(lcl_pressure, lcl_temperature, bottom);
+    let mut previous_virtual = virtual_temperature(
+        previous_pressure,
+        previous_temperature,
+        previous_temperature,
+    );
+    let mut previous_level = Level::new(previous_pressure, previous_height, previous_environment);
     let mut previous_energy = 0.;
     let mut cumulative = 0.;
     let mut el_found = false;
@@ -56,14 +72,13 @@ pub fn maximum_parcel_level(
         {
             continue;
         }
+        if next_pressure <= 0. {
+            return Ok(absent);
+        }
         let next_height = height[index];
         let next_environment = environment[index];
-        let next_temperature = wet_lift(previous_pressure, previous_temperature, next_pressure);
-        let previous_virtual = virtual_temperature(
-            previous_pressure,
-            previous_temperature,
-            previous_temperature,
-        );
+        let next_level = Level::new(next_pressure, next_height, next_environment);
+        let next_temperature = previous_level.lift_to(previous_temperature, next_level);
         let next_virtual = virtual_temperature(next_pressure, next_temperature, next_temperature);
         let lower_deficit =
             (previous_virtual - previous_environment) / (previous_environment + ZERO_C_K);
@@ -111,6 +126,8 @@ pub fn maximum_parcel_level(
         previous_height = next_height;
         previous_environment = next_environment;
         previous_temperature = next_temperature;
+        previous_virtual = next_virtual;
+        previous_level = next_level;
         previous_energy = energy;
     }
     Ok(absent)

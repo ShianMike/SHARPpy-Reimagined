@@ -214,3 +214,12 @@ describe("selection layer", () => {
     expect((marker?.props.getPosition as (p: typeof point) => unknown)(point)).toEqual([-97.4, 35.2]);
   });
 });
+
+describe("station labels font atlas", () => {
+  it("avoids an empty auto characterSet when labels are absent and restores auto when populated", () => {
+    const emptyLayer = buildStationLabels(context({ labels: null }), visible);
+    expect(emptyLayer.props.characterSet).toEqual([" "]);
+    const populatedLayer = buildStationLabels(context({ labels: { stations, tier: "id" } }), visible);
+    expect(populatedLayer.props.characterSet).toBe("auto");
+  });
+});

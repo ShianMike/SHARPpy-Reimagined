@@ -1,7 +1,7 @@
 // Surface observations keep their provider display slots; wind symbols use
 // the same fixed-pixel geometry as model winds instead of font glyphs.
 
-import { LayerExtension } from "@deck.gl/core";
+import { LayerExtension, type Layer } from "@deck.gl/core";
 import { IconLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
 import type { SurfacePlot } from "../../types/surface";
 import type { Rgba } from "../canvasTokens";
@@ -40,7 +40,20 @@ class SurfaceHorizonExtension extends LayerExtension {
   }
 }
 
-const surfaceExtensions = [new SurfaceHorizonExtension()];
+const surfaceHorizon = new SurfaceHorizonExtension();
+const surfaceExtensions = [surfaceHorizon];
+
+/** Clip globe-projected markers, labels, and barbs at the sphere horizon alongside flat depth overrides. */
+export function withGlobeHorizon(layer: Layer): Layer {
+  const existing = layer.props.extensions;
+  const extensions = existing.some((ext) => ext instanceof SurfaceHorizonExtension)
+    ? existing
+    : [...existing, surfaceHorizon];
+  return layer.clone({
+    extensions,
+    parameters: { cullMode: "none", depthCompare: "always", depthWriteEnabled: false },
+  }) as Layer;
+}
 
 function plotPosition(plot: SurfacePlot): [number, number] {
   return [plot.longitude, plot.latitude];
@@ -119,7 +132,7 @@ export function buildSurfacePlotLayers(ctx: LayerBuildContext, state: LayerState
       fontSettings: { sdf: true, fontSize: 32, buffer: 6, radius: 8, smoothing: 0.06 },
       outlineWidth: ctx.tokens.lengths.labelHaloWidth * 1.5,
       outlineColor: deckColour(ctx.tokens.colours.labelHalo),
-      characterSet: "auto",
+      characterSet: items.text.length === 0 ? [" "] : "auto",
       extensions: surfaceExtensions,
       pickable: true,
       autoHighlight: true,

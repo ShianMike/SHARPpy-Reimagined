@@ -5,6 +5,7 @@
   --glass-elevation: var(--shadow-chrome);
   position: absolute;
   z-index: var(--z-tooltip);
+  contain: layout style;
   top: clamp(
     var(--chrome-gap),
     calc(var(--tooltip-y) + var(--space-3)),

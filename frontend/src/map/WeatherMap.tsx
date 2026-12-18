@@ -118,8 +118,7 @@ function MapView(): ReactNode {
 }
 
 export default function WeatherMap(): ReactNode {
-  const view = useMapStore((state) => state.view);
   const antialias = useGraphicsStore((state) => profileSettings(state.effective.profile).antialias);
   const attempt = useGraphicsStore((state) => state.mapAttempt);
-  return <MapView key={`${view}:${String(antialias)}:${String(attempt)}`} />;
+  return <MapView key={`${String(antialias)}:${String(attempt)}`} />;
 }

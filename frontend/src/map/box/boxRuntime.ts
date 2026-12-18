@@ -7,7 +7,7 @@ import type { Bounds } from "../../types/soundings";
 import { cssColour } from "../basemap/basemapLayers";
 import { documentTokenReader, readCanvasTokens } from "../canvasTokens";
 import { useHoverStore } from "../hover/hoverStore";
-import { boxBetween, boxContains, boxRing, moveBox, type Position } from "./boxGeometry";
+import { boxBetween, boxContains, boxRing, moveBox, wrapLongitude, type Position } from "./boxGeometry";
 import { boxHandles } from "./boxHandles";
 
 const SOURCE = "sounding-box";
@@ -49,7 +49,7 @@ export function wireBoxSelection(map: MapLibreMap, panel: number): () => void {
     // Off-globe sky unprojects to its horizon; refuse that clipped location.
     if (!Number.isFinite(point.lng) || !Number.isFinite(point.lat) || Math.abs(point.lat) >= 90
       || Math.hypot(projected.x - screen[0], projected.y - screen[1]) > 2) return null;
-    return [point.lng, point.lat];
+    return [wrapLongitude(point.lng), point.lat];
   };
   const down = (event: PointerEvent): void => {
     if (!active() || gesture !== null || space || event.button !== 0 || (event.target as Element).closest("[data-box-handle]") !== null) return;
@@ -109,9 +109,13 @@ export function wireBoxSelection(map: MapLibreMap, panel: number): () => void {
   const styleLoading = (): void => { styleReady = false; };
   map.on("style.load", styleLoaded);
   map.on("styledataloading", styleLoading);
-  const unsubscribers = [useBoxSoundingStore.subscribe((state) => { if (state.mode !== "box") finish(undefined, true); render(); }),
-    useMapStore.subscribe((state) => [state.view, state.activePanel].join(), render),
-    useAppStore.subscribe((state) => state.activeWorkspace, () => { if (!active()) cancel(); render(); })];
+  const unsubscribers = [
+    useBoxSoundingStore.subscribe((state, prev) => { if (state.mode !== "box" && prev.mode === "box") cancel(); else render(); }),
+    useMapStore.subscribe((state) => [state.view, state.activePanel].join(), () => {
+      if (!active() || useMapStore.getState().activePanel !== panel) cancel(); else render();
+    }),
+    useAppStore.subscribe((state) => state.activeWorkspace, () => { if (!active()) cancel(); render(); }),
+  ];
   render();
   return () => {
     cancel(); unsubscribers.forEach((unsubscribe) => { unsubscribe(); }); handles.dispose();

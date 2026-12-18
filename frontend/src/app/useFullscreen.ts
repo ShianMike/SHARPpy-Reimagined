@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { recordLog } from "../stores/logStore";
-import { isPlainKey } from "./shortcuts";
+import { isPlainKey, isTextField } from "./shortcuts";
 
 export function useFullscreen() {
   const [nativeWindow] = useState(() => "__TAURI_INTERNALS__" in window
@@ -53,13 +53,17 @@ export function useFullscreen() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.repeat || !isPlainKey(event)) return;
-      if (event.key === "F11" || (event.key === "Escape" && fullscreen && nativeWindow !== null)) {
+      if (event.key === "F11") {
         event.preventDefault();
         void toggle();
+      } else if (event.key === "Escape" && fullscreen && nativeWindow !== null && !isTextField(event.target)) {
+        queueMicrotask(() => {
+          if (!event.defaultPrevented) void toggle();
+        });
       }
     };
-    document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("keydown", onKey); };
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); };
   }, [fullscreen, nativeWindow, toggle]);
 
   return { fullscreen, busy, error, toggle, dismissError: () => { setError(""); } };

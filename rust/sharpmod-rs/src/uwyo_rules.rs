@@ -53,7 +53,7 @@ const MONTH_ABBREVIATIONS: [&str; 12] = [
 /// least ``min_dp`` hPa apart with strictly decreasing pressure, always
 /// keeping the first and the topmost finite-pressure level.
 pub(crate) fn pressure_spaced_indices_core(pres: &[f64], min_dp: f64) -> Vec<usize> {
-    let mut keep: Vec<usize> = Vec::new();
+    let mut keep: Vec<usize> = Vec::with_capacity(pres.len().min(512));
     let mut last_p: Option<f64> = None;
     for (index, &value) in pres.iter().enumerate() {
         if !value.is_finite() {
@@ -87,6 +87,9 @@ fn uwyo_pressure_spaced_indices(
     pres: PyReadonlyArray1<'_, f64>,
     min_dp: f64,
 ) -> PyResult<Vec<usize>> {
+    if let Ok(slice) = pres.as_slice() {
+        return Ok(pressure_spaced_indices_core(slice, min_dp));
+    }
     let values: Vec<f64> = pres.as_array().iter().copied().collect();
     Ok(pressure_spaced_indices_core(&values, min_dp))
 }
@@ -257,9 +260,57 @@ pub(crate) fn python_casefold(text: &str) -> String {
     out
 }
 
+#[inline]
+fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    let Some((&first, rest)) = needle_lower.split_first() else {
+        return true;
+    };
+    let Some(limit) = haystack.len().checked_sub(needle_lower.len()) else {
+        return false;
+    };
+    let first = first.to_ascii_lowercase();
+    for i in 0..=limit {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i + 1..i + needle_lower.len()].eq_ignore_ascii_case(rest)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// The pure half of ``_looks_unavailable``: any one of the markers in a
 /// casefolded page means the station/time is not archived.
 pub(crate) fn looks_unavailable_core(text: &str) -> bool {
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        if bytes.len() < 5 {
+            return false;
+        }
+        const CHUNK: usize = 4096;
+        const OVERLAP: usize = 12; // max marker ("not available" = 13) - 1
+        const STEP: usize = CHUNK - OVERLAP;
+        let mut buf = [0u8; CHUNK];
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            let end = (offset + CHUNK).min(bytes.len());
+            let len = end - offset;
+            buf[..len].copy_from_slice(&bytes[offset..end]);
+            buf[..len].make_ascii_lowercase();
+            let lowered = std::str::from_utf8(&buf[..len]).expect("ASCII bytes remain valid UTF-8");
+            if UNAVAILABLE_MARKERS
+                .iter()
+                .any(|marker| lowered.contains(marker))
+            {
+                return true;
+            }
+            if end == bytes.len() {
+                break;
+            }
+            offset += STEP;
+        }
+        return false;
+    }
     let lowered = python_casefold(text);
     UNAVAILABLE_MARKERS
         .iter()
@@ -697,8 +748,10 @@ pub(crate) fn parse_metadata_core(lines: &[&str]) -> (Option<String>, String, f6
     let mut lon = f64::NAN;
 
     for line in lines {
+        if valid.is_some() && !loc.is_empty() && !lat.is_nan() {
+            break;
+        }
         let trimmed = line.trim();
-        let low = trimmed.to_lowercase();
 
         // Modern <H1> title with an embedded "HH UTC DD Mon YYYY" timestamp.
         if valid.is_none() && trimmed.starts_with("<H1>") && trimmed.contains(" UTC ") {
@@ -729,11 +782,19 @@ pub(crate) fn parse_metadata_core(lines: &[&str]) -> (Option<String>, String, f6
                 loc = before.trim().to_string();
             }
             if valid.is_none() {
-                let chars: Vec<char> = trimmed.chars().collect();
-                let window = python_slice_chars(&chars, -20, -5);
-                let window: String = window.iter().collect();
-                if let Some(stamp) = parse_h2_stamp(&window) {
-                    valid = Some(stamp);
+                if trimmed.is_ascii() {
+                    let window =
+                        &trimmed[trimmed.len().saturating_sub(20)..trimmed.len().saturating_sub(5)];
+                    if let Some(stamp) = parse_h2_stamp(window) {
+                        valid = Some(stamp);
+                    }
+                } else {
+                    let chars: Vec<char> = trimmed.chars().collect();
+                    let window = python_slice_chars(&chars, -20, -5);
+                    let window: String = window.iter().collect();
+                    if let Some(stamp) = parse_h2_stamp(&window) {
+                        valid = Some(stamp);
+                    }
                 }
             }
             continue;
@@ -742,29 +803,40 @@ pub(crate) fn parse_metadata_core(lines: &[&str]) -> (Option<String>, String, f6
         // Modern station-name subtitle.
         if loc.is_empty() && trimmed.starts_with("<H3>") && trimmed.ends_with("</H3>") {
             let name = trimmed[4..trimmed.len() - 5].trim();
-            if !name.to_lowercase().contains("station information") {
+            let is_station_info = if name.is_ascii() {
+                contains_ascii_ci(name.as_bytes(), b"station information")
+            } else {
+                name.to_lowercase().contains("station information")
+            };
+            if !is_station_info {
                 loc = name.to_string();
             }
             continue;
         }
 
-        // Modern "<I>Latitude: X Longitude: Y</I>" line (any markup prefix;
-        // the numbers are pulled out with the coordinate regex).
-        if low.contains("latitude") && low.contains("longitude") && lat.is_nan() {
-            if let Some((found_lat, found_lon)) = search_lat_lon(&low) {
-                lat = found_lat;
-                lon = found_lon;
-            }
-            continue;
-        }
+        if lat.is_nan()
+            && (!trimmed.is_ascii() || contains_ascii_ci(trimmed.as_bytes(), b"latitude"))
+        {
+            let low = trimmed.to_lowercase();
 
-        // Legacy "Station latitude:" line.
-        if low.contains("station latitude") && lat.is_nan() {
-            let token = trimmed.rsplit(':').next().unwrap_or("").trim();
-            if let Some(value) = python_float(token) {
-                lat = value;
+            // Modern "<I>Latitude: X Longitude: Y</I>" line (any markup prefix;
+            // the numbers are pulled out with the coordinate regex).
+            if low.contains("latitude") && low.contains("longitude") {
+                if let Some((found_lat, found_lon)) = search_lat_lon(&low) {
+                    lat = found_lat;
+                    lon = found_lon;
+                }
+                continue;
             }
-            continue;
+
+            // Legacy "Station latitude:" line.
+            if low.contains("station latitude") {
+                let token = trimmed.rsplit(':').next().unwrap_or("").trim();
+                if let Some(value) = python_float(token) {
+                    lat = value;
+                }
+                continue;
+            }
         }
     }
 
@@ -823,6 +895,24 @@ fn uwyo_clean_station_name(raw: Option<&str>) -> String {
 // Catalogue search (uwyo_catalog.search_stations)
 // ---------------------------------------------------------------------------
 
+#[inline]
+fn casefold_eq(entry: &str, lowered_query: &str) -> bool {
+    if entry.is_ascii() {
+        lowered_query.is_ascii() && entry.eq_ignore_ascii_case(lowered_query)
+    } else {
+        python_casefold(entry) == lowered_query
+    }
+}
+
+#[inline]
+fn casefold_contains(entry: &str, lowered_query: &str) -> bool {
+    if entry.is_ascii() {
+        lowered_query.is_ascii() && contains_ascii_ci(entry.as_bytes(), lowered_query.as_bytes())
+    } else {
+        python_casefold(entry).contains(lowered_query)
+    }
+}
+
 /// The pure half of ``search_stations`` over an ``(id, name)`` catalogue:
 /// an exact id wins alone, otherwise caseless substring matches sorted by
 /// id and sliced to ``limit``; the result holds the matched indices.
@@ -847,8 +937,7 @@ pub(crate) fn search_stations_core(
         .iter()
         .enumerate()
         .filter(|(_index, (identifier, name))| {
-            python_casefold(identifier).contains(&lowered)
-                || python_casefold(name).contains(&lowered)
+            casefold_contains(identifier, &lowered) || casefold_contains(name, &lowered)
         })
         .map(|(index, (identifier, _name))| (index, identifier.as_str()))
         .collect();
@@ -909,47 +998,68 @@ pub(crate) fn resolve_station_core(
 
     let lowered = python_casefold(trimmed);
 
-    // 2. Exact (case-insensitive) name match.
-    let exact_name: Vec<String> = stations
-        .iter()
-        .filter(|(_id, name)| python_casefold(name) == lowered)
-        .map(|(identifier, _name)| identifier.clone())
-        .collect();
-    if exact_name.len() > 1 {
-        let mut sorted = exact_name;
-        sorted.sort();
-        return (None, "multiple_name".to_string(), sorted);
+    // 2. Exact (case-insensitive) name match without cloning single/empty hits.
+    let mut exact_first: Option<&str> = None;
+    let mut exact_multi: Vec<&str> = Vec::new();
+    for (identifier, name) in stations {
+        if casefold_eq(name, &lowered) {
+            if !exact_multi.is_empty() {
+                exact_multi.push(identifier.as_str());
+            } else if let Some(first) = exact_first {
+                exact_multi.push(first);
+                exact_multi.push(identifier.as_str());
+            } else {
+                exact_first = Some(identifier.as_str());
+            }
+        }
     }
-    if exact_name.len() == 1 {
+    if !exact_multi.is_empty() {
+        exact_multi.sort_unstable();
+        return (
+            None,
+            "multiple_name".to_string(),
+            exact_multi.into_iter().map(str::to_string).collect(),
+        );
+    }
+    if let Some(first_id) = exact_first {
         let index = stations
             .iter()
-            .position(|(identifier, _name)| *identifier == exact_name[0])
+            .position(|(identifier, _name)| identifier == first_id)
             .unwrap_or(0);
         return (Some(index), "ok".to_string(), vec![]);
     }
 
     // 3. Substring match against ids and names.
-    let matches: Vec<String> = stations
-        .iter()
-        .filter(|(identifier, name)| {
-            python_casefold(identifier).contains(&lowered)
-                || python_casefold(name).contains(&lowered)
-        })
-        .map(|(identifier, _name)| identifier.clone())
-        .collect();
-    match matches.len() {
-        0 => (None, "not_found".to_string(), vec![]),
-        1 => {
+    let mut sub_first: Option<&str> = None;
+    let mut sub_multi: Vec<&str> = Vec::new();
+    for (identifier, name) in stations {
+        if casefold_contains(identifier, &lowered) || casefold_contains(name, &lowered) {
+            if !sub_multi.is_empty() {
+                sub_multi.push(identifier.as_str());
+            } else if let Some(first) = sub_first {
+                sub_multi.push(first);
+                sub_multi.push(identifier.as_str());
+            } else {
+                sub_first = Some(identifier.as_str());
+            }
+        }
+    }
+    if !sub_multi.is_empty() {
+        sub_multi.sort_unstable();
+        return (
+            None,
+            "multiple".to_string(),
+            sub_multi.into_iter().map(str::to_string).collect(),
+        );
+    }
+    match sub_first {
+        None => (None, "not_found".to_string(), vec![]),
+        Some(first_id) => {
             let index = stations
                 .iter()
-                .position(|(identifier, _name)| *identifier == matches[0])
+                .position(|(identifier, _name)| identifier == first_id)
                 .unwrap_or(0);
             (Some(index), "ok".to_string(), vec![])
-        }
-        _ => {
-            let mut sorted = matches;
-            sorted.sort();
-            (None, "multiple".to_string(), sorted)
         }
     }
 }
@@ -1406,5 +1516,79 @@ mod tests {
             python_casefold("STRASSE \u{00DF} \u{FB03}"),
             "strasse ss ffi"
         );
+    }
+
+    #[test]
+    fn fast_paths_preserve_unicode_metadata_early_exit_and_strided_arrays() {
+        assert!(looks_unavailable_core("page says \u{017F}orry"));
+        assert!(looks_unavailable_core("ERROR: iNvAlId station"));
+        assert!(!looks_unavailable_core(
+            "72357 OUN Norman, OK sounding valid"
+        ));
+        // Turkish dotless i (U+0131) lowercases to itself, not ASCII 'i', matching Python casefold.
+        assert!(!looks_unavailable_core("inval\u{0131}d"));
+
+        // Marker straddling the 4096-byte ASCII chunk boundary (bytes 4090..4103).
+        let mut boundary_page = "a".repeat(4090);
+        boundary_page.push_str("NOT AVAILABLE");
+        boundary_page.push_str(&"b".repeat(128));
+        assert!(looks_unavailable_core(&boundary_page));
+
+        // Early break on 2,500-line sounding matches full scan identically.
+        let mut lines: Vec<String> = vec![
+            "<H2>72357 OUN Norman Observations at 12Z 16 Dec 2026</H2>".to_string(),
+            "<H3>72357 Norman, OK</H3>".to_string(),
+            "<I>Latitude: 35.18 Longitude: -97.44</I>".to_string(),
+            "<PRE>PRES HGHT TEMP DWPT RELH MIXR DRCT SKNT THTA THTE THTV".to_string(),
+        ];
+        for i in 0..2500 {
+            lines.push(format!(
+                "{:.1} {} {:.1} {:.1}",
+                1000.0 - i as f64 * 0.3,
+                i * 10,
+                20.0,
+                15.0
+            ));
+        }
+        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (valid, loc, lat, lon) = parse_metadata_core(&line_refs);
+        assert_eq!(valid.as_deref(), Some("2026-12-16T12:00:00"));
+        assert_eq!(loc, "72357 OUN Norman");
+        assert!((lat - 35.18).abs() < 1e-12);
+        assert!((lon - (-97.44)).abs() < 1e-12);
+
+        // Short <H2></H2> edge cases do not underflow slices.
+        assert_eq!(
+            parse_metadata_core(&["<H2></H2>", "<H2>Observations at 00Z 01 Jan 2025</H2>"]).0,
+            Some("2025-01-01T00:00:00".to_string())
+        );
+
+        // Non-ASCII entry matched by ASCII query + ASCII entry matched by U+00DF.
+        let stations = vec![
+            ("10001".to_string(), "Stra\u{00DF}e Station".to_string()),
+            ("10002".to_string(), "Tasiilaq / Ammassalik".to_string()),
+        ];
+        assert_eq!(search_stations_core(&stations, "STRASSE", None), vec![0]);
+        assert_eq!(
+            search_stations_core(&stations, "\u{00DF}", None),
+            vec![0, 1]
+        );
+        assert_eq!(
+            resolve_station_core(&stations, Some("strasse station")),
+            (Some(0), "ok".to_string(), vec![])
+        );
+
+        // Non-contiguous slice via PyO3/numpy.
+        Python::initialize();
+        Python::attach(|py| {
+            let arr = numpy::PyArray1::from_vec(py, vec![1000.0, 999.0, 950.0, 999.0, 900.0]);
+            let strided = arr
+                .getattr("__getitem__")
+                .unwrap()
+                .call1((pyo3::types::PySlice::new(py, 0, 5, 2),))
+                .unwrap();
+            let ro: PyReadonlyArray1<'_, f64> = strided.extract().unwrap();
+            assert_eq!(uwyo_pressure_spaced_indices(ro, 60.0).unwrap(), vec![0, 2]);
+        });
     }
 }

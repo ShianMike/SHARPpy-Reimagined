@@ -22,7 +22,16 @@ const PTYPE_GROUP_LABELS = ["Rain", "Snow", "Freezing rain", "Mix"] as const;
  * spaced 10 units apart for precipitation rates (0.01–0.5) or 100 units apart
  * for reflectivity (dBZ, such as 5–50 dBZ).
  */
+const ptypeOffsetsCache = new WeakMap<Palette, readonly [number, number, number, number] | null>();
+
 function ptypeGroupOffsets(palette: Palette): readonly [number, number, number, number] | null {
+  if (ptypeOffsetsCache.has(palette)) return ptypeOffsetsCache.get(palette) ?? null;
+  const computed = computePtypeGroupOffsets(palette);
+  ptypeOffsetsCache.set(palette, computed);
+  return computed;
+}
+
+function computePtypeGroupOffsets(palette: Palette): readonly [number, number, number, number] | null {
   if (!palette.stepped) return null;
   const stops = palette.stops;
   if (stops.length !== PTYPE_GROUP_COUNT * PTYPE_STOPS_PER_GROUP) return null;
@@ -108,53 +117,129 @@ export function paletteRange(palette: Palette): PaletteRange {
 /** RGBA, LUT_SIZE entries over the palette's axis (np.linspace(low, high, 1024)). */
 export function buildLut(palette: Palette): Uint8Array {
   const { low, high } = paletteRange(palette);
-  const positions = palette.stops.map(([value]) => value);
-  const colours = palette.stops.map(([, colour]) => hexChannels(colour));
+  const stops = palette.stops;
+  const stopCount = stops.length;
+  const positions = new Float64Array(stopCount);
+  const stopR = new Int32Array(stopCount);
+  const stopG = new Int32Array(stopCount);
+  const stopB = new Int32Array(stopCount);
+  for (let i = 0; i < stopCount; i += 1) {
+    const stop = stops[i];
+    if (stop === undefined) continue;
+    positions[i] = stop[0];
+    const [r, g, b] = hexChannels(stop[1]);
+    stopR[i] = r;
+    stopG[i] = g;
+    stopB[i] = b;
+  }
+
   const lut = new Uint8Array(LUT_SIZE * 4);
+  const span = high - low;
+  const denom = LUT_SIZE - 1;
+  const stepped = palette.stepped;
+  let slot = 0;
+
   for (let i = 0; i < LUT_SIZE; i += 1) {
-    const value = low + ((high - low) * i) / (LUT_SIZE - 1);
+    const value = low + (span * i) / denom;
     // The highest stop at or below the value (searchsorted side="right", minus one).
-    let slot = 0;
-    while (slot + 1 < positions.length && (positions[slot + 1] ?? Infinity) <= value) {
+    while (slot + 1 < stopCount && (positions[slot + 1] ?? Infinity) <= value) {
       slot += 1;
     }
-    let colour = colours[slot] ?? [0, 0, 0];
-    const next = colours[slot + 1];
-    const from = positions[slot] ?? value;
-    const to = positions[slot + 1];
-    if (!palette.stepped && next !== undefined && to !== undefined && to > from) {
-      const t = (value - from) / (to - from);
-      // np.interp, then astype(uint8): truncation.
-      colour = [0, 1, 2].map((c) => Math.trunc((colour[c] ?? 0) + t * ((next[c] ?? 0) - (colour[c] ?? 0)))) as [number, number, number];
+    let r = stopR[slot] ?? 0;
+    let g = stopG[slot] ?? 0;
+    let b = stopB[slot] ?? 0;
+    if (!stepped && slot + 1 < stopCount) {
+      const from = positions[slot] ?? value;
+      const to = positions[slot + 1] ?? from;
+      if (to > from) {
+        const t = (value - from) / (to - from);
+        // np.interp, then astype(uint8): truncation.
+        r = Math.trunc(r + t * ((stopR[slot + 1] ?? 0) - r));
+        g = Math.trunc(g + t * ((stopG[slot + 1] ?? 0) - g));
+        b = Math.trunc(b + t * ((stopB[slot + 1] ?? 0) - b));
+      }
     }
-    lut.set([colour[0], colour[1], colour[2], 255], i * 4);
+    const o = i * 4;
+    lut[o] = r;
+    lut[o + 1] = g;
+    lut[o + 2] = b;
+    lut[o + 3] = 255;
   }
   return lut;
 }
 
 /** One packed RGBA colour per possible cell value of a frame; 0 is transparent. */
 export function cellColours(frame: Pick<FieldFrame, "scale" | "offset" | "nodata">, palette: Palette): Uint32Array {
-  // Matching Uint32 views preserve RGBA byte order on either endianness.
-  const lut = palette.stepped ? null : new Uint32Array(buildLut(palette).buffer);
-  const colours = new Uint32Array(Uint8Array.from(palette.stops.flatMap(([, colour]) => [...hexChannels(colour), 255])).buffer);
+  const { scale, offset, nodata } = frame;
   const { low, high } = paletteRange(palette);
   const span = high > low ? high - low : 1;
   const floor = palette.floor ?? low;
   const ceiling = palette.ceiling ?? Number.POSITIVE_INFINITY;
   const table = new Uint32Array(CELL_VALUES);
-  let band = 0;
-  for (let cell = 0; cell < CELL_VALUES; cell += 1) {
-    const value = cell * frame.scale + frame.offset;
-    if (cell === frame.nodata || value < floor || value > ceiling) {
-      continue;
+
+  let startCell = 0;
+  let endCell = CELL_VALUES - 1;
+  if (Number.isFinite(scale) && scale > 0 && Number.isFinite(offset)) {
+    // Binary-search the exact decoded value to avoid IEEE-754 inverse-bound drift.
+    let lo = 0;
+    let hi = CELL_VALUES;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (mid * scale + offset < floor) lo = mid + 1;
+      else hi = mid;
     }
-    if (lut === null) {
-      while (band + 1 < palette.stops.length && (palette.stops[band + 1]?.[0] ?? Infinity) <= value) band += 1;
+    startCell = lo;
+    if (ceiling < Number.POSITIVE_INFINITY) {
+      hi = CELL_VALUES;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (mid * scale + offset > ceiling) hi = mid;
+        else lo = mid + 1;
+      }
+      endCell = lo - 1;
+    }
+  }
+
+  if (palette.stepped) {
+    const stops = palette.stops;
+    const stopCount = stops.length;
+    const stopVals = new Float64Array(stopCount);
+    const coloursBytes = new Uint8Array(stopCount * 4);
+    for (let i = 0; i < stopCount; i += 1) {
+      const stop = stops[i];
+      const o = i * 4;
+      if (stop !== undefined) {
+        stopVals[i] = stop[0];
+        const [r, g, b] = hexChannels(stop[1]);
+        coloursBytes[o] = r;
+        coloursBytes[o + 1] = g;
+        coloursBytes[o + 2] = b;
+      }
+      coloursBytes[o + 3] = 255;
+    }
+    const colours = new Uint32Array(coloursBytes.buffer);
+    let band = 0;
+    for (let cell = startCell; cell <= endCell; cell += 1) {
+      const value = cell * scale + offset;
+      if (value < floor || value > ceiling) continue;
+      while (band + 1 < stopCount && (stopVals[band + 1] ?? Infinity) <= value) band += 1;
       table[cell] = colours[band] ?? 0;
-    } else {
-      const slot = Math.trunc(Math.min(1, Math.max(0, (value - low) / span)) * (LUT_SIZE - 1));
-      table[cell] = lut[slot] ?? 0;
     }
+  } else {
+    // Matching Uint32 views preserve RGBA byte order on either endianness.
+    const lut = new Uint32Array(buildLut(palette).buffer);
+    const maxSlot = LUT_SIZE - 1;
+    for (let cell = startCell; cell <= endCell; cell += 1) {
+      const value = cell * scale + offset;
+      if (value < floor || value > ceiling) continue;
+      const normalized = (value - low) / span;
+      const clamped = normalized <= 0 ? 0 : normalized >= 1 ? 1 : normalized;
+      table[cell] = lut[Math.trunc(clamped * maxSlot)] ?? 0;
+    }
+  }
+
+  if (nodata >= 0 && nodata < CELL_VALUES) {
+    table[nodata] = 0;
   }
   return table;
 }
@@ -162,11 +247,12 @@ export function cellColours(frame: Pick<FieldFrame, "scale" | "offset" | "nodata
 /** The frame as RGBA pixels, row 0 at the north edge (ImageData order). */
 export function colourize(frame: FieldFrame, palette: Palette): Uint8ClampedArray<ArrayBuffer> {
   const table = cellColours(frame, palette);
-  const out = new Uint8ClampedArray(frame.cells.length * 4);
+  const { cells, nodata } = frame;
+  const len = cells.length;
+  const out = new Uint8ClampedArray(len * 4);
   const pixels = new Uint32Array(out.buffer);
-  const { cells } = frame;
-  for (let i = 0; i < cells.length; i += 1) {
-    pixels[i] = table[cells[i] ?? frame.nodata] ?? 0;
+  for (let i = 0; i < len; i += 1) {
+    pixels[i] = table[cells[i] ?? nodata] ?? 0;
   }
   return out;
 }

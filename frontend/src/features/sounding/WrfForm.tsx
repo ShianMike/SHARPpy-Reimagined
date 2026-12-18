@@ -20,8 +20,8 @@ export function WrfForm(): ReactNode {
     mutationFn: () => client.inspectWrf(path.trim()),
     onSuccess: (file) => {
       setTime(file.times[0] ?? "");
-      setLatitude(String(file.latitude));
-      setLongitude(String(file.longitude));
+      setLatitude(String(Number(file.latitude.toFixed(6))));
+      setLongitude(String(Number(file.longitude.toFixed(6))));
     },
   });
   const lat = parseCoordinate(latitude, 90);

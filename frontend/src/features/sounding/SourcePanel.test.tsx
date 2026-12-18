@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it } from "vitest";
 import { createTransport } from "../../lib/backend/fixtureTransport";
@@ -45,4 +45,21 @@ it("chooses launch hours in a compact popup and restores focus without losing so
   await user.click(screen.getByRole("button", { name: "Close launch picker" }));
   expect(document.activeElement).toBe(trigger);
   expect(useSoundingStore.getState().observed.hour).toBe(3);
+});
+
+it("keeps pending observed status fixed to submitted request when inputs change mid-fetch", async () => {
+  const base = createTransport();
+  let finish!: (value: unknown) => void;
+  useSoundingStore.getState().setObserved({ stationId: "72357", date: "2026-10-04", hour: 12, provider: "iem" });
+  renderWithBackend(<SourcePanel />, {
+    ...base,
+    call: (command, args) => command === "open_sounding" ? new Promise((resolve) => { finish = resolve; }) : base.call(command, args),
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Open sounding" }));
+  const status = await screen.findByRole("status");
+  expect(status.textContent).toContain("Fetching 72357");
+  await userEvent.clear(screen.getByRole("textbox", { name: "Station" }));
+  expect(status.textContent).toContain("Fetching 72357");
+  finish(await base.call("open_sounding", { request: { kind: "observed", stationId: "72357", time: "2026-10-04T12:00:00Z", provider: "iem" } }));
+  await waitFor(() => { expect(useSoundingStore.getState().activeId).not.toBeNull(); });
 });

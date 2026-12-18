@@ -3321,7 +3321,7 @@ dependencies = [
 
 [[package]]
 name = "sharpmod-weather"
-version = "3.11.4"
+version = "3.11.5"
 dependencies = [
  "base64 0.22.1",
  "base64-simd",
@@ -3344,7 +3344,7 @@ dependencies = [
 
 [[package]]
 name = "sharppy-reimagined"
-version = "3.11.4"
+version = "3.11.5"
 dependencies = [
  "base64 0.22.1",
  "base64-simd",

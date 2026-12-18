@@ -43,6 +43,36 @@ fn official_dx_scan_preserves_angles_calibration_and_masks() {
     assert!(sweep.radials.iter().all(|ray| ray.values.len() == 128));
 }
 
+fn build_dx_with_body(body: &[u8]) -> Vec<u8> {
+    let header_end = ESSEN.iter().position(|byte| *byte == 3).unwrap();
+    let mut start = header_end + 1;
+    while ESSEN[start] == 3 {
+        start += 1;
+    }
+    let prefix_str = std::str::from_utf8(&ESSEN[..header_end]).unwrap();
+    let (before_by, rest_after_by) = prefix_str.split_once("BY").unwrap();
+    let (_, after_vs) = rest_after_by.split_once("VS").unwrap();
+    let etx_len = start - header_end;
+    let base_len = before_by.len() + 2 + after_vs.len() + 2 + etx_len + body.len();
+    let mut digits = base_len.to_string().len();
+    let total_len = loop {
+        let candidate = base_len + digits;
+        let new_digits = candidate.to_string().len();
+        if new_digits == digits {
+            break candidate;
+        }
+        digits = new_digits;
+    };
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(before_by.as_bytes());
+    out.extend_from_slice(format!("BY{total_len}VS").as_bytes());
+    out.extend_from_slice(after_vs.as_bytes());
+    out.extend_from_slice(&ESSEN[header_end..start]);
+    out.extend_from_slice(body);
+    assert_eq!(out.len(), total_len);
+    out
+}
+
 #[test]
 fn rejects_wrong_station_truncated_files_and_oversized_runs() {
     let other = crate::radar_sites::sites()
@@ -60,6 +90,81 @@ fn rejects_wrong_station_truncated_files_and_oversized_runs() {
     // First ray, after marker, azimuth, elevation and its first gate.
     bad[start + 8..start + 10].copy_from_slice(&0x1081_u16.to_le_bytes());
     assert!(decode::decode(&bad, site()).is_err());
+
+    // Invalid calendar date in DX header must preserve exact error message.
+    let mut bad_date = ESSEN.to_vec();
+    bad_date[13..15].copy_from_slice(b"02");
+    bad_date[2..4].copy_from_slice(b"30");
+    assert_eq!(
+        decode::decode(&bad_date, site()).unwrap_err(),
+        "Invalid DWD scan time"
+    );
+
+    // Missing first ray marker.
+    let no_first_ray = build_dx_with_body(&[0u8; 6]);
+    assert_eq!(
+        decode::decode(&no_first_ray, site()).unwrap_err(),
+        "DWD scan has no first ray"
+    );
+
+    // Truncated 2-word ray header.
+    let mut two_word_ray = Vec::with_capacity(4);
+    two_word_ray.extend_from_slice(&0x2000_u16.to_le_bytes());
+    two_word_ray.extend_from_slice(&0_u16.to_le_bytes());
+    let trunc_ray = build_dx_with_body(&two_word_ray);
+    assert_eq!(
+        decode::decode(&trunc_ray, site()).unwrap_err(),
+        "Truncated DWD ray header"
+    );
+
+    // 721 rays exceed the DWD stack buffer limit and fail with "Invalid DWD ray count".
+    let mut body = Vec::with_capacity(721 * 6);
+    for _ in 0..721 {
+        body.extend_from_slice(&0x2000_u16.to_le_bytes());
+        body.extend_from_slice(&0_u16.to_le_bytes());
+        body.extend_from_slice(&7_u16.to_le_bytes());
+    }
+    let excess = build_dx_with_body(&body);
+    assert_eq!(
+        decode::decode(&excess, site()).unwrap_err(),
+        "Invalid DWD ray count"
+    );
+}
+
+#[test]
+fn accepts_720_rays_and_sorts_dedups_wrapped_azimuths() {
+    let mut max_body = Vec::with_capacity(720 * 8);
+    for i in 0..720u16 {
+        max_body.extend_from_slice(&0x2000_u16.to_le_bytes());
+        max_body.extend_from_slice(&(i * 5).to_le_bytes());
+        max_body.extend_from_slice(&7_u16.to_le_bytes());
+        max_body.extend_from_slice(&0x1080_u16.to_le_bytes());
+    }
+    let exact_720 = build_dx_with_body(&max_body);
+    assert_eq!(
+        decode::decode(&exact_720, site()).unwrap().radials.len(),
+        720
+    );
+
+    // Out-of-order azimuths with 360.0 -> 0.0 wrap and duplicate 0.0° ray.
+    let mut sort_body = Vec::with_capacity(4 * 10);
+    for (az, el, gate_word) in [
+        (1800_u16, 7_u16, 0x1001_u16),
+        (3600_u16, 8_u16, 0x0043_u16),
+        (0_u16, 12_u16, 0x0055_u16),
+        (900_u16, 5_u16, 0x002d_u16),
+    ] {
+        sort_body.extend_from_slice(&0x2000_u16.to_le_bytes());
+        sort_body.extend_from_slice(&az.to_le_bytes());
+        sort_body.extend_from_slice(&el.to_le_bytes());
+        sort_body.extend_from_slice(&gate_word.to_le_bytes());
+        sort_body.extend_from_slice(&(0x1000_u16 | 127).to_le_bytes());
+    }
+    let sweep = decode::decode(&build_dx_with_body(&sort_body), site()).unwrap();
+    let azimuths: Vec<f64> = sweep.radials.iter().map(|r| r.azimuth).collect();
+    assert_eq!(azimuths, vec![0.0, 90.0, 180.0]);
+    assert_eq!(sweep.radials[0].elevation_angle, Some(0.8));
+    assert_eq!(sweep.elevation_angle, 0.5);
 }
 
 #[test]
@@ -80,9 +185,13 @@ fn clutter_flag_is_not_presented_as_a_measurement() {
 fn listing_uses_exact_station_filenames_and_utc_times() {
     let html = br#"<a href="raa00-dx_10410-2611090255-ess---bin">x</a>
         <a href="raa00-dx_10410-latest-ess---bin">latest</a>
+        <a href="raa00-dx_10410-261-ess---bin">short stamp</a>
+        <a href="raa00-dx_10410-261109025512-ess---bin">long stamp</a>
+        <a href="raa00-dx_10410-2602300300-ess---bin">impossible calendar date</a>
         <a href="../raa00-dx_10410-2611090300-ess---bin">unsafe</a>
         <a href="raa00-dx_10132-2611090300-boo---bin">other station</a>
-        <a href="raa00-dx_10410-2611090300-ess---bin">x</a>"#;
+        <!-- note href=" --><a href="raa00-dx_10410-2611090300-ess---bin">x</a>
+        <a href="raa00-dx_10410-2611090255-ess---bin">duplicate</a>"#;
     let scans = parse_listing(html, "10410", "ess");
     assert_eq!(scans.len(), 2);
     assert_eq!(scans[0].0, instant("2026-11-09T02:55:00Z"));

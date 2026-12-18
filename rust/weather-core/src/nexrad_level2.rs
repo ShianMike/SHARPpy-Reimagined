@@ -18,7 +18,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
-use time::{format_description::well_known::Rfc3339, Date, OffsetDateTime, PrimitiveDateTime};
+use time::{format_description::well_known::Rfc3339, Date, OffsetDateTime};
 
 const BASE: &str = "https://unidata-nexrad-level2.s3.amazonaws.com";
 const LIST_LIMIT: usize = 512 * 1024;
@@ -73,17 +73,13 @@ pub fn client() -> &'static RadarClient {
 impl Default for RadarClient {
     fn default() -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let timeout = std::env::var("SHARPMOD_REMOTE_TIMEOUT")
-            .ok()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or(30.0)
-            .max(45.0);
+        let timeout =
+            crate::http::remote_timeout(Duration::from_secs(30)).max(Duration::from_secs(45));
         Self {
             client: reqwest::Client::builder()
                 .user_agent("SHARPpy-Reimagined")
                 .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs_f64(timeout))
+                .timeout(timeout)
                 .build()
                 .map_err(|error| error.to_string()),
             listings: Mutex::new(VecDeque::new()),
@@ -556,55 +552,51 @@ pub(crate) fn parse_listing(
         return Err("Level II listing exceeded the byte budget".into());
     }
     let text = String::from_utf8_lossy(payload);
-    let upper = text.to_ascii_uppercase();
-    if upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY") {
+    if crate::radar_time::has_xml_unsafe_decl(text.as_ref(), true) {
         return Err("Level II returned an unsafe volume listing".into());
     }
     if !text.contains("<ListBucketResult") || !text.contains("<IsTruncated>false</IsTruncated>") {
         return Err("Level II returned an invalid volume listing".into());
     }
-    let stamp_fmt =
-        time::format_description::parse_borrowed::<2>("[year][month][day]_[hour][minute][second]")
-            .expect("static Level II listing timestamp format");
     let key_prefix = format!("{prefix}{site_id}");
-    let mut scans = Vec::new();
+    let mut scans = Vec::with_capacity(64);
     for chunk in text.split("<Contents>").skip(1) {
         let Some((body, _)) = chunk.split_once("</Contents>") else {
             return Err("Level II returned an invalid volume listing".into());
         };
-        let Some(key) = xml_tag(body, "Key") else {
+        let Some(key) = xml_tag(body, "<Key>", "</Key>") else {
             continue;
         };
         let Some(suffix) = key.strip_prefix(&key_prefix) else {
             continue;
         };
         if suffix.len() != 19
-            || !suffix.as_bytes()[..8].iter().all(u8::is_ascii_digit)
-            || suffix.as_bytes()[8] != b'_'
-            || !suffix.as_bytes()[9..15].iter().all(u8::is_ascii_digit)
             || &suffix.as_bytes()[15..17] != b"_V"
             || !suffix.as_bytes()[17..19].iter().all(u8::is_ascii_digit)
         {
             continue;
         }
-        let Ok(parsed) = PrimitiveDateTime::parse(&suffix[..15], &stamp_fmt) else {
+        let Some(parsed) = crate::radar_time::parse_ymdhms_bytes(&suffix.as_bytes()[..15], true)
+        else {
             continue;
         };
-        let Ok(size) = xml_tag(body, "Size").unwrap_or("0").trim().parse::<usize>() else {
+        let Ok(size) = xml_tag(body, "<Size>", "</Size>")
+            .unwrap_or("0")
+            .trim()
+            .parse::<usize>()
+        else {
             return Err("Level II returned an invalid volume listing".into());
         };
         if size > 0 && size <= MAX_FILE_BYTES {
-            scans.push((parsed.assume_utc(), key.to_owned(), size));
+            scans.push((parsed, key.to_owned(), size));
         }
     }
     Ok(scans)
 }
 
-fn xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let (_, rest) = xml.split_once(&open)?;
-    let (value, _) = rest.split_once(&close)?;
+fn xml_tag<'a>(xml: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let (_, rest) = xml.split_once(open)?;
+    let (value, _) = rest.split_once(close)?;
     Some(value)
 }
 

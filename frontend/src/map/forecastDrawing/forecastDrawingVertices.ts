@@ -2,6 +2,7 @@ import { Marker, type Map as MapLibreMap } from "maplibre-gl";
 import { useForecastDrawingStore } from "../../stores/forecastDrawingStore";
 import { MAX_FORECAST_VERTICES, type ForecastPoint } from "../../types/forecastDrawing";
 import { wrapLongitude } from "../box/boxGeometry";
+import { forecastMapPoint } from "./forecastDrawingCoordinates";
 import styles from "./forecastDrawingRuntime.module.css";
 
 const ARROW_STEPS: Readonly<Record<string, ForecastPoint>> = {
@@ -115,7 +116,10 @@ export function forecastDrawingVertices(map: MapLibreMap): (points: readonly For
           event.stopPropagation();
           const { x, y } = map.project(handle.getLngLat());
           const step = event.shiftKey ? 10 : 1;
-          handle.setLngLat(map.unproject([x + direction[0] * step, y + direction[1] * step]));
+          const target = { x: x + direction[0] * step, y: y + direction[1] * step };
+          const next = forecastMapPoint(map, target, map.unproject([target.x, target.y]));
+          if (next === null) return;
+          handle.setLngLat([...next]);
           move();
         });
       }

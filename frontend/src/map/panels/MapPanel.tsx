@@ -12,7 +12,7 @@ import { useGraphicsStore } from "../../stores/graphicsStore";
 import { useAppStore } from "../../stores/appStore";
 import { useBoxSoundingStore } from "../../stores/boxSoundingStore";
 import { useForecastDrawingStore } from "../../stores/forecastDrawingStore";
-import { boxBetween } from "../box/boxGeometry";
+import { boxBetween, wrapLongitude } from "../box/boxGeometry";
 import { mapProjection, panelLayers, panelWeather, useMapStore, type PanelLayout } from "../../stores/mapStore";
 import { RadarScale } from "../../features/tracking/RadarScale";
 import { useMapCatalog, usePanelRadar } from "../mapQueries";
@@ -108,7 +108,7 @@ function PanelChip({ panel, layout, field, mapTools }: { panel: number; layout: 
               {body}
             </button>
           </Surface>
-          {field.product !== null && context?.fieldsAvailable === true
+          {field.product !== null && (comparison !== null || context?.fieldsAvailable === true)
             ? <Surface elevation="chrome" className={styles.toggleSurface}><ModelLayerButton panel={panel} field={field} className={styles.layerToggle} hintSide="right" /></Surface>
             : null}
         </div>
@@ -217,11 +217,12 @@ export function MapPanel({ panel, layout, onRuntime, mapTools }: MapPanelProps):
             }
             return;
           }
+          const lng = wrapLongitude(center.lng), lat = center.lat;
           if (useBoxSoundingStore.getState().mode === "box") {
-            useBoxSoundingStore.getState().commit(boxBetween([center.lng - 0.025, center.lat - 0.025], [center.lng + 0.025, center.lat + 0.025]));
+            useBoxSoundingStore.getState().commit(boxBetween([lng - 0.025, lat - 0.025], [lng + 0.025, lat + 0.025]));
             return;
           }
-          useAppStore.getState().selectPoint({ latitude: center.lat, longitude: center.lng });
+          useAppStore.getState().selectPoint({ latitude: lat, longitude: lng });
         }}
         onFocus={() => {
           // Clicking or tabbing into a panel makes it the one the layer panel edits.

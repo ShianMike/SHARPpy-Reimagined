@@ -9,6 +9,8 @@ vi.mock("./maplibreWorker", () => ({}));
 vi.mock("maplibre-gl", () => ({ Map: class {
   private center = { lng: -97, lat: 35 };
   private zoom = 4;
+  keyboard = { disableRotation: vi.fn() };
+  touchZoomRotate = { disableRotation: vi.fn() };
   setPadding() {}
   getCenter() { return this.center; }
   getZoom() { return this.zoom; }
@@ -164,4 +166,21 @@ it("clears a removed spotter tooltip for its own panel while preserving other in
     runtime.setScene({ spotterPositions: [] });
     expect(useHoverStore.getState().report).toBe(stormReport);
   } finally { runtime.dispose(); other.dispose(); }
+});
+
+it("disables map rotation handlers and wraps multi-world longitudes when saving camera snapshots", () => {
+  const runtime = new MapRuntime(document.createElement("div"));
+  try {
+    const map = runtime.map as unknown as {
+      keyboard: { disableRotation: ReturnType<typeof vi.fn> };
+      touchZoomRotate: { disableRotation: ReturnType<typeof vi.fn> };
+      jumpTo: (options: { center: [number, number]; zoom: number }) => void;
+    };
+    expect(map.keyboard.disableRotation).toHaveBeenCalledOnce();
+    expect(map.touchZoomRotate.disableRotation).toHaveBeenCalledOnce();
+    map.jumpTo({ center: [265, 35], zoom: 5 });
+    runtime.moveEnded();
+    runtime.dispose();
+    expect(useMapStore.getState().cameraSnapshot).toEqual({ center: [-95, 35], zoom: 5 });
+  } finally { runtime.dispose(); }
 });

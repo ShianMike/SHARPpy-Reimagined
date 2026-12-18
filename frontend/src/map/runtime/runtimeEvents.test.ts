@@ -9,10 +9,14 @@ import { createPanelOverlay, wireOverlayEvents, type RuntimeEventTarget } from "
 import { NO_WATCH } from "./runtimeWiring";
 import type { CanvasTokens } from "../canvasTokens";
 
-const overlayCallbacks = vi.hoisted(() => ({ click: undefined as ((info: import("@deck.gl/core").PickingInfo) => void) | undefined }));
-vi.mock("./overlay", () => ({ createOverlay: (_options: unknown, callbacks: { onClick: typeof overlayCallbacks.click }) => {
+const overlayCallbacks = vi.hoisted(() => ({
+  click: undefined as ((info: import("@deck.gl/core").PickingInfo) => void) | undefined,
+  hover: undefined as ((info: import("@deck.gl/core").PickingInfo) => void) | undefined,
+}));
+vi.mock("./overlay", () => ({ createOverlay: (_options: unknown, callbacks: { onClick: typeof overlayCallbacks.click; onHover: typeof overlayCallbacks.hover }) => {
   overlayCallbacks.click = callbacks.onClick;
-  return {};
+  overlayCallbacks.hover = callbacks.onHover;
+  return { getCanvas: () => null };
 } }));
 
 afterEach(() => { vi.unstubAllGlobals(); useHoverStore.setState(useHoverStore.getInitialState(), true); useMapStore.setState(useMapStore.getInitialState(), true); });
@@ -113,5 +117,34 @@ it("coalesces map movement into one atomic pick, selects points without a pick, 
     expect(handlers.size).toBe(0);
   } finally {
     stop(); unsubscribe(); useAppStore.setState(saved, true);
+  }
+});
+
+it("wraps separate-overlay coordinates, clears hover off-canvas, and strips off-globe sky hits", () => {
+  const saved = useAppStore.getState();
+  const map = {
+    project: () => ({ x: 999, y: 999 }),
+    getCanvas: () => document.createElement("canvas"),
+    getStyle: () => ({ sources: {} }),
+    on: vi.fn(),
+    off: vi.fn(),
+    isStyleLoaded: () => true,
+  } as unknown as MapLibreMap;
+  const target: RuntimeEventTarget = { panel: 0, container: document.createElement("div"), primary: true, watch: NO_WATCH,
+    errors: [], dragging: false, overlayReady: true, live: (fn) => fn, styleLoaded: vi.fn(), runtimeError: vi.fn(), map };
+  try {
+    useMapStore.setState({ view: "map", projection: "mercator" });
+    createPanelOverlay({ lengths: { pickingRadius: 6 } } as CanvasTokens, 1, target);
+    overlayCallbacks.hover?.({ x: 12, y: 24, coordinate: [263, 35] } as import("@deck.gl/core").PickingInfo);
+    expect(useHoverStore.getState().pointer).toEqual({ panel: 0, longitude: -97, latitude: 35, x: 12, y: 24 });
+    overlayCallbacks.hover?.({ x: -1, y: 24, coordinate: [-97, 35] } as import("@deck.gl/core").PickingInfo);
+    expect(useHoverStore.getState().pointer).toBeNull();
+    useMapStore.setState({ view: "map", projection: "globe" });
+    overlayCallbacks.hover?.({ x: 12, y: 24, coordinate: [-97, 35] } as import("@deck.gl/core").PickingInfo);
+    expect(useHoverStore.getState().pointer).toBeNull();
+    overlayCallbacks.click?.({ x: 12, y: 24, coordinate: [-97, 35] } as import("@deck.gl/core").PickingInfo);
+    expect(useAppStore.getState().selectedPoint).toBeNull();
+  } finally {
+    useAppStore.setState(saved, true);
   }
 });

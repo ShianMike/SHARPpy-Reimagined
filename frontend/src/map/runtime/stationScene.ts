@@ -19,11 +19,11 @@ import type { CanvasTokens } from "../canvasTokens";
 import { declutter } from "../labels/declutter";
 import { declutterCellFor, equivalentSpan, labelTierFor, longitudeSpan } from "../labels/labelPolicy";
 import { selectPlaceLabels } from "../labels/placeLabels";
-import { selectSurfaceDetails, SURFACE_DETAIL_MIN_ZOOM } from "../labels/surfacePlotLayout";
+import { projectMapPoint, selectSurfaceDetails, SURFACE_DETAIL_MIN_ZOOM } from "../labels/surfacePlotLayout";
 import { LAYER_REGISTRY } from "../layers/descriptors";
 import { forecastDrawingLayers } from "../forecastDrawing/forecastDrawingLayers";
 import { buildDeckLayers, layerInView, NO_SCENE_DATA, type LabelSelection, type LayerBuildContext, type LayerId, type LayerState, type SceneData } from "../layers/registry";
-import { SURFACE_LAYER_ID, SURFACE_MARKERS_LAYER_ID } from "../layers/SurfacePlotLayer";
+import { SURFACE_LAYER_ID, SURFACE_MARKERS_LAYER_ID, withGlobeHorizon } from "../layers/SurfacePlotLayer";
 import { selectWindBarbs, type WindBarb } from "../layers/WindBarbLayer";
 import { radarSiteCode } from "../panelRadar";
 import type { WindBarbGrid } from "../../types/map";
@@ -160,7 +160,9 @@ export class StationScene {
     const span = equivalentSpan(longitudeSpan(bounds.getWest(), bounds.getEast()), viewport.width, window.innerWidth);
     this.span = span;
     const tier = labelTierFor(profile, span);
-    const project = (lon: number, lat: number) => map.project([lon, lat]);
+    const state = useMapStore.getState();
+    const globe = mapProjection(state) === "globe";
+    const project = (lon: number, lat: number) => projectMapPoint(map, lon, lat, globe) ?? { x: Number.NaN, y: Number.NaN };
     const wind = this.data.contours?.wind ?? null;
     const zoom = map.getZoom();
     const view = [bounds.getWest(), bounds.getEast(), bounds.getSouth(), bounds.getNorth(), viewport.width, viewport.height,
@@ -170,12 +172,10 @@ export class StationScene {
       this.windView = view;
       this.windBarbs = wind === null ? [] : selectWindBarbs(wind, map, profile === "low" ? 88 : 64);
     }
-    const state = useMapStore.getState();
     const layers = panelLayers(state, this.panel);
     const weather = panelWeather(state, this.panel);
-    const globe = mapProjection(state) === "globe";
     const plots = this.data.surfacePlots;
-    const globeCenter = globe && plots !== null && zoom >= SURFACE_DETAIL_MIN_ZOOM ? map.getCenter() : null;
+    const globeCenter = globe ? map.getCenter() : null;
     const radarId = weather.radarScope === "site" ? weather.radarSite ?? this.data.selectedRadarSite ?? null : null;
     const labelView = [view, window.innerWidth, state.view, globe, globeCenter?.lng, globeCenter?.lat, useAppStore.getState().selectedStationId,
       layers.stations.visible, layers["station-labels"].visible, layers["place-labels"].visible, weather.radarScope, this.data.selectedRadarSite, radarId].join();
@@ -277,10 +277,11 @@ export class StationScene {
       mapState.layerOrder,
     );
     if (drawing) built.push(...forecastDrawingLayers(this.tokens, outlookLabelLayout));
-    // Globe geometry can slice through screen-facing labels and icons at ground level.
+    // Globe geometry can slice through screen-facing marks and hide far-side features unless clipped at the horizon.
     const rendered = mapProjection(mapState) === "globe"
-      ? built.map((layer): Layer => layer instanceof TextLayer || layer instanceof IconLayer || layer.id === SURFACE_MARKERS_LAYER_ID
-        ? layer.clone({ parameters: { cullMode: "none", depthCompare: "always", depthWriteEnabled: false } }) as Layer : layer) : built;
+      ? built.map((layer): Layer => layer instanceof TextLayer || layer instanceof IconLayer
+        || layer.id === SURFACE_MARKERS_LAYER_ID || layer.id === "stations" || layer.id === "stations-selected"
+        ? withGlobeHorizon(layer) : layer) : built;
     this.overlay.setProps({ layers: rendered });
     this.shownLayerIds = built.filter((layer) => layer.props.visible).map((layer) => layer.id);
     this.renderedLayers = rendered;

@@ -8,6 +8,10 @@ export const CONUS_BOUNDS: [[number, number], [number, number]] = [
   [-125.0, 24.0],
   [-66.5, 50.0],
 ];
+export const DEFAULT_CAMERA_CENTER: [number, number] = [
+  (CONUS_BOUNDS[0][0] + CONUS_BOUNDS[1][0]) / 2,
+  (CONUS_BOUNDS[0][1] + CONUS_BOUNDS[1][1]) / 2,
+];
 
 export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 9;

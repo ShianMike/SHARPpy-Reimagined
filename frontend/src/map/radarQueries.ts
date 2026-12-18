@@ -4,6 +4,7 @@ import { BASE_QUERY_OPTIONS, mapKeys, RADAR_HISTORY_STALE_MS } from "../lib/back
 import { useLiveTrackingStore } from "../stores/liveTrackingStore";
 import { panelWeather, useMapStore } from "../stores/mapStore";
 import type { RadarFrame, RadarSiteCatalog, RadarSiteFrame, RadarTilt } from "../types/map";
+import { DEFAULT_CAMERA_CENTER } from "./runtime/camera";
 import { nearestRadarSite } from "./nearestSite";
 import { panelRadar } from "./panelRadar";
 
@@ -53,7 +54,8 @@ export function usePanelRadar(panel?: number) {
   const weather = useMapStore((state) => panelWeather(state, panel));
   const camera = useMapStore((state) => state.cameraSnapshot);
   const sites = useRadarSites(true).data?.sites;
-  return panelRadar(weather, nearestRadarSite(sites ?? [], camera?.center[1] ?? 0, camera?.center[0] ?? 0), sites);
+  const [lng, lat] = camera?.center ?? DEFAULT_CAMERA_CENTER;
+  return panelRadar(weather, nearestRadarSite(sites ?? [], lat, lng), sites);
 }
 
 /** Key the frame by site so panning never refetches a pinned antenna. */

@@ -8,7 +8,8 @@ import type { PickingInfo } from "@deck.gl/core";
 import { MARKS, markOnce } from "../../lib/metrics";
 import { useGraphicsStore } from "../../stores/graphicsStore";
 import { useBoxSoundingStore } from "../../stores/boxSoundingStore";
-import { panelLayers, useMapStore } from "../../stores/mapStore";
+import { mapProjection, panelLayers, useMapStore } from "../../stores/mapStore";
+import { wrapLongitude } from "../box/boxGeometry";
 import type { CanvasTokens } from "../canvasTokens";
 import { useHoverStore } from "../hover/hoverStore";
 import { attachMapEvents } from "./mapEvents";
@@ -94,6 +95,24 @@ export function wireMapEvents(map: MapLibreMap, target: RuntimeEventTarget): voi
   });
 }
 
+function normalizeOverlayPick(map: MapLibreMap | null | undefined, info: PickingInfo): PickingInfo {
+  const at = info.coordinate;
+  if (at === undefined) return info;
+  const lon = wrapLongitude(at[0] ?? Number.NaN), lat = at[1] ?? Number.NaN;
+  const stripCoordinate = (): PickingInfo => {
+    const stripped: PickingInfo = { ...info };
+    delete stripped.coordinate;
+    return stripped;
+  };
+  if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90) return stripCoordinate();
+  if (map != null && mapProjection(useMapStore.getState()) === "globe" && typeof map.project === "function") {
+    const projected = map.project([lon, lat]);
+    if (Math.abs(lat) >= 90 || !Number.isFinite(projected.x) || !Number.isFinite(projected.y)
+      || Math.hypot(projected.x - info.x, projected.y - info.y) > 2) return stripCoordinate();
+  }
+  return { ...info, coordinate: [lon, lat] };
+}
+
 export function createPanelOverlay(tokens: CanvasTokens, pixelRatio: number, target: RuntimeEventTarget): MapLibreOverlay {
   const live = target.live.bind(target);
   const captures = new Set<() => void>();
@@ -102,11 +121,11 @@ export function createPanelOverlay(tokens: CanvasTokens, pixelRatio: number, tar
     { pickingRadius: tokens.lengths.pickingRadius, useDevicePixels: pixelRatio },
     {
       onHover: live((info) => {
-        if (!target.dragging && (useMapStore.getState().view === "live" || useBoxSoundingStore.getState().mode === "point")) {
-          hoverFromPick(info, target.panel, origin.current());
-        }
+        if (target.dragging || (useMapStore.getState().view !== "live" && useBoxSoundingStore.getState().mode !== "point")) return;
+        if (info.x < 0 || info.y < 0) { useHoverStore.getState().clear(true); return; }
+        hoverFromPick(normalizeOverlayPick(target.map, info), target.panel, origin.current());
       }),
-      onClick: live((info) => { clickFromPick(info, target.panel, origin.current()); }),
+      onClick: live((info) => { clickFromPick(normalizeOverlayPick(target.map, info), target.panel, origin.current()); }),
       onAfterRender: live(() => {
         target.overlayReady = true;
         target.watch.afterRender();
@@ -120,8 +139,13 @@ export function createPanelOverlay(tokens: CanvasTokens, pixelRatio: number, tar
       }),
     },
   );
+  let clearHover: (() => void) | null = null;
   if (target.map !== undefined && target.map !== null) {
     const map = target.map;
+    if (typeof map.on === "function") {
+      clearHover = live(() => { useHoverStore.getState().clear(); });
+      map.on("movestart", clearHover);
+    }
     const onOverlayRender = (listener: () => void): (() => void) => { captures.add(listener); return () => { captures.delete(listener); }; };
     registerMapCapture(target.panel, map, overlay,
       (request) => target.scene?.matchesField(request) === true,
@@ -134,6 +158,7 @@ export function createPanelOverlay(tokens: CanvasTokens, pixelRatio: number, tar
   }
   const removeOverlay = (overlay as { onRemove?: (map: MapLibreMap) => void }).onRemove?.bind(overlay);
   overlay.onRemove = (map) => {
+    if (clearHover !== null && typeof map.off === "function") map.off("movestart", clearHover);
     captures.clear();
     origin.dispose();
     removeOverlay?.(map);
@@ -151,7 +176,7 @@ export function wireOverlayEvents(map: MapLibreMap, overlay: MapLibreOverlay, ta
     // Deck's picking resources are initialized asynchronously, before its first render.
     ...(target.overlayReady && gpu ? overlay.pickObject({ x: event.point.x, y: event.point.y, radius }) : null),
     x: event.point.x, y: event.point.y,
-    coordinate: [event.lngLat.lng, event.lngLat.lat],
+    coordinate: [wrapLongitude(event.lngLat.lng), event.lngLat.lat],
   }) as PickingInfo;
   const clear = (keepPinnedSpotter = false): void => {
     if (frame !== null) cancelAnimationFrame(frame);

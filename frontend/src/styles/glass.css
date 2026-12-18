@@ -125,6 +125,8 @@
   pointer-events: none;
 }
 
+[data-material="panel"] { --glass-text-shadow: none; --glass-icon-shadow: none; }
+
 [data-material="glass"][data-elevation="popover"] { --glass-elevation: var(--shadow-popover); }
 
 /* A sheet is one glass surface; its contents do not blur each other. */
@@ -134,6 +136,12 @@
   background: transparent;
   box-shadow: none;
   border: 0;
+}
+
+/* CSS glass panels already blur their host; avoid nesting a second backdrop-filter on internal ramps. */
+:where(.glass, [data-material="glass"]):not([data-liquid-glass="webgl"]) [data-glass-ramp] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 dialog[data-material="glass"]::backdrop { background: var(--scrim); }

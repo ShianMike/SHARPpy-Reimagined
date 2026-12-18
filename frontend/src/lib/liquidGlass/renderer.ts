@@ -96,6 +96,8 @@ export class LiquidGlassRenderer {
 
   isContextLost(): boolean { return this.lost || this.gl.isContextLost(); }
 
+  hasReadyBackdrop(): boolean { return !this.isContextLost() && this.hasBackdrop && this.panels.size > 0; }
+
   resize(width: number, height: number): void {
     const nextW = Math.max(1, Math.round(width));
     const nextH = Math.max(1, Math.round(height));
@@ -133,7 +135,7 @@ export class LiquidGlassRenderer {
     }
     const isBase = kind === "base"; const existing = isBase ? entry.baseTex : entry.overlayTex; const tex = existing ?? gl.createTexture();
     if (existing === null) configureLinearTexture(gl, tex, false);
-    gl.bindTexture(gl.TEXTURE_2D, tex); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
     if (existing !== null && (isBase ? entry.baseW : entry.overlayW) === sourceCanvas.width && (isBase ? entry.baseH : entry.overlayH) === sourceCanvas.height) {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
     } else {
@@ -172,7 +174,7 @@ export class LiquidGlassRenderer {
       this.lastFrame = { width: this.width, height: this.height, backdropVersion: this.backdropVersion, dpr: options.dpr, darkMode: options.darkMode, quality: options.quality, keyFillAngle: options.keyFillAngle };
     }
     let overlayDrew = false;
-    const ctx2d = this.overlay2dContext(overlayCanvas2d);
+    const ctx2d = overlayPanels.length === 0 && this.overlayDirtyRect === null ? null : this.overlay2dContext(overlayCanvas2d);
     if (ctx2d === null) {
       this.overlayFp.reset();
     } else {
@@ -230,6 +232,9 @@ export class LiquidGlassRenderer {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.res.backdropTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.res.backdropFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.res.backdropTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   private rebuildBackdrop(dpr: number, bgRgb: [number, number, number]): void {
@@ -243,7 +248,6 @@ export class LiquidGlassRenderer {
     const gl = this.gl;
     const backdropDpr = dpr * (this.backdropW / Math.max(1, this.width));
     gl.bindVertexArray(this.res.vao); gl.bindFramebuffer(gl.FRAMEBUFFER, this.res.backdropFbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.res.backdropTex, 0);
     gl.viewport(0, 0, this.backdropW, this.backdropH);
     let single: PanelCapture | undefined;
     if (this.panels.size === 1) {
@@ -260,7 +264,7 @@ export class LiquidGlassRenderer {
       if (capture.baseTex !== null) { gl.disable(gl.BLEND); gl.bindTexture(gl.TEXTURE_2D, capture.baseTex); gl.drawArrays(gl.TRIANGLES, 0, 3); }
       if (capture.overlayTex !== null) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.bindTexture(gl.TEXTURE_2D, capture.overlayTex); gl.drawArrays(gl.TRIANGLES, 0, 3); }
     }
-    gl.disable(gl.BLEND); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     const maxLevels = Math.min(3, Math.floor(Math.log2(Math.max(this.backdropW, this.backdropH))) + 1);
     gl.bindTexture(gl.TEXTURE_2D, this.res.backdropTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);

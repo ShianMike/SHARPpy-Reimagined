@@ -8,6 +8,14 @@ import type { Map as MapLibreMap } from "maplibre-gl";
 const linked = new Map<MapLibreMap, () => void>();
 let copying = false;
 
+export function isCameraLinkMoving(): boolean {
+  if (copying) return true;
+  for (const map of linked.keys()) {
+    if (typeof map.isMoving === "function" && map.isMoving()) return true;
+  }
+  return false;
+}
+
 function copyCamera(from: MapLibreMap, to: MapLibreMap): void {
   const center = from.getCenter();
   const target = to.getCenter();

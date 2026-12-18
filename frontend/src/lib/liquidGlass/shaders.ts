@@ -59,7 +59,7 @@ uniform sampler2D uSrc;
 in vec2 vUv;
 out vec4 fragColor;
 void main() {
-  fragColor = texture(uSrc, vUv);
+  fragColor = texture(uSrc, vec2(vUv.x, 1.0 - vUv.y));
 }
 `;
 

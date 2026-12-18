@@ -5,7 +5,7 @@ import { documentTokenReader, parseColour } from "../../map/canvasTokens";
 import { useAppStore } from "../../stores/appStore";
 import { useGraphicsStore } from "../../stores/graphicsStore";
 import { getBackdropEntries, subscribeBackdropFrames, type BackdropFrameEvent } from "./backdropRegistry";
-import { isRelevantMotionTarget, isRelevantMutation } from "./motionTargets";
+import { classifyMutation, isGeometryTransition, isPaintOnlyTransition, isRelevantMotionTarget } from "./motionTargets";
 import { LiquidGlassRenderer } from "./renderer";
 import { collectLiquidPanels, panelGeometryStale, type CollectedSurfaces } from "./surfaceCollector";
 import { getRegisteredSurfaces, subscribeSurfaceRegistry } from "./surfaceRegistry";
@@ -72,7 +72,6 @@ export function LiquidGlassHost(): ReactNode {
   const [rendererCtor, setRendererCtor] = useState(() => LiquidGlassRenderer);
   const baseRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
-  const keyFillAngleRef = useRef(BASE_KEY_FILL_ANGLE);
   const isMapWorkspaceRef = useRef(false);
   const reducedMotionRef = useRef(reducedMotion);
   const qualityRef = useRef(profile === "high" ? 1 : 0.6);
@@ -112,7 +111,6 @@ export function LiquidGlassHost(): ReactNode {
     let rafId = 0;
     let needsRender = true;
     let microtaskQueued = false;
-    let lastPointerTime = 0;
     let surfacesDirty = true;
     let motionLikely = true;
     let lastCollected: CollectedSurfaces | null = null;
@@ -131,6 +129,16 @@ export function LiquidGlassHost(): ReactNode {
         clearAllLiquidSurfaceMarkers();
         return;
       }
+      if (!renderer.hasReadyBackdrop()) {
+        lastCollected = null;
+        renderer.clearOverlay(overlayRef.current);
+        surfacesDirty = true;
+        if (drawnElements.size > 0) {
+          drawnElements.clear();
+          clearAllLiquidSurfaceMarkers();
+        }
+        return;
+      }
       const viewportW = Math.max(1, window.innerWidth);
       const viewportH = Math.max(1, window.innerHeight);
       const dpr = Math.min(window.devicePixelRatio || 1, qualityRef.current > 0.75 ? 2 : 1.5);
@@ -147,7 +155,7 @@ export function LiquidGlassHost(): ReactNode {
         dpr,
         darkMode: document.documentElement.dataset.theme !== "light",
         quality: qualityRef.current,
-        keyFillAngle: reducedMotionRef.current ? BASE_KEY_FILL_ANGLE : keyFillAngleRef.current,
+        keyFillAngle: BASE_KEY_FILL_ANGLE,
         mapBgRgb,
       });
       if (!rendered) {
@@ -199,17 +207,6 @@ export function LiquidGlassHost(): ReactNode {
       schedule();
     };
 
-    const onPointerMove = (event: PointerEvent): void => {
-      if (reducedMotionRef.current || qualityRef.current <= 0.75) return;
-      const now = performance.now();
-      if (now - lastPointerTime < 33) return;
-      lastPointerTime = now;
-      const nextAngle = BASE_KEY_FILL_ANGLE + (event.clientX / Math.max(1, window.innerWidth) - 0.5) * 0.28;
-      if (Math.abs(nextAngle - keyFillAngleRef.current) < 0.006) return;
-      keyFillAngleRef.current = nextAngle;
-      schedule();
-    };
-
     // An unrelated transition can still move glass (a sibling height change shifts a
     // panel). Defer the geometry probe to the frame scheduler so animation bursts pay
     // one layout check per frame, and keep skipping collection when nothing moved.
@@ -217,9 +214,13 @@ export function LiquidGlassHost(): ReactNode {
       lastCollected === null || panelGeometryStale(lastCollected, lastViewportW, lastViewportH, lastDpr);
 
     const onMotionEvent = (event: Event): void => {
-      if (isRelevantMotionTarget(event.target)) { motionLikely = true; surfacesDirty = true; schedule(); return; }
-      geometryProbePending = true;
-      schedule();
+      if (isPaintOnlyTransition(event)) return;
+      if (isRelevantMotionTarget(event.target)) {
+        if (!isGeometryTransition(event)) return;
+        motionLikely = true; surfacesDirty = true; schedule();
+        return;
+      }
+      geometryProbePending = true; schedule();
     };
     const onResize = (): void => { surfacesDirty = true; schedule(); };
     const onContextLost = (): void => {
@@ -234,7 +235,13 @@ export function LiquidGlassHost(): ReactNode {
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
     const onBodyMutations = (mutations: MutationRecord[]): void => {
-      if (mutations.some(isRelevantMutation)) { surfacesDirty = true; schedule(); }
+      let dirty = false, probe = false;
+      for (const mutation of mutations) {
+        const kind = classifyMutation(mutation);
+        if (kind === "dirty") { dirty = true; break; }
+        if (kind === "probe") probe = true;
+      }
+      if (dirty) { surfacesDirty = true; schedule(); } else if (probe) { geometryProbePending = true; schedule(); }
     };
     const bodyObserver = new MutationObserver(onBodyMutations);
     bodyObserver.observe(document.body, {
@@ -250,11 +257,9 @@ export function LiquidGlassHost(): ReactNode {
     };
     const unsubBackdrop = subscribeBackdropFrames(onBackdropFrame, syncTopology);
 
-    for (const eventName of MOTION_EVENTS) {
-      document.addEventListener(eventName, onMotionEvent, { capture: true, passive: true });
-    }
+    const onMotion = (e: Event) => { onMotionEvent(e); };
+    for (const name of MOTION_EVENTS) document.addEventListener(name, onMotion, { capture: true, passive: true });
     window.addEventListener("resize", onResize);
-    window.addEventListener("pointermove", onPointerMove, { passive: true });
     baseCanvas.addEventListener("webglcontextlost", onContextLost);
     baseCanvas.addEventListener("webglcontextrestored", onContextRestored);
 
@@ -262,14 +267,10 @@ export function LiquidGlassHost(): ReactNode {
     renderNow();
 
     return () => {
-      disposed = true;
-      scheduleImmediateRef.current = null;
+      disposed = true; scheduleImmediateRef.current = null;
       if (rafId !== 0) cancelAnimationFrame(rafId);
-      for (const eventName of MOTION_EVENTS) {
-        document.removeEventListener(eventName, onMotionEvent, { capture: true });
-      }
+      for (const name of MOTION_EVENTS) document.removeEventListener(name, onMotion, { capture: true });
       window.removeEventListener("resize", onResize);
-      window.removeEventListener("pointermove", onPointerMove);
       baseCanvas.removeEventListener("webglcontextlost", onContextLost);
       baseCanvas.removeEventListener("webglcontextrestored", onContextRestored);
       themeObserver.disconnect();

@@ -30,7 +30,11 @@ export function focusables(container: HTMLElement): HTMLElement[] {
 
 export function firstPopoverFocus(container: HTMLElement): HTMLElement | undefined {
   const auto = container.querySelector<HTMLElement>("[data-autofocus]:not([disabled])");
-  return (auto !== null && isFocusableVisible(auto, container) ? auto : undefined) ?? focusables(container)[0];
+  if (auto !== null && isFocusableVisible(auto, container)) return auto;
+  for (const item of container.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+    if (item.tabIndex >= 0 && isFocusableVisible(item, container)) return item;
+  }
+  return undefined;
 }
 
 export function isInsidePopoverTree(element: HTMLElement | null, anchor: HTMLElement | null, target: EventTarget | null): boolean {

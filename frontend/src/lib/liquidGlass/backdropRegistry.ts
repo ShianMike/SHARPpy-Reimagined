@@ -2,6 +2,9 @@
 
 import type { Map as MapLibreMap } from "maplibre-gl";
 import type { MapLibreOverlay } from "@deck.gl/maplibre";
+import { isCameraLinkMoving } from "../../map/runtime/cameraLink";
+
+const PAN_CAPTURE_INTERVAL_MS = 32;
 
 export type BackdropLayerKind = "base" | "overlay";
 
@@ -89,7 +92,8 @@ export function registerLiquidGlassBackdrop(
   let disposed = false;
   let baseContextLost = false;
   let overlayContextLost = false;
-  let lastHighResCaptureMs = 0;
+  let lastBasePanCaptureMs = 0;
+  let lastOverlayPanCaptureMs = 0;
   let baseRect: DOMRect | null = null;
   let baseCanvasW = -1;
   let baseCanvasH = -1;
@@ -133,14 +137,12 @@ export function registerLiquidGlassBackdrop(
     if (canvas.width < 1 || canvas.height < 1) {
       return;
     }
-    if (canvas.width * canvas.height > 2_600_000 && typeof mapEvents.isMoving === "function" && mapEvents.isMoving()) {
+    if ((typeof mapEvents.isMoving === "function" && mapEvents.isMoving()) || isCameraLinkMoving()) {
       const now = performance.now();
-      if (now - lastHighResCaptureMs < 32) {
-        return;
-      }
-      lastHighResCaptureMs = now;
+      if (now - lastBasePanCaptureMs < PAN_CAPTURE_INTERVAL_MS) return;
+      lastBasePanCaptureMs = now;
     } else {
-      lastHighResCaptureMs = 0;
+      lastBasePanCaptureMs = 0;
     }
     if (baseRect === null || canvas.width !== baseCanvasW || canvas.height !== baseCanvasH) {
       const measured = canvas.getBoundingClientRect();
@@ -170,6 +172,13 @@ export function registerLiquidGlassBackdrop(
     syncOverlayCanvas(overlayCanvas);
     if (overlayContextLost || overlayCanvas.width < 1 || overlayCanvas.height < 1) {
       return;
+    }
+    if ((typeof mapEvents.isMoving === "function" && mapEvents.isMoving()) || isCameraLinkMoving()) {
+      const now = performance.now();
+      if (now - lastOverlayPanCaptureMs < PAN_CAPTURE_INTERVAL_MS) return;
+      lastOverlayPanCaptureMs = now;
+    } else {
+      lastOverlayPanCaptureMs = 0;
     }
     if (
       overlayRect === null ||
@@ -203,10 +212,11 @@ export function registerLiquidGlassBackdrop(
   };
 
   const handleMoveEnd = (): void => {
-    if (disposed || lastHighResCaptureMs === 0) {
+    if (disposed || (lastBasePanCaptureMs === 0 && lastOverlayPanCaptureMs === 0)) {
       return;
     }
-    lastHighResCaptureMs = 0;
+    lastBasePanCaptureMs = 0;
+    lastOverlayPanCaptureMs = 0;
     if (typeof mapEvents.triggerRepaint === "function") {
       mapEvents.triggerRepaint();
     }

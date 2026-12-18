@@ -45,13 +45,13 @@ export function useFrameDownload(watchHours = true) {
   const running = current?.running === true;
   const saved = useQuery({ queryKey: ["forecast-cache", key],
     queryFn: () => client.getCachedForecastHours(context?.model.key ?? "hrrr", products.map((entry) => entry.key), context?.run ?? "", hours),
-    enabled: context !== null && products.length > 0, retry: false, refetchInterval: running ? 1500 : 30_000 });
+    enabled: context !== null && products.length > 0, retry: false, refetchInterval: running ? 1500 : watchHours ? 30_000 : false });
   const cached = saved.data ?? [];
   const started = current !== null || cached.length > 0;
   const observe = watchHours || started;
   const memory = useMemo(() => observe && model !== undefined && run !== undefined
-    ? forecastHourMemory(queryClient, model, run, selection.hours, selection.products, minimumForecastHour)
-    : idleForecastHourMemory, [observe, queryClient, model, run, selection, minimumForecastHour]);
+    ? forecastHourMemory(queryClient, model, run, selection.hours, selection.products, minimumForecastHour, !watchHours)
+    : idleForecastHourMemory, [observe, watchHours, queryClient, model, run, selection, minimumForecastHour]);
   const memoryStates = useSyncExternalStore(memory.subscribe, memory.snapshot);
   const ready = [...memoryStates.values()].filter((state) => state === "cached").length;
   const hourStates = watchHours ? forecastHours.map((hour): { hour: number; state: ForecastHourState } => {

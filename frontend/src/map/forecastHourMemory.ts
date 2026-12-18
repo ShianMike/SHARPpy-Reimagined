@@ -27,7 +27,7 @@ function stateOf(client: QueryClient, keys: readonly QueryKey[]): MemoryState | 
 
 /** Track only the in-memory cache rows used by the forecast-hour picker and status. */
 export function forecastHourMemory(client: QueryClient, model: string, run: string,
-  hours: readonly number[], products: readonly DrawnField[], minimum: number) {
+  hours: readonly number[], products: readonly DrawnField[], minimum: number, countCachedOnly = false) {
   if (products.length === 0) return idleForecastHourMemory;
   const rows: { hour: number; keys: QueryKey[] }[] = [];
   const rowByQuery = new Map<string, typeof rows[number]>();
@@ -59,11 +59,12 @@ export function forecastHourMemory(client: QueryClient, model: string, run: stri
         if (row === undefined) return;
         const { hour, keys } = row;
         const next = stateOf(client, keys);
-        if (states.get(hour) === next) return;
+        const prev = states.get(hour);
+        if (prev === next) return;
         states = new Map(states);
         if (next === undefined) states.delete(hour);
         else states.set(hour, next);
-        changed();
+        if (!countCachedOnly || (prev === "cached") !== (next === "cached")) changed();
       });
       // Bridge the gap between the render's first read and React's subscription.
       const current = readAll();

@@ -29,8 +29,11 @@ export function useLiveHistory() {
     const [lng, lat] = state.cameraSnapshot?.center ?? [0, 0];
     return nearestRadarSite(sites, lat, lng);
   });
-  const { now, selectedTime, playing } = useLiveTrackingStore();
-  const { speed, loop } = useUiStore();
+  const now = useLiveTrackingStore((state) => state.now);
+  const selectedTime = useLiveTrackingStore((state) => state.selectedTime);
+  const playing = useLiveTrackingStore((state) => state.playing);
+  const speed = useUiStore((state) => state.speed);
+  const loop = useUiStore((state) => state.loop);
   const panels = useMapStore((state) => state.livePanels);
   const layout = useMapStore((state) => state.panelLayout);
   const [preparing, setPreparing] = useState(false);

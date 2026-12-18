@@ -9,6 +9,8 @@ import { formatCoordinates } from "../../stations/stationFormat";
 import type { SoundingView } from "../../types/soundingView";
 import { composeSoundingLocator } from "./soundingLocatorImage";
 
+const composedCache = new WeakMap<Blob, { snapshot: SoundingMapSnapshot; location: string; width: number; height: number; result: SoundingView }>();
+
 export function useSoundingLocatorSource(id: string, timeIndex: number) {
   const summary = useSoundingStore((state) => state.open.find((item) => item.soundingId === id));
   const panel = useMapStore((state) => state.activePanel);
@@ -41,27 +43,32 @@ export function useSoundingLocator(id: string, timeIndex: number, source: Return
     queryKey: ["soundings", "locator", id, timeIndex, soundingMapRevision(context), context?.panel, projection, camera, layers, layerOrder, point, station, size],
     retry: false,
     staleTime: Infinity,
-    refetchOnMount: "always",
+    refetchOnMount: (query) => query.state.data == null,
     gcTime: 5 * 60_000,
     queryFn: enabled ? ({ signal }) => captureSoundingMap(source.context, source.latitude, source.longitude, size,
       AbortSignal.any([signal, AbortSignal.timeout(8_000)])) : skipToken,
   });
   const [composed, setComposed] = useState<{ view: SoundingView; snapshot: SoundingMapSnapshot; location: string; result: SoundingView } | null>(null);
-  const current = enabled && !snapshot.isFetching ? snapshot.data ?? null : null;
+  const snapshotData = snapshot.data as SoundingMapSnapshot | null | undefined;
+  const current = enabled && !snapshot.isFetching ? snapshotData ?? null : null;
+  const cachedHit = view !== undefined && current !== null ? composedCache.get(view.image) : undefined;
+  const cachedResult = cachedHit !== undefined && cachedHit.snapshot === current && cachedHit.location === location
+    && cachedHit.width === view?.width && cachedHit.height === view.height ? cachedHit.result : undefined;
   useEffect(() => {
-    if (view === undefined || current === null) return;
+    if (view === undefined || current === null || cachedResult !== undefined) return;
     let active = true;
     void composeSoundingLocator(view, current, location).then((result) => {
+      composedCache.set(view.image, { snapshot: current, location, width: view.width, height: view.height, result });
       if (active) setComposed({ view, snapshot: current, location, result });
     }, (error: unknown) => {
       console.warn("[sounding] locator image could not be composed", error);
       if (active) setComposed({ view, snapshot: current, location, result: view });
     });
     return () => { active = false; };
-  }, [view, current, location]);
-  const finished = view !== undefined && current !== null && composed?.view === view && composed.snapshot === current
-    && composed.location === location;
-  const result = finished ? composed.result : view;
+  }, [view, current, location, cachedResult]);
+  const finished = view !== undefined && current !== null && (cachedResult !== undefined
+    || (composed?.view === view && composed.snapshot === current && composed.location === location));
+  const result = finished ? (cachedResult ?? composed?.result ?? view) : view;
   const inset = result?.image !== view?.image ? result?.locatorBounds : undefined;
   const contains = (x: number, y: number): boolean => inset !== undefined && x >= inset.left && x <= inset.right && y >= inset.top && y <= inset.bottom;
   return { view: result, pending: enabled && (snapshot.isFetching || current !== null && !finished), contains };

@@ -31,15 +31,25 @@ const STAGES = { loading: "Loading forecast", capturing: "Capturing maps", encod
 export function ForecastExportDialog({ anchor, context, product, panel, onClose }: {
   anchor: HTMLButtonElement; context: ForecastContext; product: FieldProduct; panel: number; onClose: () => void;
 }): ReactNode {
-  const map = useMapStore();
+  const mapView = useMapStore((state) => state.view);
+  const panelLayout = useMapStore((state) => state.panelLayout);
+  const settings = useUiStore(state => state.forecastExport);
+  const setSettings = useUiStore(state => state.setForecastExport);
+  const scope = panelLayout > 1 ? settings.scope : "panel";
+  const panelStatesKey = useMapStore((state) => {
+    const indices = scope === "layout" ? Array.from({ length: state.panelLayout }, (_, i) => i) : [panel];
+    return indices.map((i) => `${String(i)}\u0001${panelProduct(state, i) ?? ""}\u0001${panelLayers(state, i)["model-field"].visible ? "1" : "0"}`).join("\u0000");
+  });
+  const panelStates = useMemo(() => panelStatesKey === "" ? [] : panelStatesKey.split("\u0000").map((entry) => {
+    const [index = "0", chosen = "", visible = "0"] = entry.split("\u0001");
+    return { panel: Number(index), chosen: chosen === "" ? null : chosen, visible: visible === "1" };
+  }), [panelStatesKey]);
+  const panelChosenProduct = panelStates.find((item) => item.panel === panel)?.chosen ?? null;
   const catalog = useMapCatalog().data;
   const windows = useAppStore((state) => state.platform === "windows");
   const canCopyGif = useCanCopyGif();
   const canCopyPng = useCanCopyPng();
-  const settings = useUiStore(state => state.forecastExport);
-  const setSettings = useUiStore(state => state.setForecastExport);
   const { mode, width, delay } = settings;
-  const scope = map.panelLayout > 1 ? settings.scope : "panel";
   const supported = useSupportedMapCatalog(context.model.key, scope === "layout").data;
   const endHour = context.hours.at(-1) ?? context.hour;
   const exportCatalog = useMemo(() => {
@@ -50,12 +60,11 @@ export function ForecastExportDialog({ anchor, context, product, panel, onClose 
     );
     return missing.length === 0 ? catalog : { ...catalog, products: [...catalog.products, ...missing] };
   }, [catalog, supported, endHour]);
-  const parts = scope === "layout" ? Array.from({ length: map.panelLayout }, (_, index) => {
-    const chosen = panelProduct(map, index);
+  const parts = scope === "layout" ? panelStates.map(({ panel: index, chosen, visible }) => {
     const resolved = productOf(exportCatalog, chosen, index) ?? undefined;
-    return { panel: index, product: resolved, ...(resolved === undefined ? {} : { productKey: variantKeyOf(resolved, chosen) }) };
-  }) : [{ panel, product, productKey: variantKeyOf(product, panelProduct(map, panel)) }];
-  const available = parts.every((part) => part.product !== undefined && panelLayers(map, part.panel)["model-field"].visible);
+    return { panel: index, visible, product: resolved, ...(resolved === undefined ? {} : { productKey: variantKeyOf(resolved, chosen) }) };
+  }) : [{ panel, visible: panelStates[0]?.visible ?? false, product, productKey: variantKeyOf(product, panelChosenProduct) }];
+  const available = parts.every((part) => part.product !== undefined && part.visible);
   const hours = context.hours.filter((hour) => parts.every((part) =>
     part.product !== undefined && hour >= part.product.minimumForecastHour && (part.product.forecastHours?.includes(hour) ?? true),
   ));
@@ -85,7 +94,7 @@ export function ForecastExportDialog({ anchor, context, product, panel, onClose 
   const queryClient = useQueryClient();
   const units = useUiStore((state) => state.units);
   const hasOutlook = useForecastDrawingStore((state) => state.enabled && (state.results[state.product]?.areas.length ?? 0) > 0);
-  const includesDrawing = map.view === "map" && hasOutlook;
+  const includesDrawing = mapView === "map" && hasOutlook;
   const [details, setDetails] = useState(() => useUiStore.getState().forecastDrawingDetails);
   const selectedHours = hours.filter((hour) => selected.includes(hour));
   const height = width * 9 / 16;
@@ -107,7 +116,7 @@ export function ForecastExportDialog({ anchor, context, product, panel, onClose 
     controller.current = job;
     if (includesDrawing) useUiStore.getState().setForecastDrawingDetails(details);
     setBusy(true); setError(""); setResult(null); setProgress(null); setCopy(null); setActiveFormat(format);
-    const options: ForecastExportOptions = { context, product, productKey: variantKeyOf(product, panelProduct(map, panel)), panel, model: context.model.label, run: context.run,
+    const options: ForecastExportOptions = { context, product, productKey: variantKeyOf(product, panelChosenProduct), panel, model: context.model.label, run: context.run,
       hours: selectedHours, width, height, delay, units, format,
       panels: parts.flatMap((part) => part.product === undefined ? [] : [{ panel: part.panel, product: part.product, ...(part.productKey === undefined ? {} : { productKey: part.productKey }) }]) };
     // Fixture builds may observe the existing callbacks without adding work to production exports.
@@ -182,7 +191,7 @@ export function ForecastExportDialog({ anchor, context, product, panel, onClose 
           <h3>Outlook details</h3>
           <ForecastDrawingDetailsFields value={details} disabled={busy} onChange={(value) => { resetResult(); setDetails(value); }} />
         </section> : null}
-        {map.panelLayout > 1 ? <SourceSelect label="Export area" value={scope} disabled={busy} options={[{ value: "panel", label: `Panel ${String(panel + 1)} only` }, { value: "layout", label: `Whole layout · ${String(map.panelLayout)} panels` }]} onChange={(value) => { resetResult(); setSettings({ scope: value }); }} /> : null}
+        {panelLayout > 1 ? <SourceSelect label="Export area" value={scope} disabled={busy} options={[{ value: "panel", label: `Panel ${String(panel + 1)} only` }, { value: "layout", label: `Whole layout · ${String(panelLayout)} panels` }]} onChange={(value) => { resetResult(); setSettings({ scope: value }); }} /> : null}
         {available ? null : <Notice tone="danger" title="A map panel is unavailable" message="Show a forecast parameter in every selected panel before exporting." />}
         <ForecastHourSelection hours={hours} currentHour={context.hour} selected={selected} disabled={busy}
           onChange={value => { resetResult(); setSelected(value); }} />

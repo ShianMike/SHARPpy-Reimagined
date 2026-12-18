@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Notice } from "../../components/Notice";
 import { useAppStore } from "../../stores/appStore";
 import { AUTOMATIC_UPDATE_INTERVAL_MS, useUpdateStore } from "../../stores/updateStore";
@@ -6,11 +7,14 @@ import { Action } from "../../ui/Controls";
 import { UpdateInstallReview } from "./UpdateInstallReview";
 
 export function UpdateNotice(): ReactNode {
-  const { status, installReview, update, downloaded, total, error, dismissedVersion, dismiss, check, install } = useUpdateStore();
+  const { status, installReview, update, downloaded, total, error, dismissedVersion } = useUpdateStore(useShallow((s) => ({
+    status: s.status, installReview: s.installReview, update: s.update,
+    downloaded: s.downloaded, total: s.total, error: s.error, dismissedVersion: s.dismissedVersion,
+  })));
   const windows = useAppStore((state) => state.platform === "windows");
   useEffect(() => {
     if (!windows) return;
-    const checkAutomatically = (): void => { if (navigator.onLine) void check(true); };
+    const checkAutomatically = (): void => { if (navigator.onLine) void useUpdateStore.getState().check(true); };
     let timer: number;
     const schedule = (): void => {
       checkAutomatically();
@@ -21,7 +25,7 @@ export function UpdateNotice(): ReactNode {
     window.addEventListener("online", checkAutomatically);
     document.addEventListener("visibilitychange", visible);
     return () => { window.clearTimeout(timer); window.removeEventListener("online", checkAutomatically); document.removeEventListener("visibilitychange", visible); };
-  }, [check, windows]);
+  }, [windows]);
 
   if (!windows) return null;
   // This global host also reviews installs requested from Settings, even after Later.
@@ -36,7 +40,7 @@ export function UpdateNotice(): ReactNode {
     message={error ?? "Updating keeps saved preferences and disk caches, but closes open soundings and discards their edits and history."}
     {...(error === null ? { detail: "Review your work before installing." } : {})}
     actions={<>
-      <Action disabled={busy} onClick={dismiss}>Later</Action>
-      <Action tone="accent" disabled={busy} onClick={install}>{error === null ? "Update now" : "Retry update"}</Action>
+      <Action disabled={busy} onClick={() => { useUpdateStore.getState().dismiss(); }}>Later</Action>
+      <Action tone="accent" disabled={busy} onClick={() => { useUpdateStore.getState().install(); }}>{error === null ? "Update now" : "Retry update"}</Action>
     </>} /></>;
 }

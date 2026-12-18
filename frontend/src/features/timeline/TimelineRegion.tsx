@@ -1,6 +1,7 @@
-import { useIsFetching } from "@tanstack/react-query";
+import type { Query } from "@tanstack/react-query";
 import { IntersectIcon, FilmStripIcon, RepeatIcon, LightningIcon } from "@phosphor-icons/react";
-import { lazy, Suspense, useState, type CSSProperties, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useState, type CSSProperties, type ReactNode } from "react";
+import { useHasFetchingQuery } from "../../lib/backend/useHasFetchingQuery";
 import { IconAction } from "../../ui/Controls";
 import { Surface } from "../../ui/Surface";
 import { cx } from "../../lib/cx";
@@ -23,6 +24,9 @@ const ForecastExportDialog = lazy(async () => ({ default: (await import("../fore
 
 export { FORECAST_RANGE_ID } from "../toolbar/ForecastControls";
 export interface TimelineRegionProps { className?: string | undefined; }
+const isForecastFieldKey = (key: readonly unknown[]): boolean =>
+  key[0] === "fields" || key[0] === "contours";
+
 export function TimelineRegion({ className }: TimelineRegionProps): ReactNode {
   const forecast = useForecast();
   const playing = useForecastStore((state) => state.playing);
@@ -37,9 +41,14 @@ export function TimelineRegion({ className }: TimelineRegionProps): ReactNode {
   if (exportSelection !== null && (comparing || context === null || !context.fieldsAvailable
     || exportSelection.context.model.key !== context.model.key || exportSelection.context.run !== context.run)) setExportSelection(null);
   const comparisonLoading = useComparisonFrameLoading(context);
-  const forecastLoading = useIsFetching({ predicate: ({ queryKey: key }) =>
-    (key[0] === "fields" || key[0] === "contours") && key[2] === context?.run && key[3] === context?.hour && key[4] === context?.model.key,
-  }) > 0;
+  const run = context?.run;
+  const hour = context?.hour;
+  const modelKey = context?.model.key;
+  const forecastPredicate = useCallback((query: Query) => {
+    const key = query.queryKey;
+    return (key[0] === "fields" || key[0] === "contours") && key[2] === run && key[3] === hour && key[4] === modelKey;
+  }, [run, hour, modelKey]);
+  const forecastLoading = useHasFetchingQuery(comparing ? null : forecastPredicate, isForecastFieldKey);
   const loading = comparing ? comparisonLoading : forecastLoading;
   const hours = context?.hours ?? [];
   const index = Math.max(0, hours.indexOf(context?.hour ?? 0));

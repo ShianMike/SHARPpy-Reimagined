@@ -1,4 +1,6 @@
-import { useIsFetching } from "@tanstack/react-query";
+import type { Query } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useHasFetchingQuery } from "../../lib/backend/useHasFetchingQuery";
 import { useForecastStore, type RunComparison } from "../../stores/forecastStore";
 import { useMapStore, type PanelLayout } from "../../stores/mapStore";
 import type { ForecastModel } from "../../types/soundings";
@@ -67,25 +69,35 @@ export function useComparisonPanel(context: ForecastContext | null, panel: numbe
     product: row === 1 ? comparison.secondary ?? comparison.primary : comparison.primary };
 }
 
+const COMPARISON_EVENT_KINDS = new Set([
+  "reports", "outlooks", "wpc-outlook", "wpc-latest", "spc-latest", "fields", "contours", "map",
+]);
+const isComparisonKey = (key: readonly unknown[]): boolean =>
+  COMPARISON_EVENT_KINDS.has(String(key[0]));
+
 /** The shared timeline waits for every requested cycle at the current valid time. */
 export function useComparisonFrameLoading(context: ForecastContext | null): boolean {
   const comparison = useRunComparisonMode();
   const layout = useMapStore((state) => state.panelLayout);
-  const model = context?.model.key;
-  const targets = context === null || comparison === null ? []
-    : comparisonTargets(context.model, context.run, context.validTime, layout === 4 && comparison.secondary !== null ? 2 : layout);
-  const validTime = targets.length === 0 ? null : context?.validTime;
-  return useIsFetching({ predicate: (query) => {
-    const [kind, category, third, fourth, fifth] = query.queryKey;
-    if (kind === "reports" || kind === "outlooks" || kind === "wpc-outlook" || kind === "wpc-latest" || kind === "spc-latest") {
-      // Comparison runs share a valid time. Background refreshes and disabled overlays needn't hold the frame.
-      return validTime != null && (kind === "wpc-latest" || kind === "spc-latest" ? true : (kind === "reports" ? category : third) === validTime)
-        && query.isActive() && query.state.data === undefined;
-    }
-    if ((kind === "fields" || kind === "contours") && fifth === model) {
-      return targets.some(({ runTime, forecastHour }) => third === runTime && fourth === forecastHour);
-    }
-    return kind === "map" && category === "catalog" && third === model
-      && targets.some(({ runTime, forecastHour }) => fourth === runTime && fifth === forecastHour);
-  } }) > 0;
+  const predicate = useMemo<((query: Query) => boolean) | null>(() => {
+    if (context === null || comparison === null) return null;
+    const model = context.model.key;
+    const targets = comparisonTargets(context.model, context.run, context.validTime, layout === 4 && comparison.secondary !== null ? 2 : layout);
+    if (targets.length === 0) return null;
+    const validTime = context.validTime;
+    return (query: Query) => {
+      const [kind, category, third, fourth, fifth] = query.queryKey;
+      if (kind === "reports" || kind === "outlooks" || kind === "wpc-outlook" || kind === "wpc-latest" || kind === "spc-latest") {
+        // Comparison runs share a valid time. Background refreshes and disabled overlays needn't hold the frame.
+        return (kind === "wpc-latest" || kind === "spc-latest" ? true : (kind === "reports" ? category : third) === validTime)
+          && query.isActive() && query.state.data === undefined;
+      }
+      if ((kind === "fields" || kind === "contours") && fifth === model) {
+        return targets.some(({ runTime, forecastHour }) => third === runTime && fourth === forecastHour);
+      }
+      return kind === "map" && category === "catalog" && third === model
+        && targets.some(({ runTime, forecastHour }) => fourth === runTime && fifth === forecastHour);
+    };
+  }, [comparison, context, layout]);
+  return useHasFetchingQuery(predicate, isComparisonKey);
 }

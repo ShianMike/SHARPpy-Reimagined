@@ -37,9 +37,23 @@ export function StationSearch(): ReactNode {
   const source = section === "radar" ? radar : catalog;
   const disabled = source.data === undefined;
   const trimmed = pythonStrip(query.slice(0, MAX_QUERY_LENGTH));
-  const results: readonly (Station | RadarSite)[] = useMemo(() => section === "stations"
-    ? trimmed === "" ? stations.slice(0, SEARCH_LIMIT) : searchStations(stations, query)
-    : sites.filter((site) => fold(`${site.id} ${site.name ?? ""} ${site.country ?? ""} ${radarSiteCountry(site) ?? ""}`).includes(fold(trimmed))).slice(0, SEARCH_LIMIT), [section, stations, sites, query, trimmed]);
+  const foldedSites = useMemo(
+    () => sites.map((site) => ({ site, text: fold(`${site.id} ${site.name ?? ""} ${site.country ?? ""} ${radarSiteCountry(site) ?? ""}`) })),
+    [sites],
+  );
+  const results: readonly (Station | RadarSite)[] = useMemo(() => {
+    if (section === "stations") return trimmed === "" ? stations.slice(0, SEARCH_LIMIT) : searchStations(stations, query);
+    if (trimmed === "") return sites.slice(0, SEARCH_LIMIT);
+    const needle = fold(trimmed);
+    const matches: RadarSite[] = [];
+    for (const entry of foldedSites) {
+      if (entry.text.includes(needle)) {
+        matches.push(entry.site);
+        if (matches.length >= SEARCH_LIMIT) break;
+      }
+    }
+    return matches;
+  }, [section, stations, sites, foldedSites, query, trimmed]);
   const showList = !disabled;
   const label = section === "stations" ? "Search stations" : "Search radar sites";
   const placeholder = disabled ? source.status === "pending" ? section === "stations" ? "Loading stations" : "Loading radar sites"

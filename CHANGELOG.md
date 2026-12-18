@@ -36,6 +36,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and [GIF animations](benchmarks/results/2026-12-16-frontend-gif-encoder.md).
 - Cut data copying between the interface and the [background weather engine](benchmarks/results/2026-12-16-bridge-protocol-zero-dom.md)
   when loading maps, soundings and threshold tables.
+- Make map movement, zooming, cursor hover popups, popup dragging, glass panels,
+  playback, sounding level inspection, workspace switching and browser startup feel
+  smoother and faster.
 
 ### Fixed
 

@@ -4,7 +4,7 @@
     "highlights": [
       {
         "title": "Faster maps, radar and satellite",
-        "description": "GOES satellite images, radar scans, forecast grids, contours, outlooks and live reports load with less copying and fewer repeated passes. Large GOES files open reliably while keeping blank areas transparent."
+        "description": "GOES satellite images, radar scans, forecast grids, contours, outlooks and live reports load with less copying and fewer repeated passes. Large GOES files open reliably while keeping blank areas transparent, and panning, hover readouts, popup dragging, glass panels and tab switches stay smoother."
       },
       {
         "title": "Quicker soundings and exports",
@@ -12,7 +12,7 @@
       },
       {
         "title": "Cleaner maps, playback and controls",
-        "description": "WPC rainfall and winter layers stay in sync during animation and whole-layout exports, clearing cache clears matching screens too, Globe view hides far-side markers cleanly, and popups, forms and Live Tracking controls handle quick switches without glitches."
+        "description": "WPC rainfall and winter layers stay in sync during animation and whole-layout exports, clearing cache clears matching screens too, Globe view hides far-side markers cleanly, browser startup loads icons faster, and popups, forms and Live Tracking controls stay responsive during quick switches."
       }
     ]
   },

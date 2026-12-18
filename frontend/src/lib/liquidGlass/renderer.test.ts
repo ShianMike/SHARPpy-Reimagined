@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiquidGlassRenderer } from "./renderer";
-import { isRelevantMotionTarget } from "./motionTargets";
+import { classifyMutation, isGeometryTransition, isRelevantMotionTarget } from "./motionTargets";
 import { PanelFingerprint } from "./panelFingerprint";
-import { panelGeometryStale } from "./surfaceCollector";
+import { collectLiquidPanels, panelGeometryStale } from "./surfaceCollector";
 import type { LiquidPanelSnapshot } from "./surfaceCollector";
 import { registerGlassSurface } from "./surfaceRegistry";
 
@@ -90,6 +90,31 @@ describe("isRelevantMotionTarget", () => {
     cleanups.push(() => { svg.remove(); });
     expect(isRelevantMotionTarget(svg)).toBe(false);
     expect(isRelevantMotionTarget(document.createTextNode(""))).toBe(false);
+
+    const tooltip = document.createElement("div");
+    tooltip.setAttribute("role", "tooltip");
+    tooltip.style.opacity = "1";
+    tooltip.getBoundingClientRect = () => new DOMRect(10, 10, 100, 40);
+    document.body.appendChild(tooltip);
+    const unregTooltip = registerGlassSurface(tooltip, "popover");
+    cleanups.push(() => { unregTooltip(); tooltip.remove(); });
+    expect(isRelevantMotionTarget(tooltip)).toBe(false);
+    expect(collectLiquidPanels(true, 1280, 800, 1).cssOnly).toContain(tooltip);
+
+    const paintEvent = Object.assign(new Event("transitionrun"), { propertyName: "background-color" });
+    Object.defineProperty(paintEvent, "target", { value: child });
+    expect(isGeometryTransition(paintEvent)).toBe(false);
+
+    const childOpacityEvent = Object.assign(new Event("transitionrun"), { propertyName: "opacity" });
+    Object.defineProperty(childOpacityEvent, "target", { value: child });
+    expect(isGeometryTransition(childOpacityEvent)).toBe(false);
+
+    const rootWidthEvent = Object.assign(new Event("transitionrun"), { propertyName: "width" });
+    Object.defineProperty(rootWidthEvent, "target", { value: glass });
+    expect(isGeometryTransition(rootWidthEvent)).toBe(true);
+
+    expect(classifyMutation({ type: "attributes", target: child } as unknown as MutationRecord)).toBe("probe");
+    expect(classifyMutation({ type: "attributes", target: glass } as unknown as MutationRecord)).toBe("dirty");
   });
 });
 

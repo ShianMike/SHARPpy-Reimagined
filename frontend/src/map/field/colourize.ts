@@ -22,7 +22,16 @@ const PTYPE_GROUP_LABELS = ["Rain", "Snow", "Freezing rain", "Mix"] as const;
  * spaced 10 units apart for precipitation rates (0.01–0.5) or 100 units apart
  * for reflectivity (dBZ, such as 5–50 dBZ).
  */
+const ptypeOffsetsCache = new WeakMap<Palette, readonly [number, number, number, number] | null>();
+
 function ptypeGroupOffsets(palette: Palette): readonly [number, number, number, number] | null {
+  if (ptypeOffsetsCache.has(palette)) return ptypeOffsetsCache.get(palette) ?? null;
+  const computed = computePtypeGroupOffsets(palette);
+  ptypeOffsetsCache.set(palette, computed);
+  return computed;
+}
+
+function computePtypeGroupOffsets(palette: Palette): readonly [number, number, number, number] | null {
   if (!palette.stepped) return null;
   const stops = palette.stops;
   if (stops.length !== PTYPE_GROUP_COUNT * PTYPE_STOPS_PER_GROUP) return null;

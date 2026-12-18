@@ -28,7 +28,7 @@ export function buildAlertLayers(kind: WeatherAlert["kind"], ctx: LayerBuildCont
     data: data[kind],
     visible: state.visible,
     opacity: state.opacity,
-    pickable: true,
+    pickable: data[kind].length > 0,
     getPolygon: (shape) => shape.polygon,
     getFillColor: ({ colour: [r, g, b] }) => [r, g, b, 35],
     getLineColor: (shape) => shape.colour,

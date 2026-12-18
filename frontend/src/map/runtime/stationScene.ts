@@ -247,7 +247,7 @@ export class StationScene {
     const currentSurfaceLayout = this.surfaceDetailSource === this.data.surfacePlots;
     const outlookLabelLayout = this.outlookLabelLayout === undefined ? undefined : {
       ...this.outlookLabelLayout,
-      occupied: currentSurfaceLayout && !drawing && layers[SURFACE_LAYER_ID].visible ? this.outlookLabelLayout.occupied : [],
+      occupied: currentSurfaceLayout && !drawing && layers[SURFACE_LAYER_ID].visible ? [...this.outlookLabelLayout.occupied] : [],
     };
     const built: Layer[] = buildDeckLayers(
       LAYER_REGISTRY.filter(({ id }) => layerInView(id, mapState.view) && (!drawing || !DRAWING_HIDDEN_LAYERS.has(id))),

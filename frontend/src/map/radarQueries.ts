@@ -51,11 +51,15 @@ export function useEffectiveRadarSite(panel?: number): string | null {
 }
 
 export function usePanelRadar(panel?: number) {
+  const live = useMapStore((state) => state.view === "live");
   const weather = useMapStore((state) => panelWeather(state, panel));
-  const camera = useMapStore((state) => state.cameraSnapshot);
-  const sites = useRadarSites(true).data?.sites;
-  const [lng, lat] = camera?.center ?? DEFAULT_CAMERA_CENTER;
-  return panelRadar(weather, nearestRadarSite(sites ?? [], lat, lng), sites);
+  const sites = useRadarSites(live).data?.sites;
+  const nearest = useMapStore((state) => {
+    if (!live || (weather.radarScope === "site" && weather.radarSite !== null) || sites === undefined || sites.length === 0) return null;
+    const [lng, lat] = state.cameraSnapshot?.center ?? DEFAULT_CAMERA_CENTER;
+    return nearestRadarSite(sites, lat, lng);
+  });
+  return panelRadar(weather, nearest, sites);
 }
 
 /** Key the frame by site so panning never refetches a pinned antenna. */

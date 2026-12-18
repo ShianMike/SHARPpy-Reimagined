@@ -34,6 +34,14 @@ export type ContourLabelStyle = {
   minSpacing?: number;
 };
 
+type ContourLabelLayout = NonNullable<LayerBuildContext["outlookLabelLayout"]>;
+type Box = ContourLabelLayout["occupied"][number];
+const contourLabelCache = new WeakMap<ContourLabelLayout["project"], Map<string, {
+  view: string; labels: readonly ContourLabel[]; size: number; minSpacing: number;
+  width: number; height: number; occLen: number; active: boolean;
+  data: readonly ContourLabel[]; boxes: Box[];
+}>>();
+
 export function buildContourLabels(
   id: string, labels: readonly ContourLabel[], ctx: LayerBuildContext, state: LayerState,
   style: ContourLabelStyle = {},
@@ -50,16 +58,39 @@ export function buildContourLabels(
     fontWeight = 600,
     minSpacing = size * 6,
   } = style;
-  const data = layout === undefined ? labels : declutterPoints(
-    labels, (label) => layout.project(label.position), layout, minSpacing, (label, { x, y }) => {
-      const width = formatValue(label.value).length * size * 0.7 + 8;
-      const height = size + 8;
-      if (x < width / 2 || x > layout.width - width / 2 || y < height / 2 || y > layout.height - height / 2 ||
-        layout.occupied.some((box) => Math.abs(x - box.x) < (width + box.width) / 2 && Math.abs(y - box.y) < (height + box.height) / 2)) return false;
-      if (state.visible && state.opacity > 0) layout.occupied.push({ x, y, width, height });
-      return true;
-    },
-  );
+  const active = state.visible && state.opacity > 0;
+  const view = layout?.reportCaptionView?.();
+  let data: readonly ContourLabel[] | undefined;
+  if (layout !== undefined && view !== undefined) {
+    const cached = contourLabelCache.get(layout.project)?.get(id);
+    if (cached !== undefined && cached.view === view && cached.labels === labels && cached.size === size
+      && cached.minSpacing === minSpacing && cached.width === layout.width && cached.height === layout.height
+      && cached.occLen === layout.occupied.length && cached.active === active) {
+      if (active && cached.boxes.length > 0) layout.occupied.push(...cached.boxes);
+      data = cached.data;
+    }
+  } else if (layout !== undefined) {
+    contourLabelCache.delete(layout.project);
+  }
+  if (data === undefined) {
+    const initialOccupiedLen = layout?.occupied.length ?? 0;
+    const boxes: Box[] = [];
+    data = layout === undefined ? labels : declutterPoints(
+      labels, (label) => layout.project(label.position), layout, minSpacing, (label, { x, y }) => {
+        const width = formatValue(label.value).length * size * 0.7 + 8;
+        const height = size + 8;
+        if (x < width / 2 || x > layout.width - width / 2 || y < height / 2 || y > layout.height - height / 2 ||
+          layout.occupied.some((box) => Math.abs(x - box.x) < (width + box.width) / 2 && Math.abs(y - box.y) < (height + box.height) / 2)) return false;
+        if (active) { const box = { x, y, width, height }; layout.occupied.push(box); boxes.push(box); }
+        return true;
+      },
+    );
+    if (layout !== undefined && view !== undefined) {
+      let perId = contourLabelCache.get(layout.project);
+      if (perId === undefined) { perId = new Map(); contourLabelCache.set(layout.project, perId); }
+      perId.set(id, { view, labels, size, minSpacing, width: layout.width, height: layout.height, occLen: initialOccupiedLen, active, data, boxes });
+    }
+  }
   return data.length === 0 ? [] : [new TextLayer<ContourLabel>({
     id: `${id}-labels`,
     data,

@@ -132,13 +132,14 @@ export interface MapPanelProps {
 
 function LivePanelChip({ panel, layout }: { panel: number; layout: PanelLayout }): ReactNode {
   const active = useMapStore((state) => state.activePanel === panel);
-  const layers = useMapStore((state) => panelLayers(state, panel));
+  const radarVisible = useMapStore((state) => panelLayers(state, panel).radar.visible);
+  const satelliteVisible = useMapStore((state) => panelLayers(state, panel).satellite.visible);
   const options = useMapStore((state) => panelWeather(state, panel));
   const radar = usePanelRadar(panel);
   const catalog = useMapCatalog().data;
   const products = options.radarScope === "site" ? catalog?.siteProducts : catalog?.radarProducts;
   const product = products?.find((item) => item.key === radar.product) ?? products?.[0];
-  const title = layers.radar.visible ? product?.label ?? "Radar" : layers.satellite.visible ? `GOES ${options.satelliteChannel}` : "Live layers";
+  const title = radarVisible ? product?.label ?? "Radar" : satelliteVisible ? `GOES ${options.satelliteChannel}` : "Live layers";
   if (layout === 1) return null;
   return <div className={styles.headingStack} data-motion="fade"><Surface elevation="chrome" className={styles.chipSurface}><button type="button" className={styles.chip} aria-pressed={active} aria-label={`Panel ${String(panel + 1)}: ${title}. Select panel.`} data-testid={`panel-chip-${String(panel + 1)}`} onClick={() => {
     useMapStore.getState().setActivePanel(panel);

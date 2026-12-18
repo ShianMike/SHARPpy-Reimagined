@@ -86,6 +86,12 @@ class IntensityHatchExtension extends LayerExtension<{ hatchLevel: number }> {
 const HATCH_EXTENSIONS = [1, 2, 3].map((hatchLevel) => [new IntensityHatchExtension({ hatchLevel })]);
 const cache = new WeakMap<OutlookGraphic, OutlookShapes>();
 const LABEL_LATITUDES = [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9];
+type LabelLayout = NonNullable<LayerBuildContext["outlookLabelLayout"]>;
+type Box = LabelLayout["occupied"][number];
+const outlookLabelCache = new WeakMap<LabelLayout["project"], Map<string, {
+  view: string; shapes: OutlookShapes; custom: boolean; key: OutlookLayerKey; size: number;
+  width: number; height: number; occLen: number; active: boolean; labels: AreaLabel[]; boxes: Box[];
+}>>();
 
 /** Built once per outlook object, so a rebuild hands deck.gl the same arrays. */
 export function outlookShapes(outlook: OutlookGraphic): OutlookShapes {
@@ -152,28 +158,54 @@ export function drawOutlookLayers(key: OutlookLayerKey, outlook: OutlookGraphic,
   const fillStyle = custom ? { ...shown, parameters: { depthWriteEnabled: false } } : shown;
   const hatchInk: Colour = [hatchStroke[0], hatchStroke[1], hatchStroke[2], HATCH_ALPHA];
   const layout = ctx.outlookLabelLayout;
-  const labels: AreaLabel[] = [...shapes.labels].reverse().flatMap((label) => {
-    const labelText = label.text.replace(/^CIG([123])$/u, "CIG $1");
-    const text = custom ? labelText : `${key === "torn" ? "TOR" : key === "ero" ? "ERO" : key === "winter" ? "WSSI" : key.toUpperCase()} ${labelText}`;
-    const width = text.length * lengths.outlookLabelSize * 0.7 + 8;
-    const height = lengths.outlookLabelSize + 8;
-    const position = layout === undefined ? label.candidates[0] : label.candidates.find((candidate) => {
-      const { x, y } = layout.project(candidate);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || x < width / 2 || x > layout.width - width / 2 || y < height / 2 || y > layout.height - height / 2) return false;
-      // shortcut: pairwise checks suit tens of labels; use a spatial index for much denser products.
-      if (layout.occupied.some((box) => Math.abs(x - box.x) < (width + box.width) / 2 && Math.abs(y - box.y) < (height + box.height) / 2)) return false;
-      if (state.visible && state.opacity > 0) layout.occupied.push({ x, y, width, height });
-      return true;
+  const active = state.visible && state.opacity > 0;
+  const view = layout?.reportCaptionView?.();
+  let labels: AreaLabel[] | undefined;
+  if (layout !== undefined && view !== undefined) {
+    const cached = outlookLabelCache.get(layout.project)?.get(id);
+    if (cached !== undefined && cached.view === view && cached.shapes === shapes && cached.custom === custom
+      && cached.key === key && cached.size === lengths.outlookLabelSize && cached.width === layout.width
+      && cached.height === layout.height && cached.occLen === layout.occupied.length && cached.active === active) {
+      if (active && cached.boxes.length > 0) layout.occupied.push(...cached.boxes);
+      labels = cached.labels;
+    }
+  } else if (layout !== undefined) {
+    outlookLabelCache.delete(layout.project);
+  }
+  if (labels === undefined) {
+    const initialOccupiedLen = layout?.occupied.length ?? 0;
+    const placedBoxes: Box[] = [];
+    labels = [...shapes.labels].reverse().flatMap((label) => {
+      const labelText = label.text.replace(/^CIG([123])$/u, "CIG $1");
+      const text = custom ? labelText : `${key === "torn" ? "TOR" : key === "ero" ? "ERO" : key === "winter" ? "WSSI" : key.toUpperCase()} ${labelText}`;
+      const width = text.length * lengths.outlookLabelSize * 0.7 + 8;
+      const height = lengths.outlookLabelSize + 8;
+      const position = layout === undefined ? label.candidates[0] : label.candidates.find((candidate) => {
+        const { x, y } = layout.project(candidate);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || x < width / 2 || x > layout.width - width / 2 || y < height / 2 || y > layout.height - height / 2) return false;
+        if (layout.occupied.some((box) => Math.abs(x - box.x) < (width + box.width) / 2 && Math.abs(y - box.y) < (height + box.height) / 2)) return false;
+        if (active) {
+          const box = { x, y, width, height };
+          placedBoxes.push(box);
+          layout.occupied.push(box);
+        }
+        return true;
+      });
+      return position === undefined ? [] : [{ position, text }];
     });
-    return position === undefined ? [] : [{ position, text }];
-  });
+    if (layout !== undefined && view !== undefined) {
+      let perId = outlookLabelCache.get(layout.project);
+      if (perId === undefined) { perId = new Map(); outlookLabelCache.set(layout.project, perId); }
+      perId.set(id, { view, shapes, custom, key, size: lengths.outlookLabelSize, width: layout.width, height: layout.height, occLen: initialOccupiedLen, active, labels, boxes: placedBoxes });
+    }
+  }
   return [
     new SolidPolygonLayer<AreaFill>({
       id: `${id}-fill`,
       data: shapes.fills,
       getPolygon: (fill) => fill.polygon,
       getFillColor: (fill) => fill.colour,
-      pickable: !custom,
+      pickable: !custom && shapes.fills.length > 0,
       ...fillStyle,
     }),
     ...shapes.hatches.map((data, index) => new SolidPolygonLayer<AreaFill>({

@@ -5,6 +5,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
+import { useShallow } from "zustand/react/shallow";
 import { useForecastContext } from "../features/forecast/useForecast";
 import { useWeatherTime } from "../features/tracking/useWeatherTime";
 import { liveTimestamp, useLiveTrackingStore } from "../stores/liveTrackingStore";
@@ -146,12 +147,25 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
   const context = useForecastContext();
   const validTime = useWeatherTime();
   const live = useMapStore((state) => state.view === "live");
-  const layers = useMapStore((state) => panelLayers(state, panel));
-  const radarSites = useRadarSites(live && layers["radar-site-labels"].visible).data?.sites ?? NO_RADAR_SITES;
-  const radarVisible = layers.radar.visible;
-  const reportsVisible = layers["storm-reports"].visible;
-  const surfaceVisible = layers["surface-plots"].visible;
-  const placesVisible = layers["place-labels"].visible;
+  const {
+    radarSiteLabelsVisible, radarVisible, reportsVisible, surfaceVisible, placesVisible,
+    satelliteVisible, warningsVisible, watchesVisible, spottersVisible, isobarsVisible,
+  } = useMapStore(useShallow((state) => {
+    const layers = panelLayers(state, panel);
+    return {
+      radarSiteLabelsVisible: layers["radar-site-labels"].visible,
+      radarVisible: layers.radar.visible,
+      reportsVisible: layers["storm-reports"].visible,
+      surfaceVisible: layers["surface-plots"].visible,
+      placesVisible: layers["place-labels"].visible,
+      satelliteVisible: layers.satellite.visible,
+      warningsVisible: layers.warnings.visible,
+      watchesVisible: layers.watches.visible,
+      spottersVisible: layers["spotter-network"].visible,
+      isobarsVisible: layers.isobars.visible,
+    };
+  }));
+  const radarSites = useRadarSites(live && radarSiteLabelsVisible).data?.sites ?? NO_RADAR_SITES;
   const { radarScope: scope, radarProduct: requestedRadarProduct, satelliteChannel: channel } = useMapStore((state) => panelWeather(state, panel));
   const reportWindowS = useMapStore((state) => panelReports(state, panel).reportWindowS);
   const reportFilter = useMapStore((state) => panelReports(state, panel).reportFilter);
@@ -166,15 +180,15 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
   const unavailableRadarSites = useUnavailableRadarSites(radarSites, requestedRadarProduct, historyTime, activeFailure, activeSite);
   const radarImage = scope === "site" ? siteFrame : mosaic;
   const radar = radarImage.image;
-  const satellite = usePngImage(useSatelliteFrame(channel, validTime, live && layers.satellite.visible), live && layers.satellite.visible, channel);
-  const alertQuery = useWeatherAlerts(validTime, live && (layers.warnings.visible || layers.watches.visible));
-  const alerts = live && !alertQuery.isError && (layers.warnings.visible || layers.watches.visible) ? alertQuery.data?.alerts ?? null : null;
+  const satellite = usePngImage(useSatelliteFrame(channel, validTime, live && satelliteVisible), live && satelliteVisible, channel);
+  const alertQuery = useWeatherAlerts(validTime, live && (warningsVisible || watchesVisible));
+  const alerts = live && !alertQuery.isError && (warningsVisible || watchesVisible) ? alertQuery.data?.alerts ?? null : null;
   const reportQuery = useStormReports(validTime, reportWindowS, reportFilter, reportsVisible);
   const reports = reportsVisible && !reportQuery.isError ? reportQuery.data?.reports ?? null : null;
   const surfaceQuery = useSurfaceLayer(surfaceVisible);
   const surfacePlots = surfaceVisible ? surfaceQuery.data?.plots ?? null : null;
-  const { positions: spotterPositions } = useSpotterPositions(live && layers["spotter-network"].visible);
-  const isobarsWanted = !live && layers.isobars.visible;
+  const { positions: spotterPositions } = useSpotterPositions(live && spottersVisible);
+  const isobarsWanted = !live && isobarsVisible;
   // Pressure and wind composites keep their contour spec for the layer handoff.
   const standalonePressure = field.product?.key === "mslp" && !field.product.wind;
   const contourSpec = live || standalonePressure ? null : field.product?.contour ?? null;
@@ -216,19 +230,16 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
     && (!isobarRequest || isobarQuery.isSuccess && !isobarQuery.isFetching)
     && (!surfaceVisible || surfaceQuery.data !== undefined)
     && (!live || (!radarVisible || radarImage.decodedCurrent && radarImage.issue === null)
-      && (!layers.satellite.visible || satellite.decodedCurrent && satellite.issue === null)
-      && (!(layers.warnings.visible || layers.watches.visible) || alertQuery.isSuccess && !alertQuery.isFetching));
+      && (!satelliteVisible || satellite.decodedCurrent && satellite.issue === null)
+      && (!(warningsVisible || watchesVisible) || alertQuery.isSuccess && !alertQuery.isFetching));
 
   useEffect(() => {
     runtime?.setStations(stations);
   }, [runtime, stations]);
   useFieldTransition(runtime, image, model?.key);
   useEffect(() => {
-    runtime?.setScene({ captureReady, captureTime: validTime, radar, satellite: satellite.image, reports, alerts, surfacePlots, spotterPositions, contourSpec, contours: contourLines, isobars, outlooks, domain, radarSites, selectedRadarSite, unavailableRadarSites });
-  }, [runtime, captureReady, validTime, radar, satellite.image, reports, alerts, surfacePlots, spotterPositions, contourSpec, contourLines, isobars, outlooks, domain, radarSites, selectedRadarSite, unavailableRadarSites]);
-  useEffect(() => {
-    runtime?.setScene({ places });
-  }, [runtime, places]);
+    runtime?.setScene({ captureReady, captureTime: validTime, radar, satellite: satellite.image, reports, alerts, surfacePlots, spotterPositions, contourSpec, contours: contourLines, isobars, outlooks, domain, places, radarSites, selectedRadarSite, unavailableRadarSites });
+  }, [runtime, captureReady, validTime, radar, satellite.image, reports, alerts, surfacePlots, spotterPositions, contourSpec, contourLines, isobars, outlooks, domain, places, radarSites, selectedRadarSite, unavailableRadarSites]);
   const missingWind = auxiliaryWanted && contourLines !== null && field.product?.wind === true && contourLines.wind === null;
   return { ...field, issues: [
     ...(radarImage.issue === null ? [] : [`Radar: ${radarImage.issue}`]),

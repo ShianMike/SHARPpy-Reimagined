@@ -22,9 +22,13 @@ interface LivePreparation {
 export function useLiveHistory() {
   const client = useBackendClient();
   const queryClient = useQueryClient();
-  const sites = useRadarSites(true).data?.sites;
-  const camera = useMapStore((state) => state.cameraSnapshot);
-  const site = nearestRadarSite(sites ?? [], camera?.center[1] ?? 0, camera?.center[0] ?? 0);
+  const live = useMapStore((state) => state.view === "live");
+  const sites = useRadarSites(live).data?.sites;
+  const site = useMapStore((state) => {
+    if (!live || sites === undefined || sites.length === 0) return null;
+    const [lng, lat] = state.cameraSnapshot?.center ?? [0, 0];
+    return nearestRadarSite(sites, lat, lng);
+  });
   const { now, selectedTime, playing } = useLiveTrackingStore();
   const { speed, loop } = useUiStore();
   const panels = useMapStore((state) => state.livePanels);

@@ -38,6 +38,7 @@ export class MapRuntime implements RuntimeEventTarget {
   readonly primary: boolean;
   private tokens: CanvasTokens | null = null;
   private styleReady = false;
+  private appliedStyle = "";
   overlayReady = false;
   dragging = false;
   private snapshotTimer: ReturnType<typeof setTimeout> | null = null;
@@ -155,6 +156,7 @@ export class MapRuntime implements RuntimeEventTarget {
 
   styleLoaded(): void {
     this.styleReady = true;
+    this.appliedStyle = "";
     this.map?.setProjection({ type: mapProjection(useMapStore.getState()) });
     if (this.map !== null && import.meta.env.MODE !== "fixture") this.scene?.setWeatherBeforeId(prepareBasemap(this.map));
     this.applyStyleState();
@@ -214,6 +216,7 @@ export class MapRuntime implements RuntimeEventTarget {
       theme = next;
       this.tokens = readCanvasTokens(documentTokenReader());
       this.styleReady = false;
+      this.appliedStyle = "";
       this.scene?.setTokens(this.tokens);
       this.scene?.setWeatherBeforeId(undefined);
       this.map.setStyle(basemapStyle(this.tokens), { diff: false });
@@ -225,30 +228,15 @@ export class MapRuntime implements RuntimeEventTarget {
       this.map?.setPixelRatio(ratio);
       this.overlay?.setProps({ useDevicePixels: ratio });
     };
-    this.unsubscribers.push(
-      ...subscribeToStores(this.panel, {
-        selectionChanged: this.redraw.bind(this),
-        layersChanged: (labelsChanged) => {
-          this.applyStyleState();
-          if (labelsChanged) this.redraw();
-          else this.scene?.render();
-        },
-        focus: this.focus.bind(this),
-        profileChanged: () => {
-          applyPixelRatio();
-          this.redraw();
-        },
-        pixelRatioChanged: applyPixelRatio,
-      }),
-      useMapStore.subscribe(
-        (state) => state.panelLayout,
-        () => {
-          applyPixelRatio();
-          this.applyPadding();
-          this.map?.resize();
-        },
-      ),
-    );
+    this.unsubscribers.push(...subscribeToStores(this.panel, {
+      selectionChanged: this.redraw.bind(this),
+      layersChanged: (labelsChanged) => { this.applyStyleState(); if (labelsChanged) this.redraw(); else this.scene?.render(); },
+      focus: this.focus.bind(this),
+      profileChanged: () => { applyPixelRatio(); this.redraw(); },
+      pixelRatioChanged: applyPixelRatio,
+    }), useMapStore.subscribe((state) => state.panelLayout, () => {
+      applyPixelRatio(); this.applyPadding(); this.map?.resize();
+    }));
   }
 
   private redraw(): void {
@@ -259,11 +247,13 @@ export class MapRuntime implements RuntimeEventTarget {
   }
 
   private applyStyleState(): void {
-    if (!this.disposed && this.styleReady && this.map !== null) {
-      const layers = panelLayers(useMapStore.getState(), this.panel);
-      applyStyleLayers(this.map, LAYER_REGISTRY, layers);
-      applyBasemapLabels(this.map, layers["place-labels"], layers.rivers.visible);
-    }
+    if (this.disposed || !this.styleReady || this.map === null) return;
+    const layers = panelLayers(useMapStore.getState(), this.panel);
+    const sig = `${String(layers.basemap.visible)}:${String(layers.basemap.opacity)}:${String(layers.roads.visible)}:${String(layers.rivers.visible)}:${String(layers["place-labels"].visible)}`;
+    if (sig === this.appliedStyle) return;
+    this.appliedStyle = sig;
+    applyStyleLayers(this.map, LAYER_REGISTRY, layers);
+    applyBasemapLabels(this.map, layers["place-labels"], layers.rivers.visible);
   }
 
   private focus(request: FocusRequest): void {

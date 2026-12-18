@@ -6,7 +6,7 @@ import {
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useBackendClient } from "../../lib/backend/BackendProvider";
 import { BASE_QUERY_OPTIONS, QUERY_KEYS, soundingKeys } from "../../lib/backend/queryOptions";
 import { useAppStore } from "../../stores/appStore";
@@ -160,17 +160,41 @@ export function useSoundingImage(soundingId: string | null, choice: RenderChoice
 interface ObjectUrl {
   url: string;
   users: number;
+  timer: ReturnType<typeof setTimeout> | null;
+  gen: number;
 }
 
 /** One object URL per image blob, shared by every view that shows it. */
 const objectUrls = new WeakMap<Blob, ObjectUrl>();
+let revocationVersion = 0;
+const revocationListeners = new Set<() => void>();
+
+function subscribeRevocations(listener: () => void): () => void {
+  revocationListeners.add(listener);
+  return () => { revocationListeners.delete(listener); };
+}
+
+function scheduleObjectUrlRelease(blob: Blob, entry: ObjectUrl): void {
+  if (entry.timer !== null) clearTimeout(entry.timer);
+  const expectedGen = entry.gen;
+  entry.timer = setTimeout(() => {
+    entry.timer = null;
+    if (entry.users === 0 && entry.gen === expectedGen && objectUrls.get(blob) === entry) {
+      objectUrls.delete(blob);
+      URL.revokeObjectURL(entry.url);
+      revocationVersion += 1;
+      for (const listener of revocationListeners) listener();
+    }
+  }, 0);
+}
 
 function objectUrlFor(blob: Blob): ObjectUrl {
   let entry = objectUrls.get(blob);
   if (entry === undefined) {
-    entry = { url: URL.createObjectURL(blob), users: 0 };
+    entry = { url: URL.createObjectURL(blob), users: 0, timer: null, gen: 0 };
     objectUrls.set(blob, entry);
   }
+  if (entry.users === 0) scheduleObjectUrlRelease(blob, entry);
   return entry;
 }
 
@@ -180,49 +204,50 @@ function objectUrlFor(blob: Blob): ObjectUrl {
  * StrictMode, a re-keyed view) keeps the same URL.
  */
 export function useObjectUrl(blob: Blob | undefined): string | null {
+  const version = useSyncExternalStore(subscribeRevocations, () => revocationVersion);
   const url = blob === undefined ? null : objectUrlFor(blob).url;
   useEffect(() => {
     if (blob === undefined) {
       return;
     }
-    retainObjectUrl(blob);
+    const entry = retainObjectUrl(blob);
     return () => {
-      releaseObjectUrl(blob);
+      releaseObjectUrl(blob, entry);
     };
-  }, [blob]);
+  }, [blob, version]);
   return url;
 }
 
 /** Object URLs for a list of blobs, revoked together once no mounted view uses them. */
 export function useObjectUrls(blobs: readonly Blob[]): string[] {
-  const urls = blobs.map(blob => objectUrlFor(blob).url);
+  const version = useSyncExternalStore(subscribeRevocations, () => revocationVersion);
+  const urls = blobs.map((blob) => objectUrlFor(blob).url);
   useEffect(() => {
-    for (const blob of blobs) {
-      retainObjectUrl(blob);
-    }
+    const entries = blobs.map((blob) => retainObjectUrl(blob));
     return () => {
-      for (const blob of blobs) {
-        releaseObjectUrl(blob);
-      }
+      entries.forEach((entry, index) => {
+        const blob = blobs[index];
+        if (blob !== undefined) releaseObjectUrl(blob, entry);
+      });
     };
-  }, [blobs]);
+  }, [blobs, version]);
   return urls;
 }
 
-function retainObjectUrl(blob: Blob): void {
-  objectUrlFor(blob).users += 1;
+function retainObjectUrl(blob: Blob): ObjectUrl {
+  const entry = objectUrlFor(blob);
+  entry.gen += 1;
+  if (entry.timer !== null) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  entry.users += 1;
+  return entry;
 }
 
-function releaseObjectUrl(blob: Blob): void {
-  const entry = objectUrls.get(blob);
-  if (entry === undefined) {
-    return;
-  }
+function releaseObjectUrl(blob: Blob, entry: ObjectUrl): void {
   entry.users -= 1;
-  setTimeout(() => {
-    if (entry.users === 0 && objectUrls.get(blob) === entry) {
-      objectUrls.delete(blob);
-      URL.revokeObjectURL(entry.url);
-    }
-  }, 0);
+  if (entry.users === 0 && objectUrls.get(blob) === entry) {
+    scheduleObjectUrlRelease(blob, entry);
+  }
 }

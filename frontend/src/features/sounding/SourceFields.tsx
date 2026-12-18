@@ -53,11 +53,11 @@ export function SourceSelect<T extends string | number>({ label, value, options:
       className={ToolbarIcon === undefined ? styles.fieldButton : toolbar.trigger} onClick={() => { if (open) setOpen(false); else show(); }} onKeyDown={(event) => {
         if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); show(); }
       }}>{ToolbarIcon === undefined ? <span>{selectedLabel}</span> : <><ToolbarIcon className="icon-sm" aria-hidden="true" /><span className={toolbar.triggerCopy}><span className={toolbar.name}>{label}</span><strong>{selectedLabel}</strong></span></>}<CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></button>
-    <Popover open={open} anchor={anchor} onClose={() => { setOpen(false); }} role={popup === undefined ? "listbox" : "dialog"} label={label} id={`${id}-options`} initialFocus="first" width={popup === undefined ? "anchor" : "content"} side={popup === undefined || toolbarPicker ? "bottom" : "right"} movable={toolbarPicker} className={popup === undefined ? styles.sourceMenu : toolbarPicker ? cx(toolbar.picker, toolbar.sourcePicker) : styles.sourcePicker}>
+    <Popover open={open} anchor={anchor} onClose={() => { setOpen(false); setQuery(""); }} role={popup === undefined ? "listbox" : "dialog"} label={label} id={`${id}-options`} initialFocus="first" width={popup === undefined ? "anchor" : "content"} side={popup === undefined || toolbarPicker ? "bottom" : "right"} movable={toolbarPicker} className={popup === undefined ? styles.sourceMenu : toolbarPicker ? cx(toolbar.picker, toolbar.sourcePicker) : styles.sourcePicker}>
       {popup === undefined ? null : <header className={toolbarPicker ? toolbar.dialogHeader : styles.pickerHeader} data-popover-drag={toolbarPicker ? true : undefined}>
         {toolbarPicker ? <IconAction icon={DotsSixIcon} size="sm" label="Move popup" data-popover-move aria-description="Drag to move. Arrow keys move the popup; Home centers it on the screen." /> : null}
         <h2>{label}</h2>
-        <IconAction icon={XIcon} size="sm" label={`Close ${label.toLowerCase()} picker`} onClick={() => { setOpen(false); anchor?.focus(); }} />
+        <IconAction icon={XIcon} size="sm" label={`Close ${label.toLowerCase()} picker`} onClick={() => { setOpen(false); setQuery(""); anchor?.focus(); }} />
       </header>}
       {searchLabel === undefined ? null : <label className={toolbarPicker ? toolbar.search : styles.pickerSearch}>
         <MagnifyingGlassIcon className="icon-sm" aria-hidden="true" />

@@ -167,10 +167,11 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
       if (rect !== undefined) setPreview({ id: active.id, x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)), y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) });
     }
   };
+  const cancelGesture = (): void => { gesture.current = null; setPreview(null); };
   const finish = (event: PointerEvent<HTMLDivElement>): void => {
-    const active = gesture.current; gesture.current = null; setPreview(null);
+    const active = gesture.current; cancelGesture();
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    if (active?.id && !unavailable && active.view === image.data
+    if (editing && active?.id && !unavailable && active.view === image.data
       && preview !== null && Math.hypot(event.clientX - active.x, event.clientY - active.y) > 3) {
       edit.mutate({ ...active.request, drag: { target: active.id, x: preview.x, y: preview.y } });
     }
@@ -185,7 +186,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
         <span className={styles.groupLabel}>Profile</span>
         {timeControl}
         <div className={styles.profileMode} data-selection-track="horizontal" style={{ "--selection-index": editing ? 1 : 0 } as CSSProperties}>
-          <Action ref={inspectButton} aria-pressed={!editing} onClick={() => { setEditing(false); setSelected(null); }}><HandIcon className="icon-sm" />Inspect</Action>
+          <Action ref={inspectButton} aria-pressed={!editing} onClick={() => { cancelGesture(); setEditing(false); setSelected(null); }}><HandIcon className="icon-sm" />Inspect</Action>
           <Action aria-pressed={editing} onClick={() => { setEditing(true); setSelected((current) => current ?? data?.points[0]?.id ?? null); }} disabled={data === undefined || unavailable}><PencilSimpleIcon className="icon-sm" />Edit profile</Action>
         </div>
         {mode === "severe" ? <AscentPicker /> : null}
@@ -201,7 +202,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
       </div>
       {!editing || data === undefined ? null : <LevelEditor points={data.points} selected={selected} edited={editedLevels} busy={unavailable} onSelect={setSelected}
         onApply={(point, values) => { edit.mutate({ ...request, edits: replaceValues(edits, Number(point.id.split(":")[1]), values) }); }}
-        onDone={() => { setEditing(false); setSelected(null); inspectButton.current?.focus(); }} />}
+        onDone={() => { cancelGesture(); setEditing(false); setSelected(null); inspectButton.current?.focus(); }} />}
       {mode !== "severe" || !data?.options.length ? null : <section className={styles.panelPicker} aria-label="Chart panels">
         <h2 className={styles.panelHeading}>Chart panels</h2>
         <div className={styles.options}>
@@ -234,10 +235,10 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
     </div>
   </>;
   return <div className={styles.imageViewer} onKeyDown={(event) => {
-    if ((event.target as HTMLElement).closest("input,select,textarea,[role=combobox],[role=listbox]")) return;
+    if ((event.target as HTMLElement).closest("input,select,textarea,[role=combobox],[role=listbox],[data-popover]")) return;
     if (event.key === "Escape") {
-      if (editing || selected !== null || inspected !== null) event.preventDefault();
-      setEditing(false); setSelected(null); setInspected(null);
+      if (editing || selected !== null || inspected !== null || gesture.current !== null) event.preventDefault();
+      cancelGesture(); setEditing(false); setSelected(null); setInspected(null);
     }
     if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) {
       event.preventDefault(); if (event.shiftKey || event.key.toLowerCase() === "y") redo(); else undo();
@@ -250,7 +251,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
         <div className={styles.canvasSpace}>
           {url !== null && data !== undefined ? <div ref={frame} className={styles.imageFrame} data-editing={editing}
             style={{ "--image-width": String(Math.floor(data.width * scale)) + "px", "--image-height": String(Math.floor(data.height * scale)) + "px" } as CSSProperties}
-            onPointerDown={start} onPointerMove={move} onPointerLeave={(event) => { if (!(event.relatedTarget instanceof Element) || event.relatedTarget.closest("[data-sounding-level]") === null) setInspected(null); }} onPointerUp={finish} onPointerCancel={() => { gesture.current = null; setPreview(null); setInspected(null); }}>
+            onPointerDown={start} onPointerMove={move} onPointerLeave={(event) => { if (!(event.relatedTarget instanceof Element) || event.relatedTarget.closest("[data-sounding-level]") === null) setInspected(null); }} onPointerUp={finish} onPointerCancel={() => { cancelGesture(); setInspected(null); }} onLostPointerCapture={cancelGesture}>
             <img className={styles.image} src={url} alt={"Sounding: " + title} draggable={false} data-testid="sounding-image" />
             {editing || unavailable || data.inspection.levels.length === 0 ? null : <svg className={styles.inspectionOverlay} viewBox={`0 0 ${String(data.width)} ${String(data.height)}`}>
               <rect x={data.inspection.bounds.left * data.width} y={data.inspection.bounds.top * data.height}

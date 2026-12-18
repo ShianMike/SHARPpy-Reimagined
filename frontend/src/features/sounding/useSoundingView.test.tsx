@@ -129,3 +129,24 @@ it("clears settled edit failure when the view context changes", async () => {
   await waitFor(() => { expect(hook.result.current.ready).toBe(true); });
   hook.unmount(); cache.clear();
 });
+
+it("does not leak succeeded edit variables across view context changes", async () => {
+  const store = useSoundingStore.getState();
+  store.add({ ...parseSoundingSummary(summaryExample), soundingId: "profile" });
+  const cache = createQueryClient(), base = createTransport();
+  const img = { ...viewExample, width: 3260, height: 2198, image: btoa(String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13)) };
+  const client = new BackendClient({ ...base, call: (command, args) => {
+    if (command !== "render_sounding_view") return base.call(command, args);
+    const view = args?.view as { mode?: string };
+    return view.mode === "winter" ? Promise.reject(new Error("winter render failed")) : Promise.resolve(img);
+  } });
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={cache}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>;
+  const hook = renderHook(() => useSoundingView("profile", "MU", "uhd"), { wrapper });
+  await waitFor(() => { expect(hook.result.current.ready).toBe(true); });
+  act(() => { hook.result.current.edit.mutate({ edits: [{ index: 0, values: { tmpc: 32 } }] }); });
+  await waitFor(() => { expect(useSoundingStore.getState().views.profile?.history).toHaveLength(2); });
+  act(() => { store.setMode("winter"); });
+  await waitFor(() => { expect(hook.result.current.image.isError).toBe(true); });
+  expect(hook.result.current.edit.variables).toBeUndefined();
+  hook.unmount(); cache.clear();
+});

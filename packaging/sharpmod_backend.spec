@@ -279,6 +279,7 @@ a = Analysis(
     # its existing exclusion here prevents every warm build seeing a changed
     # excludes input and needlessly rebuilding the entire module graph.
     excludes=["__main__", *_RETIRED_GUI_MODULES,
+              "PIL.ImageMath", "PIL._imagingmath",
               "tkinter", "PyQt5", "PyQt6", "PySide2", "IPython", "notebook",
               "pytest", "hypothesis",
               # Test trees dragged in by scientific deps -- never needed at run.

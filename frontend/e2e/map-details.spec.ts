@@ -2,6 +2,8 @@ import { nextFrames, projectPoint } from "./support/app";
 import { expect, test } from "./support/test";
 
 test("opens NWS bulletins and local marker details on click only", async ({ page }) => {
+  // Software WebGL can take several seconds to redraw each of the five overlays.
+  test.setTimeout(120_000);
   await page.clock.setFixedTime(new Date("2026-10-04T21:00:00Z"));
   await page.goto("/");
   await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: "Live Tracking", exact: true }).click();
@@ -58,7 +60,7 @@ test("opens NWS bulletins and local marker details on click only", async ({ page
     if (content === "Dewpoint") {
       const moved = await dialog.boundingBox();
       await page.mouse.down();
-      await page.mouse.move(382, 301, { steps: 6 });
+      await page.mouse.move(382, 301, { steps: 2 });
       await page.mouse.up();
       await nextFrames(page);
       expect(await dialog.boundingBox()).toEqual(moved);

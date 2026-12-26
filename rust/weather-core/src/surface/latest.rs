@@ -176,7 +176,12 @@ impl Metar<'_> {
                     .parse()
                     .ok()
                     .filter(|kt| (0.0..=999.0).contains(kt)),
-                text: String::new(),
+                // Keep the exact bulletin (including SPECI and RMK) for the selected station.
+                text: if self.raw_text.len() <= 2048 {
+                    self.raw_text.to_owned()
+                } else {
+                    String::new()
+                },
                 source_url: String::new(),
             },
         ))
@@ -325,13 +330,14 @@ fn parse(
     let mut plots = Vec::with_capacity(entries.len());
     for (key, (coordinates, obs)) in entries {
         let id = key.as_str().to_owned();
-        let plot = observed_plot(
+        let mut plot = observed_plot(
             id.clone(),
             id,
             coordinates,
             &obs,
             PlotReference::Snapshot(published_at),
         );
+        plot.raw_metar = (!obs.text.is_empty()).then_some(obs.text);
         stale_count += u32::from(plot.stale);
         plots.push(plot);
     }

@@ -1,7 +1,7 @@
 """Integration test for the ERA5_Extractor (task 12.5).
 
 Exercises :func:`sharpmod.tools.era5_extract.extract` end-to-end against a small
-synthetic ``xarray.Dataset`` (no network / Herbie), covering:
+synthetic ``xarray.Dataset`` (no network), covering:
 
 * **nearest-point / nearest-time wiring** -- the column written is the one at
   the true great-circle nearest grid point and the true nearest analysis time
@@ -47,7 +47,7 @@ def _dataset():
 
 
 def test_retrieve_dataset_uses_cds_pressure_level_request(monkeypatch):
-    """Live ERA5 retrieval uses CDS, not Herbie's removed ERA5 model."""
+    """Live ERA5 retrieval uses the CDS client."""
     calls = {"retrievals": [], "opened": []}
 
     class FakeClient:

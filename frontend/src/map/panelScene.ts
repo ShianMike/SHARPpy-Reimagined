@@ -7,11 +7,13 @@ import { useEffect, useMemo, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useShallow } from "zustand/react/shallow";
 import { useForecastContext } from "../features/forecast/useForecast";
+import { formatUtc } from "../features/sounding/soundingTime";
 import { useWeatherTime } from "../features/tracking/useWeatherTime";
 import { liveTimestamp, useLiveTrackingStore } from "../stores/liveTrackingStore";
 import { useStationCatalog } from "../stations/stationQueries";
 import { panelLayers, panelWeather, panelReports, useMapStore } from "../stores/mapStore";
 import type { Station } from "../types/contracts";
+import type { WeatherAlert } from "../types/weatherAlerts";
 import { OUTLOOK_KEYS, type FieldFrame, type Outlook, type OutlookLayerKey, type Palette, type Place, type RadarFrame, type RadarSite } from "../types/map";
 import type { ForecastModel } from "../types/soundings";
 import { fieldImage } from "./fieldImages";
@@ -140,7 +142,7 @@ function useOutlooks(panel: number, validTime: string | null): { outlooks: Reado
 }
 
 /** Feeds a panel's runtime; returns the panel's field for its chip. */
-export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelField & { issues: string[]; retry: () => void } {
+export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelField & { alerts: readonly WeatherAlert[] | null; issues: string[]; retry: () => void } {
   const field = usePanelField(panel);
   const image = useFieldImage(field.request === null || field.frame.isError ? undefined : field.frame.data, field.product?.palette);
   const stations = useStationCatalog().data?.stations ?? NO_STATIONS;
@@ -181,8 +183,10 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
   const radarImage = scope === "site" ? siteFrame : mosaic;
   const radar = radarImage.image;
   const satellite = usePngImage(useSatelliteFrame(channel, validTime, live && satelliteVisible), live && satelliteVisible, channel);
-  const alertQuery = useWeatherAlerts(validTime, live && (warningsVisible || watchesVisible));
-  const alerts = live && !alertQuery.isError && (warningsVisible || watchesVisible) ? alertQuery.data?.alerts ?? null : null;
+  const alertsVisible = live && (warningsVisible || watchesVisible);
+  const alertQuery = useWeatherAlerts(validTime, alertsVisible);
+  const alerts = alertQuery.data?.alerts ?? null;
+  const alertFailed = alertsVisible && historyTime === null && alertQuery.isError;
   const reportQuery = useStormReports(validTime, reportWindowS, reportFilter, reportsVisible);
   const reports = reportsVisible && !reportQuery.isError ? reportQuery.data?.reports ?? null : null;
   const surfaceQuery = useSurfaceLayer(surfaceVisible);
@@ -241,12 +245,21 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
     runtime?.setScene({ captureReady, captureTime: validTime, radar, satellite: satellite.image, reports, alerts, surfacePlots, spotterPositions, contourSpec, contours: contourLines, isobars, outlooks, domain, places, radarSites, selectedRadarSite, unavailableRadarSites });
   }, [runtime, captureReady, validTime, radar, satellite.image, reports, alerts, surfacePlots, spotterPositions, contourSpec, contourLines, isobars, outlooks, domain, places, radarSites, selectedRadarSite, unavailableRadarSites]);
   const missingWind = auxiliaryWanted && contourLines !== null && field.product?.wind === true && contourLines.wind === null;
-  return { ...field, issues: [
+  return { ...field, alerts, issues: [
     ...(radarImage.issue === null ? [] : [`Radar: ${radarImage.issue}`]),
     ...(satellite.issue === null ? [] : [`Satellite: ${satellite.issue}`]),
+    ...(alertFailed ? [alertQuery.data === undefined ? "NWS warnings and watches unavailable."
+      : `NWS update failed. Showing alerts from ${formatUtc(alertQuery.data.fetchedAt)}.`] : []),
     ...(surfaceVisible && surfaceQuery.isError && surfacePlots === null ? ["Surface observations unavailable."] : []),
     ...(auxiliaryWanted && contourQuery.isError ? ["Wind and contour overlays unavailable."] : []),
     ...(missingWind ? ["Wind barbs are missing from this frame."] : []),
     ...(isobarRequest && isobarQuery.isError ? ["Isobars unavailable."] : []),
-  ], retry: () => { radarImage.retry(); satellite.retry(); if (surfaceVisible) void surfaceQuery.refetch(); if (auxiliaryWanted) void contourQuery.refetch(); if (isobarRequest) void isobarQuery.refetch(); } };
+  ], retry: () => {
+    radarImage.retry();
+    satellite.retry();
+    if (alertFailed) void alertQuery.refetch();
+    if (surfaceVisible) void surfaceQuery.refetch();
+    if (auxiliaryWanted) void contourQuery.refetch();
+    if (isobarRequest) void isobarQuery.refetch();
+  } };
 }

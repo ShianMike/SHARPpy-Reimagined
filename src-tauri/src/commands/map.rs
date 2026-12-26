@@ -86,6 +86,14 @@ pub async fn get_weather_alerts(
     state.router.weather_alerts(&valid_time).await
 }
 
+#[tauri::command]
+pub async fn get_weather_alert_detail(
+    state: tauri::State<'_, AppState>,
+    alert_id: String,
+) -> Result<sharpmod_weather::alerts::AlertDetail, BackendError> {
+    state.router.weather_alert_detail(&alert_id).await
+}
+
 /// Active positions from the personal-use Spotter Network placefiles.
 #[tauri::command]
 pub async fn get_spotter_positions() -> Result<SpotterPositions, BackendError> {

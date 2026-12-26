@@ -1,4 +1,5 @@
 mod composites;
+mod hazard;
 mod stp;
 #[cfg(test)]
 mod tests;
@@ -24,10 +25,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(composites::derived_lscp, module)?)?;
     module.add_function(wrap_pyfunction!(composites::derived_nstp, module)?)?;
     module.add_function(wrap_pyfunction!(composites::derived_moshe, module)?)?;
-    module.add_function(wrap_pyfunction!(
-        composites::classify_hazard_inputs,
-        module
-    )?)?;
+    module.add_function(wrap_pyfunction!(hazard::classify_hazard_inputs, module)?)?;
     module.add_function(wrap_pyfunction!(
         composites::kuchera_snow_liquid_ratio,
         module

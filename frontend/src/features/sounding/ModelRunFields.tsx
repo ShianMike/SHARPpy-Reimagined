@@ -23,17 +23,14 @@ export function ModelRunFields({ model, run, onChange }: {
   };
 
   return <>
-    <div className={styles.field}>
-      <span>Run date (UTC)</span>
-      <div className={styles.runDateRow}>
-        <IconAction icon={CaretLeftIcon} size="sm" label="Previous run date" disabled={!scheduled || date <= "0001-01-01"}
-          onClick={() => { chooseDate(addHours(run, -24).slice(0, 10)); }} />
-        <SourceDate label="Run date (UTC)" value={date} max={newestDate} disabled={!scheduled} showLabel={false} onChange={chooseDate} />
-        <IconAction icon={CaretRightIcon} size="sm" label="Next run date" disabled={!scheduled || date >= newestDate}
-          onClick={() => { chooseDate(addHours(run, 24).slice(0, 10)); }} />
-      </div>
+    <div className={styles.runDateRow}>
+      <SourceDate label="Run date (UTC)" inlineLabel="Run date" value={date} max={newestDate} disabled={!scheduled} onChange={chooseDate} />
+      <IconAction icon={CaretLeftIcon} size="sm" label="Previous run date" disabled={!scheduled || date <= "0001-01-01"}
+        onClick={() => { chooseDate(addHours(run, -24).slice(0, 10)); }} />
+      <IconAction icon={CaretRightIcon} size="sm" label="Next run date" disabled={!scheduled || date >= newestDate}
+        onClick={() => { chooseDate(addHours(run, 24).slice(0, 10)); }} />
     </div>
-    <SourceSelect label="Cycle (UTC)" value={run} popup="grid" disabled={!scheduled}
+    <SourceSelect label="Cycle (UTC)" inlineLabel="Cycle (UTC)" value={run} popup="grid" disabled={!scheduled}
       options={(scheduled ? runs : [run]).map((candidate) => {
         const limit = model.maxForecastHours[new Date(candidate).getUTCHours()] ?? 0;
         return { value: candidate, label: `${candidate.slice(11, 13)}Z`, group: `${date} · UTC`,

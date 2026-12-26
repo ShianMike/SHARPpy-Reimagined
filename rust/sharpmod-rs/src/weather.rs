@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 static INVENTORY: OnceLock<VelocityInventory> = OnceLock::new();
+static ALERTS: OnceLock<sharpmod_weather::alerts::AlertsClient> = OnceLock::new();
 pyo3::create_exception!(sharpmod_rs, WeatherHistoryUnavailable, PyValueError);
 pyo3::create_exception!(sharpmod_rs, WeatherRadarScanMissing, PyRuntimeError);
 pyo3::create_exception!(sharpmod_rs, UwyoStationUnavailable, PyValueError);
@@ -264,7 +265,6 @@ fn weather_alerts(py: Python<'_>, valid_time: &str) -> PyResult<String> {
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let runtime = runtime()?;
     py.detach(move || {
-        static ALERTS: OnceLock<sharpmod_weather::alerts::AlertsClient> = OnceLock::new();
         let alerts = ALERTS.get_or_init(Default::default);
         let result = runtime
             .block_on(alerts.fetch(valid_time, OffsetDateTime::now_utc()))
@@ -277,6 +277,44 @@ fn weather_alerts(py: Python<'_>, valid_time: &str) -> PyResult<String> {
             })?;
         serde_json::to_string(&result).map_err(|error| PyRuntimeError::new_err(error.to_string()))
     })
+}
+
+#[pyfunction]
+fn weather_alert_detail<'py>(
+    py: Python<'py>,
+    params: &Bound<'py, pyo3::types::PyDict>,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    let id = params
+        .get_item("alert_id")?
+        .filter(|_| params.len() == 1)
+        .and_then(|value| value.extract::<String>().ok())
+        .ok_or_else(|| bridge_invalid(py, "expected an alert_id string"))?;
+    let runtime = runtime()?;
+    let result = py.detach(|| runtime.block_on(ALERTS.get_or_init(Default::default).detail(&id)));
+    let detail = match result {
+        Ok(detail) => detail,
+        Err(reason) if reason == sharpmod_weather::alerts::INVALID_ALERT_ID => {
+            return Err(bridge_invalid(py, &reason));
+        }
+        Err(_) => {
+            let error = PyModule::import(py, "sharpmod.bridge.errors")?.call_method1(
+                "BridgeError",
+                (
+                    "OVERLAY_FETCH_FAILED",
+                    "The NWS alert text could not be loaded.",
+                    true,
+                ),
+            )?;
+            return Err(PyErr::from_value(error));
+        }
+    };
+    let data = pyo3::types::PyDict::new(py);
+    data.set_item("id", detail.id)?;
+    data.set_item("sender_name", detail.sender_name)?;
+    data.set_item("area_desc", detail.area_desc)?;
+    data.set_item("description", detail.description)?;
+    data.set_item("instruction", detail.instruction)?;
+    Ok(data)
 }
 
 #[pyfunction]
@@ -744,6 +782,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(radar_level3_scans, module)?)?;
     module.add_function(wrap_pyfunction!(clear_weather_cache, module)?)?;
     module.add_function(wrap_pyfunction!(weather_alerts, module)?)?;
+    module.add_function(wrap_pyfunction!(weather_alert_detail, module)?)?;
     if std::env::var("SHARPPY_LOCAL_SPOTTER_NETWORK").as_deref() == Ok("1") {
         module.add_function(wrap_pyfunction!(spotter_positions, module)?)?;
     }

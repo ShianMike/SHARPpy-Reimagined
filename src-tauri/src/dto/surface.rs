@@ -28,8 +28,7 @@ pub struct StaffSpec {
 
 /// One station model: where it is, what was measured, and the display slots
 /// the plot draws. `upper_text` and `lower_text` are the plot's own reading
-/// pair at its whole-degree precision; `label` and `description` are the hover
-/// block in the provider's words.
+/// pair at its whole-degree precision. The popup can also show the original bulletin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     rename_all(serialize = "camelCase", deserialize = "snake_case"),
@@ -51,6 +50,8 @@ pub struct SurfacePlot {
     pub lower_text: String,
     pub label: String,
     pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_metar: Option<String>,
 }
 
 /// What the fetch checked and found, before any drawing.
@@ -118,6 +119,7 @@ impl From<SurfacePlotsSnapshot> for SurfacePlots {
                     lower_text: plot.lower_text,
                     label: plot.label,
                     description: plot.description,
+                    raw_metar: plot.raw_metar,
                 })
                 .collect(),
         }
@@ -179,6 +181,9 @@ impl SurfacePlot {
         time_ok(self.valid.as_deref())?;
         text_ok("label", &self.label, 1, 120)?;
         text_ok("description", &self.description, 1, 600)?;
+        if let Some(raw) = &self.raw_metar {
+            text_ok("rawMetar", raw, 1, 2048)?;
+        }
         text_ok("upperText", &self.upper_text, 1, 4)?;
         text_ok("lowerText", &self.lower_text, 1, 4)?;
         if !matches!(

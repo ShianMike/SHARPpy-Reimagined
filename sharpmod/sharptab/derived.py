@@ -617,8 +617,9 @@ def _wet_bulb_zero_height_impl(prof):
     if getattr(prof, "wetbulb", None) is not None:
         h_msl = interp.hght_at_isotherm(prof, 0, wetbulb=True)
         h_agl = _finite_or_none(interp.to_agl(prof, h_msl))
-        if h_agl is not None:
-            return h_agl
+        # The native crossing search returns missing on an all-cold column.
+        # Passing that mask back into np.interp can select the profile top.
+        return MISSING if h_agl is None else h_agl
 
     sp = _oracle_profile(prof)
     if sp is None:
@@ -628,6 +629,8 @@ def _wet_bulb_zero_height_impl(prof):
         from sharppy.sharptab import params as sp_params
         from sharppy.sharptab import interp as sp_interp
         wbz_pres = sp_params.temp_lvl(sp, 0, wetbulb=True)
+        if is_missing(wbz_pres):
+            return MISSING
         wbz_agl = _finite_or_none(
             sp_interp.to_agl(sp, sp_interp.hght(sp, wbz_pres))
         )
@@ -662,6 +665,7 @@ def large_hail_parameter(prof):
         return MISSING
 
 
+@known_sharppy_numerical_warnings()
 def _large_hail_parameter_impl(prof):
     sp = _oracle_profile(prof)
     if sp is None:

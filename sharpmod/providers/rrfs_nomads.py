@@ -1,13 +1,6 @@
 """Project-owned NOAA RRFS and fixed REFS member retrieval over NOMADS GRIB2.
 
-Herbie 2026.3.0 still points its ``rrfs`` template at ``noaa-rrfs-pds/rrfs_a/``
-on AWS. That prefix no longer carries operational output -- the bucket keeps
-only retrospective, DESI, and sample collections -- so ``Herbie(...).grib``
-resolves to ``None`` for every RRFS run. Its product list also predates the
-current file layout, which splits each cycle into a pressure-level ``prslev``
-product and a two-dimensional ``2dfld`` product, and rejects ``2dfld`` outright.
-
-RRFS therefore needs a project-owned route. NOMADS publishes the static files
+NOMADS publishes the pressure-level and two-dimensional files
 directly, so this module resolves the release directory, reads the wgrib2
 ``.idx`` inventory, and pulls exactly the selected GRIB messages over HTTP byte
 ranges through the shared transport in :mod:`sharpmod.models.model_transport`.
@@ -234,9 +227,7 @@ def select_records(records, pattern):
 def pressure_field_plan(records):
     """Return ``(search, fields)`` for the isobaric records in an inventory.
 
-    ``choose_noaa_fields`` reads a mapping with a ``variable`` column, which is
-    how Herbie names it, so the inventory adapter here is a plain dict rather
-    than a DataFrame. Restricting it to isobaric rows keeps the level-only
+    Only isobaric rows go into the pressure field plan. This keeps surface
     records from voting on the pressure plan.
     """
     import sharpmod_rs
@@ -385,7 +376,7 @@ def _download_subset(
     )
     # Merging normally leaves far more spans than workers, but a future
     # inventory that collapsed into two or three spans would silently cap
-    # concurrency at that count, so split large spans the way the Herbie
+    # concurrency at that count, so split large spans the way the indexed
     # range path already does.
     plan = parallelize_range_plan(plan, workers)
     metrics = RangeTransferMetrics()
@@ -444,7 +435,9 @@ def fetch_pair(
                int(run_dt.hour))
         )
 
-    directory = Path(download_dir).expanduser() if download_dir else Path.cwd()
+    from sharpmod_rs import nwp_subset_directory
+
+    directory = nwp_subset_directory(download_dir)
     directory.mkdir(parents=True, exist_ok=True)
     resolved = range_worker_count(workers, default=DEFAULT_RANGE_WORKERS)
 

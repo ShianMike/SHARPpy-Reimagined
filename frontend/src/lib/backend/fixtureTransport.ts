@@ -237,6 +237,13 @@ export function createTransport(scenarioParam: string | null = scenarioFromLocat
     },
     get_weather_field: (args) => (scenario === "field-error" ? rejectWith(fieldUnavailable) : fieldFor(args)),
     get_weather_alerts: (args) => scenario === "overlay-error" ? rejectWith(overlayFailed) : Promise.resolve({ ...copy(weatherAlerts) as Record<string, unknown>, validTime: args?.validTime }),
+    get_weather_alert_detail: (args) => Promise.resolve({
+      id: args?.alertId, senderName: "NWS Norman OK", areaDesc: "Cleveland, OK; McClain, OK",
+      description: args?.alertId === "synthetic-watch"
+        ? "Test watch for central Oklahoma.\n\nThe watch includes Cleveland and McClain counties."
+        : "Test warning for central Oklahoma.\n\nThe simulated storm is moving northeast toward Norman.",
+      instruction: args?.alertId === "synthetic-watch" ? null : "This is a simulated warning. No action is necessary.",
+    }),
     get_spc_outlook: (args) =>
       scenario === "overlay-error" ? rejectWith(overlayFailed) : Promise.resolve(outlookFor(args)),
     get_wpc_outlook: (args) =>

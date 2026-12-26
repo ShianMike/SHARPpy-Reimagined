@@ -9,6 +9,30 @@ async function expectRenderedImage(image: Locator): Promise<void> {
   await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
 }
 
+test("keeps the forecast slider steady while dragging into a new day and loading its frame", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open Model Viewer" }).click();
+  await waitForMapDrawn(page);
+  const layer = page.getByRole("button", { name: "Model layer", exact: true });
+  if (await layer.getAttribute("aria-pressed") === "false") await layer.click();
+  const slider = page.getByRole("slider", { name: "Forecast hour" });
+  const time = page.getByRole("status", { name: "Valid time" });
+  await expect(slider).toHaveAttribute("aria-valuetext", /F000.*Sun/u);
+  await expect(time).toHaveAttribute("aria-busy", "false");
+  const track = await slider.boundingBox();
+  if (track === null) throw new Error("Missing forecast slider");
+  const y = track.y + track.height / 2;
+  await page.mouse.move(track.x + 2, y);
+  await page.mouse.down();
+  await page.mouse.move(track.x + track.width - 2, y);
+  await expect(time).toHaveAttribute("aria-busy", "true");
+  expect(await slider.boundingBox()).toEqual(track);
+  await page.mouse.up();
+  await expect(slider).toHaveAttribute("aria-valuetext", /F018.*Mon/u);
+  await expect(time).toHaveAttribute("aria-busy", "false");
+  expect(await slider.boundingBox()).toEqual(track);
+});
+
 test("opens the forecast map and renders a sounding at the selected point", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: "Model Viewer" }).click();

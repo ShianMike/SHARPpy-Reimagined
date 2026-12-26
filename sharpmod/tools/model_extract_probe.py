@@ -1,13 +1,11 @@
 """Bounded live-provider probes for model availability and recent surface-field contracts.
 
-The helpers constrain Herbie requests and report whether the extraction path can
+The helpers bound forecast requests and report whether the extraction path can
 retrieve required fields; they support preflight diagnostics without running a full
 point decode."""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from sharpmod.providers import eccc_geomet
@@ -16,15 +14,14 @@ from sharpmod.providers import rrfs_nomads
 from sharpmod.models.model_surface import SURFACE_CONTRACT_VERSION
 from sharpmod.models.model_transport import DownloadCancelled
 from sharpmod.tools.era5_extract import _as_datetime
-from sharpmod.tools.era5_extract import _merge_datasets
 import threading
 import tempfile
 import time
 from sharpmod.tools import model_extract as _api
 
 
-class _BoundedHerbieRequests:
-    """Thread-scoped timeout/cancellation proxy for Herbie's HTTP calls."""
+class _BoundedProbeRequests:
+    """Thread-scoped timeout/cancellation proxy for direct NOMADS calls."""
 
     def __init__(
         self,
@@ -82,47 +79,6 @@ class _BoundedHerbieRequests:
 
     def head(self, *args, **kwargs):
         return self._request("head", *args, **kwargs)
-
-
-@contextmanager
-def _bounded_herbie_probe_requests(
-    *,
-    request_timeout: float | None,
-    deadline_seconds: float | None,
-    cancelled,
-    requests_holder=None,
-):
-    """Bound only this probe thread without changing concurrent downloads."""
-
-    if request_timeout is None and deadline_seconds is None:
-        yield
-        return
-    if requests_holder is None:
-        import herbie.core as requests_holder
-
-    timeout = 5.0 if request_timeout is None else float(request_timeout)
-    # shortcut: Herbie shares its requests handle; serialize probes until transport is per instance.
-    with _api._HERBIE_PROBE_REQUEST_LOCK:
-        # Waiting for another probe must not consume this probe's network budget.
-        deadline = (
-            None
-            if deadline_seconds is None
-            else time.monotonic() + max(0.1, float(deadline_seconds))
-        )
-        original = requests_holder.requests
-        proxy = _api._BoundedHerbieRequests(
-            original,
-            owner_thread=threading.get_ident(),
-            request_timeout=timeout,
-            deadline=deadline,
-            cancelled=cancelled,
-        )
-        requests_holder.requests = proxy
-        try:
-            yield
-        finally:
-            if requests_holder.requests is proxy:
-                requests_holder.requests = original
 
 
 def probe(
@@ -219,7 +175,7 @@ def probe(
             deadline = (None if deadline_seconds is None else
                         time.monotonic() + max(0.1, float(deadline_seconds)))
             with rrfs_nomads._new_session() as session:
-                bounded = _api._BoundedHerbieRequests(
+                bounded = _api._BoundedProbeRequests(
                     session, owner_thread=threading.get_ident(),
                     request_timeout=timeout, deadline=deadline, cancelled=cancelled,
                 )
@@ -272,97 +228,66 @@ def probe(
             )
             return result
         _api.require_runtime_dependencies()
-        Herbie = _api._load_herbie_class()
-        request_context = _api._bounded_herbie_probe_requests(
-            request_timeout=request_timeout,
-            deadline_seconds=deadline_seconds,
-            cancelled=cancelled,
+        budget = _api.NwpProbeBudget(request_timeout, deadline_seconds)
+        source = _api.NwpSource(
+            config, run_dt, int(fxx), member, cancelled=cancelled, budget=budget,
         )
-        with request_context:
-            _api._probe_cancel_if_requested(cancelled)
-            H = _api._create_herbie(
-                Herbie,
-                run_dt.strftime("%Y-%m-%d %H:%M"),
-                model=config.herbie_model,
-                product=config.product,
-                fxx=int(fxx),
-                verbose=False,
-                **_api._herbie_kwargs(config, member=member),
+        result["grib"] = source.grib
+        inv = source.inventory()
+        result["inventory_rows"] = len(inv["search_this"])
+        if config.key in {"ecmwf-ifs-9km", "cfs"}:
+            surface = _api.NwpSource(
+                config, run_dt, int(fxx), member, surface=True,
+                cancelled=cancelled, budget=budget,
             )
-            _api._probe_cancel_if_requested(cancelled)
-            result["grib"] = str(H.grib)
-            inv = H.inventory()
-            _api._probe_cancel_if_requested(cancelled)
-            result["inventory_rows"] = 0 if inv is None else int(len(inv))
-            result["available"] = (
-                H.grib is not None and inv is not None and len(inv) > 0
+            result["surface_grib"] = surface.grib
+            inv = surface.inventory()
+            result["inventory_rows"] += len(inv["search_this"])
+        _api._probe_cancel_if_requested(cancelled)
+        contract = _api.surface_contract_status(inv)
+        result["surface_contract_complete"] = contract["complete"]
+        result["surface_contract_present"] = list(contract["present"])
+        result["surface_contract_missing"] = list(contract["missing"])
+        result["surface_contract_version"] = SURFACE_CONTRACT_VERSION
+        if config.nwp_model == "hiresw":
+            source.describe_archive(result)
+        if (
+            not contract["complete"]
+            and int(fxx) != 0
+            and tuple(contract["missing"]) == ("surface_height",)
+            and _api._f000_publishes_surface_height(
+                _api.NwpSource,
+                config,
+                run_dt,
+                member=member,
+                cancelled=cancelled, budget=budget,
             )
-            if config.key == "ecmwf-ifs-9km":
-                pressure_available = result["available"]
-                result["available"] = False
-                surface = _api._create_herbie(
-                    Herbie, run_dt.strftime("%Y-%m-%d %H:%M"),
-                    model=config.herbie_model, product=config.product,
-                    fxx=int(fxx), verbose=False,
-                    **_api._herbie_kwargs(config, member=member, surface=True),
-                )
-                _api._probe_cancel_if_requested(cancelled)
-                result["surface_grib"] = str(surface.grib)
-                surface_inv = surface.inventory()
-                _api._probe_cancel_if_requested(cancelled)
-                result["inventory_rows"] += len(surface_inv)
-                result["available"] = pressure_available \
-                    and surface.grib is not None and len(surface_inv) > 0
-                contract = _api.surface_contract_status(surface_inv)
-            else:
-                contract = _api.surface_contract_status(inv)
-            result["surface_contract_complete"] = contract["complete"]
-            result["surface_contract_present"] = list(contract["present"])
-            result["surface_contract_missing"] = list(contract["missing"])
-            result["surface_contract_version"] = SURFACE_CONTRACT_VERSION
-            if (
-                not contract["complete"]
-                and int(fxx) != 0
-                and tuple(contract["missing"]) == ("surface_height",)
-                and _api._f000_publishes_surface_height(
-                    Herbie,
-                    config,
-                    run_dt,
-                    member=member,
+        ):
+            # Extraction completes this from the run's F000 invariant
+            # terrain height, so this request remains usable.
+            result["surface_contract_invariant_companion"] = True
+            result["surface_contract_complete"] = True
+            result["surface_contract_present"] = [
+                *contract["present"], "surface_height",
+            ]
+            result["surface_contract_missing"] = []
+        if open_subset:
+            _api._probe_cancel_if_requested(cancelled)
+            with tempfile.TemporaryDirectory(prefix="sharpmod-probe-") as directory:
+                ds, _source = _api._retrieve_dataset(
+                    config, run_dt, fxx, member=member, download_dir=directory,
                     cancelled=cancelled,
                 )
-            ):
-                # Extraction completes this from the run's F000 invariant
-                # terrain height, so this request remains usable.
-                result["surface_contract_invariant_companion"] = True
-                result["surface_contract_complete"] = True
-                result["surface_contract_present"] = [
-                    *contract["present"], "surface_height",
-                ]
-                result["surface_contract_missing"] = []
-            if open_subset and result["available"]:
-                _api._probe_cancel_if_requested(cancelled)
-                if config.key == "ecmwf-ifs-9km":
-                    with tempfile.TemporaryDirectory(prefix="sharpmod-probe-") as directory:
-                        ds, _source = _api._retrieve_dataset(
-                            config, run_dt, fxx, download_dir=directory,
-                            cancelled=cancelled,
-                        )
-                        try:
-                            variables = {
-                                str(name) for group in ds._open_fallback_sources()
-                                for name in group.data_vars
-                            }
-                        finally:
-                            ds.close()
-                else:
-                    ds = H.xarray(config.search, remove_grib=False)
-                    _api._probe_cancel_if_requested(cancelled)
-                    if isinstance(ds, list):
-                        ds = _merge_datasets(ds)
-                    variables = {str(name) for name in ds.data_vars}
-                result["subset_opened"] = True
-                result["data_vars"] = sorted(variables)
+                try:
+                    variables = {
+                        str(name) for group in ds._open_fallback_sources()
+                        for name in group.data_vars
+                    }
+                finally:
+                    ds.close()
+            result["subset_opened"] = True
+            result["data_vars"] = sorted(variables)
+        result["available"] = True
     except DownloadCancelled:
         raise
     except Exception as exc:
@@ -385,7 +310,7 @@ def probe_recent_surface_contract(
     if limit < 1:
         raise ValueError("lookback_cycles must be at least 1")
     anchor = (
-        datetime.now(timezone.utc)
+        _api._run_datetime(None, config)
         if reference_time is None
         else _as_datetime(reference_time)
     )

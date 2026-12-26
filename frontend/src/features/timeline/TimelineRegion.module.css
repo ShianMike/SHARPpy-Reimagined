@@ -35,8 +35,15 @@
 .valid { display: flex; flex: none; align-items: center; gap: var(--space-2); white-space: nowrap; font-size: var(--font-size-caption); }
 .valid > span:first-child, .waiting { color: var(--text-secondary); }
 .valid > span:first-child { min-inline-size: 7ch; }
-.forecastValid > span:first-child { min-inline-size: auto; }
 .valid strong { font-size: var(--font-size-small); font-weight: var(--font-weight-medium); font-variant-numeric: tabular-nums; }
+/* Both labels size the same cell. Only sustained requests need a visible change. */
+.forecastValid > .frameState:first-child { display: grid; justify-items: end; min-inline-size: auto; }
+.frameState > span { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: var(--space-1); }
+.forecastValid[aria-busy="false"] .frameState > :last-child,
+.forecastValid[aria-busy="true"] .frameState > :first-child { visibility: hidden; }
+.forecastValid[aria-busy="true"] .frameState > span { transition: visibility 0s var(--motion-base); }
+/* The three-letter weekday also changes width when dragging past midnight. */
+.forecastValid strong, .scrubber > span[data-side="top"] { font-family: var(--font-mono); }
 .waiting { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-caption); }
 .scrubber input { display: block; flex: 1; min-width: 0; width: 100%; height: var(--control-h-sm); margin: 0; appearance: none; background: transparent; cursor: pointer; border-radius: var(--radius-pill); }
 .scrubber input::-webkit-slider-runnable-track { height: var(--track-h); border-radius: var(--radius-pill); background: linear-gradient(to right, var(--accent-bright) var(--played), var(--track-fill) var(--played)); }

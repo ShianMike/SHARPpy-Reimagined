@@ -1,15 +1,25 @@
-.panel { display: grid; flex: none; min-width: 0; gap: var(--space-3); padding-bottom: var(--space-4); border-bottom: var(--hairline) solid var(--border-subtle); }
-.panel > header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: var(--font-size-small); }
+.panel {
+  display: grid;
+  flex: none;
+  min-width: 0;
+  gap: var(--space-4);
+  margin-block-start: var(--group-space);
+  padding: var(--group-space) var(--space-2) var(--space-2);
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.panel > header { display: flex; align-items: center; gap: var(--space-3); padding-left: var(--space-1); }
+.panel > header button { margin-inline-start: auto; background: transparent; border-color: transparent; color: var(--accent-bright); }
 .panel > p { color: var(--text-secondary); font-size: var(--font-size-caption); }
-.navigation { display: grid; grid-template-columns: var(--control-h-sm) minmax(0, 1fr) var(--control-h-sm); align-items: center; gap: var(--space-1); }
-.levelCount { color: var(--text-tertiary); font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; text-align: center; }
-.variables { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-1); padding: var(--space-1); border: var(--hairline) solid var(--border-subtle); border-radius: var(--radius-md); background: var(--control-fill); }
-.variables > button { position: relative; min-width: 0; padding-inline: var(--space-0-5); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); font-size: var(--font-size-caption); }
-.variables > button[aria-pressed="true"] { color: var(--accent-bright); }
+.navigation { display: grid; grid-template-columns: var(--control-h-sm) minmax(0, 1fr) var(--control-h-sm); align-items: center; gap: var(--space-3); }
+.navigation [role="combobox"] { min-height: var(--control-h-lg); padding-inline: var(--space-4); text-align: center; font-variant-numeric: tabular-nums; }
+.levelCount { color: var(--text-secondary); font-size: var(--font-size-small); font-variant-numeric: tabular-nums; }
+.variables { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2); }
+.variables > button { min-width: 0; padding: var(--space-2) var(--space-1); border: 0; border-bottom: var(--space-0-5) solid transparent; background: transparent; color: var(--text-secondary); font-size: var(--font-size-small); }
+.variables > button[aria-pressed="true"] { color: var(--accent-bright); border-color: currentColor; }
 .variables > button:hover:not(:disabled) { background: var(--fill-hover); color: var(--accent-bright); }
-.editor { display: grid; min-width: 0; gap: var(--space-3); }
-.comparisonLabels, .valueComparison { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); align-items: center; gap: var(--space-2); }
-.comparisonLabels { color: var(--text-secondary); font-size: var(--font-size-caption); }
+.editor { display: grid; min-width: 0; gap: var(--space-2); padding-inline: var(--space-1); }
+.comparisonLabels, .valueComparison { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); align-items: center; gap: var(--space-4); }
+.comparisonLabels { color: var(--text-secondary); font-size: var(--font-size-small); }
 .editFields { display: grid; gap: var(--space-3); }
 .editFields label { display: grid; gap: var(--space-1); min-width: 0; font-size: var(--font-size-small); color: var(--text-secondary); }
 .editFields strong { color: var(--text-primary); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); }
@@ -22,4 +32,4 @@
 .afterValue input { width: 100%; min-width: 0; height: var(--control-h-sm); padding: var(--space-2); border: 0; outline: none; border-radius: inherit; background: transparent; color: var(--text-primary); font: inherit; font-variant-numeric: tabular-nums; }
 .afterValue input:disabled { color: var(--text-disabled); }
 .editFields .invalid { color: var(--danger); font-size: var(--font-size-caption); }
-.editor > button { width: 100%; min-height: var(--control-h-md); }
+.editor > button { width: 100%; min-height: var(--control-h-lg); margin-top: var(--space-2); }

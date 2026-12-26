@@ -240,7 +240,7 @@ fn transfer_error(py: Python<'_>, error: Error) -> PyErr {
 }
 
 #[pyclass]
-struct GribDownloadPoint {
+pub(crate) struct GribDownloadPoint {
     request: Option<crate::grib::streaming::Request>,
     prepared: Mutex<Option<crate::grib::streaming::Prepared>>,
 }
@@ -275,7 +275,7 @@ impl GribDownloadPoint {
 
 #[pyfunction(signature=(session,url,ranges,output,timeout,chunk_size,cancelled,progress,on_bytes,workers,session_factory,retries,retry_backoff,metrics,decode_point=None))]
 #[allow(clippy::too_many_arguments)]
-fn download_model_ranges(
+pub(crate) fn download_model_ranges(
     py: Python<'_>,
     session: Option<Py<PyAny>>,
     url: String,

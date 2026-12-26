@@ -1,15 +1,20 @@
 # SHARPpy Reimagined Sounding Parameter Guide
 
-This guide describes what the application currently calculates and displays. It is implementation documentation, not a claim that every formula is the only meteorologically valid definition of that parameter.
+Read the parcel table, wind vectors and thermal layers alongside the
+Skew-T. Each definition explains which part of the profile contributes to
+the value.
 
 ## Scope and notation
 
-The source of truth for this guide is the active calculation and rendering code:
+Start with [parcel definitions](#parcel-definitions) for the Severe view,
+[wind and storm-relative parameters](#wind-and-storm-relative-parameters)
+for the hodograph or [Winter Weather](#winter-weather-composition) for
+precipitation layers. The [usage guide](USAGE.md#inspect-edit-and-save-a-sounding)
+shows where to change the chart controls.
 
-- Standard SHARPpy parcel and profile calculations come from the installed `sharppy.sharptab` package.
-- Reimagined calculations come from `sharpmod/sharptab/derived.py`, `params.py`, `winds.py`, and `ecape.py`.
-- Display behavior comes from `sharpmod/viz/index_board.py`, `param_board.py`, and `streamwiseness.py`.
-- Display colors come from the helper functions actually called in `sharpmod/colors.py` and the active board widgets. Some legacy threshold tables in `colors.py` do not match those draw-time helpers and are therefore not used here.
+The default installation uses the native Rust backend. Some diagnostics
+also have a Python reference path. The [backend guide](RUST_BACKEND.md)
+describes which operations require the native extension.
 
 Unless stated otherwise:
 
@@ -184,7 +189,11 @@ missing-data handling described above remain the implemented method.
 
 ## Parcel definitions
 
-The GUI and CLI expose six parcel keys:
+The Severe table compares **SFC**, **ML**, **FCST** and **MU**. Its default
+columns include ECAPE, 3CAPE and 6CAPE alongside CAPE. In **Controls →
+Chart panels → Parcel table columns**, switch to **LFC / EL / MPL** to
+compare heights. The parcel trace and the table columns are separate
+choices. The renderer accepts these six parcel keys.
 
 | Key | Parcel | Implementation |
 | --- | --- | --- |
@@ -196,6 +205,23 @@ The GUI and CLI expose six parcel keys:
 | `USER` | User defined | Uses a pressure, temperature, and dewpoint supplied by the user. It is empty until defined. |
 
 The selected default parcel controls the parcel trace emphasized on the Skew-T. It does not change the definitions of composites that explicitly require SBCAPE, MLCAPE, or MUCAPE.
+
+### Interpreting the hazard classification
+
+The sounding analysis checks whether the most-unstable parcel has at least
+100 J/kg of CAPE and more than −250 J/kg of CIN before searching for an
+effective inflow layer. When a completed parcel calculation rules out that
+layer, its storm-relative helicity (ESRH) and bulk wind difference (EBWD)
+stay blank. The classifier skips the rules that require those winds. It can
+still evaluate independent signals such as the Significant Hail Parameter
+(SHIP).
+
+`none` means no applicable rule in the convective classification was met.
+It does not rule out other weather hazards. `insufficient data` means a
+required input could not be established. For example, an archived HiResW
+profile ending at 500 hPa may lack the 6 km wind needed for SHIP. An unknown
+layer or missing wind in an existing layer also leaves the classification
+unavailable. The separate SHARPpy watch type uses its own rules.
 
 ## Parcel thermodynamics
 
@@ -786,7 +812,7 @@ T_w(z_{WBZ})=0^\circ\mathrm C.
 
 ## Effective inflow layer
 
-The upstream search first requires a usable most-unstable parcel. Starting at the surface, it tests parcels at successive observed levels against
+The search first requires a usable most-unstable parcel. Starting at the surface, it tests parcels at successive observed levels against
 
 ```math
 \mathrm{CAPE}\ge100\ \mathrm{J/kg}
@@ -794,7 +820,11 @@ The upstream search first requires a usable most-unstable parcel. Starting at th
 \mathrm{CIN}>-250\ \mathrm{J/kg}.
 ```
 
-The first passing level is the effective-layer base. The search continues upward until a level fails either condition; the top is the **last passing level**, not the first failing level. The layer supports ESRH, EBWD, effective parcels, and the effective-layer composites described above.
+The first passing level is the effective-layer base. When a subsequent
+level fails, the top is the **last passing level**. A single qualifying
+level can therefore put the top and base at the same pressure. Check the
+depth before interpreting layer shear or helicity. An unavailable result
+does not establish that the wind or shear is zero.
 
 ## Active display colors
 
@@ -866,17 +896,15 @@ constitute a forecast.
 
 ## Maintenance source map
 
-When code and this guide disagree, inspect these locations before changing the prose:
+The paths below refer to the native backend in
+[`rust/sharpmod-rs/src/`](../rust/sharpmod-rs/src). The selected backend and
+the panel displaying a value both matter when checking a calculation.
 
-| Subject | Authoritative implementation |
+| Subject | Implementation |
 | --- | --- |
-| Standard parcels, CAPE/CIN, LCL/LFC/EL, PWAT, DCAPE, effective layer, standard composites | Installed `sharppy.sharptab.params` and `sharppy.sharptab.profile` |
-| Custom thermodynamic and severe parameters | `sharpmod/sharptab/derived.py`, `params.py`, and `ecape.py` |
-| Wind means, shear, SRH | `sharpmod/sharptab/winds.py` |
-| Profile wiring and exposed custom attributes | `sharpmod/sharptab/profile.py` |
-| Main GUI values and parcel-table colors | `sharpmod/viz/index_board.py` |
-| Custom parameter-board values | `sharpmod/viz/param_board.py` |
-| Streamwiseness | `sharpmod/viz/streamwiseness.py` |
-| Color dispatch | `sharpmod/colors.py` plus the calling widget |
-
-This split matters: a generic helper, a dormant metadata table, and a value actually painted by a widget can legitimately differ. The user-visible draw path is the final authority for this guide's color section.
+| Parcel ascent, CAPE, CIN and effective layer | [parcels](../rust/sharpmod-rs/src/parcels) |
+| Derived indices and entraining CAPE | [derived_indices](../rust/sharpmod-rs/src/derived_indices) and [ecape](../rust/sharpmod-rs/src/ecape) |
+| Layer winds and storm-relative quantities | [wind_layers.rs](../rust/sharpmod-rs/src/wind_layers.rs) and [kinematics.rs](../rust/sharpmod-rs/src/kinematics.rs) |
+| Wind trace and vector layout | [hodograph](../rust/sharpmod-rs/src/hodograph) |
+| Winter calculations and display | [winter](../rust/sharpmod-rs/src/winter) and [winter_view](../rust/sharpmod-rs/src/winter_view) |
+| Table formatting and colour rules | [board_formatting.rs](../rust/sharpmod-rs/src/board_formatting.rs) and [viz_colors.rs](../rust/sharpmod-rs/src/viz_colors.rs) |

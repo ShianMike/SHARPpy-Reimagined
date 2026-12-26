@@ -138,7 +138,7 @@ def test_parse_idx_refuses_offsets_past_the_object_length():
     ("north america", "rrfs.t00z.prslev.13km.f001.na.grib2"),
 ])
 def test_build_url_matches_the_published_file_names(domain, expected):
-    """Pin the exact layout, since a stale one is what made Herbie unusable."""
+    """Pin the published file layout for the direct NOMADS adapter."""
     url = rrfs_nomads.build_url(
         "para", RUN, 1, rrfs_nomads.PRESSURE_PRODUCT, domain
     )

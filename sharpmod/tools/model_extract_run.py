@@ -179,7 +179,7 @@ def extract(model, lat, lon, run_time=None, fxx=0, out_path=None, loc=None,
             member=None, dataset=None, download_dir=None,
             source_grib=None, source_fields=None, source_transport=None,
             progress_callback=None, cancelled=None, on_bytes=None,
-            source_cache=None):
+            source_cache=None, source_cache_hit=False):
     """Extract a public forecast-model point sounding to ``out_path``.
 
     Parameters mirror the CLI: choose a supported ``model`` key, a latitude and
@@ -267,6 +267,7 @@ def extract(model, lat, lon, run_time=None, fxx=0, out_path=None, loc=None,
                 config.key, lat, lon, run_time=run_dt, fxx=fxx,
                 out_path=out_path, loc=loc, member=member, dataset=entry.dataset,
                 download_dir=entry.download_dir, source_grib=entry.source_grib,
+                source_cache_hit=hit,
                 source_fields=entry.source_fields, source_transport=entry.source_transport,
                 progress_callback=progress_callback, cancelled=cancelled, on_bytes=on_bytes,
             )
@@ -354,20 +355,23 @@ def extract(model, lat, lon, run_time=None, fxx=0, out_path=None, loc=None,
         elif isinstance(ds, _api._LocalGribDataset):
             _api._emit_progress(progress_callback, "decoding")
             decoder_backend = "direct GRIB point decoder"
-            try:
-                decoded = _api._decode_local_point(ds, lat, lon)
-            except Exception as exc:
-                if _api._direct_grib_required():
-                    raise RetrievalError(
-                        "direct GRIB point decoding failed for %s: %s"
-                        % (config.label, exc)
-                    ) from exc
-                _api._LOGGER.info(
-                    "grib_decode.xarray_fallback model=%s path=%s reason=%s",
-                    config.key,
-                    ds.path,
-                    exc,
-                )
+            decoded = None
+            if _api._direct_grib_enabled():
+                try:
+                    decoded = _api._decode_local_point(ds, lat, lon)
+                except Exception as exc:
+                    if _api._direct_grib_required():
+                        raise RetrievalError(
+                            "direct GRIB point decoding failed for %s: %s"
+                            % (config.label, exc)
+                        ) from exc
+                    _api._LOGGER.info(
+                        "grib_decode.xarray_fallback model=%s path=%s reason=%s",
+                        config.key,
+                        ds.path,
+                        exc,
+                    )
+            if decoded is None:
                 decoder_backend = "cfgrib/xarray point fallback"
                 fallback = ds.fallback_point_dataset(lat, lon, run_dt)
                 try:
@@ -514,7 +518,7 @@ def extract(model, lat, lon, run_time=None, fxx=0, out_path=None, loc=None,
         "observed": False,
         "npz": os.path.abspath(out_path),
         "levels": int(n_levels),
-        "herbie_model": config.herbie_model,
+        "nwp_model": config.nwp_model,
         "product": config.product,
         "backend": decoder_backend,
         "decoder": "forecast pressure-level column",
@@ -524,7 +528,7 @@ def extract(model, lat, lon, run_time=None, fxx=0, out_path=None, loc=None,
         "qc_valid": qc.valid,
         "qc_valid_level_count": qc.valid_level_count,
         "qc_issues": list(qc.issues),
-        "cache_hit": False,
+        "cache_hit": getattr(H, "_sharpmod_cache_hit", source_cache_hit),
     }
     if surface_pressure_hpa is not None:
         meta["surface_pressure_hpa"] = float(surface_pressure_hpa)

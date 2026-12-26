@@ -48,6 +48,7 @@ export function ReportControls(): ReactNode {
           {`${reports.data.shownCount === 0 ? "No matching storm reports" : `${String(reports.data.shownCount)} of ${String(reports.data.totalCount)} reports`}, ${compactUtc(reports.data.validTime)} ${
             reports.data.windowLabel
           }, ${reports.data.hazardFilter}.${reports.data.attribution === "" ? "" : ` ${reports.data.attribution}.`}`}
+          {reports.data.shownCount === 0 ? null : " Click a marker for the full report."}
         </p>
       )}
     </div>

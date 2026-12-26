@@ -51,7 +51,10 @@ fn ref_validate(a: &WeatherAlerts) -> Result<(), String> {
             }
             for ring in polygon {
                 points += ring.len();
-                if ring.len() < 4 || ring.first() != ring.last() || points > 250_000 {
+                if ring.len() < 4
+                    || ring.first() != ring.last()
+                    || points > sharpmod_weather::alerts::MAX_ALERT_POINTS
+                {
                     return Err("invalid or excessive alert boundary".into());
                 }
                 for [lon, lat] in ring {

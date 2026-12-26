@@ -37,7 +37,7 @@ export function SpotterNetworkStatus(): ReactNode {
     </dl>
     <p className={styles.hint}>{positions.length === 0
       ? "No positions reported in the last 10 minutes."
-      : "Showing positions updated in the last 10 minutes. Select a marker for details."}</p>
+      : "Showing positions updated in the last 10 minutes. Click a marker for details."}</p>
     {snapshot.streamersAvailable ? null : <p className={styles.hint}>Chase-cam feed unavailable.</p>}
     {query.isRefetchError ? <p className={styles.warning} role="status">Spotter Network refresh failed.</p> : null}
   </div>;

@@ -132,7 +132,7 @@ const SCIENCE_ALLOWLIST = new Map([
     "the visible legend for sharpmod.bridge.surface_plots' lower_text; sharpmod formats the provider's reading",
   ],
   [
-    "map/hover/ReportTooltip.tsx:dewpoint",
+    "map/hover/ReportPopup.tsx:dewpoint",
     "the visible label for sharpmod.bridge.surface_plots' numeric reading; only display units change",
   ],
   [

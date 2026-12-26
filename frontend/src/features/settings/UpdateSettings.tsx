@@ -3,7 +3,7 @@ import { version } from "../../../package.json";
 import { useAppStore, type AppPlatform } from "../../stores/appStore";
 import { useUpdateStore } from "../../stores/updateStore";
 import { useUiStore } from "../../stores/uiStore";
-import { BrandMark } from "../../ui/BrandMark";
+import { BrandLink } from "../../ui/BrandMark";
 import { Action } from "../../ui/Controls";
 import actionStyles from "../../ui/Controls.module.css";
 import styles from "./SettingsView.module.css";
@@ -87,8 +87,9 @@ export function UpdateSettings(): ReactNode {
   const platform = useAppStore((state) => state.platform);
   return <div className={styles.updates}>
     <div className={styles.updateIdentity}>
-      <BrandMark className={styles.updateBrand} />
-      <div><h3>SHARPpy Reimagined</h3><p className={styles.updateVersion}>Current version: {version}</p></div>
+      <BrandLink markClassName={styles.updateBrand}>
+        <div><h3>SHARPpy Reimagined</h3><p className={styles.updateVersion}>Current version: {version}</p></div>
+      </BrandLink>
     </div>
     {platform === "linux" || platform === "macos" ? <ManualUpdates platform={platform} /> : <InAppUpdates platform={platform} />}
     <section className={styles.releaseSummary} aria-labelledby="installed-release-title">

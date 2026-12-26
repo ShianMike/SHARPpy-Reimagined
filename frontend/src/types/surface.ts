@@ -35,6 +35,8 @@ export interface SurfacePlot {
   lowerText: string;
   label: string;
   description: string;
+  /** Original AWC observation, including any remarks. */
+  rawMetar?: string;
 }
 
 export interface SurfacePlotCounts {

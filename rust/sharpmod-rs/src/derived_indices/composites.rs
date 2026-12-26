@@ -48,18 +48,6 @@ const MOSHE_TEVV_OFFSET: f64 = 10.0;
 const MOSHE_TEVV_NORM: f64 = 9.0;
 const MOSHE_LAYER_DEPTH_KM: f64 = 2.0;
 
-// Hazard constants
-const MUCAPE_MIN_CONVECTION: f64 = 25.0;
-const STP_TORNADO: f64 = 1.0;
-const SCP_SUPERCELL: f64 = 1.0;
-const ESRH_TORNADO: f64 = 100.0;
-const EBWD_SUPERCELL: f64 = 40.0;
-const EBWD_ORGANIZED: f64 = 30.0;
-const SHIP_HAIL: f64 = 1.0;
-const MUCAPE_WIND: f64 = 1000.0;
-const MUCAPE_MARGINAL: f64 = 500.0;
-const EBWD_MARGINAL: f64 = 20.0;
-
 // Winter Kuchera constants
 const KUCHERA_PIVOT_K: f64 = 271.16;
 const KUCHERA_BASE_RATIO: f64 = 12.0;
@@ -422,48 +410,6 @@ pub(super) fn derived_moshe(lllr: f64, s15mg_ms: f64, ebwspd_kt: f64, maxtevv: f
         * ((eshr_ms - MOSHE_SHEAR_OFFSET_MS) / MOSHE_SHEAR_NORM_MS)
         * ((maxtevv + MOSHE_TEVV_OFFSET) / MOSHE_TEVV_NORM);
     val.is_finite().then_some(val)
-}
-
-pub(crate) fn classify_hazard_values(
-    mucape: f64,
-    esrh: f64,
-    ebwd: f64,
-    stp: f64,
-    scp: f64,
-    ship: f64,
-) -> &'static str {
-    if mucape < MUCAPE_MIN_CONVECTION {
-        return "none";
-    }
-    if stp >= STP_TORNADO && scp >= SCP_SUPERCELL && esrh >= ESRH_TORNADO && ebwd >= EBWD_ORGANIZED
-    {
-        return "tornado";
-    }
-    if scp >= SCP_SUPERCELL || ebwd >= EBWD_SUPERCELL {
-        return "supercell";
-    }
-    if ship >= SHIP_HAIL {
-        return "hail";
-    }
-    if mucape >= MUCAPE_WIND && ebwd >= EBWD_ORGANIZED {
-        return "wind";
-    }
-    if mucape >= MUCAPE_MARGINAL || ebwd >= EBWD_MARGINAL {
-        return "marginal";
-    }
-    "none"
-}
-
-#[pyfunction]
-pub(super) fn classify_hazard_inputs(
-    mucape: f64,
-    esrh: f64,
-    ebwd: f64,
-    stp: f64,
-    scp: f64,
-    ship: f64,
-) -> &'static str {
-    classify_hazard_values(mucape, esrh, ebwd, stp, scp, ship)
 }
 
 pub(crate) fn kuchera_ratio_from_c(temp_c: f64) -> Option<f64> {

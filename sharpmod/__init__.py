@@ -15,8 +15,7 @@ __path__.append(str(_Path(__file__).resolve().parent / "_compat"))
 from ._version import __version__
 from .console import configure_windows_unicode_streams
 
-# Configure this before model/provider modules are imported.  In particular,
-# Herbie may emit Unicode status glyphs to a redirected CP1252 Windows stream.
+# Configure redirected Windows streams before importing scientific modules.
 configure_windows_unicode_streams()
 
 __all__ = [

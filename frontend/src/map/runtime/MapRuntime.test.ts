@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { useMapStore } from "../../stores/mapStore";
-import { useHoverStore, type HoveredReport } from "../hover/hoverStore";
+import { useHoverStore } from "../hover/hoverStore";
 import { MapRuntime } from "./MapRuntime";
 
 const calls = vi.hoisted(() => [] as string[]);
@@ -130,41 +130,29 @@ it("updates capture readiness without submitting layers again when the scene sta
   } finally { runtime.dispose(); }
 });
 
-it("clears a removed spotter tooltip for its own panel while preserving other inspection state", () => {
+it("clears a removed spotter popup for its own panel while preserving other inspection state", () => {
   const runtime = new MapRuntime(document.createElement("div"), 1);
   const other = new MapRuntime(document.createElement("div"), 2);
   const position = { longitude: -97, latitude: 35, updatedAt: "2026-11-20T09:10:27Z", chaseCam: false };
   const remaining = { ...position, longitude: -96 };
-  const report = {
-    label: "Active spotter", description: "Updated 2026-11-20 09:10:27 UTC", caption: "", x: 120, y: 60,
-    source: { kind: "spotter", panel: 1, position },
-  } satisfies HoveredReport;
   const pointer = { panel: 1, longitude: -97, latitude: 35, x: 100, y: 50 };
-  const pinnedSpotter = { panel: 1, position, x: 120, y: 60 };
-  const stormReport = { label: "Hail", description: "", caption: "", x: 120, y: 60 };
-  const { setReport } = useHoverStore.getState();
+  const pinned = { kind: "spotter" as const, panel: 1, position };
   try {
     runtime.setScene({ spotterPositions: [position, remaining] });
-    useHoverStore.setState({ report, pointer, pinnedSpotter });
+    useHoverStore.setState({ pointer, pinned });
     other.setScene({ spotterPositions: null });
     runtime.setScene({ reports: [] });
     runtime.setScene({ spotterPositions: [remaining, { ...position }] });
-    expect(useHoverStore.getState().report).toBe(report);
-    expect(useHoverStore.getState().pinnedSpotter).toBe(pinnedSpotter);
+    expect(useHoverStore.getState().pinned).toBe(pinned);
 
     runtime.setScene({ spotterPositions: [remaining] });
-    expect(useHoverStore.getState().report).toBeNull();
-    expect(useHoverStore.getState().pinnedSpotter).toBeNull();
+    expect(useHoverStore.getState().pinned).toBeNull();
     expect(useHoverStore.getState().pointer).toBe(pointer);
 
     runtime.setScene({ spotterPositions: [position] });
-    setReport(report);
+    useHoverStore.getState().pin(pinned);
     runtime.setScene({ spotterPositions: null });
-    expect(useHoverStore.getState().report).toBeNull();
-
-    setReport(stormReport);
-    runtime.setScene({ spotterPositions: [] });
-    expect(useHoverStore.getState().report).toBe(stormReport);
+    expect(useHoverStore.getState().pinned).toBeNull();
   } finally { runtime.dispose(); other.dispose(); }
 });
 

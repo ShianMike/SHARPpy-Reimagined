@@ -687,11 +687,7 @@ def test_the_facade_explains_withheld_open_meteo_models():
 
 
 def test_bare_icon_resolves_now_that_a_route_exists():
-    """``icon`` used to raise "the installed Herbie has no ICON loader".
-
-    Claiming the name is safe in a way that re-pointing ``ecmwf`` would not be,
-    because nothing resolved it before, so no saved session changes meaning.
-    """
+    """The previously unused ICON alias can open the point provider."""
     assert model_extract.get_config("icon").key == MODEL
     assert "icon" not in model_extract.unsupported_models()
 

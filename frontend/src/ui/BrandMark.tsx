@@ -1,4 +1,13 @@
-import type { SVGProps } from "react";
+import type { ReactNode, SVGProps } from "react";
+import styles from "./BrandMark.module.css";
+
+export function BrandLink({ markClassName, children }: { markClassName: string | undefined; children: ReactNode }) {
+  return <a className={styles.home} href="https://sharppyre.online/" aria-label="SHARPpy Reimagined home"
+    target={"__TAURI_INTERNALS__" in window ? "_blank" : undefined} rel="noopener noreferrer">
+    <BrandMark className={markClassName} />
+    {children}
+  </a>;
+}
 
 export function BrandMark({
   className,

@@ -41,7 +41,7 @@ const ENVELOPE_KEYS: [&str; 3] = ["id", "method", "params"];
 
 /// Methods whose handler validates its own parameters (Python
 /// ``HANDLER_VALIDATED``).
-const HANDLER_VALIDATED: [&str; 38] = [
+const HANDLER_VALIDATED: [&str; 39] = [
     "soundings.snapshot",
     "soundings.retain",
     "soundings.restore",
@@ -66,6 +66,7 @@ const HANDLER_VALIDATED: [&str; 38] = [
     "outlooks.wpc",
     "outlooks.build_forecast",
     "alerts.weather",
+    "alerts.detail",
     "radar.mosaic",
     "radar.site",
     "radar.sites",
@@ -918,7 +919,7 @@ mod tests {
 
     #[test]
     fn handler_validated_methods_check_their_own_parameters() {
-        assert_eq!(HANDLER_VALIDATED.len(), 38);
+        assert_eq!(HANDLER_VALIDATED.len(), 39);
         for method in HANDLER_VALIDATED {
             assert!(
                 check_request_params_core(method, &owned(&["anything"]), &HelloVersion::NotInt)

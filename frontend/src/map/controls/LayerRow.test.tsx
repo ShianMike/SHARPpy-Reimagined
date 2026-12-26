@@ -157,6 +157,23 @@ it("keeps opacity inside settings, with independent visibility and the active pa
   expect(panelLayers(useMapStore.getState(), 1).radar.visible).toBe(true);
 });
 
+it("adjusts weather opacity directly and shares the same value with the editor and legend", () => {
+  const store = useMapStore.getState();
+  store.setLayerVisible("isobars", true);
+  const { view, queryClient } = renderWithBackend(<LayerPanel availabilities={new Set()} />, createTransport());
+  const active = within(screen.getByRole("region", { name: "Active weather layers" }));
+  const slider = active.getByRole("slider", { name: "Isobars opacity" });
+  fireEvent.change(slider, { target: { value: "0.6" } });
+  expect(slider.getAttribute("aria-valuetext")).toBe("60%");
+  expect(screen.queryByTestId("layer-settings-isobars")).toBeNull();
+  fireEvent.click(active.getByRole("button", { name: "Isobars settings" }));
+  expect(screen.getByRole("slider", { name: "Isobars opacity" }).getAttribute("aria-valuetext")).toBe("60%");
+  expect(screen.getByRole("region", { name: "Available weather layers" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Legend" }));
+  expect(within(screen.getByTestId("legend-isobars")).getByText("60% opacity")).toBeTruthy();
+  view.unmount(); queryClient.clear();
+});
+
 it("leads with enabled layers and opens provider settings only when requested", async () => {
   useMapStore.setState({ view: "live" });
   useMapStore.getState().setLayerVisible("radar", false);

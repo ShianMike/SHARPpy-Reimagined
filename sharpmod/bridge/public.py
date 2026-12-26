@@ -29,6 +29,7 @@ COMMANDS = {
     "get_wpc_outlook": "outlooks.wpc",
     "build_forecast_drawing": "outlooks.build_forecast",
     "get_weather_alerts": "alerts.weather",
+    "get_weather_alert_detail": "alerts.detail",
     "get_radar_frame": "radar.mosaic",
     "get_radar_site_frame": "radar.site",
     "get_radar_sites": "radar.sites",

@@ -1,5 +1,5 @@
 import { CopyIcon, DownloadSimpleIcon, CircleNotchIcon, WarningIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { copyPngToClipboard, useCanCopyPng } from "../../lib/imageClipboard";
 import { useUiStore } from "../../stores/uiStore";
 import { Action } from "../../ui/Controls";
@@ -8,12 +8,13 @@ import type { SoundingView } from "../../types/soundingView";
 import { useObjectUrl } from "./soundingQueries";
 import { annotatedSoundingPng, editedLevelAnnotations } from "./exportAnnotations";
 import { SourceSelect } from "./SourceFields";
-import styles from "./Viewer.module.css";
+import styles from "./SoundingControls.module.css";
 import { Notice } from "../../components/Notice";
 
-export function SoundingExport({ view, quality, onQualityChange, ready, busy, filename }: {
+export function SoundingExport({ view, quality, onQualityChange, ready, busy, filename, children }: {
   view: SoundingView | undefined; quality: ImageMode; ready: boolean; busy: boolean; filename: string;
   onQualityChange: (quality: ImageMode) => void;
+  children?: ReactNode;
 }) {
   const units = useUiStore((state) => state.units);
   const url = useObjectUrl(view?.image);
@@ -43,9 +44,9 @@ export function SoundingExport({ view, quality, onQualityChange, ready, busy, fi
       setNotice((current) => current === operation ? { image: view.image, text: copy ? "Clipboard access is unavailable. Save the image as a PNG." : "The image could not be saved. Try exporting again.", pending: false, failed: true, copy } : current);
     }
   };
-  return <>
+  return <section className={styles.exportTools} aria-label="Export">
     <div className={styles.exportStatus} role="status" aria-label="Sounding export status" aria-busy={busy || exporting} data-ready={ready} data-error={currentNotice?.failed === true}>
-      <div className={styles.exportHeading}><span className={styles.groupLabel}>Export</span>
+      <div className={styles.exportHeading}><h2>Export</h2>
         <span className={styles.exportState}>{StatusIcon === null ? null : <StatusIcon className="icon-sm" data-loading={busy || exporting} aria-hidden="true" />}{exporting ? currentNotice.text : currentNotice?.failed ? "Try again" : currentNotice?.text ?? (ready ? "Ready" : busy ? "Preparing…" : "Unavailable")}</span>
       </div>
       <div className={styles.exportDetails}>
@@ -54,13 +55,14 @@ export function SoundingExport({ view, quality, onQualityChange, ready, busy, fi
           ? `~${(view.image.size / 1024 ** 2).toFixed(2)} MiB` : "—"}</span>
       </div>
     </div>
-    <SourceSelect<ImageMode> label="Image resolution" value={quality} disabled={busy || exporting} options={[{ value: "uhd", label: "UHD · lossless" }, { value: "hd", label: "HD · lossless" }]} onChange={onQualityChange} />
+    <SourceSelect<ImageMode> label="Image resolution" inlineLabel="Resolution" value={quality} disabled={busy || exporting} options={[{ value: "uhd", label: "UHD · lossless" }, { value: "hd", label: "HD · lossless" }]} onChange={onQualityChange} />
     <div className={styles.exportButtons}>
       <Action tone="accent" disabled={!enabled} title={description} aria-description={description} onClick={() => { void exportImage(false); }}><DownloadSimpleIcon className="icon-sm" aria-hidden="true" />Export PNG</Action>
       {canCopy ? <Action aria-label="Copy sounding image" disabled={!enabled} title={description} aria-description={description} onClick={() => { void exportImage(true); }}><CopyIcon className="icon-sm" aria-hidden="true" />Copy</Action> : null}
+      {children}
     </div>
     {currentNotice?.failed ? <Notice tone="danger" role="alert" title={currentNotice.copy ? "Image copy unavailable" : "Image export failed"}
       icon={currentNotice.copy ? CopyIcon : DownloadSimpleIcon} message={currentNotice.text}
       actions={<Action tone="accent" disabled={!enabled} onClick={() => { void exportImage(false); }}>Export PNG again</Action>} /> : null}
-  </>;
+  </section>;
 }

@@ -1,6 +1,6 @@
 """Public forecast-model point-sounding extractor.
 
-Fetches pressure-level forecast grids through Herbie, extracts the nearest
+Fetches pressure-level forecast grids through oxidize-nwp, extracts the nearest
 column, and writes the same portable ``.npz`` point-sounding format used by the
 ERA5, IFS, HRRR, UWyo, and WRF paths.
 """
@@ -13,24 +13,21 @@ if __name__ == "__main__":  # pragma: no cover
 
     raise SystemExit(main())
 
-import importlib.util
-import io
 import logging
 import os
 import re
 import shutil
 import sys
-import tempfile
 import threading
-import time
-from contextlib import contextmanager, redirect_stdout
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
-from sharpmod_rs import hrdps_domain_bounds, hrdps_domain_outline, regional_map_grid
+from sharpmod_rs import (
+    NwpProbeBudget, NwpSource, hrdps_domain_bounds, hrdps_domain_outline,
+    nwp_probe_failure, nwp_run_window, regional_map_grid,
+)
 
 from sharpmod import backends as _backends
 from sharpmod.providers import eccc_geomet
@@ -57,8 +54,8 @@ from sharpmod.models.model_transport import (
     DownloadCancelled,
     OptimizedTransportUnavailable,
     _valid_grib,
-    download_herbie_subset,
-    download_herbie_subset_fallback,
+    download_indexed_subset,
+    download_indexed_subset_fallback,
     range_worker_count,
     ranges_from_inventory,
 )
@@ -66,16 +63,11 @@ from sharpmod.models.model_surface import (
     SURFACE_CONTRACT_FIELDS,
     SURFACE_CONTRACT_VERSION,
 )
-from sharpmod.upstream.upstream_patches import apply_herbie_source_fallback
-from sharpmod.upstream.upstream_warnings import (
-    known_herbie_deprecations,
-    xarray_new_combine_defaults,
-)
+from sharpmod.upstream.upstream_warnings import xarray_new_combine_defaults
 from sharpmod.models.model_sources import (
     SourceRoutingUnavailable,
     download_nomads_subset,
     nomads_supported,
-    select_herbie_provider,
 )
 from sharpmod.providers.hrrr_zarr import (
     HrrrZarrPointDataset,
@@ -123,8 +115,6 @@ IFS_PRESSURE_SEARCH = build_ifs_search(("gh", "t", "u", "v", "r", "q", "w", "vo"
 _LOGGER = logging.getLogger(__name__)
 
 
-
-
 @dataclass(frozen=True)
 class DecodedModelPointDataset:
     """One predecoded model point used by vectorized batch extraction."""
@@ -136,10 +126,6 @@ class DecodedModelPointDataset:
 
     def close(self):
         """Match the model-hour dataset protocol (there is no handle)."""
-
-
-
-
 
 
 GLOBAL_DOMAIN = (-180.0, 180.0, -90.0, 90.0)
@@ -232,12 +218,12 @@ _CONFIGS = (
         grid_spacing_km=12.0,
         notes="12-km NAM CONUS pressure-level forecast grids"),
     ModelConfig(
-        "nam-3km-conus", "NAM 3km CONUS", "nam", "conusnest.hiresf",
+        "nam-3km-conus", "NAM 3km CONUS", "nam", "conusnest.hires",
         fxx_values=_hours(60), domain="CONUS", domain_bounds=HRRR_DOMAIN,
         domain_outline=HRRR_OUTLINE,
         grid_spacing_km=3.0,
         notes="NAM CONUS nest pressure-level forecast grids"),
-    # HiResW CONUS nests run twice a day; 06Z and 18Z are never published.
+    # Keep the former CONUS keys and cycle metadata for saved sessions.
     ModelConfig(
         "hrw-wrf-arw", "HRW WRF-ARW", "hiresw", "arw_5km",
         cycles=(0, 12),
@@ -256,10 +242,7 @@ _CONFIGS = (
         fxx_values=_hours(60), domain="CONUS", domain_bounds=CONUS_DOMAIN,
         grid_spacing_km=5.0,
         notes="NOAA HiResW FV3 5-km pressure-level grids, 00Z/12Z"),
-    # RRFS bypasses Herbie entirely; see rrfs_nomads and DIRECT_GRIB_KEYS.
-    # ``herbie_model`` and ``product`` stay truthful because they still name
-    # the published product, and ``kwargs["domain"]`` is now this route's own
-    # domain tag rather than a Herbie argument.
+    # RRFS and REFS use the direct NOMADS pressure/surface adapter.
     ModelConfig(
         "rrfs-a", "RRFS A", "rrfs", "prslev",
         cycles=RRFS_CYCLES, fxx_values=_hours(84),
@@ -328,20 +311,20 @@ _CONFIGS = (
         notes="AI-GFS pressure-level grids; humidity from SPFH",
         unavailable_reason=AIGFS_NO_SURFACE_REASON),
     ModelConfig(
-        "cfs", "CFS", "cfs", "6_hourly",
+        "cfs", "CFS", "cfs", "pgb",
         fxx_values=_hours(384, 6),
-        kwargs={"member": 1, "kind": "pgbf"},
+        kwargs={"member": 1},
         grid_spacing_km=55.6,
         notes="CFS 6-hourly pressure-level grids, member 1 by default"),
     ModelConfig(
         "ecmwf-ifs", "ECMWF IFS Open Data", "ifs", "oper",
         search=IFS_PRESSURE_SEARCH, fxx_values=_ifs_hours(),
-        kwargs={"resolution": "0p25"}, grid_spacing_km=27.8,
+        grid_spacing_km=27.8,
         notes="ECMWF open-data deterministic IFS pressure levels"),
     ModelConfig(
-        "ecmwf-ifs-9km", "ECMWF 9km", "ifs", "oper",
+        "ecmwf-ifs-9km", "ECMWF 9km", "ifs-01", "oper-pl",
         search=IFS_PRESSURE_SEARCH, fxx_values=_ifs_hours(),
-        kwargs={"resolution": "0p1"}, grid_spacing_km=11.1,
+        grid_spacing_km=11.1,
         notes="ECMWF IFS 9 km forecast on the 0.1-degree open-data grid. "
               "All published pressure levels and a verified surface row. "
               "Published about two hours after the 0.25-degree feed"),
@@ -350,10 +333,7 @@ _CONFIGS = (
         search=IFS_PRESSURE_SEARCH, fxx_values=_aifs_hours(),
         grid_spacing_km=27.8,
         notes="ECMWF open-data AIFS pressure levels, 6-hourly steps"),
-    # Open-Meteo point provider. ``herbie_model`` and ``product`` are sentinels
-    # here, as they are for the ECCC entries: this route never reaches Herbie.
-    # This is the only route to ICON in the application, since the installed
-    # Herbie cannot load DWD's split native-level GRIB.
+    # Point providers bypass indexed GRIB discovery.
     ModelConfig(
         "openmeteo-icon-global",
         "ICON Global",
@@ -374,7 +354,7 @@ _CONFIGS = (
         notes=openmeteo.CAPABILITIES["openmeteo-ecmwf-ifs025"].notes),
     ModelConfig(
         "gefs", "GEFS", "gefs", "atmos.5",
-        fxx_values=_hours(384, 3),
+        fxx_values=_hours(240, 3) + tuple(range(246, 385, 6)),
         kwargs={"member": "c00"},
         grid_spacing_km=55.6,
         notes="GEFS 0.5-degree control member by default"),
@@ -439,11 +419,7 @@ _ALIASES = {
     "ecmwf-ifs": "ecmwf-ifs",
     "ecmwf-9km": "ecmwf-ifs-9km",
     "aifs": "ecmwf-aifs",
-    # Bare "icon" is claimed here, unlike "ecmwf" above. Nothing resolved it
-    # before -- it raised with "the installed Herbie has no ICON loader" -- so
-    # no existing command or saved session changes meaning, and this is the only
-    # ICON route the application has. The regional ICON variants stay
-    # namespaced, so "icon-eu" and "icon-d2" remain free for later.
+    # ICON is provided through the Open-Meteo point adapter.
     "icon": "openmeteo-icon-global",
     "icon-global": "openmeteo-icon-global",
     "openmeteo-icon-global": "openmeteo-icon-global",
@@ -465,16 +441,12 @@ _ALIASES = {
 _CONFIG_BY_KEY = {cfg.key: cfg for cfg in _CONFIGS}
 
 UNSUPPORTED_MODELS = {
-    # "icon" used to sit here, explaining that the installed Herbie has no ICON
-    # loader. That is still true of the GRIB route, but ICON now reaches this
-    # application as an Open-Meteo point sounding, so the key resolves and must
-    # not also be reported as unavailable.
-    "ukmet": "UKMET global GRIB access is not public through Herbie here.",
+    "ukmet": "UKMET global soundings are not configured here.",
     "eps": "ECMWF EPS products need separate ensemble handling.",
     "eps-opendata": "ECMWF EPS open data needs separate ensemble handling.",
-    "cmce": "CMC ensemble members are not exposed by the installed Herbie loader.",
-    "mogreps-g": "MOGREPS-G is not exposed by the installed Herbie loader.",
-    "sref": "SREF is not exposed by the installed Herbie loader.",
+    "cmce": "CMC ensemble members are not configured for sounding extraction.",
+    "mogreps-g": "MOGREPS-G is not configured for sounding extraction.",
+    "sref": "SREF is not configured for sounding extraction.",
 }
 
 
@@ -520,13 +492,9 @@ ECCC_POINT_KEYS = frozenset({"gdps", "rdps"})
 OPENMETEO_POINT_KEYS = frozenset(openmeteo.CAPABILITIES)
 POINT_PROVIDER_KEYS = ECCC_POINT_KEYS | OPENMETEO_POINT_KEYS
 
-#: Model keys that fetch published GRIB directly instead of through Herbie.
-#: These still need the native GRIB runtime to decode and still cache a
-#: grid-level dataset, so they are not point providers; they only skip Herbie's
-#: file location and inventory layer. Asked as one question for the same reason
-#: as the sets above.
+#: Products using the direct NOMADS pressure/surface adapter.
 DIRECT_GRIB_KEYS = frozenset({
-    cfg.key for cfg in _CONFIGS if cfg.herbie_model == "rrfs"
+    cfg.key for cfg in _CONFIGS if cfg.nwp_model == "rrfs"
 })
 
 
@@ -548,13 +516,9 @@ def _coerce_config(model):
     return model if isinstance(model, ModelConfig) else get_config(model)
 
 
-
-
 def cycle_hours(model):
     """Return configured UTC cycle hours for one provider adapter."""
     return tuple(_coerce_config(model).cycles)
-
-
 
 
 def domain_label(model):
@@ -622,10 +586,6 @@ def _longitude_segments(lon0, lon1):
     )
 
 
-
-
-
-
 def unsupported_models():
     """Return every known model that is not selectable here, with the reason."""
     # The Open-Meteo adapter withholds identifiers it has not audited, and
@@ -680,56 +640,9 @@ def _floor_to_cycle(dt, cycles):
 
 def _run_datetime(run_time, config):
     if run_time is None:
-        return _floor_to_cycle(datetime.now(timezone.utc), config.cycles)
+        _, run_time = nwp_run_window(
+            config.nwp_model, datetime.now(timezone.utc), len(config.cycles))
     return _floor_to_cycle(run_time, config.cycles)
-
-
-def _herbie_kwargs(config, member=None, *, surface=False):
-    kwargs = dict(config.kwargs)
-    if member is not None:
-        kwargs["member"] = member
-    if config.herbie_model == "ifs" \
-            and kwargs.get("resolution") == "0p1":
-        # Newer Herbie templates default the split IFS feed to surface fields.
-        kwargs["levtype"] = "sfc" if surface else "pl"
-    return kwargs
-
-
-
-
-
-
-def _load_herbie_class():
-    """Import Herbie behind its two pinned-upstream deprecation guards."""
-    try:
-        with known_herbie_deprecations():
-            from herbie import Herbie
-    except Exception as exc:  # pragma: no cover - optional dependency path
-        raise RetrievalError(
-            "forecast model support requires the optional [era5] extra "
-            "(herbie-data, cfgrib, xarray): %s" % exc
-        ) from exc
-    apply_herbie_source_fallback(Herbie)
-    return Herbie
-
-
-def _create_herbie(Herbie, *args, **kwargs):
-    """Construct Herbie without leaking its pandas-3 deprecation warning."""
-    if kwargs.get("model") == "ifs" and kwargs.get("resolution") == "0p1":
-        class SplitIFS(Herbie):
-            def find_grib(self):
-                # The installed IFS template predates the 0.1-degree file split.
-                suffix = f"-fc-{getattr(self, 'levtype', 'pl')}.grib2"
-                self.SOURCES = {
-                    name: str(url).replace("-fc.grib2", suffix)
-                    for name, url in self.SOURCES.items()
-                }
-                self.LOCALFILE = self.get_remoteFileName
-                return super().find_grib()
-
-        Herbie = SplitIFS
-    with known_herbie_deprecations():
-        return Herbie(*args, **kwargs)
 
 
 def _emit_progress(callback, stage, total_bytes=0):
@@ -738,15 +651,9 @@ def _emit_progress(callback, stage, total_bytes=0):
         callback(str(stage), max(0, int(total_bytes or 0)))
 
 
-def _subset_download_bytes(inventory_or_herbie, search=None):
+def _subset_download_bytes(inventory):
     """Return the planned coalesced byte-range transfer size."""
     try:
-        if search is None:
-            inventory = inventory_or_herbie
-        else:
-            inventory = inventory_or_herbie.inventory(search).copy()
-        if len(inventory) == 0:
-            return 0
         return sum(item.size for item in ranges_from_inventory(inventory))
     except Exception:
         # Progress estimation must never make an otherwise valid fetch fail.
@@ -769,9 +676,7 @@ def _prefer_nomads_subset(expected_range_bytes, model="", source_url=None):
 
 def _is_ecmwf_open_data(config) -> bool:
     """Return whether ``config`` uses an ECMWF open-data eccodes index."""
-    return str(getattr(config, "herbie_model", "")).lower() in {"ifs", "aifs"}
-
-
+    return config.nwp_model in {"ifs", "ifs-01", "aifs"}
 
 
 def _point_backends_enabled():
@@ -897,10 +802,6 @@ def _inventory_has_surface_contract(inventory) -> bool:
     return bool(surface_contract_status(inventory)["complete"])
 
 
-
-
-
-
 def _invariant_height_plan(config):
     """Return the ``(search, fields)`` naming this product's terrain height."""
     if _is_ecmwf_open_data(config):
@@ -913,14 +814,6 @@ def _probe_cancel_if_requested(cancelled) -> None:
         raise DownloadCancelled("forecast-model availability probe cancelled")
 
 
-
-
-
-
-
-
-
-
 def _selected_valid(ds_t, selected_time, run_dt, fxx):
     _, vt = _coord_values(ds_t, ("valid_time",))
     if vt is not None and vt.size:
@@ -930,22 +823,12 @@ def _selected_valid(ds_t, selected_time, run_dt, fxx):
     return run_dt + timedelta(hours=int(fxx))
 
 
-
-
-
-
-
-
-
-
-
-
 def cleanup_transient_data(npz_path=None, download_dir=None):
     """Remove fetched model artifacts while preserving a rendered PNG.
 
     ``npz_path`` and its JSON sidecar may live outside ``download_dir`` (the
     CLI permits an explicit output path), so both are removed before the
-    isolated Herbie download tree. Missing paths are intentionally harmless so
+    isolated forecast download tree. Missing paths are intentionally harmless so
     this helper is safe in render/fetch failure ``finally`` blocks.
     """
     if npz_path:
@@ -956,24 +839,11 @@ def cleanup_transient_data(npz_path=None, download_dir=None):
         shutil.rmtree(os.fspath(download_dir), ignore_errors=True)
 
 
-_HERBIE_PROBE_REQUEST_LOCK = threading.RLock()
-
-
-
-
-
-
-
-
-
-
 def _parse_time(value):
     try:
         return datetime.fromisoformat(value)
     except ValueError:
         return datetime.strptime(value, "%Y-%m-%d %H:%M")
-
-
 
 
 from sharpmod.tools.model_extract_retrieval import (  # noqa: E402
@@ -996,8 +866,7 @@ from sharpmod.tools.model_extract_run import (  # noqa: E402
 
 
 from sharpmod.tools.model_extract_probe import (  # noqa: E402
-    _BoundedHerbieRequests,
-    _bounded_herbie_probe_requests,
+    _BoundedProbeRequests,
     probe,
     probe_recent_surface_contract
 )

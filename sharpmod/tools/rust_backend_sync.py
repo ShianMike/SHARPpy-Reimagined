@@ -99,7 +99,7 @@ def rebuild_rust_backend() -> None:
     except subprocess.CalledProcessError as exc:
         raise RustBackendSyncError(
             "maturin rebuild failed with exit code "
-            f"{exc.returncode}; install the [rust-build] extra and Rust 1.86+"
+            f"{exc.returncode}; install the [rust-build] extra and Rust 1.89+"
         ) from exc
 
 

@@ -3,7 +3,7 @@
 Builds a small, physically-plausible in-memory :class:`xarray.Dataset` shaped
 like the ERA5 pressure-level product (dims ``time, isobaricInhPa, latitude,
 longitude``) so the extractor's :func:`sharpmod.tools.era5_extract.extract` can
-run through ``dataset=`` without touching the network / Herbie.
+run through ``dataset=`` without touching the network.
 
 The variable names (``t``, ``z``, ``r``, ``u``, ``v``) match the cfgrib
 conventions the extractor recognises, and the values are chosen so every

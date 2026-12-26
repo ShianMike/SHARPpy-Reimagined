@@ -88,6 +88,7 @@ pub fn invoke_handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + 
         commands::map::get_satellite_frame,
         commands::map::get_storm_reports,
         commands::map::get_weather_alerts,
+        commands::map::get_weather_alert_detail,
         commands::map::get_spotter_positions,
         commands::map::get_report_options,
         commands::map::get_field_contours,

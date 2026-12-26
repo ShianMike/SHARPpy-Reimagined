@@ -251,7 +251,7 @@ def _build_columns(ds, index_tuple, latitude=None):
     dwpc = None
     rh_raw = get(_api._VAR_RH)
     if rh_raw is not None and tmpc is not None:
-        dwpc = _api.dewpoint_from_rh(tmpc, rh_raw)
+        dwpc = _api.dewpoint_from_rh(tmpc, rh_raw, pressure_level=True)
     else:
         q_raw = get(_api._VAR_Q)
         if q_raw is not None:

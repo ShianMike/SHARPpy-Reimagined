@@ -9,9 +9,9 @@ by default or as an explicitly selected portable one-file bundle, that includes:
   ``datasources`` data files and all decoder submodules),
 * the scientific runtime (``metpy``/``pint``/``ecape``/``scipy``) that the
   derived-parameter layer needs at runtime,
-* live model/ERA5 retrieval (``herbie``/``cdsapi``/``cfgrib``/``eccodes``)
+* live model/ERA5 retrieval (``sharpmod_rs``/``cdsapi``/``cfgrib``/``eccodes``)
   and raw WRF NetCDF extraction (``netCDF4``),
-  including the native ecCodes libraries and Herbie's model templates, plus the
+  including the native ecCodes libraries, plus the
   ``numcodecs``/``pyproj`` runtime used by fast HRRR Zarr point extraction.
 
 Build from the repository root with::
@@ -237,16 +237,7 @@ elif _RUST_BACKEND_REQUIRED:
         "release requires the sharpmod_rs native extension"
     )
 
-# Herbie's model definitions are runtime modules, but its optional plotting
-# toolbox imports cartopy. Collect the operational package while omitting that
-# unused optional branch. PyInstaller's maintained xarray hook handles xarray
-# itself and avoids dragging its test suite into the frozen application.
-datas += collect_data_files("herbie")
-hiddenimports += collect_submodules(
-    "herbie",
-    filter=lambda name: not name.startswith("herbie.toolbox"),
-    on_error="ignore",
-)
+# Forecast discovery is compiled into sharpmod_rs. Keep the local GRIB readers.
 hiddenimports += ["xarray", "cfgrib.xarray_plugin", "netCDF4", "cftime"]
 
 # The decoder registry imports these vendored decoders dynamically
@@ -294,9 +285,6 @@ a = Analysis(
               "pandas.tests", "scipy.tests", "numpy.tests", "matplotlib.tests",
               "xarray.tests", "sharpmod.tests", "metpy.tests", "pint.testsuite",
               "numcodecs.tests",
-              # Optional Herbie plotting helpers require cartopy; forecast
-              # inventory/download/xarray support does not use this toolbox.
-              "herbie.toolbox",
               # pyarrow (~47 MB of arrow*.dll) is only used by pandas for
               # parquet/arrow-backed frames, which this app never touches.
               "pyarrow",

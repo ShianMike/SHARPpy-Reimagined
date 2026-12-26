@@ -149,7 +149,7 @@ fn rejects_incomplete_collections_and_excessive_geometry() {
     .unwrap_err()
     .contains("incomplete"));
     let mut item = feature("warning", "W");
-    item["geometry"]["coordinates"] = json!([vec![[-98, 34]; 250_001]]);
+    item["geometry"]["coordinates"] = json!([vec![[-98, 34]; MAX_ALERT_POINTS + 1]]);
     assert!(snapshot(vec![item], vec![]).unwrap_err().contains("limits"));
     let too_many = json!({"features":vec![json!({"properties":{"sig":"Y"}});4001]});
     assert!(parse::snapshot(
@@ -257,10 +257,10 @@ fn streaming_alert_bytes_handles_inverted_keys_error_envelopes_and_ring_error_pr
     assert_eq!(snap.alerts.len(), 1);
     assert_eq!(snap.alerts[0].id, "inv-1");
 
-    // 3. When ring 0 is unclosed and ring 1 exceeds 250,000 points, ring 0's unclosed-boundary error
+    // 3. When ring 0 is unclosed and ring 1 exceeds the point budget, ring 0's unclosed-boundary error
     //    is reported first (preserving exact ring-by-ring error precedence).
     let unclosed = vec![[-98.0, 34.0], [-96.0, 34.0], [-96.0, 36.0], [-97.0, 34.0]];
-    let huge = vec![[-98.0, 34.0]; 250_001];
+    let huge = vec![[-98.0, 34.0]; MAX_ALERT_POINTS + 1];
     let mut item = feature("warning", "W");
     item["geometry"] = json!({"coordinates": [unclosed, huge], "type": "Polygon"});
     assert!(snapshot(vec![item], vec![])
@@ -467,7 +467,7 @@ fn bounds_empty_ring_and_polygon_retention_while_still_validating_trailing_coord
     match AlertGeometrySeed::deserialize(
         AlertGeometrySeed {
             remaining_depth: ROOT_DEPTH,
-            max_store: 250_001,
+            max_store: MAX_ALERT_POINTS + 1,
         },
         &mut de,
     )
@@ -490,7 +490,7 @@ fn bounds_empty_ring_and_polygon_retention_while_still_validating_trailing_coord
     match AlertGeometrySeed::deserialize(
         AlertGeometrySeed {
             remaining_depth: ROOT_DEPTH,
-            max_store: 250_001,
+            max_store: MAX_ALERT_POINTS + 1,
         },
         &mut de,
     )
@@ -667,15 +667,65 @@ async fn colour_lookup_and_snapshot_fetch_ignore_raw_value_sentinel_keys() {
 }
 
 #[tokio::test]
+async fn detail_preserves_the_selected_bulletin_and_optional_instructions() {
+    let id = "urn:oid:2.49.0.1.840.0.abc123.001.1";
+    let url = format!("https://api.weather.gov/alerts/{id}");
+    let mut props = json!({
+        "id": id, "senderName": "NWS Norman OK", "areaDesc": "Cleveland, OK",
+        "description": "First paragraph.\n\n* IMPACTS...Second paragraph.",
+        "instruction": "First line.\nSecond line.",
+    });
+    let mut client = AlertsClient::default();
+    let response = |props: &Value| {
+        Some(std::collections::HashMap::from([(
+            url.clone(),
+            json!({ "properties": props }).to_string().into_bytes(),
+        )]))
+    };
+    client.responses = response(&props);
+    let detail = client.detail(id).await.unwrap();
+    assert_eq!(serde_json::to_value(detail).unwrap(), props);
+    props["instruction"] = Value::Null;
+    client.responses = response(&props);
+    assert_eq!(client.detail(id).await.unwrap().instruction, None);
+    props["description"] = json!("  ");
+    client.responses = response(&props);
+    assert!(client.detail(id).await.is_err());
+    props["description"] = json!("A different bulletin.");
+    props["id"] = json!("urn:oid:2.49.0.1.840.0.abc123.002.1");
+    client.responses = response(&props);
+    assert!(client.detail(id).await.is_err());
+    for bad in [
+        "",
+        "active",
+        "https://example.org",
+        "urn:oid:../active",
+        "urn:oid:1?q=a",
+        "urn:oid:",
+    ] {
+        assert_eq!(client.detail(bad).await.unwrap_err(), INVALID_ALERT_ID);
+    }
+}
+
+#[tokio::test]
 #[ignore = "live NWS warning/watch schemas; run explicitly"]
 async fn live_nws_snapshot_has_consistent_geometry_and_times() {
     let now = OffsetDateTime::now_utc();
     let started = std::time::Instant::now();
-    let result = AlertsClient::default().fetch(now, now).await.unwrap();
+    let client = AlertsClient::default();
+    let result = client.fetch(now, now).await.unwrap();
     assert_eq!(result.valid_time, result.fetched_at);
     for alert in &result.alerts {
         assert!(!alert.polygons.is_empty());
         assert!(alert.issued <= result.fetched_at && result.fetched_at < alert.expires);
+    }
+    for kind in ["warning", "watch"] {
+        if let Some(alert) = result.alerts.iter().find(|a| a.kind == kind) {
+            let detail = client.detail(&alert.id).await.unwrap();
+            assert_eq!(detail.id, alert.id);
+            assert!(!detail.description.is_empty());
+            println!("{}: {} characters", alert.event, detail.description.len());
+        }
     }
     println!(
         "Native NWS snapshot: alerts={}, elapsed={:?}",

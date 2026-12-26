@@ -1,6 +1,6 @@
 // Sounding sources and the interactive view drawn by sharpmod's native renderer.
 import { PulseIcon, SidebarSimpleIcon, ArrowLineLeftIcon, CellTowerIcon } from "@phosphor-icons/react";
-import { useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
+import { useRef, useState, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { Action, EmptyPanel, IconAction } from "../../ui/Controls";
 import { Surface } from "../../ui/Surface";
 import { Popover } from "../../components/Popover";
@@ -42,7 +42,7 @@ function SoundingViewer({ sidebarOpen, onShow, showRef, controlsTarget, controls
     <Surface as="section" className={viewer.viewer} aria-label="Sounding" aria-description={`${active.title}, ${soundingMeta(current)}, ${levels}${times}`} data-testid="sounding-viewer">
       <SoundingImage key={`${active.soundingId}:${String(timeIndex)}`} soundingId={active.soundingId} timeIndex={timeIndex} choice={choice} title={active.title} controlsTarget={controlsTarget}
         navigation={sidebarOpen ? null : <IconAction ref={showRef} icon={SidebarSimpleIcon} label={showLabel} aria-expanded={false} aria-controls="sounding-sources" onClick={onShow} />}
-        timeControl={active.timeCount < 2 ? null : <SourceSelect label="Sounding time (UTC)" value={timeIndex}
+        timeControl={active.timeCount < 2 ? null : <SourceSelect label="Sounding time (UTC)" inlineLabel="Time (UTC)" value={timeIndex}
             options={Array.from({ length: active.timeCount }, (_, index) => ({ value: index, label: `${String(index + 1)} · ${formatUtc(active.times?.[index] ?? null)}` }))}
             onChange={(index) => { useSoundingStore.getState().setTimeIndex(active.soundingId, index); }} />} />
     </Surface>
@@ -121,8 +121,7 @@ export function SoundingWorkspace(): ReactNode {
           data-motion="disclosure" inert={!sidebarOpen} hidden={!sidebarOpen}>
           <header className={styles.sideHeader}>
             <VisuallyHidden role="heading" aria-level={1}>Soundings</VisuallyHidden>
-            <div className={styles.sideTabs} role="tablist" aria-label="Sidebar view" onKeyDown={onSidebarKeyDown}
-              data-selection-track="horizontal" style={{ "--selection-index": controls ? 1 : 0 } as CSSProperties}>
+            <div className={styles.sideTabs} role="tablist" aria-label="Sidebar view" onKeyDown={onSidebarKeyDown}>
               <button type="button" role="tab" className={styles.sideTab} id="sounding-sources-tab"
                 aria-selected={!controls} aria-controls="sounding-sources-panel" tabIndex={controls ? -1 : 0}
                 onClick={() => { setControls(false); }}>Sources</button>

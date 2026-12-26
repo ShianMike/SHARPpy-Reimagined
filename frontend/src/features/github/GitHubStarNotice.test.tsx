@@ -97,6 +97,17 @@ it("suppresses the prompt while Release Notes or update review is open", () => {
   expect(screen.queryByTestId("github-star-notice")).toBeNull();
 });
 
+it("keeps the map selection controls clear without dismissing a ready prompt", () => {
+  const view = render(<GitHubStarNotice />);
+  interact(REQUIRED_INTERACTIONS);
+  act(() => { vi.advanceTimersByTime(INACTIVITY_DELAY_MS); });
+  expect(screen.getByTestId("github-star-notice")).toBeTruthy();
+  view.rerender(<GitHubStarNotice mapDetailsOpen />);
+  expect(screen.queryByTestId("github-star-notice")).toBeNull();
+  view.rerender(<GitHubStarNotice />);
+  expect(screen.getByTestId("github-star-notice")).toBeTruthy();
+});
+
 it("suppresses the prompt while on the Overview workspace and hides it when returning there", () => {
   act(() => { useAppStore.getState().setActiveWorkspace("overview"); });
   render(<GitHubStarNotice />);

@@ -887,11 +887,10 @@ def _valid(values, missing):
     return np.isfinite(values) & (values != missing)
 
 
-def _dewpoint_from_rh(temperature_c, relative_humidity):
-    a, b = 17.625, 243.04
-    rh = np.clip(relative_humidity, 1e-3, 100.0)
-    gamma = np.log(rh / 100.0) + (a * temperature_c) / (b + temperature_c)
-    return (b * gamma) / (a - gamma)
+def _dewpoint_from_rh(temperature_c, relative_humidity, *, pressure_level=False):
+    from sharpmod.tools.era5_extract import dewpoint_from_rh
+
+    return dewpoint_from_rh(temperature_c, relative_humidity, pressure_level=pressure_level)
 
 
 def _dewpoint_from_q(specific_humidity, pressure_hpa):

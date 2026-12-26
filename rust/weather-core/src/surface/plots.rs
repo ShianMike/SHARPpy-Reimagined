@@ -32,6 +32,8 @@ pub struct SurfacePlot {
     pub lower_text: String,
     pub label: String,
     pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_metar: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -291,6 +293,7 @@ pub(super) fn observed_plot(
         lower_text: reading(obs.dewpoint_c),
         label,
         description,
+        raw_metar: None,
     }
 }
 
@@ -348,6 +351,7 @@ pub fn build_plots(dataset: &Dataset) -> Result<SurfacePlotsSnapshot, String> {
                 }
             ),
             description: body,
+            raw_metar: None,
         });
     }
     if out.len() > MAX_PLOTS {

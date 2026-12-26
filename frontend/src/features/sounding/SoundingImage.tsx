@@ -187,7 +187,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
     }
   };
   const parcelColumnControl = useMemo(() => (
-    <SourceSelect label="Parcel table columns" value={parcelColumns} options={[
+    <SourceSelect label="Parcel table columns" inlineLabel="Parcel table" value={parcelColumns} options={[
       { value: "cape", label: "ECAPE / 3CAPE / 6CAPE" },
       { value: "levels", label: "LFC / EL / MPL" },
     ]} onChange={setParcelColumns} />

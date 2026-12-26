@@ -84,19 +84,18 @@ describe("Inspector", () => {
     await screen.findByText("Available");
     const text = aside.textContent;
     expect(text).toContain("72357");
-    expect(text).toContain("Norman/Max Westheimer A, Ok., Usa");
-    expect(text).toContain("Latitude35.18° N");
-    expect(text).toContain("Longitude97.44° W");
-    expect(text).toContain("AvailabilityAvailable");
-    expect(text).toContain("UWyo reports a sounding for this launch.");
+    expect(screen.getByRole("heading", { name: "Norman/Max Westheimer A, OK, USA" })).toBeTruthy();
+    expect(screen.getByText("35.18° N, 97.44° W")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Launch availability" }).textContent).toContain("Available");
     expect(text).toContain("SourceUWyo FM35");
     expect(text).toContain("CatalogueBundled UWyo list, 934 stations");
     const source = screen.getByText("Station & source").closest("details");
+    expect(screen.getByText("UWyo reports a sounding for this launch.").closest("details")).toBe(source);
     expect(source?.open).toBe(false);
     await userEvent.click(screen.getByText("Station & source"));
     expect(source?.open).toBe(true);
     expect(screen.getByText("UWyo FM35")).toBeTruthy();
-    const id = screen.getByText("72357", { selector: "p" });
+    const id = screen.getByText("72357");
     expect(id.className).toContain("tabular");
   });
 

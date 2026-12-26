@@ -194,7 +194,7 @@
   justify-content: space-between;
   gap: var(--space-4);
   min-height: var(--control-h-sm);
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  padding: var(--space-1) var(--space-3);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -204,42 +204,29 @@
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
-.categories button small, .resultHeading > span {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.categories button small, .resultHeading > span, .productUnit {
   flex: none;
-  min-width: calc(var(--space-5) + var(--space-1));
-  height: calc(var(--space-4) + var(--space-1));
-  padding: 0 var(--space-1);
-  border: var(--hairline) solid var(--border-subtle);
-  border-radius: var(--radius-pill);
-  background: var(--control-fill);
-  color: var(--text-secondary);
+  min-inline-size: 2ch;
+  text-align: end;
+  white-space: nowrap;
+  color: var(--text-tertiary);
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
-  line-height: 1;
-  text-align: center;
 }
 .categories button:is(:hover, :focus-visible) { background: var(--control-fill); color: var(--text-primary); }
-.categories button:is(:hover, :focus-visible) small { border-color: var(--border-strong); color: var(--text-primary); }
+.categories button:is(:hover, :focus-visible, [aria-current="true"]) small { color: inherit; }
 .categories button[aria-current="true"] { background: var(--accent-subtle); color: var(--accent-bright); }
 .categories[data-selection-track] button[aria-current="true"] { background: transparent; }
-.categories button[aria-current="true"] small {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
-  color: var(--accent-bright);
-}
 .results { min-width: 0; min-height: 0; padding: var(--space-3); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .resultHeading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--control-h-sm); margin-bottom: var(--space-2); padding: 0 var(--space-2) var(--space-2); border-bottom: var(--hairline) solid var(--border-subtle); color: var(--text-secondary); font-size: var(--font-size-small); }
 .parameterGroup + .parameterGroup { margin-top: var(--space-4); }
 .parameterGroupTitle { margin: 0 var(--space-2) var(--space-2); color: var(--text-secondary); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); }
 .product { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: var(--control-h-lg); padding: var(--space-2) var(--space-3); margin-bottom: var(--space-1); border: var(--hairline) solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--glass-inset-fill); color: var(--text-primary); text-align: left; }
 .product[aria-pressed="true"] { box-shadow: inset var(--space-0-5) 0 0 var(--accent-bright); }
-.product[aria-pressed="true"] strong { color: var(--accent-bright); }
+.product[aria-pressed="true"] strong,
+.product:is(:hover, :focus-visible, [aria-pressed="true"]) .productUnit { color: var(--accent-bright); }
 .product strong { flex: 1; min-width: 0; font-size: var(--font-size-body); font-weight: var(--font-weight-medium); }
-.productUnit { flex: none; padding: var(--space-0-5) var(--space-2); border: var(--hairline) solid var(--border-subtle); border-radius: var(--radius-pill); background: var(--control-fill); color: var(--text-secondary); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium); white-space: nowrap; }
 /* Keep the preview compact and steady so changing descriptions cannot move rows under the pointer. */
 .parameterDetail { align-self: start; max-height: var(--parameter-detail-space); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); font-size: var(--font-size-caption); line-height: var(--line-height-body); }
 .parameterDetail strong { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-2); font-size: var(--font-size-body); }

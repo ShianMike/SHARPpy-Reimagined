@@ -8,6 +8,13 @@
   padding-block-start: var(--space-3);
   border-block-start: var(--hairline) solid var(--border-subtle);
 }
+.overviewDiscussion .toggle {
+  min-height: var(--control-h-md);
+  padding-inline: var(--space-3);
+  border: 0;
+  border-radius: var(--space-1);
+  color: var(--accent-bright);
+}
 .compact {
   padding: var(--space-3);
   border: var(--hairline) solid var(--border-subtle);
@@ -85,7 +92,7 @@
   max-width: 78ch;
   text-wrap: pretty;
 }
-.overviewDiscussion .headline, .overviewDiscussion .summary { font-size: var(--font-size-body); }
+.overviewDiscussion .headline, .overviewDiscussion .summary { font-size: var(--font-size-body); max-width: none; }
 .overviewDiscussion .headline { color: var(--text-primary); }
 .overviewDiscussion .summary { color: var(--text-secondary); }
 .expanded {

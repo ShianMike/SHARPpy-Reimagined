@@ -33,9 +33,7 @@ NOAA_INVARIANT_FIELDS = ("HGT",)
 NOAA_INVARIANT_SEARCH = r":HGT:surface:"
 
 
-# Herbie names the variable column differently per index style: ``variable``
-# for the wgrib2 ``.idx`` files NOAA publishes, and ``param`` for the eccodes
-# ``.index`` files ECMWF open data publishes. Field planning has to read both.
+# Accept either NOAA or ECMWF names in caller-supplied inventories.
 _VARIABLE_COLUMNS = ("variable", "param")
 
 
@@ -103,8 +101,8 @@ def build_ifs_search(fields) -> str:
 
 
 def choose_search(config, inventory) -> tuple[str, tuple[str, ...]]:
-    """Return ``(search, fields)`` for a configured Herbie model."""
-    if str(getattr(config, "herbie_model", "")).lower() in {"ifs", "aifs"}:
+    """Return ``(search, fields)`` for a configured forecast product."""
+    if config.nwp_model in {"ifs", "ifs-01", "aifs"}:
         fields = choose_ifs_fields(inventory)
         return build_ifs_search(fields), fields
     fields = choose_noaa_fields(inventory)

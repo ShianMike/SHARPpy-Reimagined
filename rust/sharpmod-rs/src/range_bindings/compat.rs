@@ -80,18 +80,18 @@ fn transfer(
 }
 
 #[pyfunction]
-fn download_herbie_compat<'py>(
+fn download_indexed_compat<'py>(
     py: Python<'py>,
-    herbie: &Bound<'py, PyAny>,
+    provider: &Bound<'py, PyAny>,
     search: &str,
     options: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let api = PyModule::import(py, "sharpmod.models.model_transport")?;
-    let source = herbie.getattr(pyo3::intern!(py, "grib"))?;
+    let source = provider.getattr(pyo3::intern!(py, "grib"))?;
     if source.is_none() || !source.is_truthy()? {
         return Err(transfer_error(
             py,
-            Error::Unavailable("Herbie compatibility fallback has no source payload".into()),
+            Error::Unavailable("Indexed compatibility fallback has no source payload".into()),
         ));
     }
     let os = PyModule::import(py, "os")?;
@@ -103,7 +103,7 @@ fn download_herbie_compat<'py>(
         .get_item(pyo3::intern!(py, "save_dir"))?
         .filter(|v| !v.is_none())
     {
-        herbie.setattr(
+        provider.setattr(
             pyo3::intern!(py, "save_dir"),
             pathlib
                 .call1((dir,))?
@@ -117,13 +117,8 @@ fn download_herbie_compat<'py>(
         {
             value
         } else {
-            herbie.call_method1(pyo3::intern!(py, "inventory"), (search,))?
-        }
-        .call_method0(pyo3::intern!(py, "copy"))?;
-        let inventory = api.call_method1(
-            pyo3::intern!(py, "inclusive_end_bytes"),
-            (herbie, inventory),
-        )?;
+            provider.call_method1(pyo3::intern!(py, "inventory"), (search,))?
+        };
         let kwargs = PyDict::new(py);
         kwargs.set_item(pyo3::intern!(py, "max_gap"), 0)?;
         kwargs.set_item(pyo3::intern!(py, "max_overhead_ratio"), 0.)?;
@@ -143,14 +138,14 @@ fn download_herbie_compat<'py>(
             })
             .collect::<PyResult<Vec<_>>>()?;
         let output = pathlib
-            .call1((herbie.call_method1(pyo3::intern!(py, "get_localFilePath"), (search,))?,))?;
+            .call1((provider.call_method1(pyo3::intern!(py, "subset_path"), (search,))?,))?;
         Ok::<_, PyErr>((plan, output))
     })()
     .map_err(|e| {
         transfer_error(
             py,
             Error::Unavailable(format!(
-                "Herbie compatibility fallback could not plan the subset: {}",
+                "Indexed compatibility fallback could not plan the subset: {}",
                 e.value(py)
             )),
         )
@@ -182,7 +177,7 @@ fn download_herbie_compat<'py>(
 #[allow(clippy::too_many_arguments)] // Preserve the public NOMADS adapter signature.
 fn download_nomads_native<'py>(
     py: Python<'py>,
-    herbie: &Bound<'py, PyAny>,
+    provider: &Bound<'py, PyAny>,
     config: &Bound<'py, PyAny>,
     search: &str,
     fields: &Bound<'py, PyAny>,
@@ -191,13 +186,11 @@ fn download_nomads_native<'py>(
     options: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let api = PyModule::import(py, "sharpmod.models.model_sources")?;
-    let source = herbie
-        .getattr(pyo3::intern!(py, "SOURCES"))?
-        .call_method1(pyo3::intern!(py, "get"), ("nomads",))?;
+    let source = provider.getattr(pyo3::intern!(py, "nomads_url"))?;
     if !source.is_truthy()? {
         return Err(PyErr::from_value(
             api.getattr(pyo3::intern!(py, "SourceRoutingUnavailable"))?
-                .call1(("Herbie model has no NOMADS source",))?,
+                .call1(("Forecast model has no NOMADS source",))?,
         ));
     }
     let url = api
@@ -211,14 +204,14 @@ fn download_nomads_native<'py>(
         .get_item(pyo3::intern!(py, "save_dir"))?
         .filter(|v| !v.is_none())
     {
-        herbie.setattr(
+        provider.setattr(
             pyo3::intern!(py, "save_dir"),
             path.call1((dir,))?
                 .call_method0(pyo3::intern!(py, "expanduser"))?,
         )?;
     }
     let output =
-        path.call1((herbie.call_method1(pyo3::intern!(py, "get_localFilePath"), (search,))?,))?;
+        path.call1((provider.call_method1(pyo3::intern!(py, "subset_path"), (search, &url))?,))?;
     let output_path: PathBuf = output.extract()?;
     if py.detach(|| range_transfer::valid_grib(&output_path)) {
         let count = output
@@ -270,6 +263,6 @@ fn download_nomads_native<'py>(
     (output, count, url).into_pyobject(py)
 }
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(download_herbie_compat, module)?)?;
+    module.add_function(wrap_pyfunction!(download_indexed_compat, module)?)?;
     module.add_function(wrap_pyfunction!(download_nomads_native, module)?)
 }

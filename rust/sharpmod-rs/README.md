@@ -41,9 +41,7 @@ overlapping independent GEFS/CFS transfers while restoring results and failure
 ledgers in requested order. Started workers finish before their temporary
 directory is removed; fatal errors retain the first failing requested member's
 precedence. Existing extraction, direct decoding and collection interfaces are
-called at the compatibility boundary. Explicit xarray decoding stays serial
-because that legacy route redirects process-wide Python streams. The existing
-Herbie warning scope is restored after overlapping native requests have joined.
+called at the compatibility boundary. Explicit xarray decoding stays serial.
 Sounding locators project boundary points and construct their Qt paths in Rust.
 A module-owned cache retains up to 32 immutable path groups and 262,144 vertices,
 keyed by linework, map bounds, pixel geometry and Qt path type. Painting retains
@@ -94,8 +92,21 @@ native code destaggers and transforms only those columns. GeoMet point fan-out
 and Open-Meteo request orchestration/normalization retain their existing public
 datasets and credential adapters. HRRR F000 Zarr metadata, bounded chunk jobs,
 numeric sampling and normalization run in Rust with numcodecs as the compiled
-decompressor. NOMADS and permissive Herbie transfers share native streaming,
-atomic file publication and cancellation, including injected HTTP sessions.
+decompressor. NOMADS and indexed GRIB transfers share native streaming, atomic
+file publication and cancellation, including injected HTTP sessions.
+
+The `nwp` module shares publication delays and archive boundaries between
+the catalog, availability probes and automatic GRIB downloads. An explicit
+run bypasses the publication estimate. The module uses
+[oxidize-nwp](https://github.com/ShianMike/oxidize-nwp)
+to resolve indexed forecast products and parse NOAA and ECMWF inventories.
+It validates message bounds against the GRIB object, supplies inclusive byte
+ranges to the existing transport and shares one availability deadline across
+pressure, surface and terrain requests. Cargo pins the library to
+[04af8e7](https://github.com/ShianMike/oxidize-nwp/commit/04af8e7cba3ccd1e7f87f8498fc94e998aac6ef3)
+with default features disabled. The CLI is unnecessary. The NAM catalog
+provides the final initialization for both grids. Historical CONUS HiResW
+uses the NSSL member archive and has its own earlier cutoff.
 
 Qt retains painting and its calibrated coordinate transforms. Rust assembles
 edit targets, inspection records and original values, validates a complete edit
@@ -126,7 +137,7 @@ The direct GRIB decoder also recognizes the HRRR surface pressure/terrain,
 the selected terrain and inserts that verified surface row before returning
 the matrix.
 
-Build it with Rust 1.88 or newer on the stable channel into the repository's
+Build it with Rust 1.89 or newer on the stable channel into the repository's
 Python 3.11 development environment from the repository root:
 
 ```powershell

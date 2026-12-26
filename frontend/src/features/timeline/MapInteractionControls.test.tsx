@@ -35,7 +35,7 @@ it("shares the mode, clears every hover readout and resumes inspection on the ne
   useHoverStore.setState({
     hovered: { stationId: "KOUN", x: 20, y: 30 },
     outlook: { label: "Warning", description: "Warning", title: "NWS", subtitle: "", x: 20, y: 30 },
-    report: { label: "Wind", description: "Wind", caption: "", x: 20, y: 30 },
+    pinned: { kind: "alert", id: "test", panel: 0, point: null },
     pointer: { panel: 0, longitude: -97, latitude: 35, x: 20, y: 30 },
   });
   await userEvent.click(within(first).getByRole("button", { name: "Navigate" }));
@@ -45,7 +45,7 @@ it("shares the mode, clears every hover readout and resumes inspection on the ne
     expect(group.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(3);
   }
   hoverFromPick(pick, 0, { left: 0, top: 0 });
-  expect(useHoverStore.getState()).toMatchObject({ inspecting: false, hovered: null, outlook: null, report: null, pointer: null });
+  expect(useHoverStore.getState()).toMatchObject({ inspecting: false, hovered: null, outlook: null, pinned: { kind: "alert" }, pointer: null });
   await userEvent.click(within(first).getByRole("button", { name: "Inspect" }));
   hoverFromPick(pick, 2, { left: 0, top: 0 });
   expect(useHoverStore.getState().pointer).toMatchObject({ panel: 2, longitude: -97, latitude: 35 });

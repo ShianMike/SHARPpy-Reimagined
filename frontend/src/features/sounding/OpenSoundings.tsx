@@ -3,9 +3,10 @@ import { XIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 import { IconAction } from "../../ui/Controls";
 import { useSoundingStore } from "../../stores/soundingStore";
+import { stationLocation } from "../../stations/stationFormat";
 import type { SoundingSummary } from "../../types/soundings";
 import { forecastLabel, formatUtc } from "./soundingTime";
-import styles from "./Sounding.module.css";
+import styles from "./SourcePanel.module.css";
 
 const KIND_LABELS: Readonly<Record<SoundingSummary["kind"], string>> = {
   observed: "Observed",
@@ -38,7 +39,7 @@ export function OpenSoundings(): ReactNode {
     <section className={styles.openSection} aria-label="Open soundings">
       <h2 className={styles.sectionTitle}>Open soundings<span className={styles.count}>{open.length}</span></h2>
       {open.length === 0 ? (
-        <p className={styles.empty}>Your opened profiles will appear here.</p>
+        <p className={styles.empty}>No open profiles.</p>
       ) : (
         <ul className={styles.list} data-testid="open-soundings">
           {open.map((summary) => {
@@ -55,7 +56,7 @@ export function OpenSoundings(): ReactNode {
               place = location;
             } else if (stationId !== null && stationName !== null && name === `${stationId} ${stationName}`) {
               name = stationId;
-              place = stationName;
+              place = stationLocation(stationName);
             }
 
             return (
@@ -70,7 +71,7 @@ export function OpenSoundings(): ReactNode {
                 >
                   <span className={styles.itemLine}>
                     <span className={styles.itemTitle} title={summary.title} data-testid={active ? "sounding-title" : undefined}>{name}</span>
-                    {frame === null ? null : <span className={styles.itemNumber}>{frame}</span>}
+                    {frame === null ? null : <span className={styles.frame}>{frame}</span>}
                   </span>
                   {place === null && validTime === null ? null : (
                     <span className={styles.itemLine}>

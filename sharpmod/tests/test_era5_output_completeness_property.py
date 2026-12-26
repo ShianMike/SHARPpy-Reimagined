@@ -13,7 +13,7 @@ height, temperature, dewpoint, and wind arrays.
 **Validates: Requirements 8.2, 8.4**
 
 The extraction runs against a synthetic in-memory ``xarray.Dataset`` (via the
-``dataset=`` hook) so no network / Herbie access is required. Loading is
+``dataset=`` hook) so no network access is required. Loading is
 verified through :func:`sharpmod.io.decoder.load_npz` -- the *same* code path
 the HRRR ``.npz`` sidecar uses (Requirement 8.4).
 """

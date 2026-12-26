@@ -15,11 +15,11 @@ type StarNoticePhase = "idle" | "starring" | "starred" | "error";
 
 const STARRED_THANK_YOU_MS = 3_000;
 
-export function GitHubStarNotice(): ReactNode {
+export function GitHubStarNotice({ mapDetailsOpen = false }: { mapDetailsOpen?: boolean }): ReactNode {
   const overviewActive = useAppStore((state) => state.activeWorkspace === "overview");
   const whatsNewOpen = useUiStore((state) => state.whatsNewOpen);
   const reviewOpen = useUpdateStore((state) => state.installReview !== null);
-  const promptVisible = useGitHubStarPrompt(overviewActive || whatsNewOpen || reviewOpen);
+  const promptVisible = useGitHubStarPrompt(overviewActive || whatsNewOpen || reviewOpen || mapDetailsOpen);
   const [phase, setPhase] = useState<StarNoticePhase>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [sessionClosed, setSessionClosed] = useState(false);

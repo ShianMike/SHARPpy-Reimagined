@@ -1,6 +1,6 @@
 {
   "model": "hrrr",
-  "provider": "Herbie",
+  "provider": "oxidize-nwp",
   "run_time": "2026-06-26T00:00:00Z",
   "forecast_hour": 0,
   "state": "available",

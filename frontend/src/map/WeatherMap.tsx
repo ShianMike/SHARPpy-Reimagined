@@ -23,7 +23,7 @@ import type { Station, StationAvailability } from "../types/contracts";
 import { LayerPanel } from "./controls/LayerPanel";
 import { MapToolbar } from "./controls/MapToolbar";
 import { OutlookTooltip } from "./hover/OutlookTooltip";
-import { ReportTooltip } from "./hover/ReportTooltip";
+import { ReportPopup } from "./hover/ReportPopup";
 import { StationTooltip } from "./hover/StationTooltip";
 import { MapNotices } from "./notices/MapNotices";
 import { MAP_HINT_ID, MapPanel } from "./panels/MapPanel";
@@ -94,14 +94,14 @@ function MapView(): ReactNode {
       </div>
       <VisuallyHidden id={MAP_HINT_ID}>
         Arrow keys pan the map and plus and minus zoom. Select stations with the station search.
-        {" Inspect shows map hover readouts; Navigate hides them."}
+        {" Inspect shows map hover readouts. Click a report or observation to read its details."}
         {live ? null : drawing
           ? " While drawing, click to place a vertex or press Enter to add one at the map center. Use Control+Z and Control+Y to undo and redo. Press Escape to cancel."
           : " Click to pick a forecast point, or pan with the arrow keys and press Enter to inspect the point at the centre of the map."}
       </VisuallyHidden>
       <StationTooltip />
       <OutlookTooltip />
-      <ReportTooltip />
+      <ReportPopup />
       {!toolsInPanel && mapTools !== null && slots.left !== null ? createPortal(mapTools, slots.left) : null}
       {slots.centre === null
         ? null

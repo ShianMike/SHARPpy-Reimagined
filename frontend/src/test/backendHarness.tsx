@@ -64,6 +64,7 @@ export function scriptedTransport(replies: Partial<Record<CommandName, ScriptedR
     get_wpc_outlook: 0,
     build_forecast_drawing: 0,
     get_weather_alerts: 0,
+    get_weather_alert_detail: 0,
     get_radar_frame: 0,
     get_radar_site_frame: 0,
     get_radar_sites: 0,

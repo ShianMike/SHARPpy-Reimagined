@@ -26,6 +26,7 @@ export const mapKeys = {
   wpcOutlook: (validTime: string, product: WpcProduct = "ero") => ["wpc-outlook", product, validTime] as const,
   wpcLatest: (day: OutlookDay, product: WpcProduct = "ero") => ["wpc-latest", product, day] as const,
   alerts: (validTime: string) => ["weather-alerts", validTime] as const,
+  alertDetail: (alertId: string) => ["weather-alerts", "detail", alertId] as const,
   radar: (product: string | null, time: string | null = null, live = false) => ["radar", product ?? "default", ...(time === null ? [] : [time]), ...(live && time !== null ? ["live"] : [])] as const,
   radarSites: ["radar", "sites"] as const,
   radarTilts: (product: string, site: string, time: string | null = null) => ["radar-tilts", product, site, time] as const,

@@ -31,6 +31,7 @@ export type CommandName =
   | "get_wpc_outlook"
   | "build_forecast_drawing"
   | "get_weather_alerts"
+  | "get_weather_alert_detail"
   | "get_radar_frame"
   | "get_radar_site_frame"
   | "get_radar_sites"

@@ -1,15 +1,14 @@
 // Location, readings, and the sounding action lead; provenance stays in a
 // disclosure. A removed station still offers a clear-selection recovery.
 
-import { PulseIcon, CheckIcon, CopyIcon, MapPinIcon, SelectionSlashIcon, CellTowerIcon } from "@phosphor-icons/react";
+import { MagnifyingGlassPlusIcon, CheckIcon, CopyIcon, MapPinIcon, SelectionSlashIcon, CellTowerIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
-import { Action } from "../../ui/Controls";
+import { Action, IconAction } from "../../ui/Controls";
 import { Surface } from "../../ui/Surface";
-import { IconAction } from "../../ui/Controls";
 import { cx } from "../../lib/cx";
 import { useAppStore, type MapPoint } from "../../stores/appStore";
 import { useMapStore } from "../../stores/mapStore";
-import { displayName, formatCoordinates } from "../../stations/stationFormat";
+import { formatCoordinates, stationLocation } from "../../stations/stationFormat";
 import { useSelectedStation } from "../../stations/stationIndex";
 import { useStationCatalog } from "../../stations/stationQueries";
 import { useActivePanelForecastContext } from "../forecast/useForecast";
@@ -18,17 +17,19 @@ import { compactUtc, forecastLabel } from "../sounding/soundingTime";
 import { openModelSounding, PointDetails } from "./PointDetails";
 import { openInSounding, StationDetails } from "./StationDetails";
 import { SurfacePlotControls } from "../../map/controls/SurfacePlotControls";
+import { InspectorHeader } from "./InspectorHeader";
 import styles from "./Inspector.module.css";
 
 export interface InspectorProps {
   className?: string | undefined;
+  onClose?: (() => void) | undefined;
 }
 
 function clearSelection(): void {
   useAppStore.getState().clearSelection();
 }
 
-function PointInspector({ point, className }: { point: MapPoint; className?: string | undefined }): ReactNode {
+function PointInspector({ point, className, onClose }: InspectorProps & { point: MapPoint }): ReactNode {
   const context = useActivePanelForecastContext();
   const comparing = useRunComparisonMode() !== null;
   const live = useMapStore((state) => state.view === "live");
@@ -44,32 +45,26 @@ function PointInspector({ point, className }: { point: MapPoint; className?: str
       data-testid="inspector"
       data-kind="point"
     >
-      <div className={styles.header}>
-        <span className={styles.locationIcon}><MapPinIcon className="icon" aria-hidden="true" /></span>
-        <div className={styles.heading}>
-          <p className={styles.id}>{live ? "Live location" : "Forecast point"}</p>
-          <p className={cx(styles.coordinates, "tabular")}>{formatCoordinates(point)}</p>
-        </div>
-        <div className={styles.locationActions}>
-          <IconAction icon={copyState === "copied" ? CheckIcon : CopyIcon} size="sm" label={copyState === "copied" ? "Coordinates copied" : "Copy coordinates"} loading={copyState === "copying"} disabled={copyState === "copying"}
-            onClick={() => {
-              const target = coordinates;
-              if (!("clipboard" in navigator)) { setCopy({ coordinates: target, state: "error" }); return; }
-              setCopy({ coordinates: target, state: "copying" });
-              void navigator.clipboard.writeText(target).then(
-                () => { setCopy((current) => current?.coordinates === target ? { coordinates: target, state: "copied" } : current); },
-                () => { setCopy((current) => current?.coordinates === target ? { coordinates: target, state: "error" } : current); },
-              );
-            }} />
-          <IconAction icon={SelectionSlashIcon} size="sm" label="Clear selection" onClick={clearSelection} />
-        </div>
-      </div>
+      <InspectorHeader icon={MapPinIcon} title={live ? "Live location" : "Forecast point"} onClose={onClose}>
+        <IconAction icon={copyState === "copied" ? CheckIcon : CopyIcon} size="sm" label={copyState === "copied" ? "Coordinates copied" : "Copy coordinates"} loading={copyState === "copying"} disabled={copyState === "copying"}
+          onClick={() => {
+            const target = coordinates;
+            if (!("clipboard" in navigator)) { setCopy({ coordinates: target, state: "error" }); return; }
+            setCopy({ coordinates: target, state: "copying" });
+            void navigator.clipboard.writeText(target).then(
+              () => { setCopy((current) => current?.coordinates === target ? { coordinates: target, state: "copied" } : current); },
+              () => { setCopy((current) => current?.coordinates === target ? { coordinates: target, state: "error" } : current); },
+            );
+          }} />
+        <IconAction icon={SelectionSlashIcon} size="sm" label="Clear selection" onClick={clearSelection} />
+      </InspectorHeader>
+      <p className={cx(styles.coordinates, "tabular")}>{formatCoordinates(point)}</p>
       {copyState === "copied" || copyState === "error" ? <p className={styles.copyNotice} role={copyState === "error" ? "alert" : "status"} data-error={copyState === "error"}>
         {copyState === "copied" ? "Coordinates copied." : "Couldn’t copy. Select the coordinates to copy manually."}
       </p> : null}
       {live || context === null ? null : <div className={styles.context} data-testid="point-forecast">
         <strong>{context.model.label} <span className="tabular">{comparing ? `${compactUtc(context.run)} · ` : ""}{forecastLabel(context.hour)}</span></strong>
-        <time className="tabular" dateTime={context.validTime}>Valid {compactUtc(context.validTime)} UTC</time>
+        <time className="tabular" dateTime={context.validTime}>Valid {compactUtc(context.validTime)}</time>
       </div>}
       <div className={styles.body}>
         {live ? <SurfacePlotControls /> : <PointDetails point={point} />}
@@ -84,22 +79,23 @@ function PointInspector({ point, className }: { point: MapPoint; className?: str
           data-testid="open-model-here"
           aria-label={context === null ? "Open model sounding here" : `Open ${context.model.label} sounding here`}
         >
-          <PulseIcon className="icon" aria-hidden="true" /> Open sounding
+          Open sounding
         </Action>
       </div>}
     </Surface>
   );
 }
 
-export function Inspector({ className }: InspectorProps): ReactNode {
+export function Inspector({ className, onClose }: InspectorProps): ReactNode {
   const selection = useSelectedStation();
   const point = useAppStore((state) => state.selectedPoint);
   const catalog = useStationCatalog();
   if (point !== null) {
-    return <PointInspector point={point} className={className} />;
+    return <PointInspector point={point} className={className} onClose={onClose} />;
   }
-  if (selection.state === "none" || selection.state === "waiting" || catalog.data === undefined) {
-    return null;
+  if (selection.state === "none") return null;
+  if (selection.state === "waiting" || catalog.data === undefined) {
+    return onClose === undefined ? null : <InspectorHeader icon={CellTowerIcon} title={`Station ${selection.id}`} onClose={onClose} />;
   }
   const found = selection.state === "found";
   return (
@@ -111,15 +107,9 @@ export function Inspector({ className }: InspectorProps): ReactNode {
       data-testid="inspector"
       data-kind="station"
     >
-      <div className={styles.header}>
-        <span className={styles.locationIcon}><CellTowerIcon className="icon" aria-hidden="true" /></span>
-        <div className={styles.heading}>
-          <p className={styles.caption}>Station</p>
-          <p className={cx(styles.id, "tabular")}>{selection.id}</p>
-          {found ? <p className={styles.name}>{displayName(selection.station.name)}</p> : null}
-        </div>
+      <InspectorHeader icon={CellTowerIcon} title={found ? stationLocation(selection.station.name) : `Station ${selection.id}`} onClose={onClose}>
         <IconAction icon={SelectionSlashIcon} size="sm" label="Clear selection" onClick={clearSelection} />
-      </div>
+      </InspectorHeader>
       <div className={styles.body}>
         {found ? (
           <StationDetails
@@ -136,8 +126,8 @@ export function Inspector({ className }: InspectorProps): ReactNode {
       </div>
       {found ? (
         <div className={styles.footer}>
-          <Action onClick={() => { useMapStore.getState().requestFocus(selection.station.id); }}>
-            Zoom to station
+          <Action className={styles.zoom} aria-label="Zoom to station" onClick={() => { useMapStore.getState().requestFocus(selection.station.id); }}>
+            <MagnifyingGlassPlusIcon className="icon" aria-hidden="true" /> Zoom
           </Action>
           <Action tone="accent" onClick={() => { openInSounding(selection.station.id); }}>
             Open sounding

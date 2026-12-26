@@ -25,9 +25,9 @@ struct Blob {
     url: String,
     fields: Vec<String>,
     created: Instant,
-    // The key includes the Herbie class identity. Keep that identity alive
-    // so a later class cannot reuse its address within the cache TTL.
-    _herbie: Option<Py<PyAny>>,
+    // The key includes the source factory identity. Keep that identity alive
+    // so a later factory cannot reuse its address within the cache TTL.
+    _locate: Option<Py<PyAny>>,
 }
 fn cache() -> &'static Arc<Cache<String, Blob>> {
     static CACHE: OnceLock<Arc<Cache<String, Blob>>> = OnceLock::new();
@@ -133,7 +133,7 @@ impl ModelCompanionFetch {
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
-        herbie: Py<PyAny>,
+        locate: Py<PyAny>,
         config: Py<PyAny>,
         run: Py<PyAny>,
         hour: u32,
@@ -166,7 +166,7 @@ impl ModelCompanionFetch {
             "{model}/{product}/{time}/{}/{}/{height}/{:p}",
             if height { 0 } else { hour },
             member.bind(py).repr()?.to_str()?,
-            herbie.as_ptr()
+            locate.as_ptr()
         );
         let callback = Py::new(
             py,
@@ -203,7 +203,7 @@ impl ModelCompanionFetch {
                     PyTuple::new(
                         py,
                         [
-                            herbie.clone_ref(py),
+                            locate.clone_ref(py),
                             config.clone_ref(py),
                             run.clone_ref(py),
                             member.clone_ref(py),
@@ -215,7 +215,7 @@ impl ModelCompanionFetch {
                     PyTuple::new(
                         py,
                         [
-                            herbie.clone_ref(py),
+                            locate.clone_ref(py),
                             config.clone_ref(py),
                             run.clone_ref(py),
                             hour.into_pyobject(py)?.into_any().unbind(),
@@ -260,7 +260,7 @@ impl ModelCompanionFetch {
                         url: value.get_item(2)?.extract()?,
                         fields: value.get_item(3)?.extract()?,
                         created: Instant::now(),
-                        _herbie: Some(herbie.clone_ref(py)),
+                        _locate: Some(locate.clone_ref(py)),
                     })
                 });
                 match blob {
@@ -325,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_companions_never_invoke_the_herbie_loader_and_release_their_permit() {
+    fn cancelled_companions_never_invoke_the_locate_loader_and_release_their_permit() {
         let _lock = crate::lock_python_backend_test();
         Python::initialize();
         Python::attach(|py| -> PyResult<()> {
@@ -364,11 +364,11 @@ mod tests {
         .unwrap();
     }
 
-    #[pyfunction(signature=(_herbie,_config,_run,_member,directory,cancelled,on_bytes=None))]
+    #[pyfunction(signature=(_locate,_config,_run,_member,directory,cancelled,on_bytes=None))]
     #[allow(clippy::too_many_arguments)] // Match the existing companion callback.
     fn fixture_height(
         py: Python<'_>,
-        _herbie: Py<PyAny>,
+        _locate: Py<PyAny>,
         _config: Py<PyAny>,
         _run: Py<PyAny>,
         _member: Py<PyAny>,
@@ -486,7 +486,7 @@ mod tests {
                 url: "source".into(),
                 fields: vec!["HGT".into()],
                 created: Instant::now(),
-                _herbie: None,
+                _locate: None,
             }),
             bytes.len(),
         );

@@ -24,6 +24,7 @@ import pickerStyles from "../../features/toolbar/ForecastControls.module.css";
 import { ModelLayerButton, ParameterScale } from "../controls/ParameterScale";
 import { FieldTooltip } from "../hover/FieldTooltip";
 import { RadarTooltip } from "../hover/RadarTooltip";
+import { WeatherAlertPopup } from "../controls/WeatherAlertPopup";
 import type { PanelField } from "../panelField";
 import { usePanelScene } from "../panelScene";
 import { MapRuntime } from "../runtime/MapRuntime";
@@ -230,10 +231,17 @@ export function MapPanel({ panel, layout, onRuntime, mapTools }: MapPanelProps):
           useMapStore.getState().setActivePanel(panel);
         }}
       />
-      {live ? <RadarScale panel={panel} /> : <ParameterScale panel={panel} layout={layout} field={field} />}
-      {live && isLive ? <LivePanelChip panel={panel} layout={layout} /> : null}
-      {isMap ? <PanelChip panel={panel} layout={layout} field={field} mapTools={mapTools} /> : null}
-      {live ? isLive ? <RadarTooltip panel={panel} /> : null : <FieldTooltip panel={panel} field={field} />}
+      {isMap && !live ? <>
+        <ParameterScale panel={panel} layout={layout} field={field} />
+        <PanelChip panel={panel} layout={layout} field={field} mapTools={mapTools} />
+        <FieldTooltip panel={panel} field={field} />
+      </> : null}
+      {isLive && live ? <>
+        <RadarScale panel={panel} />
+        <LivePanelChip panel={panel} layout={layout} />
+        <RadarTooltip panel={panel} />
+        <WeatherAlertPopup panel={panel} alerts={field.alerts} />
+      </> : null}
       {rendererError === undefined ? null : <div className={styles.notice}>
         <Notice tone="danger" surface="floating" role="alert" title={`Panel ${String(panel + 1)} drawing stopped`}
           message="Reload maps to restore this panel."

@@ -1,7 +1,7 @@
 use super::composites::{
-    classify_hazard_values, compute_column_max_temp_c, compute_max_tevv, derived_dcp, derived_ehi,
-    derived_hpi, derived_lscp, derived_moshe, derived_ncape_ncin, derived_nstp, derived_peskov,
-    derived_vgp, kuchera_ratio_from_c,
+    compute_column_max_temp_c, compute_max_tevv, derived_dcp, derived_ehi, derived_hpi,
+    derived_lscp, derived_moshe, derived_ncape_ncin, derived_nstp, derived_peskov, derived_vgp,
+    kuchera_ratio_from_c,
 };
 use super::stp::compute_fast_effective_stp_cin;
 use crate::wind::wind_to_components;
@@ -106,7 +106,7 @@ fn fast_stp_cin_northern_and_southern_hemisphere_and_non_parcel_fallback() {
 }
 
 #[test]
-fn composites_hazard_winter_and_moshe_equations() {
+fn composites_winter_and_moshe_equations() {
     assert_eq!(derived_dcp(0.0, 1500.0, 30.0, 20.0), Some(0.0));
     assert!((derived_dcp(980.0, 2000.0, 40.0, 16.0).unwrap() - 2.0).abs() < 1e-12);
 
@@ -143,31 +143,6 @@ fn composites_hazard_winter_and_moshe_equations() {
     assert!((nstp - 1.25).abs() < 1e-12);
     let moshe = derived_moshe(6.0, 18.0, 18.0 * 1.9438444924406046, 8.0).unwrap();
     assert!((moshe - 2.0).abs() < 1e-12);
-
-    assert_eq!(
-        classify_hazard_values(20.0, 200.0, 50.0, 5.0, 5.0, 5.0),
-        "none"
-    );
-    assert_eq!(
-        classify_hazard_values(1500.0, 150.0, 35.0, 1.2, 1.5, 0.5),
-        "tornado"
-    );
-    assert_eq!(
-        classify_hazard_values(1500.0, 50.0, 45.0, 0.5, 0.5, 0.5),
-        "supercell"
-    );
-    assert_eq!(
-        classify_hazard_values(1500.0, 50.0, 25.0, 0.5, 0.5, 1.2),
-        "hail"
-    );
-    assert_eq!(
-        classify_hazard_values(1200.0, 50.0, 32.0, 0.5, 0.5, 0.5),
-        "wind"
-    );
-    assert_eq!(
-        classify_hazard_values(600.0, 10.0, 10.0, 0.1, 0.1, 0.1),
-        "marginal"
-    );
 
     assert!((kuchera_ratio_from_c(-2.0).unwrap() - 12.0).abs() < 0.05);
     assert_eq!(kuchera_ratio_from_c(10.0), Some(0.0));

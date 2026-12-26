@@ -2,12 +2,13 @@ import {
   ArrowCounterClockwiseIcon,
   ArrowUUpLeftIcon,
   ArrowUUpRightIcon,
+  CaretDownIcon,
   CloudLightningIcon,
   HandIcon,
   PencilSimpleIcon,
   SnowflakeIcon,
 } from "@phosphor-icons/react";
-import { memo, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { memo, type ReactNode, type RefObject } from "react";
 import type { ImageMode, RenderChoice } from "../../types/soundings";
 import type { SoundingMode, SoundingView, ViewEdit, ViewPoint, ViewRequest } from "../../types/soundingView";
 import type { ViewState } from "./viewHistory";
@@ -20,7 +21,7 @@ import { SoundingAnimation } from "./SoundingAnimation";
 import { SoundingExport } from "./SoundingExport";
 import { SoundingViewControls } from "./SoundingViewControls";
 import { SourceSelect } from "./SourceFields";
-import styles from "./Viewer.module.css";
+import styles from "./SoundingControls.module.css";
 
 export interface SoundingControlsProps {
   docked: boolean;
@@ -103,19 +104,24 @@ export const SoundingControls = memo(function SoundingControls({
   const allHeightChoice = data?.options.find((group) => group.key === "panel")?.choices.find((option) => option.key === "HEIGHT CHARTS");
   return (
     <div className={styles.tools} data-docked={docked} role="toolbar" aria-label="Sounding image controls">
-      <div className={styles.weatherModes} role="group" aria-label="Sounding weather mode">
-        <Action aria-pressed={mode === "severe"} disabled={busy} onClick={() => { useSoundingStore.getState().setMode("severe"); }}><CloudLightningIcon className="icon-sm" />Severe</Action>
-        <Action aria-pressed={mode === "winter"} disabled={busy} onClick={() => { useSoundingStore.getState().setMode("winter"); }}><SnowflakeIcon className="icon-sm" />Winter</Action>
+      <div className={styles.choiceRow} role="group" aria-label="Sounding weather mode">
+        <span>Mode</span>
+        <div className={styles.choices}>
+          <Action aria-pressed={mode === "severe"} disabled={busy} onClick={() => { useSoundingStore.getState().setMode("severe"); }}><CloudLightningIcon className="icon-sm" />Severe</Action>
+          <Action aria-pressed={mode === "winter"} disabled={busy} onClick={() => { useSoundingStore.getState().setMode("winter"); }}><SnowflakeIcon className="icon-sm" />Winter</Action>
+        </div>
       </div>
       <div className={styles.toolGroup} role="group" aria-label="Profile controls">
-        <span className={styles.groupLabel}>Profile</span>
         {timeControl}
-        <div className={styles.profileMode} data-selection-track="horizontal" style={{ "--selection-index": editing ? 1 : 0 } as CSSProperties}>
-          <Action ref={inspectButton} aria-pressed={!editing} onClick={onInspect}><HandIcon className="icon-sm" />Inspect</Action>
-          <Action aria-pressed={editing} onClick={onStartEdit} disabled={data === undefined || unavailable}><PencilSimpleIcon className="icon-sm" />Edit profile</Action>
+        <div className={styles.choiceRow}>
+          <span>Tool</span>
+          <div className={styles.choices}>
+            <Action ref={inspectButton} aria-pressed={!editing} onClick={onInspect}><HandIcon className="icon-sm" />Inspect</Action>
+            <Action aria-pressed={editing} onClick={onStartEdit} disabled={data === undefined || unavailable}><PencilSimpleIcon className="icon-sm" />Edit profile</Action>
+          </div>
         </div>
         {mode === "severe" ? <AscentPicker /> : null}
-        {state.history.length < 2 ? null : <><SourceSelect label="Undo history" value={state.cursor} disabled={busy}
+        {state.history.length < 2 ? null : <><SourceSelect label="Undo history" inlineLabel="History" value={state.cursor} disabled={busy}
           options={state.history.map((snapshot, index) => ({ value: index, label: snapshot.length === 0 ? index === 0 ? "Original profile" : `${String(index)} · Reset profile`
             : `${String(index)} · ${String(snapshot.length)} edited ${snapshot.length === 1 ? "level" : "levels"}` }))}
           onChange={onSelectHistory} />
@@ -128,9 +134,10 @@ export const SoundingControls = memo(function SoundingControls({
       {!editing || data === undefined ? null : <LevelEditor points={data.points} selected={selected} edited={editedLevels} busy={unavailable} onSelect={onSelectPoint}
         onApply={onApplyPointEdit} onDone={() => { onInspect(); inspectButton.current?.focus(); }} />}
       {mode !== "severe" || !data?.options.length ? null : <section className={styles.panelPicker} aria-label="Chart panels">
-        <h2 className={styles.panelHeading}>Chart panels</h2>
-        <div className={styles.options}>
+        <details open={!editing} data-motion="details">
+          <summary><h2>Chart panels</h2><CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
           {data.options.map((group) => <SourceSelect key={group.key} label={group.label} disabled={busy}
+            inlineLabel={group.key === "chart" ? "Height" : "Diagnostic"}
             value={group.key === "chart" && allHeightCharts ? "HEIGHT CHARTS" : state.options[group.key] ?? data.selection[group.key]}
             options={[
               ...(group.key === "panel" && allHeightCharts ? [{ value: "HEIGHT CHARTS", label: "All height charts shown" }] : []),
@@ -138,17 +145,16 @@ export const SoundingControls = memo(function SoundingControls({
               ...(group.key === "chart" && allHeightChoice !== undefined ? [{ value: allHeightChoice.key, label: allHeightChoice.label }] : []),
             ]}
             onChange={(value) => { onOptionChange(group.key, value, allHeightCharts); }} />)}
-        </div>
-        {parcelColumnControl}
+          {parcelColumnControl}
+        </details>
       </section>}
-      <HodographControls mode={mode} />
+      <HodographControls mode={mode} open={!editing} />
       <SoundingViewControls open={!editing} scale={scale} ratio={ratio} fitted={fitted} fitWidth={fitWidth}
         onZoom={onZoom} onFit={onFit} />
-      <div className={styles.exportTools}>
+      <SoundingExport view={data} quality={quality} onQualityChange={onQualityChange} ready={ready && !locatorPending} busy={busy || locatorPending}
+        filename={filename}>
         <SoundingAnimation id={soundingId} choice={choice} quality={quality} view={request} ready={ready} />
-        <SoundingExport view={data} quality={quality} onQualityChange={onQualityChange} ready={ready && !locatorPending} busy={busy || locatorPending}
-          filename={filename} />
-      </div>
+      </SoundingExport>
     </div>
   );
 });

@@ -1,6 +1,9 @@
 //! Current NWS warning/watch polygons; history remains in the session cache.
 
+mod detail;
 mod parse;
+pub use detail::{AlertDetail, INVALID_ALERT_ID};
+pub use parse::geometry::MAX_ALERT_POINTS;
 pub use parse::{Alert, Snapshot};
 
 use reqwest::{Client, Url};
@@ -64,7 +67,9 @@ impl AlertsClient {
         )?;
         if snapshot.1 {
             parse::confirm_empty_bytes(
-                &self.bytes(Url::parse(CAP).expect("static CAP URL")).await?,
+                &self
+                    .bytes(Url::parse(CAP).expect("static CAP URL"), MAX_BYTES)
+                    .await?,
                 now,
             )?;
         }
@@ -102,10 +107,10 @@ impl AlertsClient {
             url.query_pairs_mut()
                 .append_pair("maxAllowableOffset", "0.001");
         }
-        self.bytes(url).await
+        self.bytes(url, MAX_BYTES).await
     }
 
-    async fn bytes(&self, url: Url) -> Result<Vec<u8>, String> {
+    async fn bytes(&self, url: Url, limit: usize) -> Result<Vec<u8>, String> {
         #[cfg(test)]
         if let Some(ref map) = self.responses {
             return map
@@ -124,11 +129,11 @@ impl AlertsClient {
             .map_err(|error| format!("NWS alerts could not be read: {error}"))?
             .error_for_status()
             .map_err(|error| format!("NWS alerts could not be read: {error}"))?;
-        crate::http::body(response, MAX_BYTES).await
+        crate::http::body(response, limit).await
     }
 
     async fn json(&self, url: Url) -> Result<Value, String> {
-        let body = self.bytes(url).await?;
+        let body = self.bytes(url, MAX_BYTES).await?;
         let payload: Value = crate::bridge_cache::deserialize_literal_json_slice(&body)
             .map_err(|error| format!("NWS alerts could not be read: {error}"))?;
         if !payload.is_object() || payload.get("error").is_some() {

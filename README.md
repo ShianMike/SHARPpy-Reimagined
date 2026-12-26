@@ -10,32 +10,31 @@
 ![Python 3.11–3.13 + Rust](https://img.shields.io/badge/Analysis-Python_+_Rust-3776AB)
 [![BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue)](LICENSE)
 
-[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3115---2026-12-18)
+[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#unreleased)
 
 If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of this GitHub page to support the project.
 
 </div>
 
-## What's new in 3.11.5
+## What's new in 3.12.0 (Unreleased)
 
-The [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
-shows the version available to download.
+These changes are in development. See the [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
+for available downloads.
 
-- **Weather maps, radar and satellite.** GOES satellite images, radar scans,
-  contours, reprojected forecast grids, outlooks and live reports load with less
-  copying and fewer repeated passes. Large GOES files open reliably while
-  keeping missing pixels transparent and blocking broken quality masks, and map
-  panning, hover readouts, popup dragging and glass panels stay smoother.
-- **Soundings and exports.** Forecast profile loading across GRIB, Zarr, MPAS,
-  ICON and box soundings is faster, and parcel, ECAPE, SARS, hodograph, Winter
-  and GIF/CSV export work reuses existing data. Simultaneous GRIB reads,
-  RRFS North America rotated-grid winds, NOMADS rate-limit retries and canceled
-  sounding requests are now handled cleanly.
-- **Map controls and reliability.** WPC rainfall and winter layers stay in sync
-  during playback and export, radar source credits stay in the Layers legend
-  instead of overlapping map panels, clearing the cache resets all live
-  overlays, `Escape` closes open popups without wiping map selections, and map
-  labels and glass panels recover cleanly on load and after graphics resets.
+- **Forecast soundings.** SHARPpy uses [oxidize-nwp](https://github.com/ShianMike/oxidize-nwp)
+  to check availability and download indexed NOAA and ECMWF forecasts.
+  Automatic searches account for publication delays and start at the last
+  archived run for NAM and CONUS HiResW.
+- **Profile analysis.** Half-degree GEFS soundings combine both forecast
+  files for humidity at each pressure level. Hazard analysis can classify a
+  profile without an effective inflow layer when the required data are present.
+  Some HiResW profiles end at 500 hPa and still lack enough data.
+- **Live Tracking.** Click a warning or watch to read the full NWS bulletin
+  and switch between overlapping alerts. Drag the popup to see the map under
+  it. Unexpired alerts stay visible during refreshes.
+- **Workspace controls.** Preview a saved sounding before restoring it,
+  adjust opacity beside each active map layer and scrub through forecast
+  hours without the slider shifting as frames load.
 
 See the [changelog](CHANGELOG.md) for earlier releases.
 

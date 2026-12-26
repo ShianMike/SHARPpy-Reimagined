@@ -1,4 +1,4 @@
-import { PulseIcon, CaretDownIcon, SelectionSlashIcon, SelectionIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, SelectionSlashIcon, SelectionIcon } from "@phosphor-icons/react";
 import { type ReactNode } from "react";
 import { Action, IconAction } from "../../ui/Controls";
 import { Surface } from "../../ui/Surface";
@@ -13,9 +13,12 @@ import { compactUtc, forecastLabel } from "../sounding/soundingTime";
 import { useOpenSounding } from "../sounding/soundingQueries";
 import { DownloadStatus } from "../sounding/DownloadStatus";
 import { BoxSoundingIssue } from "./BoxSoundingIssue";
+import { InspectorHeader } from "./InspectorHeader";
 import styles from "./Inspector.module.css";
 
-function BoxRequest({ context, bounds, revision }: { context: ForecastContext; bounds: Bounds; revision: number }): ReactNode {
+function BoxRequest({ context, bounds, revision, children }: {
+  context: ForecastContext; bounds: Bounds; revision: number; children: ReactNode;
+}): ReactNode {
   const choice = useForecastStore.getState();
   const open = useOpenSounding(() => {
     const box = useBoxSoundingStore.getState();
@@ -36,27 +39,31 @@ function BoxRequest({ context, bounds, revision }: { context: ForecastContext; b
     open.mutate({ kind: "model", model: context.model.key, runTime: context.run, forecastHour: context.hour,
       latitude, longitude, location: null, box: bounds });
   };
+  const failed = open.isError && !open.cancelled;
   return <>
-    <div className={styles.boxMetrics}>
-      <span>{context.model.gridSpacingKm === null ? "Native grid" : `${String(context.model.gridSpacingKm)} km grid`}</span>
-      {completed === undefined ? null : <span>{completed.validColumns.toLocaleString()} columns
-        {completed.validColumns === completed.selectedColumns ? "" : ` / ${completed.selectedColumns.toLocaleString()} selected`}</span>}
+    <div className={styles.body}>
+      {open.isPending ? <DownloadStatus label={`${context.model.label} box`} progress={open.progress} /> : null}
+      {open.cancelled ? <p role="status" className={styles.explanation}>Box sounding cancelled.</p> : null}
+      {failed ? <BoxSoundingIssue error={open.error} onRetry={submit} busy={open.isPending}
+        onRedraw={() => { useBoxSoundingStore.getState().clear(); }} onDismiss={open.reset} /> : null}
+      {children}
+      {completed === undefined ? null : <p className={styles.explanation}>
+        {completed.validColumns.toLocaleString()} columns
+        {completed.validColumns === completed.selectedColumns ? "" : ` / ${completed.selectedColumns.toLocaleString()} selected`}
+      </p>}
+      {!supported ? <p className={styles.explanation}>{context.model.soundingsAvailable
+        ? "Point profiles only. Choose HRRR, GFS or another native-grid model."
+        : `${context.model.label} supports forecast maps only.`}</p> : null}
     </div>
-    {!supported ? <p className={styles.explanation}>{context.model.soundingsAvailable
-      ? "Point profiles only. Choose HRRR, GFS or another native-grid model."
-      : `${context.model.label} supports forecast maps only.`}</p> : null}
-    {open.isPending ? <><DownloadStatus label={`${context.model.label} box`} progress={open.progress} />
-      <Action onClick={open.cancel}>Cancel</Action></> : null}
-    {open.cancelled ? <p role="status" className={styles.explanation}>Box sounding cancelled.</p> : null}
-    {open.isError && !open.cancelled ? <BoxSoundingIssue error={open.error} onRetry={submit} busy={open.isPending}
-      onRedraw={() => { useBoxSoundingStore.getState().clear(); }} onDismiss={open.reset} /> : null}
-    {open.isError && !open.cancelled ? null : <Action tone="accent" disabled={!supported || open.isPending} aria-busy={open.isPending} onClick={submit}>
-      <PulseIcon className="icon" aria-hidden="true" />{open.isPending ? "Generating…" : completed === undefined ? "Generate sounding" : "Regenerate sounding"}
-    </Action>}
+    {failed ? null : <div className={styles.footer}>
+      {open.isPending ? <Action onClick={open.cancel}>Cancel</Action> : <Action tone="accent" disabled={!supported} onClick={submit}>
+        {completed === undefined ? "Generate sounding" : "Regenerate sounding"}
+      </Action>}
+    </div>}
   </>;
 }
 
-export function BoxInspector(): ReactNode {
+export function BoxInspector({ onClose }: { onClose?: () => void }): ReactNode {
   const bounds = useBoxSoundingStore((state) => state.editing ? state.draft : state.bounds);
   const editing = useBoxSoundingStore((state) => state.editing);
   const revision = useBoxSoundingStore((state) => state.revision);
@@ -70,27 +77,33 @@ export function BoxInspector(): ReactNode {
     ready: "Drag on the map to select a region.",
   }[forecast.status];
   const dimensions = bounds === null ? null : boxDimensions(bounds);
-  return <Surface as="aside" aria-label="Box sounding" elevation="floating" className={styles.inspector} data-kind="box" data-testid="box-inspector">
-    <div className={styles.header}>
-      <span className={styles.locationIcon}><SelectionIcon className="icon" aria-hidden="true" /></span>
-      <div className={styles.heading}><p className={styles.id}>Box sounding</p>
-        <p className={styles.name}>{dimensions === null ? "Select a region" : `${dimensions[0].toFixed(1)} × ${dimensions[1].toFixed(1)} km`}</p></div>
-      <IconAction icon={SelectionSlashIcon} size="sm" label="Clear box" disabled={bounds === null} onClick={() => { useBoxSoundingStore.getState().clear(); }} />
-    </div>
+  const details = <>
+    {dimensions === null ? null : <p className={styles.summary}>
+      <strong className="tabular">{dimensions[0].toFixed(1)} × {dimensions[1].toFixed(1)} km</strong>
+      {context === null ? null : <span>{context.model.gridSpacingKm === null ? "Native grid" : `${String(context.model.gridSpacingKm)} km grid`}</span>}
+    </p>}
     {context === null ? null : <div className={styles.context}>
       <strong>{context.model.label} <span className="tabular">{forecastLabel(context.hour)}</span></strong>
-      <span className="tabular">Valid {compactUtc(context.validTime)} UTC</span>
+      <time className="tabular" dateTime={context.validTime}>Valid {compactUtc(context.validTime)}</time>
     </div>}
-    <div className={styles.body}>
-      {bounds === null ? null : <p className={styles.boxHint}>Drag corners to resize · Space to pan</p>}
-      {bounds === null || editing || context === null ? <p role="status" className={styles.explanation}>
-        {editing ? "Adjusting box…" : guidance}
-      </p> : <BoxRequest key={`${context.model.key}:${context.run}:${String(context.hour)}:${String(revision)}`} context={context} bounds={bounds} revision={revision} />}
-      <details className={styles.boxHelp}>
-        <summary>How it works<CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
-        <p>Thin traces show up to 64 grid columns. The thick trace and diagnostics use the area mean, above the contributing terrain.</p>
-        <p>Drag to draw, drag inside to move, or use the corners to resize. Hold Space to pan. Focus the map and press Enter for a small box; use arrow keys on a corner to resize.</p>
-      </details>
-    </div>
+    {bounds === null || editing || context === null ? <p role="status" className={styles.explanation}>
+      {editing ? "Adjusting box…" : guidance}
+    </p> : null}
+    <details className={styles.disclosure}>
+      <summary>How it works<CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
+      <p>Drag inside the box to move it or drag a corner to resize. Hold Space to pan.</p>
+      <p>With the map focused, press Enter to draw a small box. Use the arrow keys on a corner to resize it.</p>
+      <p>Thin traces show up to 64 grid columns. The thick trace and diagnostics use the area mean above the contributing terrain.</p>
+    </details>
+  </>;
+  return <Surface as="aside" aria-label="Box sounding" elevation="floating" className={styles.inspector} data-kind="box" data-testid="box-inspector">
+    <InspectorHeader icon={SelectionIcon} title="Box sounding" onClose={onClose}>
+      <IconAction icon={SelectionSlashIcon} size="sm" label="Clear box" disabled={bounds === null} onClick={() => { useBoxSoundingStore.getState().clear(); }} />
+    </InspectorHeader>
+    {bounds !== null && !editing && context !== null
+      ? <BoxRequest key={`${context.model.key}:${context.run}:${String(context.hour)}:${String(revision)}`} context={context} bounds={bounds} revision={revision}>
+        {details}
+      </BoxRequest>
+      : <div className={styles.body}>{details}</div>}
   </Surface>;
 }

@@ -19,8 +19,8 @@ from sharpmod.model_transport import (
     DownloadCancelled,
     OptimizedTransportUnavailable,
     RangeTransferMetrics,
-    download_herbie_subset,
-    download_herbie_subset_fallback,
+    download_indexed_subset,
+    download_indexed_subset_fallback,
     download_ranges,
     parallelize_range_plan,
     plan_ranges,
@@ -275,12 +275,12 @@ def test_server_that_ignores_ranges_uses_fallback_exception(tmp_path):
         )
 
 
-def test_compatibility_fallback_accepts_full_payload_without_herbie_download(
+def test_compatibility_fallback_accepts_full_payload_without_indexed_download(
         tmp_path):
     payload = b"GRIB" + (b"x" * 24) + b"7777"
     session = _RangeSession(payload, ignore_ranges=True)
 
-    class Herbie:
+    class Provider:
         grib = "https://data/file"
         save_dir = tmp_path
 
@@ -290,16 +290,16 @@ def test_compatibility_fallback_accepts_full_payload_without_herbie_download(
                 "end_byte": [11],
             })
 
-        def get_localFilePath(self, _search):
+        def subset_path(self, _search):
             return Path(self.save_dir) / "compat.grib2"
 
         def download(self, *_args, **_kwargs):
-            raise AssertionError("fallback re-entered Herbie.download")
+            raise AssertionError("fallback re-entered Provider.download")
 
     observed_parts = []
     received = []
-    output, transferred = download_herbie_subset_fallback(
-        Herbie(),
+    output, transferred = download_indexed_subset_fallback(
+        Provider(),
         ":chosen:",
         session=session,
         on_bytes=received.append,
@@ -336,7 +336,7 @@ def test_compatibility_fallback_cancels_during_response_stream(tmp_path):
         def close(self):
             pass
 
-    class Herbie:
+    class Provider:
         grib = "https://data/file"
         save_dir = tmp_path
 
@@ -346,13 +346,13 @@ def test_compatibility_fallback_cancels_during_response_stream(tmp_path):
                 "end_byte": [len(payload) - 1],
             })
 
-        def get_localFilePath(self, _search):
+        def subset_path(self, _search):
             return Path(self.save_dir) / "cancelled-compat.grib2"
 
     output = tmp_path / "cancelled-compat.grib2"
     with pytest.raises(DownloadCancelled):
-        download_herbie_subset_fallback(
-            Herbie(), ":chosen:", session=Session(), cancelled=cancel.is_set
+        download_indexed_subset_fallback(
+            Provider(), ":chosen:", session=Session(), cancelled=cancel.is_set
         )
 
     assert not output.exists()
@@ -391,7 +391,7 @@ def test_compatibility_fallback_unblocks_a_stalled_response_on_cancel(
         def close(self):
             pass
 
-    class Herbie:
+    class Provider:
         grib = "https://data/file"
         save_dir = tmp_path
 
@@ -401,7 +401,7 @@ def test_compatibility_fallback_unblocks_a_stalled_response_on_cancel(
                 "end_byte": [len(payload) - 1],
             })
 
-        def get_localFilePath(self, _search):
+        def subset_path(self, _search):
             return Path(self.save_dir) / "stalled-compat.grib2"
 
     timer = threading.Timer(0.1, cancel.set)
@@ -409,8 +409,8 @@ def test_compatibility_fallback_unblocks_a_stalled_response_on_cancel(
     timer.start()
     try:
         with pytest.raises(DownloadCancelled):
-            download_herbie_subset_fallback(
-                Herbie(),
+            download_indexed_subset_fallback(
+                Provider(),
                 ":chosen:",
                 session=Session(),
                 cancelled=cancel.is_set,
@@ -448,11 +448,11 @@ def test_cancellation_preserves_resumable_fragment(tmp_path):
     assert any(path.stat().st_size > 0 for path in fragments.glob("*.part"))
 
 
-def test_herbie_subset_uses_planned_local_filename(tmp_path):
+def test_indexed_subset_uses_planned_local_filename(tmp_path):
     payload = b"GRIB" + (b"x" * 24) + b"7777"
     session = _RangeSession(payload)
 
-    class _Herbie:
+    class _Provider:
         grib = "https://data/file"
         save_dir = tmp_path
 
@@ -463,12 +463,12 @@ def test_herbie_subset_uses_planned_local_filename(tmp_path):
                 "end_byte": [len(payload) - 1],
             })
 
-        def get_localFilePath(self, search):
+        def subset_path(self, search):
             assert search == ":chosen:"
             return Path(self.save_dir) / "subset.grib2"
 
-    result, total = download_herbie_subset(
-        _Herbie(), ":chosen:", save_dir=tmp_path, session=session
+    result, total = download_indexed_subset(
+        _Provider(), ":chosen:", save_dir=tmp_path, session=session
     )
 
     assert result == tmp_path / "subset.grib2"
@@ -674,7 +674,7 @@ def test_parallel_rejection_falls_back_to_sequential_ranges(
     import requests
     monkeypatch.setattr(requests, "Session", Session)
 
-    class Herbie:
+    class Provider:
         grib = "https://data/file"
         save_dir = tmp_path
 
@@ -684,12 +684,12 @@ def test_parallel_rejection_falls_back_to_sequential_ranges(
                 "end_byte": (15, len(payload) - 1),
             })
 
-        def get_localFilePath(self, _search):
+        def subset_path(self, _search):
             return tmp_path / "fallback.grib2"
 
     metrics = RangeTransferMetrics()
-    result, total = download_herbie_subset(
-        Herbie(), ":chosen:", workers=2, retries=0, metrics=metrics
+    result, total = download_indexed_subset(
+        Provider(), ":chosen:", workers=2, retries=0, metrics=metrics
     )
 
     assert result.read_bytes() == payload[:16] + payload[-16:]

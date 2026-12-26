@@ -15,7 +15,8 @@ vi.mock("../runtime/MapRuntime", () => ({ MapRuntime: class {
   dispose() {}
 } }));
 vi.mock("../panelScene", () => ({ usePanelScene: () => ({ blocked: "hidden", request: null, product: null, frame: { data: undefined }, issues: [], retry: vi.fn() }) }));
-vi.mock("../controls/ParameterScale", () => ({ ParameterScale: () => null }));
+vi.mock("../controls/ParameterScale", () => ({ ParameterScale: () => <aside aria-label="Parameter scale" /> }));
+vi.mock("../../features/tracking/RadarScale", () => ({ RadarScale: () => <aside aria-label="Radar scale" /> }));
 vi.mock("../hover/FieldTooltip", () => ({ FieldTooltip: () => null }));
 
 afterEach(() => {
@@ -25,6 +26,25 @@ afterEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
   useMapStore.setState(useMapStore.getInitialState(), true);
 });
+
+it.each([["map", "Parameter scale"], ["live", "Radar scale"]] as const)(
+  "only shows the %s scale in its active workspace while keeping the map mounted",
+  (workspace, name) => {
+    const app = useAppStore.getState();
+    app.setActiveWorkspace(workspace);
+    renderWithBackend(<MapPanel panel={0} layout={1} />, createTransport());
+    const canvas = screen.getByTestId("map").querySelector("canvas");
+    expect(canvas).not.toBeNull();
+    expect(screen.getByRole("complementary", { name })).toBeTruthy();
+    for (const other of ["sounding", "overview", "settings", "status"] as const) {
+      act(() => { app.setActiveWorkspace(other); });
+      expect(screen.queryByRole("complementary")).toBeNull();
+    }
+    act(() => { app.setActiveWorkspace(workspace); });
+    expect(screen.getByRole("complementary", { name })).toBeTruthy();
+    expect(screen.getByTestId("map").querySelector("canvas")).toBe(canvas);
+  },
+);
 
 it("shows a failed secondary panel and recovers without clearing products or the camera", () => {
   const initial = useGraphicsStore.getState();

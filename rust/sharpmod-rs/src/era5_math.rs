@@ -418,23 +418,26 @@ fn era5_select_nearest_grid_point_2d(
 /// temperature (deg C) and relative humidity (%).  Uses the Magnus-Tetens
 /// approximation; NaNs propagate as NaN so the caller can mark the level
 /// missing.
-pub(crate) fn dewpoint_from_rh_core(tmpc: &[f64], rh: &[f64]) -> Vec<f64> {
+fn dewpoint_from_rh_core(tmpc: &[f64], rh: &[f64], pressure_level: bool) -> Vec<f64> {
+    use crate::grib::humidity::{bounded_dewpoint_from_rh, dewpoint_from_rh};
+    let convert = if pressure_level {
+        dewpoint_from_rh
+    } else {
+        bounded_dewpoint_from_rh
+    };
     tmpc.iter()
         .zip(rh.iter())
-        .map(|(&t, &r)| {
-            // ``np.clip`` semantics: NaN stays NaN, finite values clamp.
-            let rh_clamped = r.clamp(1e-3, 100.0);
-            let gamma = (rh_clamped / 100.0).ln() + (MAGNUS_A * t) / (MAGNUS_B + t);
-            (MAGNUS_B * gamma) / (MAGNUS_A - gamma)
-        })
+        .map(|(&t, &r)| convert(t, r))
         .collect()
 }
 
 #[pyfunction]
+#[pyo3(signature = (tmpc, rh, *, pressure_level=false))]
 fn era5_dewpoint_from_rh<'py>(
     py: Python<'py>,
     tmpc: PyReadonlyArray1<'py, f64>,
     rh: PyReadonlyArray1<'py, f64>,
+    pressure_level: bool,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let tmpc_values = slice_or_vec(&tmpc);
     let rh_values = slice_or_vec(&rh);
@@ -447,7 +450,7 @@ fn era5_dewpoint_from_rh<'py>(
     }
     Ok(PyArray1::from_vec(
         py,
-        dewpoint_from_rh_core(&tmpc_values, &rh_values),
+        dewpoint_from_rh_core(&tmpc_values, &rh_values, pressure_level),
     ))
 }
 
@@ -737,24 +740,29 @@ mod tests {
 
     #[test]
     fn dewpoint_from_rh_matches_magnus_reference() {
-        let d = dewpoint_from_rh_core(&[20.0], &[50.0]);
+        let d = dewpoint_from_rh_core(&[20.0], &[50.0], false);
         assert!((d[0] - 9.261_2).abs() < 1.0e-2);
         // 100% relative humidity round-trips the temperature.
-        let d = dewpoint_from_rh_core(&[20.0], &[100.0]);
-        assert!((d[0] - 20.007).abs() < 1.0e-2);
+        let temperatures = [20.0, 4.150000000000034, 3.750000000000057, -17.8];
+        let d = dewpoint_from_rh_core(&temperatures, &[100.0; 4], false);
+        assert_eq!(d, temperatures);
+        let reported = dewpoint_from_rh_core(&[20.; 3], &[99.9, 100., 150.], true);
+        assert!(reported[0] < 20.);
+        assert_eq!(reported[1], 20.);
+        assert!(reported[2] > 20.);
     }
 
     #[test]
     fn dewpoint_from_rh_clamps_and_propagates_nan() {
         // Out-of-range relative humidity is clipped to [1e-3, 100] first.
-        let clamped_low = dewpoint_from_rh_core(&[20.0], &[f64::NEG_INFINITY]);
-        let at_floor = dewpoint_from_rh_core(&[20.0], &[1e-3]);
+        let clamped_low = dewpoint_from_rh_core(&[20.0], &[f64::NEG_INFINITY], false);
+        let at_floor = dewpoint_from_rh_core(&[20.0], &[1e-3], false);
         assert_eq!(clamped_low[0], at_floor[0]);
-        let clamped_high = dewpoint_from_rh_core(&[20.0], &[250.0]);
-        let at_ceiling = dewpoint_from_rh_core(&[20.0], &[100.0]);
+        let clamped_high = dewpoint_from_rh_core(&[20.0], &[250.0], false);
+        let at_ceiling = dewpoint_from_rh_core(&[20.0], &[100.0], false);
         assert_eq!(clamped_high[0], at_ceiling[0]);
         // NaN humidity stays NaN so the caller can mark the level missing.
-        let d = dewpoint_from_rh_core(&[20.0], &[f64::NAN]);
+        let d = dewpoint_from_rh_core(&[20.0], &[f64::NAN], false);
         assert!(d[0].is_nan());
     }
 

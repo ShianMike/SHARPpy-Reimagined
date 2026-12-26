@@ -116,13 +116,14 @@ def model_status(params: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             logging.getLogger(__name__).exception("models.status failed for %s", key)
             result = {"error": "probe failed"}
-        if result.get("available"):
+        if result.get("archive_bytes"):
+            state, message = "available", result["note"]
+        elif result.get("available"):
             state = "partial" if result.get("surface_contract_complete") is False else "available"
             message = ("Inventory found; required surface fields are incomplete." if state == "partial"
                        else "Provider inventory found for this cycle and forecast hour.")
         elif result.get("error"):
-            state = "unknown"
-            message = "Provider check failed; availability could not be confirmed."
+            state, message = mx.nwp_probe_failure(config.nwp_model, run)
             logging.getLogger(__name__).warning("models.status %s: %s", key, result["error"])
         else:
             state = "unavailable"
@@ -143,14 +144,9 @@ def models_catalog(params: dict[str, Any]) -> dict[str, Any]:
 
     models: list[dict[str, Any]] = []
     for config in (*mx.available_models(), *(mx.get_config(key) for key in MAP_ONLY_MODELS)):
-        runs = _recent_runs(config.cycles, now, RECENT_RUN_COUNT)
-        # Publication lags the cycle: hourly models by about two hours, the others
-        # by about five. The suggestion is the newest run older than that.
-        lag = timedelta(hours=2 if len(set(config.cycles)) >= 8 else 5)
-        if config.key == "ecmwf-ifs-9km":
-            # shortcut: conservative 10 h estimate; probe publication if the schedule changes.
-            lag = timedelta(hours=10)
-        suggested = next((run for run in runs if run <= now - lag), runs[-1])
+        latest, cutoff = mx.nwp_run_window(config.nwp_model, now, len(config.cycles))
+        runs = _recent_runs(config.cycles, latest, RECENT_RUN_COUNT)
+        suggested = next((run for run in runs if run <= cutoff), runs[-1])
         west, east, south, north = (float(v) for v in config.domain_bounds)
         models.append(
             {

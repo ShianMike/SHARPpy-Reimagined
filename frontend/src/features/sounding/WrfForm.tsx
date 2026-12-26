@@ -38,19 +38,19 @@ export function WrfForm(): ReactNode {
       <input className={styles.input} value={path} placeholder="Full path to wrfout or NetCDF file" disabled={busy}
         onChange={(event) => { setPath(event.target.value); inspect.reset(); open.reset(); }} />
     </label>
-    <p className={styles.hint}>Paste the full local path. Large datasets stay on disk; only the selected point is extracted.</p>
+    <p className={styles.hint}>Paste the full local path. The dataset stays on disk while SHARPpy extracts the selected point.</p>
     <Action disabled={path.trim() === "" || busy} onClick={() => { inspect.mutate(); }}>Read WRF file</Action>
     {inspect.data === undefined ? null : <>
       <p className={styles.hint}>{inspect.data.fileName}</p>
-      <SourceSelect label="Forecast time (UTC)" value={time} options={inspect.data.times.map((value) => ({ value, label: formatUtc(value) }))}
+      <SourceSelect label="Forecast time (UTC)" inlineLabel="Time (UTC)" value={time} options={inspect.data.times.map((value) => ({ value, label: formatUtc(value) }))}
         disabled={busy} onChange={(value) => { setTime(value); open.reset(); }} />
       <div className={styles.pair}>
-        <label className={styles.field}>Latitude, degrees north
-          <input className={styles.input} inputMode="decimal" value={latitude} disabled={busy}
+        <label className={styles.field}>Latitude °N
+          <input className={styles.input} aria-label="Latitude, degrees north" inputMode="decimal" value={latitude} disabled={busy}
             onChange={(event) => { setLatitude(event.target.value); open.reset(); }} />
         </label>
-        <label className={styles.field}>Longitude, degrees east
-          <input className={styles.input} inputMode="decimal" value={longitude} disabled={busy}
+        <label className={styles.field}>Longitude °E
+          <input className={styles.input} aria-label="Longitude, degrees east" inputMode="decimal" value={longitude} disabled={busy}
             onChange={(event) => { setLongitude(event.target.value); open.reset(); }} />
         </label>
       </div>

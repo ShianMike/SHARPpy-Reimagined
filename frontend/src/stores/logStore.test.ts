@@ -90,7 +90,7 @@ it.each([
   ["Python", "python-bridge", "Python backend (python-bridge)"],
   ["NOAA NOMADS", "NOAA NOMADS", "NOAA NOMADS"],
   ["nomads", "NOAA NOMADS", "NOAA NOMADS"],
-  ["Herbie", "Herbie", "Herbie"],
+  ["oxidize-nwp", "oxidize-nwp", "oxidize-nwp"],
   ["Open-Meteo", "Open-Meteo", "Open-Meteo"],
   ["ECCC MSC GeoMet", "ECCC MSC GeoMet", "ECCC MSC GeoMet"],
   ["uwyo", "uwyo", "University of Wyoming Upper Air Archive (uwyo)"],

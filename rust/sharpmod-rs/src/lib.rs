@@ -82,11 +82,11 @@ mod model_map_fields;
 mod model_open;
 mod model_planning;
 mod model_point_routes;
-mod model_source_bindings;
 mod model_sources;
 mod model_surface;
 mod nssl_mpas_archive;
 mod numeric_grid;
+mod nwp;
 mod observed_soundings;
 mod openmeteo_logic;
 mod overlay_hit_testing;
@@ -102,6 +102,7 @@ mod profile_and_progress_rules;
 mod profile_exports;
 mod profile_fingerprints;
 mod profile_input;
+mod profile_moisture;
 mod profile_statistics;
 mod profile_statistics_bindings;
 mod python_repr;
@@ -196,7 +197,7 @@ type PyBatchAnalysis<'py> = (
     u8,
     usize,
 );
-const BACKEND_API_VERSION: u32 = 7;
+const BACKEND_API_VERSION: u32 = 8;
 
 fn value_error(message: String) -> PyErr {
     PyValueError::new_err(message)
@@ -955,7 +956,7 @@ fn sharpmod_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     model_http_bindings::register(module)?;
     model_map_fields::register(module)?;
     model_companion::register(module)?;
-    model_source_bindings::register(module)?;
+    nwp::register(module)?;
     model_point_routes::register(module)?;
     model_surface::register(module)?;
     box_bindings::register(module)?;
@@ -966,6 +967,7 @@ fn sharpmod_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     locator_paths::register(module)?;
     satellite_bindings::register(module)?;
     parcel_display_bindings::register(module)?;
+    profile_moisture::register(module)?;
     pressure_interp_bindings::register(module)?;
     profile_statistics_bindings::register(module)?;
     profile_exports::register(module)?;

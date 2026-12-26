@@ -99,7 +99,11 @@ fn match_sars_supercell<'py>(
 }
 
 fn first(profile: &Bound<'_, PyAny>, name: &Bound<'_, pyo3::types::PyString>) -> PyResult<f64> {
-    profile.getattr(name)?.get_item(0)?.extract()
+    let masked = profile.py().import("numpy.ma")?;
+    Ok(
+        crate::profile_input::masked_number(&profile.getattr(name)?.get_item(0)?, &masked)?
+            .unwrap_or(f64::NAN),
+    )
 }
 
 fn empty(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
@@ -112,6 +116,7 @@ fn profile_sars<'py>(py: Python<'py>, profile: &Bound<'py, PyAny>) -> PyResult<B
     let params = PyModule::import(py, "sharppy.sharptab.params")?;
     let interp = PyModule::import(py, "sharppy.sharptab.interp")?;
     let thermo = PyModule::import(py, "sharppy.sharptab.thermo")?;
+    let masked = PyModule::import(py, "numpy.ma")?;
     let mag_fn = pyo3::intern!(py, "mag");
     let kts2ms_fn = pyo3::intern!(py, "KTS2MS");
     let ms2kts_fn = pyo3::intern!(py, "MS2KTS");
@@ -128,8 +133,13 @@ fn profile_sars<'py>(py: Python<'py>, profile: &Bound<'py, PyAny>) -> PyResult<B
         let vector = profile.getattr(name)?;
         let magnitude = utils.call_method1(mag_fn, (vector.get_item(0)?, vector.get_item(1)?))?;
         let speed = utils.call_method1(kts2ms_fn, (magnitude,))?;
-        shear_ms[i] = speed.extract()?;
-        shear_knots[i] = utils.call_method1(ms2kts_fn, (speed,))?.extract()?;
+        if let Some(speed) = crate::profile_input::masked_number(&speed, &masked)? {
+            shear_ms[i] = speed;
+            shear_knots[i] = utils.call_method1(ms2kts_fn, (speed,))?.extract()?;
+        } else {
+            shear_ms[i] = f64::NAN;
+            shear_knots[i] = f64::NAN;
+        }
     }
     let temperature: f64 = interp
         .call_method1(pyo3::intern!(py, "temp"), (profile, 500.))?

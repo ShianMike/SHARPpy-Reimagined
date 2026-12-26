@@ -231,7 +231,8 @@ export function latestSurfacePlotsFixture(): unknown {
   return {
     validTime,
     counts: { ...counts, nearby: counts.matched, queried: counts.matched, noObservation: 0, failed: 0, unqueried: 0 },
-    plots: plots.filter((plot) => plot.availability === "available"),
+    plots: plots.filter((plot) => plot.availability === "available").map((plot) => plot.id === "KSPS"
+      ? { ...plot, rawMetar: "METAR KSPS 042100Z VRB12KT 10SM CLR 33/00 A2992 RMK TEST" } : plot),
   };
 }
 

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import summaryExample from "@contracts/public/soundings/summary.example.json";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BackendClient } from "../../lib/backend/client";
 import { createTransport } from "../../lib/backend/fixtureTransport";
+import { parseSoundingSummary } from "../../lib/contracts/soundings";
 import { useAppStore } from "../../stores/appStore";
 import { useForecastStore } from "../../stores/forecastStore";
 import { useGraphicsStore } from "../../stores/graphicsStore";
@@ -22,6 +24,16 @@ beforeEach(() => {
   useLogStore.setState({ entries: [], nextId: 1 });
 });
 afterEach(cleanup);
+
+it("links the Overview logo and title to the public home page in one tab stop", () => {
+  const { queryClient } = renderWithBackend(<OperationsWorkspace />, createTransport());
+  const home = screen.getByRole("link", { name: "SHARPpy Reimagined home" });
+  expect(home.getAttribute("href")).toBe("https://sharppyre.online/");
+  expect(home.getAttribute("target")).toBeNull();
+  expect(home.querySelector("svg")).toBeTruthy();
+  expect(within(home).getByRole("heading", { name: "SHARPpy Reimagined" })).toBeTruthy();
+  queryClient.clear();
+});
 
 it("resumes the current forecast and opens each sounding source directly", async () => {
   useForecastStore.getState().setRun("2024-02-29T12:00:00Z");
@@ -45,6 +57,21 @@ it("resumes the current forecast and opens each sounding source directly", async
   await user.click(within(live).getByRole("button", { name: "Open Live Tracking" }));
   expect(useAppStore.getState().activeWorkspace).toBe("live");
   expect(useForecastStore.getState()).toMatchObject({ runTime: "2024-02-29T12:00:00Z", forecastHour: 6 });
+});
+
+it("names the active sounding on Overview and resumes it even when another profile is newer", async () => {
+  const profile = parseSoundingSummary(summaryExample);
+  sounding.add(profile);
+  sounding.add({ ...profile, soundingId: "newer", title: "Other profile" });
+  sounding.setActive(profile.soundingId);
+  const { queryClient } = renderWithBackend(<OperationsWorkspace />, createTransport());
+  const resume = screen.getByRole("button", { name: "Resume sounding" });
+  expect(resume.textContent).toContain(profile.title);
+  expect(screen.getByText("2 open")).toBeTruthy();
+  await userEvent.click(resume);
+  expect(useAppStore.getState().activeWorkspace).toBe("sounding");
+  expect(useSoundingStore.getState().activeId).toBe(profile.soundingId);
+  queryClient.clear();
 });
 
 it("checks model providers only after expanding Model availability", async () => {

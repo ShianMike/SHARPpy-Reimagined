@@ -7,7 +7,7 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Target version: **3.12.0** (not published).
+## [v3.12.0] - 2026-12-26
 
 ### Changed
 
@@ -58,6 +58,9 @@ Target version: **3.12.0** (not published).
 - Refresh the usage and sounding parameter guides for v3.12.0. Document run
   comparisons, box soundings, archive limits, hodograph controls and multi-hour
   exports. Add a worked example from the bundled Omaha sounding.
+- Update the scientific backend to Serde 1.0.230 and Tokio 1.54.2. Update
+  eccodeslib to 2.50.2.38, pip to 26.3.1 and the GitHub release action to
+  3.0.6. CI now uses the project's Ruff 0.17.7 pin.
 
 ### Fixed
 

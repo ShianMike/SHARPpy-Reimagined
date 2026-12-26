@@ -10,15 +10,15 @@
 ![Python 3.11–3.13 + Rust](https://img.shields.io/badge/Analysis-Python_+_Rust-3776AB)
 [![BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue)](LICENSE)
 
-[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#unreleased)
+[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3120---2026-12-26)
 
 If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of this GitHub page to support the project.
 
 </div>
 
-## What's new in 3.12.0 (Unreleased)
+## What's new in 3.12.0
 
-These changes are in development. See the [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
+See the [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
 for available downloads.
 
 - **Forecast soundings.** SHARPpy uses [oxidize-nwp](https://github.com/ShianMike/oxidize-nwp)

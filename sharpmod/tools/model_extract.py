@@ -20,7 +20,7 @@ import shutil
 import sys
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -633,7 +633,6 @@ def _floor_to_cycle(dt, cycles):
     cycles = tuple(sorted(int(h) for h in cycles))
     hour = max((h for h in cycles if h <= dt.hour), default=cycles[-1])
     if hour > dt.hour:
-        from datetime import timedelta
         dt = dt - timedelta(days=1)
     return dt.replace(hour=hour, minute=0, second=0, microsecond=0)
 

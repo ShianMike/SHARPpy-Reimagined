@@ -989,6 +989,7 @@ struct GridPoint {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FieldKind {
     Temperature,
+    Dewpoint,
     GeopotentialHeight,
     Geopotential,
     RelativeHumidity,
@@ -1031,6 +1032,7 @@ fn classify_field(short_name: &str) -> Option<FieldKind> {
     let mut buf = [0_u8; 32];
     match lower_ascii_token(short_name, &mut buf)? {
         "t" | "tmp" | "temperature" => Some(FieldKind::Temperature),
+        "dpt" | "dewpoint" | "dewpoint_temperature" => Some(FieldKind::Dewpoint),
         "gh" | "hgt" | "geopotential_height" => Some(FieldKind::GeopotentialHeight),
         "z" | "geopotential" => Some(FieldKind::Geopotential),
         "r" | "rh" | "relative_humidity" => Some(FieldKind::RelativeHumidity),
@@ -1105,6 +1107,7 @@ struct LevelRecord {
     pressure: f64,
     first_order: usize,
     temperature: Option<f64>,
+    dewpoint: Option<f64>,
     geopotential_height: Option<f64>,
     geopotential: Option<f64>,
     relative_humidity: Option<f64>,
@@ -1122,6 +1125,7 @@ impl LevelRecord {
             pressure,
             first_order,
             temperature: None,
+            dewpoint: None,
             geopotential_height: None,
             geopotential: None,
             relative_humidity: None,
@@ -1137,6 +1141,7 @@ impl LevelRecord {
     fn insert(&mut self, kind: FieldKind, value: f64) {
         let slot = match kind {
             FieldKind::Temperature => &mut self.temperature,
+            FieldKind::Dewpoint => &mut self.dewpoint,
             FieldKind::GeopotentialHeight => &mut self.geopotential_height,
             FieldKind::Geopotential => &mut self.geopotential,
             FieldKind::RelativeHumidity => &mut self.relative_humidity,
@@ -1159,8 +1164,7 @@ struct RecordAssembler {
     saw_geopotential_height: bool,
     saw_geopotential: bool,
     saw_temperature: bool,
-    saw_relative_humidity: bool,
-    saw_specific_humidity: bool,
+    saw_moisture: bool,
     saw_u_wind: bool,
     saw_v_wind: bool,
     saw_vorticity: bool,
@@ -1183,8 +1187,9 @@ impl RecordAssembler {
             FieldKind::GeopotentialHeight => self.saw_geopotential_height = true,
             FieldKind::Geopotential => self.saw_geopotential = true,
             FieldKind::Temperature => self.saw_temperature = true,
-            FieldKind::RelativeHumidity => self.saw_relative_humidity = true,
-            FieldKind::SpecificHumidity => self.saw_specific_humidity = true,
+            FieldKind::RelativeHumidity | FieldKind::SpecificHumidity | FieldKind::Dewpoint => {
+                self.saw_moisture = true
+            }
             FieldKind::UWind => self.saw_u_wind = true,
             FieldKind::VWind => self.saw_v_wind = true,
             FieldKind::RelativeVorticity | FieldKind::AbsoluteVorticity => {
@@ -1247,7 +1252,7 @@ impl RecordAssembler {
             missing_fields[missing_count] = "temperature";
             missing_count += 1;
         }
-        if !self.saw_relative_humidity && !self.saw_specific_humidity {
+        if !self.saw_moisture {
             missing_fields[missing_count] = "moisture";
             missing_count += 1;
         }
@@ -1297,8 +1302,9 @@ impl RecordAssembler {
             .or_else(|| usable(self.surface_dewpoint, missing).map(|value| value - KELVIN_OFFSET))
             .or_else(|| {
                 surface_temperature.and_then(|temperature| {
-                    usable(self.surface_relative_humidity, missing)
-                        .map(|humidity| dewpoint_from_rh(temperature - KELVIN_OFFSET, humidity))
+                    usable(self.surface_relative_humidity, missing).map(|rh| {
+                        humidity::bounded_dewpoint_from_rh(temperature - KELVIN_OFFSET, rh)
+                    })
                 })
             });
         let (surface_u, surface_v) =
@@ -1410,18 +1416,20 @@ impl RecordAssembler {
 
             let height = height_m(record).unwrap_or(output_missing);
 
-            let dewpoint = if self.saw_relative_humidity {
-                usable(record.relative_humidity, missing)
-                    .zip(usable(record.temperature, missing))
-                    .map(|(rh, temp_k)| dewpoint_from_rh(temp_k - KELVIN_OFFSET, rh))
-            } else if self.saw_specific_humidity {
-                usable(record.specific_humidity, missing)
-                    .map(|q| dewpoint_from_specific_humidity(q, record.pressure))
-            } else {
-                None
-            }
-            .filter(|value| value.is_finite())
-            .unwrap_or(output_missing);
+            // Preserve the pressure-level RH convention. GEFS may only have
+            // specific humidity at another level in the same column.
+            let dewpoint = usable(record.relative_humidity, missing)
+                .zip(temperature_kelvin)
+                .map(|(rh, temp_k)| dewpoint_from_rh(temp_k - KELVIN_OFFSET, rh))
+                .filter(|value| value.is_finite())
+                .or_else(|| {
+                    usable(record.specific_humidity, missing)
+                        .filter(|q| (0.0..1.0).contains(q))
+                        .map(|q| dewpoint_from_specific_humidity(q, record.pressure))
+                        .filter(|value| value.is_finite())
+                })
+                .or_else(|| usable(record.dewpoint, missing).map(|td| td - KELVIN_OFFSET))
+                .unwrap_or(output_missing);
 
             let (u, v) = match usable(record.u_wind, missing).zip(usable(record.v_wind, missing)) {
                 Some((u, v)) => {
@@ -2311,6 +2319,63 @@ mod tests {
     }
 
     #[test]
+    fn moisture_is_resolved_per_pressure_level() {
+        let mut assembler = RecordAssembler::default();
+        for pressure in [850., 700., 500.] {
+            for (kind, value) in [
+                (FieldKind::Temperature, 285.),
+                (FieldKind::GeopotentialHeight, 10000. - pressure * 10.),
+                (FieldKind::UWind, 3.),
+                (FieldKind::VWind, 4.),
+            ] {
+                assembler.insert(pressure, kind, value, 0);
+            }
+        }
+        assembler.insert(850., FieldKind::RelativeHumidity, 75., 0);
+        assembler.insert(850., FieldKind::SpecificHumidity, 0.001, 0);
+        assembler.insert(700., FieldKind::RelativeHumidity, -9999., 0);
+        assembler.insert(700., FieldKind::SpecificHumidity, 0.003, 0);
+        let decoded = assembler
+            .assemble(
+                GridPoint {
+                    index: 0,
+                    latitude: 35.,
+                    longitude: -97.,
+                },
+                Some(-9999.),
+            )
+            .unwrap();
+        assert!((decoded.matrix[9] - dewpoint_from_rh(285. - KELVIN_OFFSET, 75.)).abs() < 1e-8);
+        assert!((decoded.matrix[10] - dewpoint_from_specific_humidity(0.003, 700.)).abs() < 1e-8);
+        assert_eq!(decoded.matrix[11], -9999.);
+    }
+
+    #[test]
+    fn direct_pressure_dewpoint_is_valid_moisture() {
+        let mut assembler = RecordAssembler::default();
+        for (field, value) in [
+            ("gh", 1500.),
+            ("t", 285.),
+            ("dpt", 275.95575),
+            ("u", 3.),
+            ("v", 4.),
+        ] {
+            assembler.insert(850., classify_field(field).unwrap(), value, 0);
+        }
+        let decoded = assembler
+            .assemble(
+                GridPoint {
+                    index: 0,
+                    latitude: 35.,
+                    longitude: -97.,
+                },
+                None,
+            )
+            .unwrap();
+        assert!((decoded.matrix[3] - 2.80575).abs() < 1e-6);
+    }
+
+    #[test]
     fn assembly_sorts_deduplicates_converts_and_uses_one_field_major_buffer() {
         let mut assembler = RecordAssembler::default();
         let samples = [
@@ -2483,6 +2548,7 @@ mod tests {
         fn ref_field(short_name: &str) -> Option<FieldKind> {
             match short_name.trim().to_ascii_lowercase().as_str() {
                 "t" | "tmp" | "temperature" => Some(FieldKind::Temperature),
+                "dpt" | "dewpoint" | "dewpoint_temperature" => Some(FieldKind::Dewpoint),
                 "gh" | "hgt" | "geopotential_height" => Some(FieldKind::GeopotentialHeight),
                 "z" | "geopotential" => Some(FieldKind::Geopotential),
                 "r" | "rh" | "relative_humidity" => Some(FieldKind::RelativeHumidity),

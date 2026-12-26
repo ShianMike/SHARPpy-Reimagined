@@ -24,7 +24,7 @@ mod acquire;
 #[cfg(test)]
 mod benchmark;
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 pub(crate) mod grefs;
 mod inventory;
 pub(crate) mod nssl_mpas;

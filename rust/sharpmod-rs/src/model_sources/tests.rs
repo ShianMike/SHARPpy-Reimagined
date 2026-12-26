@@ -1,4 +1,18 @@
 use super::*;
+use futures_util::FutureExt;
+
+impl Router {
+    fn select(
+        &self,
+        request: &Request,
+        now: f64,
+        probe: impl Fn(&[Source]) -> Vec<Option<Probe>>,
+    ) -> Option<usize> {
+        self.select_async(request, now, |sources| std::future::ready(probe(sources)))
+            .now_or_never()
+            .expect("the fixture probes are synchronous")
+    }
+}
 
 #[test]
 fn unmeasured_mirrors_do_not_look_faster_because_they_lack_completion_samples() {

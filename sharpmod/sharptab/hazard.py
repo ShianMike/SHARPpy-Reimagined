@@ -8,17 +8,16 @@ assigns a sounding *exactly one* hazard label drawn from :data:`HAZARD_LABELS`::
 
 Design principles honoured here (SHARPpy Reimagined design.md, "SharpTab: Hazard_Classifier"):
 
-* **Pure, deterministic function of a fixed input set.** The label is derived
-  solely from a fixed set of Profile-computed parameters -- STP (effective,
-  CIN-weighted), SCP (right-mover), SHIP, EBWD (effective bulk wind difference),
-  MUCAPE, and effective-layer SRH -- evaluated against the fixed threshold
-  decision table pinned below. Two Profiles that produce identical values for
-  every input parameter therefore receive the identical label (Requirement 9.3),
-  and the returned label is always exactly one member of :data:`HAZARD_LABELS`
-  (Requirement 9.1).
-* **Insufficient data is explicit.** If *any* required input parameter is missing
-  or masked, the classifier returns ``"insufficient data"`` rather than any other
-  hazard category (Requirement 9.4).
+* **Deterministic classification.** The Rust decision table uses STP
+  (effective, CIN-weighted), SCP (right-mover), SHIP, EBWD (effective bulk
+  wind difference), MUCAPE, and effective-layer SRH. When both wind terms
+  are masked, it also checks the computed parcel and inflow bounds. Identical
+  inputs yield one identical label (Requirements 9.1, 9.3).
+* **Insufficient data is explicit.** Missing required inputs yield
+  ``"insufficient data"`` (Requirement 9.4). Effective SRH and EBWD do not
+  apply when a completed parcel analysis rules out an effective inflow layer.
+  Those diagnostics stay masked. The Rust classifier skips rules that need
+  them and still requires the independent inputs, including SHIP.
 * **Missing data propagates, never crashes.** Any unexpected failure while
   resolving the inputs degrades to ``"insufficient data"``.
 
@@ -32,7 +31,7 @@ parameters (e.g. a bare SHARPpy Reimagined :class:`~sharpmod.sharptab.profile.Pr
 the classifier -- following the same lazy-``sharppy`` oracle convention used by
 :mod:`sharpmod.sharptab.derived` -- builds a ``sharppy`` "convective" profile from
 the Profile's reported-level columns and reads the parameters from it. If
-``sharppy`` is unavailable or any input still cannot be resolved, the classifier
+``sharppy`` is unavailable or a required input is unresolved, the classifier
 returns ``"insufficient data"``.
 
 Pinned threshold decision table (design.md defers the numeric table to
@@ -56,7 +55,7 @@ effective-layer composite-parameter guidance:
 The cascade below is evaluated top-to-bottom and returns on the first match, so
 each Profile maps to exactly one label:
 
-1. ``insufficient data`` -- any required input missing/masked.
+1. ``insufficient data`` -- any applicable required input missing/masked.
 2. ``none``       -- MUCAPE < 25 J/kg (no meaningful convection).
 3. ``tornado``    -- STP >= 1 AND SCP >= 1 AND effective SRH >= 100 AND
    EBWD >= 30 kt (significant-tornado environment).
@@ -91,23 +90,8 @@ HAZARD_LABELS = (
     "insufficient data",
 )
 
-#: The fixed set of input-parameter names the classification consumes.
+#: Scalar-only callers must supply all six inputs.
 REQUIRED_INPUTS = ("mucape", "esrh", "ebwd", "stp", "scp", "ship")
-
-
-# ---------------------------------------------------------------------------
-# Pinned threshold decision table (see module docstring)
-# ---------------------------------------------------------------------------
-_MUCAPE_MIN_CONVECTION = 25.0    # J/kg: below this, no meaningful convection
-_STP_TORNADO = 1.0               # Significant Tornado Parameter
-_SCP_SUPERCELL = 1.0             # Supercell Composite Parameter
-_ESRH_TORNADO = 100.0            # m^2/s^2: effective-layer SRH
-_EBWD_SUPERCELL = 40.0           # kt: deep-layer shear supporting supercells
-_EBWD_ORGANIZED = 30.0           # kt: organizing deep-layer shear
-_SHIP_HAIL = 1.0                 # Significant Hail Parameter
-_MUCAPE_WIND = 1000.0            # J/kg: strong instability (damaging wind)
-_MUCAPE_MARGINAL = 500.0         # J/kg: marginal severe instability
-_EBWD_MARGINAL = 20.0            # kt: marginal organizing shear
 
 
 # ---------------------------------------------------------------------------
@@ -122,7 +106,7 @@ def _finite_or_none(value):
         fval = float(value)
     except (TypeError, ValueError):
         return None
-    return fval if np.isfinite(fval) else None
+    return fval if np.isfinite(fval) and fval != -9999.0 else None
 
 
 def _first_element(value):
@@ -131,9 +115,9 @@ def _first_element(value):
     SHARPpy exposes effective-layer SRH as a ``(total, positive, negative)``
     tuple; the classifier uses the total (element 0).
     """
-    if value is None or is_missing(value):
-        return None
     if isinstance(value, (tuple, list, np.ndarray)):
+        if isinstance(value, np.ndarray) and value.ndim == 0:
+            return _finite_or_none(value)
         if len(value) == 0:
             return None
         return _finite_or_none(value[0])
@@ -146,9 +130,9 @@ def _magnitude(value):
     Accepts a scalar magnitude, or a ``(u, v)`` component pair (SHARPpy's
     ``ebwd``) whose Euclidean magnitude is returned.
     """
-    if value is None or is_missing(value):
-        return None
     if isinstance(value, (tuple, list, np.ndarray)):
+        if isinstance(value, np.ndarray) and value.ndim == 0:
+            return _finite_or_none(value)
         if len(value) == 2:
             u = _finite_or_none(value[0])
             v = _finite_or_none(value[1])
@@ -284,14 +268,18 @@ def _convective_oracle(prof):
     ...) or ``None`` when the columns are missing/masked or ``sharppy`` is
     unavailable / the ascent cannot be run. Never raises.
     """
-    cols = _columns(prof)
-    if cols is None:
-        return None
-    pres, hght, tmpc, dwpc, wdir, wspd = cols
     try:
         from sharppy.sharptab import profile as sp_profile
     except Exception:
         return None
+    # A completed convective profile already evaluated the effective layer.
+    # Its missing inputs are meaningful, including on stable soundings.
+    if isinstance(prof, sp_profile.ConvectiveProfile):
+        return prof
+    cols = _columns(prof)
+    if cols is None:
+        return None
+    pres, hght, tmpc, dwpc, wdir, wspd = cols
     try:
         return sp_profile.create_profile(
             profile="convective",
@@ -311,9 +299,8 @@ def _extract_inputs(prof):
 
     Reads each input off ``prof`` directly first (Profile attribute access);
     for any input still unresolved, builds the ``sharppy`` convective oracle from
-    ``prof``'s columns and reads the remaining inputs from it. Returns a dict of
-    finite floats keyed by :data:`REQUIRED_INPUTS`, or ``None`` if any input is
-    missing/masked (Requirement 9.4).
+    ``prof``'s columns and reads the remaining inputs from it. Pass the analysis
+    along so the backend can distinguish absent inflow from unknown winds.
     """
     values = {name: getter(prof) for name, getter in _GETTERS.items()}
     if all(value is not None for value in values.values()):
@@ -325,33 +312,8 @@ def _extract_inputs(prof):
             if values[name] is None:
                 values[name] = getter(oracle)
 
-    if any(value is None for value in values.values()):
-        return None
+    values["profile"] = oracle
     return values
-
-
-# ---------------------------------------------------------------------------
-# Decision table
-# ---------------------------------------------------------------------------
-
-def _classify_from_inputs(mucape, esrh, ebwd, stp, scp, ship):
-    """Return the hazard label for the (already-validated) numeric inputs.
-
-    A pure function of the six inputs evaluated against the pinned threshold
-    decision table (see module docstring). Deterministic and total: every input
-    tuple maps to exactly one non-"insufficient data" label (Requirements 9.1,
-    9.2, 9.3).
-    """
-    import sharpmod_rs
-
-    return sharpmod_rs.classify_hazard_inputs(
-        float(mucape),
-        float(esrh),
-        float(ebwd),
-        float(stp),
-        float(scp),
-        float(ship),
-    )
 
 
 def classify(prof) -> str:
@@ -375,20 +337,9 @@ def classify(prof) -> str:
         missing/masked (Requirement 9.4). Deterministic (Requirement 9.3) and
         never raises.
     """
+    import sharpmod_rs
+
     try:
-        inputs = _extract_inputs(prof)
+        return sharpmod_rs.classify_hazard_inputs(**_extract_inputs(prof))
     except Exception:
-        # Design principle: missing data propagates, never crashes.
         return "insufficient data"
-
-    if inputs is None:
-        return "insufficient data"
-
-    return _classify_from_inputs(
-        mucape=inputs["mucape"],
-        esrh=inputs["esrh"],
-        ebwd=inputs["ebwd"],
-        stp=inputs["stp"],
-        scp=inputs["scp"],
-        ship=inputs["ship"],
-    )

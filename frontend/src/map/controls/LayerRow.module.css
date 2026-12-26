@@ -1,121 +1,82 @@
 .row {
   min-width: 0;
-  border: var(--hairline) solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--glass-inset-fill);
-  transition: background var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
+  transition: background var(--motion-fast) var(--ease-standard);
 }
-.row[data-variant="card"] { border-radius: var(--radius-md); }
-.row[data-visible="false"] {
-  border-color: color-mix(in srgb, var(--border-subtle) 65%, transparent);
-  background: color-mix(in srgb, var(--control-fill) 45%, transparent);
-}
-.row[data-visible="false"] .layerLabel { color: var(--text-secondary); }
-.row:hover {
-  border-color: color-mix(in srgb, var(--border-strong) 80%, transparent);
-  background: var(--control-selected);
-}
-.row[data-visible="false"]:hover .layerLabel { color: var(--text-primary); }
-.row[data-expanded="true"] {
-  border-color: var(--accent-glass-border);
-  background: var(--accent-glass-sheen), var(--accent-subtle);
-}
-.row[data-variant="stack"][data-expanded="true"] {
-  box-shadow: inset var(--space-0-5) 0 0 var(--accent-bright);
-}
-.rowHead {
+.row + .row { border-block-start: var(--hairline) solid var(--border-subtle); }
+.rowHead { display: flex; align-items: center; gap: var(--space-1); min-height: var(--control-h-lg); }
+.row[data-variant="map"] .rowHead { min-height: var(--toolbar-h); }
+.rowHead button {
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: calc(var(--control-h-md) + var(--space-2));
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-}
-.statusDot {
-  flex: none;
-  width: var(--status-dot-size);
-  height: var(--status-dot-size);
-  border-radius: var(--radius-round);
-  background: var(--accent-bright);
-  transition: background var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
-}
-.statusDot[data-visible="false"] {
-  background: transparent;
-  box-shadow: inset 0 0 0 var(--hairline) var(--border-strong);
-}
-.layerLabel, .layerDisclosure { flex: 1; min-width: 0; font-size: var(--font-size-small); font-weight: var(--font-weight-medium); }
-.layerLabel { padding-inline: var(--space-1); color: var(--text-primary); }
-.layerDisclosure {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-height: var(--control-h-sm);
-  padding: var(--space-1);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-}
-.layerDisclosure > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.layerDisclosure > svg { flex: none; color: var(--text-tertiary); transition: color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard); }
-.layerDisclosure:is(:hover, :focus-visible), .layerDisclosure:is(:hover, :focus-visible) > svg { color: var(--accent-bright); }
-.layerDisclosure[aria-expanded="true"] { color: var(--accent-bright); font-weight: var(--font-weight-semibold); }
-.layerDisclosure[aria-expanded="true"] > svg { color: var(--accent-bright); }
-.rowHead .visibility {
-  flex: none;
-  border: var(--hairline) solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--control-fill);
-  color: var(--text-secondary);
-}
-.rowHead .visibility[aria-checked="true"] {
-  border-color: var(--accent-glass-border);
-  background: var(--accent-glass-sheen), var(--accent-subtle);
-  box-shadow: var(--accent-glass-shadow);
-  color: var(--accent-bright);
-}
-.rowHead .visibility:hover {
-  border-color: var(--accent);
-  background: var(--accent-subtle);
-  color: var(--accent-bright);
-}
-.rank {
-  display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  min-width: calc(var(--space-5) + var(--space-0-5));
-  height: calc(var(--space-5) + var(--space-0-5));
-  border: var(--hairline) solid var(--border-subtle);
-  border-radius: var(--radius-pill);
-  background: var(--control-fill);
+  min-width: var(--control-h-sm);
+  min-height: var(--control-h-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--space-1);
   color: var(--text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+.rowHead button:disabled { color: var(--text-disabled); cursor: default; }
+.rowHead :is(.layerDisclosure, .visibility:only-child) {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  gap: var(--space-3);
+  padding-inline: var(--space-2);
+  color: var(--text-primary);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-medium);
+  text-align: start;
+}
+.rowHead .layerDisclosure { padding-inline-end: var(--space-1); }
+.rowHead .visibility:only-child { padding-inline-end: calc((var(--control-h-sm) - var(--icon-size-md)) / 2); }
+.rowHead button > span:first-of-type:not(.check) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rowHead button > svg { flex: none; color: var(--text-tertiary); }
+.symbol { width: var(--icon-size-md); height: var(--icon-size-md); }
+.rowHead button:is(:hover, :focus-visible):not(:disabled) { background: var(--control-fill); }
+.rowHead button:is(:hover, :focus-visible, [aria-expanded="true"]):not(:disabled),
+.rowHead button:is(:hover, :focus-visible, [aria-expanded="true"]):not(:disabled) > svg,
+.row[data-variant="stack"] .visibility[aria-checked="true"] > svg { color: var(--accent-bright); }
+.row[data-expanded="true"] { background: var(--accent-subtle); }
+.rank {
+  flex: none;
+  min-width: 2ch;
+  margin-inline-start: var(--space-1);
+  text-align: end;
+  color: var(--text-tertiary);
   font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   font-variant-numeric: tabular-nums;
 }
-.row[data-expanded="true"] .rank {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
-  color: var(--accent-bright);
+.row[data-expanded="true"] .rank { color: var(--accent-bright); }
+.orderButtons { display: flex; }
+.orderButtons > button[data-size] { min-width: var(--control-h-xs); width: var(--control-h-xs); }
+.quickOpacity { padding: 0 var(--space-2) var(--space-3) var(--space-3); }
+.quickOpacity div:has(> input) { display: grid; grid-template-columns: auto minmax(0, 1fr) 4ch; gap: var(--space-3); align-items: center; }
+.quickOpacity div:has(> output) { display: contents; }
+.quickOpacity :is(label, output) { color: var(--text-secondary); font-size: var(--font-size-caption); }
+.quickOpacity output { grid-column: 3; text-align: end; }
+.quickOpacity input { grid-area: 1 / 2; height: var(--control-h-xs); cursor: pointer; }
+.check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--icon-size-md);
+  height: var(--icon-size-md);
+  border: var(--hairline) solid color-mix(in srgb, var(--text-secondary) 68%, transparent);
+  border-radius: var(--space-1);
+  background: var(--glass-inset-fill);
 }
+.check svg { width: var(--icon-size-sm); height: var(--icon-size-sm); }
+.visibility[aria-checked="true"] .check { color: var(--surface-0); border-color: var(--accent-bright); background: var(--accent-bright); }
+.visibility:is(:hover, :focus-visible) .check { border-color: var(--accent-bright); }
 .rowDetails {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: var(--space-3);
-  border-top: var(--hairline) solid var(--border-subtle);
-  background: color-mix(in srgb, var(--control-fill) 35%, transparent);
-  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  padding: 0 var(--space-3) var(--space-3);
+  color: var(--text-primary);
 }
-.orderButtons {
-  display: inline-flex;
-  align-items: center;
-  padding: var(--space-0-5);
-  border: var(--hairline) solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--control-fill);
-}
-.orderButtons > button { min-width: var(--control-h-xs); min-height: var(--control-h-xs); border-radius: calc(var(--radius-sm) - var(--space-0-5)); }

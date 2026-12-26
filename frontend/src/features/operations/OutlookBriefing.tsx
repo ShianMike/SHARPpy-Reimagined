@@ -1,4 +1,4 @@
-import { CloudSnowIcon, CloudLightningIcon, CloudRainIcon, ArrowSquareOutIcon, StackIcon, PercentIcon, ArrowsClockwiseIcon, SnowflakeIcon, TornadoIcon, BarbellIcon, WindIcon, type Icon } from "@phosphor-icons/react";
+import { CloudLightningIcon, CloudRainIcon, ArrowSquareOutIcon, ArrowsClockwiseIcon, SnowflakeIcon, type Icon } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import {
   OUTLOOK_DAYS,
@@ -21,19 +21,12 @@ const KINDS: readonly { key: OutlookBriefingKind; label: string; icon: Icon }[] 
   { key: "winter", label: "Winter Weather", icon: SnowflakeIcon },
 ];
 
-const SPC_PRODUCTS: Record<OutlookProductKey, { label: string; icon: Icon }> = {
-  cat: { label: "Categorical", icon: StackIcon },
-  torn: { label: "Tornado", icon: TornadoIcon },
-  wind: { label: "Wind", icon: WindIcon },
-  hail: { label: "Hail", icon: CloudSnowIcon },
-  prob: { label: "Severe probability", icon: PercentIcon },
-};
-const WINTER_PRODUCT_ICONS: Record<WpcWinterProduct, Icon> = {
-  "winter-overall": StackIcon,
-  "winter-snow": SnowflakeIcon,
-  "winter-snow-load": BarbellIcon,
-  "winter-ice": CloudSnowIcon,
-  "winter-blowing-snow": WindIcon,
+const SPC_PRODUCTS: Record<OutlookProductKey, string> = {
+  cat: "Categorical",
+  torn: "Tornado",
+  wind: "Wind",
+  hail: "Hail",
+  prob: "Severe probability",
 };
 const utc = new Intl.DateTimeFormat("en-GB", { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
 const EMPTY_AREAS = [] as const;
@@ -98,19 +91,12 @@ export function OutlookBriefing({ initialKind = "convective" }: { initialKind?: 
   return (
     <section className={styles.briefing} aria-labelledby="outlook-briefing-title">
       <div className={styles.topBar}>
-        <div className={styles.kinds} role="group" aria-label="Outlook category" data-selection-track="horizontal"
-          style={{ "--selection-index": KINDS.findIndex((option) => option.key === kind) } as CSSProperties}>
-          {KINDS.map((option) => (
-            <IconAction
-              key={option.key}
-              className={styles.iconChoice}
-              icon={option.icon}
-              label={option.label}
-              size="sm"
-              hintSide="right"
-              aria-pressed={kind === option.key}
-              onClick={() => { setKind(option.key); }}
-            />
+        <div className={styles.kinds} role="group" aria-label="Outlook category">
+          {KINDS.map(({ key, label, icon: Icon }) => (
+            <button key={key} type="button" aria-pressed={kind === key} onClick={() => { setKind(key); }}>
+              <Icon className="icon" aria-hidden="true" />
+              {label}
+            </button>
           ))}
         </div>
         <div className={styles.currentTime}>
@@ -126,81 +112,60 @@ export function OutlookBriefing({ initialKind = "convective" }: { initialKind?: 
         </div>
       </div>
 
-      <header className={styles.header}>
-        <div key={kind} className={styles.heading} data-motion="fade">
-          <h2 id="outlook-briefing-title">{title}</h2>
-          <p className={styles.agency}>{agency}</p>
+      <div className={styles.controls}>
+        <div className={styles.choices} role="group"
+          aria-label={kind === "convective" ? "SPC outlook day" : kind === "ero" ? "WPC outlook day" : "WPC winter outlook day"}>
+          {OUTLOOK_DAYS.map((option) => (
+            <button key={option} type="button" aria-pressed={day === option}
+              onClick={() => {
+                setDay(option);
+                if (!SPC_PRODUCTS_BY_DAY[option].includes(spcProduct)) setSpcProduct("cat");
+              }}>
+              Day {option}
+            </button>
+          ))}
         </div>
-        <div className={styles.controls}>
-          <div
-            className={styles.segments}
-            role="group"
-            aria-label={kind === "convective" ? "SPC outlook day" : kind === "ero" ? "WPC outlook day" : "WPC winter outlook day"}
-            data-selection-track="horizontal"
-            style={{ "--selection-index": OUTLOOK_DAYS.indexOf(day) } as CSSProperties}
-          >
-            {OUTLOOK_DAYS.map((option) => (
-              <button
-                key={option}
-                className={styles.day}
-                type="button"
-                aria-pressed={day === option}
-                onClick={() => {
-                  setDay(option);
-                  if (!SPC_PRODUCTS_BY_DAY[option].includes(spcProduct)) setSpcProduct("cat");
-                }}
-              >
-                Day {option}
+        {kind === "convective" ? (
+          <div key="convective" className={styles.choices} role="group" aria-label="SPC outlook product" data-motion="fade">
+            {SPC_PRODUCTS_BY_DAY[day].map((key) => (
+              <button key={key} type="button" aria-pressed={spcProduct === key} onClick={() => { setSpcProduct(key); }}>
+                {SPC_PRODUCTS[key]}
               </button>
             ))}
           </div>
-          {kind === "convective" ? (
-            <div key="convective" className={styles.segments} role="group" aria-label="SPC outlook product" data-motion="fade"
-              data-selection-track="horizontal" style={{ "--selection-index": SPC_PRODUCTS_BY_DAY[day].indexOf(spcProduct) } as CSSProperties}>
-              {SPC_PRODUCTS_BY_DAY[day].map((key) => (
-                <IconAction
-                  key={key}
-                  className={styles.iconChoice}
-                  icon={SPC_PRODUCTS[key].icon}
-                  label={SPC_PRODUCTS[key].label}
-                  size="sm"
-                  hintSide="bottom"
-                  aria-pressed={spcProduct === key}
-                  onClick={() => { setSpcProduct(key); }}
-                />
-              ))}
-            </div>
-          ) : kind === "winter" ? (
-            <div key="winter" className={styles.segments} role="group" aria-label="WPC winter outlook product" data-motion="fade"
-              data-selection-track="horizontal" style={{ "--selection-index": WPC_WINTER_PRODUCTS.indexOf(winterProduct) } as CSSProperties}>
-              {WPC_WINTER_PRODUCTS.map((option) => (
-                <IconAction
-                  key={option}
-                  className={styles.iconChoice}
-                  icon={WINTER_PRODUCT_ICONS[option]}
-                  label={WPC_WINTER_PRODUCT_LABELS[option].label}
-                  size="sm"
-                  hintSide="bottom"
-                  aria-pressed={winterProduct === option}
-                  onClick={() => { setWinterProduct(option); }}
-                />
-              ))}
-            </div>
-          ) : null}
-        </div>
-      </header>
+        ) : kind === "winter" ? (
+          <div key="winter" className={styles.choices} role="group" aria-label="WPC winter outlook product" data-motion="fade">
+            {WPC_WINTER_PRODUCTS.map((key) => (
+              <button key={key} type="button" aria-pressed={winterProduct === key} onClick={() => { setWinterProduct(key); }}
+                aria-label={WPC_WINTER_PRODUCT_LABELS[key].label} title={WPC_WINTER_PRODUCT_LABELS[key].label}>
+                {WPC_WINTER_PRODUCT_LABELS[key].short}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
 
       <div className={styles.summary} aria-live="polite" aria-busy={query.isPending}>
         <div key={`${kind}:${String(day)}:${kind === "convective" ? spcProduct : kind === "winter" ? winterProduct : "ero"}:${String(available)}`}
-          className={styles.risk} data-motion="fade" data-available={available} style={highest === undefined ? undefined : ({ "--risk-color": highest.fill ?? highest.stroke } as CSSProperties)}>
-          {available ? <p className={styles.riskLabel}>Highest outlined area</p> : null}
-          <div className={styles.riskHeadline}>
-            <h3>{headline}</h3>
+          className={styles.risk} data-motion="fade" data-available={available}>
+          <header className={styles.heading}>
+            <h2 id="outlook-briefing-title">{title}</h2>
             {available ? <span className={styles.status} data-current={current}>{current ? "Current" : "Upcoming"}</span> : null}
-          </div>
+            {legend.length === 0 ? null : (
+              <ul className={styles.legend} aria-label="Outlined areas">
+                {legend.map((area) => (
+                  <li key={area.label} title={area.description}>
+                    <i className={styles.swatch} style={{ "--risk-color": area.fill ?? area.stroke } as CSSProperties} aria-hidden="true" />
+                    {area.label}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </header>
+          <h3 aria-description={highest === undefined ? undefined : "Highest outlined area"}>{headline}</h3>
           {available ? (
             <dl className={styles.affected}>
-              <dt>Affected areas</dt>
+              <dt>{legend.length > 1 ? "States in the highest category" : "Affected areas"}</dt>
               <dd>{affectedAreas}</dd>
             </dl>
           ) : (
@@ -226,14 +191,7 @@ export function OutlookBriefing({ initialKind = "convective" }: { initialKind?: 
       </div>
 
       <footer className={styles.footer}>
-        <div className={styles.legend} aria-label="Outlined areas">
-          {legend.length === 0 ? <span>Updated every 5 minutes while open</span> : legend.map((area) => (
-            <span key={area.label}>
-              <i className={styles.swatch} style={{ "--risk-color": area.fill ?? area.stroke } as CSSProperties} aria-hidden="true" />
-              {area.label}
-            </span>
-          ))}
-        </div>
+        <span>{agency}</span>
         <a href={sourceUrl} target="_blank" rel="noopener noreferrer">{agencyShort} <ArrowSquareOutIcon className="icon-sm" aria-hidden="true" /></a>
       </footer>
     </section>

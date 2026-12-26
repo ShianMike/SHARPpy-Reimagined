@@ -1,4 +1,29 @@
 {
+  "3.12.0": {
+    "summary": "Find available forecast runs, check sounding data and read full NWS bulletins on the map.",
+    "highlights": [
+      {
+        "title": "Forecast downloads",
+        "description": "SHARPpy now uses oxidize-nwp to check and download indexed NOAA and ECMWF forecasts. Automatic searches account for publication delays and start at the last archived run for NAM and CONUS HiResW. RRFS and REFS reuse verified grids in your model cache."
+      },
+      {
+        "title": "Sounding analysis",
+        "description": "Half-degree GEFS soundings combine both files for pressure-level humidity. Saturated layers no longer trigger false dewpoint warnings. Hazard analysis can classify profiles without an effective inflow layer when the required data are present. Some HiResW profiles end at 500 hPa and still lack enough data."
+      },
+      {
+        "title": "Warnings and watches",
+        "description": "Click an alert to read the full NWS bulletin or switch between overlapping alerts. Scan the timing and impacts, then read the forecast details and NWS instructions in separate sections. Unexpired alerts stay visible during refreshes. If an update fails, Live Tracking shows the last check time and keeps the previous alerts for up to five minutes."
+      },
+      {
+        "title": "Map details",
+        "description": "Click a storm report, surface observation or Spotter Network marker for details. Observations include the original METAR or SPECI when available. Drag a popup by its header to move it. Only spotter popups close when you click outside."
+      },
+      {
+        "title": "Soundings and map controls",
+        "description": "Select the SHARPpy logo or title to visit the project website. Resume a sounding from Overview or preview a saved session before restoring it. Check station coordinates and launch availability, switch ERA5 to a typed point and review files before importing. Adjust opacity beside each layer and move through forecast hours without the slider shifting."
+      }
+    ]
+  },
   "3.11.5": {
     "summary": "Faster weather maps, radar, satellite and soundings, with smoother map playback and more reliable data loading.",
     "highlights": [

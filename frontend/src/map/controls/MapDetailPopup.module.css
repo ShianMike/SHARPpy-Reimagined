@@ -1,0 +1,95 @@
+.popup {
+  display: flex;
+  flex-direction: column;
+  width: min(36rem, calc(100vw - 2 * var(--chrome-gap)));
+  max-block-size: min(44rem, calc(100dvh - 2 * var(--chrome-gap)));
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.popup:has(.facts) { width: min(28rem, calc(100vw - 2 * var(--chrome-gap))); }
+
+.popup :where(h2, h3, p) { margin: 0; }
+.header, .footer { flex: none; color: var(--text-secondary); font-size: var(--font-size-small); }
+.header { padding: var(--space-4) var(--space-5); border-bottom: var(--hairline) solid var(--border-subtle); }
+.title { display: flex; align-items: center; gap: var(--space-2); }
+.title h2 { flex: 1; color: var(--text-primary); font-size: var(--font-size-title); line-height: var(--line-height-tight); }
+.swatch { flex: none; width: var(--space-2); height: var(--space-2); border-radius: 50%; background: var(--alert-colour); }
+.times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-5);
+  margin-top: var(--space-3);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-caption);
+}
+.times time { margin-left: var(--space-1); color: var(--text-primary); white-space: nowrap; }
+.body {
+  min-height: 0;
+  padding: var(--space-5);
+  overflow: auto;
+  overscroll-behavior: contain;
+  line-height: var(--line-height-body);
+  user-select: text;
+}
+.body:focus-visible { outline-offset: calc(-1 * var(--focus-ring-width)); }
+.popup .body > * + * { margin-top: var(--space-4); }
+.popup:has(.bulletin) > :is(.header, .footer) {
+  background: color-mix(in srgb, var(--surface-0) 32%, transparent);
+}
+.body:has(> .bulletin) {
+  container-type: inline-size;
+  background: color-mix(in srgb, var(--surface-0) 52%, transparent);
+  font-size: var(--font-size-subhead);
+}
+.area, .bulletin dt, .bulletin strong { font-weight: var(--font-weight-semibold); }
+.area { color: var(--text-secondary); }
+.popup .area + .bulletin { margin-top: var(--space-2); }
+.bulletin, .bulletin ul, .fields { display: grid; gap: var(--space-3); }
+.fields {
+  grid-template-columns: minmax(4.5em, max-content) minmax(0, 1fr);
+  column-gap: var(--space-4);
+}
+.bulletin > .fields:not(:first-child), .bulletin h3, .instructions {
+  padding-top: var(--space-4);
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.bulletin dt { color: var(--text-secondary); }
+.bulletin ul { list-style: disc; padding-inline-start: 1.2em; gap: var(--space-2); }
+.bulletin li { padding-inline-start: var(--space-1); }
+.bulletin li::marker { color: var(--text-tertiary); }
+.bulletin a { color: var(--link); text-underline-offset: 0.2em; }
+.instructions > h3 { margin-bottom: var(--space-3); }
+@container (max-width: 22rem) {
+  .fields { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+  .fields dd + dt { margin-top: var(--space-2); }
+}
+.original h3 { font-weight: var(--font-weight-semibold); font-size: var(--font-size-subhead); margin-bottom: var(--space-2); }
+.original p { font: var(--font-size-small) / var(--line-height-body) var(--font-mono); white-space: pre-wrap; }
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-5);
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.footer > span { flex: none; font-variant-numeric: tabular-nums; }
+.footer button, .body button { border-radius: var(--radius-sm); }
+.facts {
+  display: grid;
+  grid-template-columns: minmax(min-content, 1fr) minmax(0, 2fr);
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.facts dt, .coordinates { color: var(--text-secondary); }
+.facts dd { margin: 0; font-weight: var(--font-weight-medium); }
+.coordinates { font-size: var(--font-size-small); font-variant-numeric: tabular-nums; }
+.narrative, .source { display: grid; gap: var(--space-2); }
+.source {
+  border-top: var(--hairline) solid var(--border-subtle);
+  padding-top: var(--space-3);
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+}
+.footer > button:only-child { margin-inline-start: auto; }

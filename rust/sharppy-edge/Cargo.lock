@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "sharppy-edge"
-version = "3.11.5"
+version = "3.12.0"
 dependencies = [
  "futures-util",
  "serde",

@@ -76,7 +76,7 @@ struct Version {
     etag: String,
 }
 
-pub(super) struct Server {
+pub(crate) struct Server {
     pub url: String,
     version: Arc<Mutex<Version>>,
     stop: Arc<AtomicBool>,

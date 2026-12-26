@@ -108,8 +108,7 @@ pub(super) fn point_dataset<'py>(
             let td = if let Some(humidity) = rh_col {
                 let rh = humidity[i];
                 if valid(t) && valid(rh) {
-                    let g = (rh.clamp(1e-3, 100.) / 100.).ln() + 17.625 * t / (243.04 + t);
-                    243.04 * g / (17.625 - g)
+                    crate::grib::humidity::dewpoint_from_rh(t, rh)
                 } else {
                     f64::NAN
                 }

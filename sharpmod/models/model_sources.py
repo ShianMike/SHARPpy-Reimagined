@@ -30,7 +30,8 @@ _LAST_NOMADS_REQUEST = 0.0
 
 
 def nomads_supported(config) -> bool:
-    return str(getattr(config, "key", "")) in NOMADS_ENDPOINTS
+    # The GEFS filter clips only A. Both half-degree files must keep the same grid.
+    return config.key in NOMADS_ENDPOINTS and not config.key.startswith(("nam", "hrw-", "gefs"))
 
 
 def _nomads_directory(source_url: str) -> tuple[str, str]:
@@ -132,13 +133,6 @@ def build_nomads_subset_url(
     )
 
 
-def select_herbie_provider(herbie, *, ttl_seconds: float = 6 * 3600):
-    """Select the fastest compatible mirror for this exact source object."""
-    from sharpmod_rs import select_model_provider
-
-    return select_model_provider(herbie, ttl_seconds)
-
-
 def _wait_for_nomads_slot(cancelled=None) -> None:
     global _LAST_NOMADS_REQUEST
     from sharpmod_rs import wait_model_point_slot
@@ -148,7 +142,7 @@ def _wait_for_nomads_slot(cancelled=None) -> None:
 
 
 def download_nomads_subset(
-    herbie,
+    provider,
     config,
     search: str,
     fields,
@@ -164,4 +158,4 @@ def download_nomads_subset(
 ) -> tuple[Path, int, str]:
     from sharpmod_rs import download_nomads_native
 
-    return download_nomads_native(herbie, config, search, fields, lat, lon, locals())
+    return download_nomads_native(provider, config, search, fields, lat, lon, locals())

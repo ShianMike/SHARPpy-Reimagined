@@ -215,14 +215,14 @@ jobs:
           python -c "import sys, ssl; assert sys.version_info[:3] == (3, 13, 16); assert ssl.OPENSSL_VERSION_INFO >= (3, 5, 0, 9); print(ssl.OPENSSL_VERSION, ssl.OPENSSL_VERSION_INFO)"
           if ($LASTEXITCODE -ne 0) { throw 'Maintained Python/TLS runtime check failed' }
 
-      - name: Set up Rust 1.88 toolchain
+      - name: Set up Rust 1.89 toolchain
         id: scientific-rust
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.88.0 --profile minimal
-          rustup default 1.88.0
-          rustc --version | grep -E '^rustc 1\.88\.0 '
+          rustup toolchain install 1.89.0 --profile minimal
+          rustup default 1.89.0
+          rustc --version | grep -E '^rustc 1\.89\.0 '
           echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
 
       - name: Install constrained package and build dependencies
@@ -489,7 +489,7 @@ jobs:
           # Exact hits have no post-job save. Clean only targets being saved;
           # signed outputs and runtime reports were already staged above.
           if ($env:SCIENTIFIC_CACHE_HIT -ne 'true') {
-            cargo +1.88.0 clean --manifest-path rust/sharpmod-rs/Cargo.toml --release -p sharpmod-rs -p sharpmod-weather
+            cargo +1.89.0 clean --manifest-path rust/sharpmod-rs/Cargo.toml --release -p sharpmod-rs -p sharpmod-weather
             if ($LASTEXITCODE -ne 0) { throw "Scientific dependency cache preparation failed" }
           }
           if ($env:DESKTOP_CACHE_HIT -ne 'true') {
@@ -602,7 +602,7 @@ jobs:
 
       - name: Upload the verified release as a draft
         id: create-release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.resolve-release.outputs.tag }}
           target_commitish: ${{ needs.resolve-release.outputs.source_sha }}

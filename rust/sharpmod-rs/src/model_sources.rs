@@ -98,11 +98,11 @@ pub(crate) fn choose(
 }
 
 impl Router {
-    pub fn select(
+    pub async fn select_async<F: std::future::Future<Output = Vec<Option<Probe>>>>(
         &self,
         request: &Request,
         now: f64,
-        probe: impl Fn(&[Source]) -> Vec<Option<Probe>>,
+        probe: impl Fn(&[Source]) -> F,
     ) -> Option<usize> {
         let mut identity = request.sources.clone();
         identity.sort();
@@ -118,7 +118,7 @@ impl Router {
                 .iter()
                 .position(|source| source.name == cached.name)
                 .unwrap();
-            let result = probe(&request.sources[index..index + 1]);
+            let result = probe(&request.sources[index..index + 1]).await;
             if result[0].is_some_and(|probe| probe.size == cached.size) {
                 let policy = sharpmod_weather::transfer_policy::shared();
                 if let Some(current) = policy.seconds(&request.sources[index].url, cached.size) {
@@ -135,7 +135,7 @@ impl Router {
                         .filter(|(_, seconds)| *seconds < current * 0.8)
                         .min_by(|a, b| a.1.total_cmp(&b.1));
                     if let Some((alternative, _)) = alternative {
-                        let result = probe(&request.sources[alternative..alternative + 1]);
+                        let result = probe(&request.sources[alternative..alternative + 1]).await;
                         if result[0].is_some_and(|probe| probe.size == cached.size) {
                             self.cache.lock().unwrap().insert(
                                 key,
@@ -152,7 +152,7 @@ impl Router {
                 return Some(index);
             }
         }
-        let probes = probe(&request.sources);
+        let probes = probe(&request.sources).await;
         let selected = choose(&request.sources, &probes, request.reference.as_deref())?;
         let mut cache = self.cache.lock().unwrap();
         cache.insert(

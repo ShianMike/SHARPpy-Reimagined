@@ -11,6 +11,57 @@ import { RELEASE_HOURS } from "./soundingTime";
 
 afterEach(() => { cleanup(); useAppStore.setState(useAppStore.getInitialState(), true); useSoundingStore.setState(useSoundingStore.getInitialState(), true); });
 
+it("moves focus and the visible form together at the ends of the source tabs", async () => {
+  const user = userEvent.setup();
+  renderWithBackend(<SourcePanel />, createTransport());
+  await user.click(screen.getByRole("tab", { name: "Obs." }));
+  await user.keyboard("{End}");
+  expect(document.activeElement).toBe(screen.getByRole("tab", { name: "File", selected: true }));
+  expect(screen.getByRole("combobox", { name: "Import format" })).toBeTruthy();
+  await user.keyboard("{Home}");
+  expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Obs.", selected: true }));
+  expect(screen.getByRole("textbox", { name: "Station" })).toBeTruthy();
+});
+
+it("shows the station location and keeps typed coordinates when changing ERA5 location mode", async () => {
+  const user = userEvent.setup();
+  useAppStore.getState().selectStation("72202");
+  renderWithBackend(<SourcePanel />, createTransport());
+  await screen.findByText("Miami, FL, USA");
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Station" }).value).toBe("72202");
+  expect(screen.getByText("25.76° N, 80.38° W")).toBeTruthy();
+  await user.click(screen.getByRole("tab", { name: "ERA5" }));
+  const station = screen.getByRole("radio", { name: "Station", checked: true });
+  expect(screen.getByText("Miami, FL, USA")).toBeTruthy();
+  const coordinates = screen.getByRole("radio", { name: "Coordinates" });
+  await user.click(coordinates);
+  await user.type(screen.getByRole("textbox", { name: "Latitude, degrees north" }), "35.2");
+  await user.click(station);
+  expect(screen.queryByRole("textbox", { name: "Latitude, degrees north" })).toBeNull();
+  await user.click(coordinates);
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Latitude, degrees north" }).value).toBe("35.2");
+});
+
+it("uses coordinate entry when there is no selected map station", () => {
+  useSoundingStore.getState().setSource("era5");
+  renderWithBackend(<SourcePanel />, createTransport());
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: "Station" }).disabled).toBe(true);
+  expect(screen.getByRole("radio", { name: "Coordinates", checked: true })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Longitude, degrees east" })).toBeTruthy();
+});
+
+it("presents a single file chooser until there is a profile to open", async () => {
+  const user = userEvent.setup();
+  useSoundingStore.getState().setSource("file");
+  renderWithBackend(<SourcePanel />, createTransport());
+  const browse = screen.getByRole("button", { name: "Browse files" });
+  expect(browse.textContent).toContain("5 MiB");
+  expect(screen.queryByRole("button", { name: "Open sounding" })).toBeNull();
+  await user.upload(screen.getByLabelText("File", { selector: "input" }), new File(["fixture"], "forecast.buf"));
+  expect(screen.getByRole("button", { name: "Change file" }).textContent).toContain("forecast.buf");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Open sounding" }).disabled).toBe(false);
+});
+
 it("preserves a typed station across source and workspace remounts, then follows an explicit new selection", async () => {
   useAppStore.getState().selectStation("72357");
   const transport = createTransport();

@@ -25,6 +25,7 @@ import numpy.ma as ma
 from . import interp
 from . import parcels
 from .constants import MISSING, is_missing
+from sharpmod.upstream.upstream_warnings import known_sharppy_numerical_warnings
 
 __all__ = ["lapse_rate", "layer_cape_agl", "layer_cape_isotherm"]
 
@@ -225,6 +226,7 @@ def _has_masked(*arrays) -> bool:
     return False
 
 
+@known_sharppy_numerical_warnings()
 def _layer_cape(prof, pbot, ptop):
     """Return the positive buoyancy (CAPE, J/kg) of a SFC parcel between ``pbot``/``ptop``.
 
@@ -283,17 +285,22 @@ def _layer_cape(prof, pbot, ptop):
         return MISSING
 
     try:
-        sp_prof = sp_profile.create_profile(
-            profile="default",
-            pres=pres_f,
-            hght=hght_f,
-            tmpc=tmpc_f,
-            dwpc=dwpc_f,
-            wdir=wdir_f,
-            wspd=wspd_f,
-            missing=-9999.0,
-            strictQC=False,
-        )
+        # Reuse the prepared, masked thermodynamic columns when all original
+        # coordinates survived the layer filter.
+        if m == n and isinstance(prof, sp_profile.BasicProfile):
+            sp_prof = prof
+        else:
+            sp_prof = sp_profile.create_profile(
+                profile="default",
+                pres=pres_f,
+                hght=hght_f,
+                tmpc=tmpc_f,
+                dwpc=dwpc_f,
+                wdir=wdir_f,
+                wspd=wspd_f,
+                missing=-9999.0,
+                strictQC=False,
+            )
         pcl = sp_params.cape(sp_prof, pbot=float(pbot), ptop=float(ptop))
         bplus = pcl.bplus
     except Exception:

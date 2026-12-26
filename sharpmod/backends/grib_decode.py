@@ -288,7 +288,7 @@ def _assemble_point(inventory, point, decoded, missing):
         good = good_temperature & _api._valid(moisture, missing)
         if moisture_role == "rh":
             matrix[3, good] = _api._dewpoint_from_rh(
-                matrix[2, good], moisture[good])
+                matrix[2, good], moisture[good], pressure_level=True)
         else:
             matrix[3, good] = _api._dewpoint_from_q(
                 moisture[good], levels[good])

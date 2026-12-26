@@ -408,7 +408,7 @@ fn wet_lift(pressure: f64, temperature: f64, target_pressure: f64) -> f64 {
     })
 }
 
-fn wet_bulb(pressure: f64, temperature: f64, dewpoint: f64) -> f64 {
+pub(crate) fn wet_bulb(pressure: f64, temperature: f64, dewpoint: f64) -> f64 {
     let (lcl_pressure, lcl_temperature) = dry_lift(pressure, temperature, dewpoint);
     wet_lift(lcl_pressure, lcl_temperature, pressure)
 }
@@ -969,6 +969,14 @@ fn effective_candidate_cape_cin(
     }
 }
 
+const MIN_INFLOW_CAPE: f64 = 100.0;
+const MIN_INFLOW_CIN: f64 = -250.0;
+
+/// SHARPpy's parcel gate for the effective inflow layer search.
+pub(crate) fn qualifies_for_effective_inflow(cape: f64, cin: f64) -> bool {
+    cape >= MIN_INFLOW_CAPE && cin > MIN_INFLOW_CIN
+}
+
 fn effective_layer(
     profile: &ParcelProfile<'_>,
     sfc: usize,
@@ -977,7 +985,7 @@ fn effective_layer(
 ) -> (f64, f64) {
     let cape = most_unstable.diagnostics[10];
     let cin = most_unstable.diagnostics[11];
-    if !cape.is_finite() || !cin.is_finite() || cape < 100.0 || cin <= -250.0 {
+    if !cape.is_finite() || !cin.is_finite() || !qualifies_for_effective_inflow(cape, cin) {
         return (f64::NAN, f64::NAN);
     }
 
@@ -995,7 +1003,7 @@ fn effective_layer(
             continue;
         }
         let (cape, cin) = effective_candidate_cape_cin(profile, sfc, index, start, surface);
-        if cape >= 100.0 && cin > -250.0 {
+        if qualifies_for_effective_inflow(cape, cin) {
             bottom_index = Some(index);
             break;
         }
@@ -1019,7 +1027,9 @@ fn effective_layer(
             continue;
         }
         let (cape, cin) = effective_candidate_cape_cin(profile, sfc, index, start, surface);
-        if cape < 100.0 || cin <= -250.0 {
+        // A parcel whose LCL is above the sounding can return NaN. Only
+        // a measured failure of a threshold closes an existing layer.
+        if cape < MIN_INFLOW_CAPE || cin <= MIN_INFLOW_CIN {
             return (bottom, previous_valid_pressure.min(bottom));
         }
         previous_valid_pressure = start.pressure;

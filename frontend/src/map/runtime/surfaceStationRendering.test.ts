@@ -167,15 +167,13 @@ it("uses the same observation for center, readings, and wind picks alongside upp
   for (const id of [SURFACE_MARKERS_LAYER_ID, SURFACE_LAYER_ID, SURFACE_WIND_LAYER_ID]) {
     const pick = pickLayerItem(layers, id, 0);
     hoverFromPick(pick, 0, { left: 10, top: 5 });
-    expect(useHoverStore.getState().report).toMatchObject({
-      label: freshPlot.label, description: freshPlot.description, x: 30, y: 35,
-      observation: { temperatureC: freshPlot.temperatureC, dewpointC: freshPlot.dewpointC },
-    });
+    expect(useHoverStore.getState().pinned).toBeNull();
     clickFromPick(pick);
-    expect(useAppStore.getState().selectedStationId).toBeNull();
-    expect(useAppStore.getState().selectedPoint).toEqual({ longitude: freshPlot.longitude, latitude: freshPlot.latitude });
+    expect(useHoverStore.getState().pinned).toMatchObject({ kind: "surface", plot: freshPlot });
+    expect(useAppStore.getState().selectedStationId).toBe(upperAir.id);
     hoverFromPick(pickLayerItem(layers, id, -1), 0, { left: 10, top: 5 });
-    expect(useHoverStore.getState().report).toBeNull();
+    expect(useHoverStore.getState().pinned?.kind).toBe("surface");
+    useHoverStore.getState().clear();
   }
 
   useForecastDrawingStore.setState({ enabled: true });

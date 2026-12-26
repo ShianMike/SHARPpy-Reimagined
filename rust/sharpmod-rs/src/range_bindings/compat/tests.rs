@@ -29,11 +29,9 @@ fn nomads_models_download_reuse_and_route_failures_with_real_python_adapter() {
             let config_options = PyDict::new(py);
             config_options.set_item("key", &key)?;
             let config = namespace.call((), Some(&config_options))?;
-            let sources = PyDict::new(py);
-            sources.set_item("nomads", source)?;
-            let herbie = mock.call0()?;
-            herbie.setattr("SOURCES", sources)?;
-            let local_file = herbie.getattr("get_localFilePath")?;
+            let provider = mock.call0()?;
+            provider.setattr("nomads_url", source)?;
+            let local_file = provider.getattr("subset_path")?;
             local_file.setattr("return_value", &output)?;
 
             let session = mock.call0()?;
@@ -53,7 +51,7 @@ fn nomads_models_download_reuse_and_route_failures_with_real_python_adapter() {
             let fields = PyTuple::new(py, ["TMP", "HGT"])?;
             let download = || {
                 download_nomads_native(
-                    py, &herbie, &config, "fixture", fields.as_any(), 38.1545, -121.122, &options,
+                    py, &provider, &config, "fixture", fields.as_any(), 38.1545, -121.122, &options,
                 )
             };
 
@@ -306,19 +304,19 @@ fn compat_transfer_and_nomads_native_propagate_python_callback_exceptions() {
 import pathlib, tempfile
 class StubConfig:
     key = 'hrrr'
-class StubHerbie:
-    SOURCES = {'nomads': 'https://nomads.ncep.noaa.gov/pub/data/nccf/com/hrrr/prod/hrrr.20261004/conus/hrrr.t12z.wrfprsf00.grib2'}
+class StubProvider:
+    nomads_url = 'https://nomads.ncep.noaa.gov/pub/data/nccf/com/hrrr/prod/hrrr.20261004/conus/hrrr.t12z.wrfprsf00.grib2'
     def __init__(self):
         self.save_dir = pathlib.Path(tempfile.gettempdir())
-    def get_localFilePath(self, search):
+    def subset_path(self, search, url):
         return self.save_dir / 'nomads_cb_err_missing.grib2'
 ",
             Some(&locals),
             Some(&locals),
         )
         .unwrap();
-        let herbie = locals
-            .get_item("StubHerbie")
+        let provider = locals
+            .get_item("StubProvider")
             .unwrap()
             .unwrap()
             .call0()
@@ -332,7 +330,7 @@ class StubHerbie:
         let fields = pyo3::types::PyList::new(py, ["TMP"]).unwrap();
         let err = super::download_nomads_native(
             py,
-            &herbie,
+            &provider,
             &config,
             ":TMP:2 m:",
             &fields,

@@ -1129,7 +1129,7 @@ def test_retrieval_returns_local_grib_without_constructing_xarray(
 
     path, _eccodes = compact_grib
 
-    class FakeHerbie:
+    class FakeSource:
         grib = "https://example.invalid/gfs.grib2"
 
         def __init__(self, *_args, **_kwargs):
@@ -1149,15 +1149,12 @@ def test_retrieval_returns_local_grib_without_constructing_xarray(
     monkeypatch.setattr(
         model_extract, "_inventory_has_surface_contract", lambda _value: True
     )
-    monkeypatch.setattr(model_extract, "select_herbie_provider", lambda _h: None)
     monkeypatch.setattr(
         model_extract,
-        "download_herbie_subset",
+        "download_indexed_subset",
         lambda *_args, **_kwargs: (path, path.stat().st_size),
     )
-    monkeypatch.setitem(
-        sys.modules, "herbie", SimpleNamespace(Herbie=FakeHerbie)
-    )
+    monkeypatch.setattr(model_extract, "NwpSource", FakeSource)
 
     dataset, source = model_extract._retrieve_dataset(
         model_extract.get_config("gfs"),

@@ -38,6 +38,7 @@ fn main() {
             "get_satellite_frame",
             "get_storm_reports",
             "get_weather_alerts",
+            "get_weather_alert_detail",
             "get_spotter_positions",
             "get_report_options",
             "get_field_contours",

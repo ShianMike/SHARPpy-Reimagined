@@ -6,15 +6,37 @@ use crate::backend::sounding_ops::{invalid, rejected};
 use crate::dto::weather_alerts::{alert_time, WeatherAlert, WeatherAlerts};
 use crate::error::{BackendError, ErrorCode};
 use serde_json::json;
+use sharpmod_weather::alerts::{AlertDetail, AlertsClient, INVALID_ALERT_ID};
 use std::sync::OnceLock;
 use time::OffsetDateTime;
 
+static ALERTS: OnceLock<AlertsClient> = OnceLock::new();
+
 impl Router {
+    pub async fn weather_alert_detail(&self, alert_id: &str) -> Result<AlertDetail, BackendError> {
+        let context = context("get_weather_alert_detail", "NWS alert bulletin");
+        ALERTS
+            .get_or_init(Default::default)
+            .detail(alert_id)
+            .await
+            .map_err(|error| {
+                if error == INVALID_ALERT_ID {
+                    return invalid(&context, &error);
+                }
+                BackendError {
+                    code: ErrorCode::OverlayFetchFailed,
+                    message: "The NWS alert text could not be loaded.".into(),
+                    retryable: true,
+                    context: Some(Box::new(context)),
+                    details: None,
+                }
+            })
+    }
+
     pub async fn weather_alerts(&self, valid_time: &str) -> Result<WeatherAlerts, BackendError> {
         let context = context("get_weather_alerts", "NWS warnings and watches");
         let when = alert_time(valid_time)
             .map_err(|_| invalid(&context, "validTime must be an RFC 3339 time"))?;
-        static ALERTS: OnceLock<sharpmod_weather::alerts::AlertsClient> = OnceLock::new();
         let snapshot = ALERTS
             .get_or_init(Default::default)
             .fetch(when, OffsetDateTime::now_utc())

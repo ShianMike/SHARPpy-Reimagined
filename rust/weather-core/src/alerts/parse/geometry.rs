@@ -17,7 +17,9 @@ pub(super) type Ring = Vec<[f64; 2]>;
 pub(super) type Polygon = Vec<Ring>;
 pub(super) type Polygons = Vec<Polygon>;
 
-pub(super) const MAX_ALERT_POINTS: usize = 250_000;
+// A nationwide watch/warning snapshot can exceed 250k vertices in the zone
+// layer alone. Preserve the provider's boundaries within a bounded budget.
+pub const MAX_ALERT_POINTS: usize = 400_000;
 
 pub(in crate::alerts) enum BoundedGeomOutcome {
     Valid(Polygons),

@@ -63,6 +63,10 @@ fn keeps_the_latest_usable_report_per_station_and_its_actual_time() {
     assert_eq!(staff.barbs, 2);
     assert!(kaaa.description.contains("gusting 28 kt"));
     assert!(kaaa.description.contains("Aviation Weather Center METAR"));
+    assert_eq!(
+        kaaa.raw_metar.as_deref(),
+        Some("SPECI KAAA 200751Z 27020G28KT RMK TEST, TEST")
+    );
 
     assert_eq!(ybbb.id, "YBBB");
     assert_eq!(ybbb.offset_min, Some(0.0));

@@ -1,4 +1,4 @@
-"""HTTP range and Herbie subset download implementations for forecast-model data.
+"""HTTP range and indexed subset download implementations for forecast-model data.
 
 The ``model_transport`` facade selects optimized transport, cancellation, and fallback
 behavior so callers share one transport contract."""
@@ -45,8 +45,8 @@ def download_ranges(
     ))
 
 
-def download_herbie_subset(
-    herbie,
+def download_indexed_subset(
+    provider,
     search: str,
     *,
     inventory=None,
@@ -62,24 +62,21 @@ def download_herbie_subset(
     metrics: _api.RangeTransferMetrics | None = None,
     decode_point=None,
 ) -> tuple[Path, int]:
-    """Download a Herbie inventory subset through the optimized transport."""
-    source = str(getattr(herbie, "grib", "") or "")
+    """Download an indexed inventory subset through the optimized transport."""
+    source = str(getattr(provider, "grib", "") or "")
     if not source.startswith(("http://", "https://")):
         raise _api.OptimizedTransportUnavailable(
-            "Herbie source is not an HTTP byte-range endpoint"
+            "Forecast source is not an HTTP byte-range endpoint"
         )
     if save_dir is not None:
-        herbie.save_dir = Path(save_dir).expanduser()
+        provider.save_dir = Path(save_dir).expanduser()
     try:
         if inventory is None:
-            inventory = herbie.inventory(search).copy()
-        else:
-            inventory = inventory.copy()
-        inventory = _api.inclusive_end_bytes(herbie, inventory)
-        output = Path(herbie.get_localFilePath(search))
+            inventory = provider.inventory(search)
+        output = Path(provider.subset_path(search))
     except Exception as exc:
         raise _api.OptimizedTransportUnavailable(
-            "Herbie could not provide a subset inventory: %s" % exc
+            "Could not plan the indexed subset: %s" % exc
         ) from exc
     from sharpmod_rs import adaptive_model_range_gap
 
@@ -128,7 +125,7 @@ def download_herbie_subset(
             )
             used_fallback = True
             # Preserve validated fragments and retry through the established
-            # single-session path before asking callers to use a full Herbie
+            # single-session path before asking callers to use the compatibility
             # fallback.  DownloadCancelled intentionally bypasses this branch.
             sequential_metrics = _api.RangeTransferMetrics()
             attempt_metrics.append(sequential_metrics)
@@ -169,8 +166,8 @@ def download_herbie_subset(
             session.close()
 
 
-def download_herbie_subset_fallback(
-    herbie,
+def download_indexed_subset_fallback(
+    provider,
     search: str,
     *,
     inventory=None,
@@ -182,6 +179,6 @@ def download_herbie_subset_fallback(
     timeout=(10, 30),
     chunk_size: int = 256 * 1024,
 ) -> tuple[Path, int]:
-    from sharpmod_rs import download_herbie_compat
+    from sharpmod_rs import download_indexed_compat
 
-    return download_herbie_compat(herbie, search, locals())
+    return download_indexed_compat(provider, search, locals())

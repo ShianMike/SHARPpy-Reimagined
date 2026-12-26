@@ -277,7 +277,7 @@ def test_model_aliases_resolve_to_supported_configs():
     assert model_extract.get_config("ecmwf").key == "ecmwf-ifs"
     assert model_extract.get_config("ifs").key == "ecmwf-ifs"
     assert model_extract.get_config("aifs").key == "ecmwf-aifs"
-    assert model_extract.get_config("ecmwf-aifs").herbie_model == "aifs"
+    assert model_extract.get_config("ecmwf-aifs").nwp_model == "aifs"
     assert model_extract.get_config("nam3").key == "nam-3km-conus"
     assert model_extract.get_config("rrfs").key == "rrfs-a"
     assert model_extract.get_config("rrfs-ak").key == "rrfs-a-alaska"
@@ -341,10 +341,10 @@ def test_ifs_planned_search_retains_verified_surface_records():
         ("10v", ":10v:sfc:"),
     ]
     inventory = pd.DataFrame(rows, columns=("variable", "search_this"))
-    herbie = SimpleNamespace(inventory=lambda _search: inventory)
+    source = SimpleNamespace(inventory=lambda _search: inventory)
 
     search, fields, planned = model_extract._planned_model_search(
-        herbie, model_extract.get_config("ecmwf-ifs")
+        source, model_extract.get_config("ecmwf-ifs")
     )
 
     assert model_extract._inventory_has_surface_contract(planned)
@@ -372,38 +372,8 @@ def test_cached_source_provenance_requires_surface_fields_for_all_models():
     )
 
 
-def test_every_herbie_backed_model_exists_in_herbie_registry():
-    """No picker model may fail with a missing ``herbie.models`` attribute.
-
-    Two groups are excluded because they never reach Herbie. Point providers
-    carry a sentinel ``herbie_model`` tag rather than a registry name; the ECCC
-    entries happened to satisfy this check anyway, since Herbie also ships
-    ``gdps`` and ``rdps``, which hid the distinction until a provider arrived
-    whose name Herbie has never heard of. Direct-GRIB models locate their own
-    files, so their registry name is incidental -- RRFS would pass this check
-    today purely by coincidence, which is exactly the kind of accident the
-    exclusion above was added to stop relying on.
-    """
-    herbie_models = pytest.importorskip("herbie.models")
-    exempt = (
-        model_extract.POINT_PROVIDER_KEYS | model_extract.DIRECT_GRIB_KEYS
-    )
-    missing = sorted({
-        cfg.herbie_model
-        for cfg in model_extract.available_models()
-        if cfg.key not in exempt
-        and not hasattr(herbie_models, cfg.herbie_model)
-    })
-
-    assert missing == []
-
-
-def test_point_providers_are_excluded_from_the_herbie_registry_check():
-    """The exclusion above must not become a way to skip real models.
-
-    Every point-provider key has to be a model the facade actually offers, so a
-    stale or misspelled entry in that set cannot quietly widen the exemption.
-    """
+def test_point_providers_are_configured_for_point_retrieval():
+    """Every point-provider key has to be a model the facade offers."""
     selectable = {cfg.key for cfg in model_extract.available_models()}
     for key in model_extract.POINT_PROVIDER_KEYS:
         assert key in selectable, key
@@ -412,12 +382,7 @@ def test_point_providers_are_excluded_from_the_herbie_registry_check():
 
 
 def test_direct_grib_models_are_excluded_but_still_real_grib_models():
-    """The direct-GRIB exemption must not hide a broken or absent model.
-
-    These keys skip Herbie's file location, not GRIB decoding, so they must
-    still be selectable, still require the GRIB runtime, and must not be
-    mistaken for point providers.
-    """
+    """Direct providers locate their own files and require the GRIB runtime."""
     selectable = {cfg.key for cfg in model_extract.available_models()}
     assert model_extract.DIRECT_GRIB_KEYS
     for key in model_extract.DIRECT_GRIB_KEYS:
@@ -430,19 +395,9 @@ def test_direct_grib_models_are_excluded_but_still_real_grib_models():
 
 
 @pytest.mark.parametrize("key", sorted(model_extract.POINT_PROVIDER_KEYS))
-def test_retrieve_dataset_routes_every_point_provider_away_from_herbie(
+def test_retrieve_dataset_routes_every_point_provider_away_from_grib(
         key, monkeypatch):
-    """``_retrieve_dataset`` needs its own point-provider branch.
-
-    ``extract`` returns early for these models, but the GUI's model-hour cache
-    calls this helper directly to populate a shared entry. A provider missing
-    from here therefore works on the command line and fails only in the GUI,
-    with ``module 'herbie.models' has no attribute <sharppy key>`` -- Herbie
-    being blamed for a name it was never asked about.
-
-    Parametrized over the whole set so a provider added later cannot reintroduce
-    this by being handled in ``extract`` alone.
-    """
+    """The model-hour cache must use the same point provider as the CLI."""
     from types import SimpleNamespace
 
     from sharpmod import eccc_geomet, openmeteo
@@ -457,13 +412,13 @@ def test_retrieve_dataset_routes_every_point_provider_away_from_herbie(
         assert model_key == key
         return sentinel
 
-    def refuse_herbie():
+    def refuse_nwp(*args, **kwargs):
         raise AssertionError(
-            "%s reached Herbie; it is a point provider" % key)
+            "%s unexpectedly requested a GRIB file" % key)
 
     monkeypatch.setattr(eccc_geomet, "fetch_point", fake_fetch_point)
     monkeypatch.setattr(openmeteo, "fetch_point", fake_fetch_point)
-    monkeypatch.setattr(model_extract, "_load_herbie_class", refuse_herbie)
+    monkeypatch.setattr(model_extract, "NwpSource", refuse_nwp)
 
     cfg = model_extract.get_config(key)
     run_dt = datetime(2026, 8, 31, tzinfo=timezone.utc)
@@ -551,8 +506,6 @@ def test_provider_capability_publishes_rrfs_domain_and_transport_contract():
     assert capability.cycles == (0, 6, 12, 18)
     assert max(capability.forecast_hours) == 84
     assert capability.members == ()
-    # RRFS is located and fetched by this project rather than by Herbie, so a
-    # capability naming Herbie would misreport where the bytes come from.
     assert capability.provider == rrfs_nomads.PROVIDER
     assert capability.transports == (
         rrfs_nomads.TRANSPORT, "verified-surface-companion",
@@ -567,13 +520,11 @@ def test_provider_capability_publishes_rrfs_domain_and_transport_contract():
 def test_rrfs_configs_are_direct_grib_and_map_to_published_domains():
     """Every RRFS config must name a domain this route can actually build.
 
-    A typo in a config's domain tag would otherwise surface only as a failed
-    live fetch, since the tag is no longer a Herbie argument but the token this
-    project puts into the NOMADS URL.
+    The domain tag determines which NOMADS URL the adapter requests.
     """
     keys = {
         cfg.key for cfg in model_extract.available_models()
-        if cfg.herbie_model == "rrfs"
+        if cfg.nwp_model == "rrfs"
     }
     assert keys == model_extract.DIRECT_GRIB_KEYS
     assert keys, "RRFS configs disappeared from the selectable set"
@@ -583,8 +534,7 @@ def test_rrfs_configs_are_direct_grib_and_map_to_published_domains():
         domain = rrfs_nomads.domain_for(cfg.kwargs["domain"])
         assert domain.tag in {"conus", "ak", "hi", "pr", "na"}
         assert domain.resolution in {"3km", "2p5km", "13km"}
-        # These still decode GRIB and still cache a grid-level dataset, so they
-        # are not point providers; they only skip Herbie's location layer.
+        # Direct NOMADS products still decode and cache grid-level data.
         assert model_extract.requires_grib_runtime(key)
         assert not model_extract.point_only_provider(key)
         assert key not in model_extract.POINT_PROVIDER_KEYS
@@ -951,64 +901,6 @@ def test_extract_forwards_isolated_download_directory(tmp_path, monkeypatch):
     assert seen["download_dir"] == str(download_dir)
 
 
-def test_retrieve_dataset_suppresses_herbie_xarray_output(tmp_path, monkeypatch):
-    """Herbie must not print Unicode status glyphs in Windows worker consoles."""
-    seen = {}
-    dataset = _dataset()
-
-    class FakeHerbie:
-        grib = "memory://hrrr"
-
-        def __init__(self, *args, **kwargs):
-            seen["constructor"] = kwargs
-
-        def download(self, *_args, **_kwargs):
-            raise AssertionError("cancellable fallback must replace download")
-
-        def xarray(self, search, **kwargs):
-            seen["search"] = search
-            seen["xarray"] = kwargs
-            print("👨🏻‍🏭 Created directory")
-            return dataset
-
-    class Cp1252Stream:
-        def write(self, text):
-            text.encode("cp1252")
-            return len(text)
-
-        def flush(self):
-            pass
-
-    def fake_fallback(_herbie, _search, **kwargs):
-        seen["fallback"] = kwargs
-        return tmp_path / "missing.grib2", 0
-
-    monkeypatch.setitem(sys.modules, "herbie", SimpleNamespace(Herbie=FakeHerbie))
-    monkeypatch.setattr(
-        model_extract,
-        "download_herbie_subset_fallback",
-        fake_fallback,
-    )
-    monkeypatch.setattr(
-        model_extract, "_inventory_has_surface_contract", lambda _value: True
-    )
-    monkeypatch.setattr(sys, "stdout", Cp1252Stream())
-    config = model_extract.get_config("hrrr")
-    returned, _herbie = model_extract._retrieve_dataset(
-        config,
-        datetime(2026, 7, 11, 12, tzinfo=timezone.utc),
-        0,
-        download_dir=tmp_path,
-    )
-
-    assert returned is dataset
-    assert seen["fallback"]["save_dir"] == tmp_path
-    assert seen["fallback"]["cancelled"] is None
-    assert seen["xarray"]["verbose"] is False
-    assert seen["xarray"]["remove_grib"] is False
-    assert seen["xarray"]["save_dir"] == str(tmp_path)
-
-
 def test_cfs_surface_companion_uses_flux_product_and_complete_contract(
         tmp_path, monkeypatch):
     calls = {}
@@ -1026,7 +918,7 @@ def test_cfs_surface_companion_uses_flux_product_and_complete_contract(
         ],
     })
 
-    class FakeHerbie:
+    class FakeSource:
         grib = "https://example.invalid/cfs-flux.grib2"
 
         def __init__(self, *args, **kwargs):
@@ -1040,10 +932,10 @@ def test_cfs_surface_companion_uses_flux_product_and_complete_contract(
         calls["download"] = (companion, search, kwargs)
         return payload, payload.stat().st_size
 
-    monkeypatch.setattr(model_extract, "download_herbie_subset", fake_download)
+    monkeypatch.setattr(model_extract, "download_indexed_subset", fake_download)
 
     result, size, url, fields = model_extract._surface_companion(
-        FakeHerbie,
+        FakeSource,
         model_extract.get_config("cfs"),
         datetime(2026, 7, 8, 0, tzinfo=timezone.utc),
         6,
@@ -1052,10 +944,10 @@ def test_cfs_surface_companion_uses_flux_product_and_complete_contract(
         None,
     )
 
-    assert calls["constructor"][1]["kind"] == "flxf"
+    assert calls["constructor"][1]["surface"] is True
     assert result == payload.resolve()
     assert size == payload.stat().st_size
-    assert url == FakeHerbie.grib
+    assert url == FakeSource.grib
     assert fields == ("PRES", "HGT", "TMP", "SPFH", "UGRD", "VGRD")
     assert calls["download"][2]["save_dir"] == tmp_path
 
@@ -1078,14 +970,13 @@ def test_grib_stream_combination_is_atomic_and_ordered(tmp_path):
     assert not list(tmp_path.glob("combined.grib2.*.tmp"))
 
 
-def test_retrieve_dataset_reports_real_download_and_decode_stages(
+def test_retrieve_dataset_reports_planned_download_bytes(
         tmp_path, monkeypatch):
-    """Progress totals come from the same GRIB byte groups Herbie downloads."""
+    """Progress totals match the coalesced byte ranges used for downloads."""
     seen = {}
     progress = []
-    dataset = _dataset()
 
-    class FakeHerbie:
+    class FakeSource:
         grib = "memory://hrrr"
 
         def __init__(self, *args, **kwargs):
@@ -1099,34 +990,26 @@ def test_retrieve_dataset_reports_real_download_and_decode_stages(
                 "end_byte": [99, 199, 499],
             })
 
-        def download(self, search, **kwargs):
-            raise AssertionError(
-                "retrieval must not enter Herbie's cancellation-blind download"
-            )
-
-        def xarray(self, search, **kwargs):
-            seen["xarray"] = (search, kwargs)
-            return dataset
-
     monkeypatch.setattr(model_extract, "require_runtime_dependencies", lambda: None)
-    monkeypatch.setitem(sys.modules, "herbie", SimpleNamespace(Herbie=FakeHerbie))
+    monkeypatch.setattr(model_extract, "NwpSource", FakeSource)
     monkeypatch.setattr(
         model_extract, "_inventory_has_surface_contract", lambda _value: True
     )
     subset_path = tmp_path / "subset.grib2"
+    subset_path.write_bytes(b"GRIBfixture7777")
 
-    def compatibility_download(_herbie, search, **kwargs):
+    def compatibility_download(_source, search, **kwargs):
         seen["compatibility_download"] = (search, kwargs)
         return subset_path, 300
 
     monkeypatch.setattr(
         model_extract,
-        "download_herbie_subset_fallback",
+        "download_indexed_subset_fallback",
         compatibility_download,
     )
     config = model_extract.get_config("hrrr")
 
-    returned, _herbie = model_extract._retrieve_dataset(
+    returned, _source = model_extract._retrieve_dataset(
         config,
         datetime(2026, 7, 14, 0, tzinfo=timezone.utc),
         0,
@@ -1134,25 +1017,21 @@ def test_retrieve_dataset_reports_real_download_and_decode_stages(
         progress_callback=lambda stage, total: progress.append((stage, total)),
     )
 
-    assert returned is dataset
+    assert isinstance(returned, model_extract._LocalGribDataset)
     assert progress == [
         ("locating", 0),
         ("downloading", 300),
-        ("decoding", 300),
     ]
     assert seen["compatibility_download"][1]["save_dir"] == tmp_path
     assert seen["compatibility_download"][1]["cancelled"] is None
-    assert seen["xarray"][1]["remove_grib"] is False
-    assert seen["xarray"][1]["save_dir"] == str(tmp_path)
 
 
 def test_retrieve_dataset_uses_pruned_search_and_optimized_transport(
         tmp_path, monkeypatch):
     seen = {}
-    dataset = _dataset()
     monkeypatch.delenv("SHARPMOD_RANGE_WORKERS", raising=False)
 
-    class FakeHerbie:
+    class FakeSource:
         grib = "https://example.invalid/hrrr.grib2"
 
         def __init__(self, *args, **kwargs):
@@ -1171,40 +1050,33 @@ def test_retrieve_dataset_uses_pruned_search_and_optimized_transport(
                 "end_byte": [value * 100 + 99 for value in range(len(variables))],
             })
 
-        def download(self, *_args, **_kwargs):
-            raise AssertionError("optimized transport should avoid Herbie.download")
-
-        def xarray(self, search, **kwargs):
-            seen["xarray"] = (search, kwargs)
-            return dataset
-
-    def fake_optimized(herbie, search, **kwargs):
-        seen["optimized"] = (herbie, search, kwargs)
+    def fake_optimized(source, search, **kwargs):
+        seen["optimized"] = (source, search, kwargs)
+        (tmp_path / "subset.grib2").write_bytes(b"GRIBfixture7777")
         return tmp_path / "subset.grib2", 700
 
     monkeypatch.setattr(model_extract, "require_runtime_dependencies", lambda: None)
     monkeypatch.setattr(
-        model_extract, "download_herbie_subset", fake_optimized, raising=False
+        model_extract, "download_indexed_subset", fake_optimized, raising=False
     )
-    monkeypatch.setitem(sys.modules, "herbie", SimpleNamespace(Herbie=FakeHerbie))
+    monkeypatch.setattr(model_extract, "NwpSource", FakeSource)
     monkeypatch.setattr(
         model_extract, "_inventory_has_surface_contract", lambda _value: True
     )
 
-    returned, herbie = model_extract._retrieve_dataset(
+    returned, source = model_extract._retrieve_dataset(
         model_extract.get_config("hrrr"),
         datetime(2026, 7, 14, 0, tzinfo=timezone.utc),
         0,
         download_dir=tmp_path,
     )
 
-    assert returned is dataset
+    assert isinstance(returned, model_extract._LocalGribDataset)
     search = seen["optimized"][1]
     assert re.search(r":SPFH:\d+(?:\.\d+)? mb:", search) is None
     assert "DZDT" not in search
-    assert len(seen["inventory"]) == 1
-    assert seen["xarray"][0] == search
-    assert herbie._sharpmod_fields == (
+    assert seen["inventory"][-1] == search
+    assert source._sharpmod_fields == (
         "HGT", "TMP", "UGRD", "VGRD", "RH", "VVEL", "ABSV",
         "PRES", "DPT", "SPFH",
     )
@@ -1216,18 +1088,10 @@ def test_retrieve_dataset_prefers_nomads_point_subset_when_coordinates_exist(
     from sharpmod.tools import model_extract_retrieval
 
     seen = {}
-    dataset = _dataset()
     monkeypatch.setenv("SHARPMOD_HRRR_BACKEND", "grib")
 
-    class FakeHerbie:
+    class FakeSource:
         grib = "https://example.invalid/hrrr.grib2"
-        SOURCES = {
-            "nomads": (
-                "https://nomads.ncep.noaa.gov/pub/data/nccf/com/hrrr/prod/"
-                "hrrr.20260714/conus/hrrr.t00z.wrfprsf00.grib2"
-            )
-        }
-
         def __init__(self, *args, **kwargs):
             pass
 
@@ -1240,12 +1104,9 @@ def test_retrieve_dataset_prefers_nomads_point_subset_when_coordinates_exist(
                 "end_byte": range(99, 699, 100),
             })
 
-        def xarray(self, search, **kwargs):
-            seen["xarray"] = search
-            return dataset
-
-    def fake_nomads(herbie, config, search, fields, lat, lon, **kwargs):
+    def fake_nomads(source, config, search, fields, lat, lon, **kwargs):
         seen["nomads"] = (config.key, search, fields, lat, lon, kwargs)
+        (tmp_path / "point.grib2").write_bytes(b"GRIBfixture7777")
         return tmp_path / "point.grib2", 2048, "https://nomads/query"
 
     monkeypatch.setattr(model_extract, "require_runtime_dependencies", lambda: None)
@@ -1258,17 +1119,17 @@ def test_retrieve_dataset_prefers_nomads_point_subset_when_coordinates_exist(
         model_extract_retrieval, "download_nomads_subset", fake_nomads
     )
     monkeypatch.setattr(
-        model_extract, "download_herbie_subset",
+        model_extract, "download_indexed_subset",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("range transport must not run after NOMADS succeeds")
         ),
     )
-    monkeypatch.setitem(sys.modules, "herbie", SimpleNamespace(Herbie=FakeHerbie))
+    monkeypatch.setattr(model_extract, "NwpSource", FakeSource)
     monkeypatch.setattr(
         model_extract, "_inventory_has_surface_contract", lambda _value: True
     )
 
-    returned, herbie = model_extract._retrieve_dataset(
+    returned, source = model_extract._retrieve_dataset(
         model_extract.get_config("hrrr"),
         datetime(2026, 7, 14, 0, tzinfo=timezone.utc),
         0,
@@ -1277,19 +1138,17 @@ def test_retrieve_dataset_prefers_nomads_point_subset_when_coordinates_exist(
         lon=-97.0,
     )
 
-    assert returned is dataset
+    assert isinstance(returned, model_extract._LocalGribDataset)
     assert seen["nomads"][3:5] == (35.0, -97.0)
-    assert herbie._sharpmod_transport == "nomads-subregion"
-    assert herbie._sharpmod_source_url == "https://nomads/query"
+    assert source._sharpmod_transport == "nomads-subregion"
+    assert source._sharpmod_source_url == "https://nomads/query"
 
 
 def test_small_indexed_subset_prefers_ranges_over_nomads(tmp_path, monkeypatch):
-    dataset = _dataset()
     seen = {"ranges": 0, "nomads": 0}
 
-    class FakeHerbie:
+    class FakeSource:
         grib = "https://example.invalid/rap.grib2"
-        SOURCES = {}
 
         def __init__(self, *args, **kwargs):
             pass
@@ -1302,9 +1161,6 @@ def test_small_indexed_subset_prefers_ranges_over_nomads(tmp_path, monkeypatch):
                 "start_byte": range(0, 600, 100),
                 "end_byte": range(99, 699, 100),
             })
-
-        def xarray(self, search, **kwargs):
-            return dataset
 
     monkeypatch.setattr(model_extract, "require_runtime_dependencies", lambda: None)
     monkeypatch.setattr(model_extract, "nomads_supported", lambda _cfg: True)
@@ -1315,19 +1171,19 @@ def test_small_indexed_subset_prefers_ranges_over_nomads(tmp_path, monkeypatch):
             "nomads", seen["nomads"] + 1
         ),
     )
-    monkeypatch.setattr(model_extract, "select_herbie_provider", lambda _h: None)
 
     def fake_ranges(*args, **kwargs):
         seen["ranges"] += 1
+        (tmp_path / "subset.grib2").write_bytes(b"GRIBfixture7777")
         return tmp_path / "subset.grib2", 600
 
-    monkeypatch.setattr(model_extract, "download_herbie_subset", fake_ranges)
-    monkeypatch.setitem(sys.modules, "herbie", SimpleNamespace(Herbie=FakeHerbie))
+    monkeypatch.setattr(model_extract, "download_indexed_subset", fake_ranges)
+    monkeypatch.setattr(model_extract, "NwpSource", FakeSource)
     monkeypatch.setattr(
         model_extract, "_inventory_has_surface_contract", lambda _value: True
     )
 
-    _returned, herbie = model_extract._retrieve_dataset(
+    _returned, source = model_extract._retrieve_dataset(
         model_extract.get_config("rap"),
         datetime(2026, 7, 14, 0, tzinfo=timezone.utc),
         0,
@@ -1337,16 +1193,14 @@ def test_small_indexed_subset_prefers_ranges_over_nomads(tmp_path, monkeypatch):
     )
 
     assert seen == {"ranges": 1, "nomads": 0}
-    assert herbie._sharpmod_transport == "optimized-ranges"
+    assert source._sharpmod_transport == "optimized-ranges"
 
 
 def test_point_backend_grib_mode_bypasses_nomads(tmp_path, monkeypatch):
-    dataset = _dataset()
     seen = {"ranges": 0, "nomads": 0}
 
-    class FakeHerbie:
+    class FakeSource:
         grib = "https://example.invalid/rap.grib2"
-        SOURCES = {}
 
         def __init__(self, *args, **kwargs):
             pass
@@ -1360,29 +1214,26 @@ def test_point_backend_grib_mode_bypasses_nomads(tmp_path, monkeypatch):
                 "end_byte": range(99, 699, 100),
             })
 
-        def xarray(self, search, **kwargs):
-            return dataset
-
     def fake_nomads(*args, **kwargs):
         seen["nomads"] += 1
         raise AssertionError("NOMADS must be disabled in grib mode")
 
     def fake_ranges(*args, **kwargs):
         seen["ranges"] += 1
+        (tmp_path / "subset.grib2").write_bytes(b"GRIBfixture7777")
         return tmp_path / "subset.grib2", 600
 
     monkeypatch.setenv("SHARPMOD_POINT_BACKENDS", "grib")
     monkeypatch.setattr(model_extract, "require_runtime_dependencies", lambda: None)
     monkeypatch.setattr(model_extract, "nomads_supported", lambda _cfg: True)
     monkeypatch.setattr(model_extract, "download_nomads_subset", fake_nomads)
-    monkeypatch.setattr(model_extract, "select_herbie_provider", lambda _h: None)
-    monkeypatch.setattr(model_extract, "download_herbie_subset", fake_ranges)
-    monkeypatch.setitem(sys.modules, "herbie", SimpleNamespace(Herbie=FakeHerbie))
+    monkeypatch.setattr(model_extract, "download_indexed_subset", fake_ranges)
+    monkeypatch.setattr(model_extract, "NwpSource", FakeSource)
     monkeypatch.setattr(
         model_extract, "_inventory_has_surface_contract", lambda _value: True
     )
 
-    returned, herbie = model_extract._retrieve_dataset(
+    returned, source = model_extract._retrieve_dataset(
         model_extract.get_config("rap"),
         datetime(2026, 7, 14, 0, tzinfo=timezone.utc),
         0,
@@ -1391,9 +1242,9 @@ def test_point_backend_grib_mode_bypasses_nomads(tmp_path, monkeypatch):
         lon=-97.0,
     )
 
-    assert returned is dataset
+    assert isinstance(returned, model_extract._LocalGribDataset)
     assert seen == {"ranges": 1, "nomads": 0}
-    assert herbie._sharpmod_transport == "optimized-ranges"
+    assert source._sharpmod_transport == "optimized-ranges"
 
 
 def test_hrrr_f000_uses_zarr_before_loading_grib_runtime(tmp_path, monkeypatch):
@@ -1439,9 +1290,9 @@ def test_hrrr_f000_uses_zarr_before_loading_grib_runtime(tmp_path, monkeypatch):
 
 
 def test_runtime_preflight_loads_only_the_native_eccodes_boundary(monkeypatch):
-    """Slow Herbie/xarray imports must remain on the background worker."""
+    """Slow cfgrib/xarray imports must remain on the background worker."""
     real_import = builtins.__import__
-    forbidden = {"cfgrib", "herbie", "xarray"}
+    forbidden = {"cfgrib", "xarray"}
 
     def _guarded_import(name, *args, **kwargs):
         if name.split(".", 1)[0] in forbidden:
@@ -1488,10 +1339,10 @@ def test_runtime_preflight_uses_bundled_windows_dll_without_helper_wheel(
     model_extract.require_runtime_dependencies()
 
 
-def test_probe_preflights_runtime_before_importing_herbie(monkeypatch):
+def test_probe_preflights_runtime_before_locating_grib(monkeypatch):
     events = []
 
-    class FakeHerbie:
+    class FakeSource:
         grib = "https://example.invalid/model.grib2"
 
         def __init__(self, *_args, **_kwargs):
@@ -1499,13 +1350,13 @@ def test_probe_preflights_runtime_before_importing_herbie(monkeypatch):
 
         @staticmethod
         def inventory():
-            return ["row"]
+            return {"search_this": ["row"]}
 
     monkeypatch.setattr(
         model_extract, "require_runtime_dependencies",
         lambda: events.append("runtime"),
     )
-    monkeypatch.setitem(sys.modules, "herbie", SimpleNamespace(Herbie=FakeHerbie))
+    monkeypatch.setattr(model_extract, "NwpSource", FakeSource)
 
     result = model_extract.probe(
         "hrrr", datetime(2026, 7, 14, 0, tzinfo=timezone.utc), fxx=0,
@@ -1526,7 +1377,7 @@ def test_availability_probe_http_proxy_bounds_requests_and_honors_cancel():
             return object()
 
     cancelled = False
-    proxy = model_extract._BoundedHerbieRequests(
+    proxy = model_extract._BoundedProbeRequests(
         Requests(),
         owner_thread=model_extract.threading.get_ident(),
         request_timeout=2.0,
@@ -1546,113 +1397,25 @@ def test_availability_probe_http_proxy_bounds_requests_and_honors_cancel():
     assert len(calls) == 1
 
 
-def test_probe_request_scope_bounds_owner_and_passes_through_other_threads():
-    calls = []
-
-    class Requests:
-        def head(self, url, **kwargs):
-            calls.append((model_extract.threading.get_ident(), url, kwargs))
-            return object()
-
-    delegate = Requests()
-    holder = SimpleNamespace(requests=delegate)
-    owner_thread = model_extract.threading.get_ident()
-    other_thread = {}
-
-    def concurrent_request():
-        other_thread["id"] = model_extract.threading.get_ident()
-        holder.requests.head(
-            "https://example.invalid/concurrent.grib2", timeout=30
-        )
-
-    with model_extract._bounded_herbie_probe_requests(
-        request_timeout=0.25,
-        deadline_seconds=30.0,
-        cancelled=None,
-        requests_holder=holder,
-    ):
-        worker = model_extract.threading.Thread(target=concurrent_request)
-        worker.start()
-        worker.join(timeout=1.0)
-        assert not worker.is_alive()
-        holder.requests.head(
-            "https://example.invalid/model.grib2", timeout=30
-        )
-
-    assert [call[1:] for call in calls if call[0] == owner_thread] == [(
-        "https://example.invalid/model.grib2",
-        {"timeout": 0.25},
-    )]
-    assert [call[1:] for call in calls if call[0] == other_thread["id"]] == [(
-        "https://example.invalid/concurrent.grib2",
-        {"timeout": 30},
-    )]
-    assert holder.requests is delegate
-
-
-def test_queued_probe_gets_its_full_network_budget(monkeypatch):
-    clock = [0.0]
-    calls = []
-
-    class QueuedLock:
-        def __enter__(self):
-            clock[0] += 20.0
-
-        def __exit__(self, *_):
-            pass
-
-    class Requests:
-        def head(self, _url, **kwargs):
-            calls.append(kwargs)
-            return object()
-
-    delegate = Requests()
-    holder = SimpleNamespace(requests=delegate)
-    monkeypatch.setattr(model_extract, "_HERBIE_PROBE_REQUEST_LOCK", QueuedLock())
-    monkeypatch.setattr("sharpmod.tools.model_extract_probe.time.monotonic", lambda: clock[0])
-    with model_extract._bounded_herbie_probe_requests(
-        request_timeout=2.0, deadline_seconds=8.0, cancelled=None,
-        requests_holder=holder,
-    ):
-        holder.requests.head("https://example.invalid/model.grib2")
-        assert calls == [{"timeout": 2.0}]
-        clock[0] += 9.0
-        with pytest.raises(TimeoutError):
-            holder.requests.head("https://example.invalid/model.grib2")
-    assert holder.requests is delegate
-
-
-def test_probe_forwards_bounds_to_scoped_herbie_requests(monkeypatch):
-    owner_thread = model_extract.threading.get_ident()
+def test_probe_forwards_bounds_to_native_budget(monkeypatch):
     events = []
-
-    class RequestScope:
-        def __init__(self, **kwargs):
-            self._kwargs = kwargs
-
-        def __enter__(self):
-            events.append((model_extract.threading.get_ident(), self._kwargs))
-
-        def __exit__(self, *_args):
-            return False
-
     monkeypatch.setattr(
-        model_extract, "_bounded_herbie_probe_requests", RequestScope
+        model_extract, "NwpProbeBudget", lambda *args: events.append(args)
     )
     monkeypatch.setattr(
         model_extract, "require_runtime_dependencies", lambda: None
     )
 
-    class FakeHerbie:
+    class FakeSource:
         def __init__(self, *_args, **_kwargs):
             self.grib = "https://example.invalid/model.grib2"
 
         @staticmethod
         def inventory():
-            return pd.DataFrame({"variable": ["TMP"]})
+            return {"search_this": [":TMP:850 mb:"]}
 
     monkeypatch.setattr(
-        model_extract, "_load_herbie_class", lambda: FakeHerbie
+        model_extract, "NwpSource", FakeSource
     )
 
     result = model_extract.probe(
@@ -1663,11 +1426,7 @@ def test_probe_forwards_bounds_to_scoped_herbie_requests(monkeypatch):
     )
 
     assert result["available"] is True
-    assert [event[1] for event in events if event[0] == owner_thread] == [{
-        "request_timeout": 0.25,
-        "deadline_seconds": 1.0,
-        "cancelled": None,
-    }]
+    assert events == [(0.25, 1.0)]
 
 
 def test_cancelled_probe_stops_before_loading_native_runtime(monkeypatch):

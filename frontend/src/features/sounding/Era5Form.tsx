@@ -1,13 +1,15 @@
+import { CrosshairIcon, MapPinIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useState, type ReactNode, type SyntheticEvent } from "react";
 import { Notice } from "../../components/Notice";
-import { Action, Toggle } from "../../ui/Controls";
+import { Action } from "../../ui/Controls";
 import { useSoundingStore } from "../../stores/soundingStore";
 import { useSelectedStation } from "../../stations/stationIndex";
 import { parseCoordinate } from "./ModelForm";
 import { SoundingErrorNotice } from "./SoundingErrorNotice";
 import { useOpenSounding } from "./soundingQueries";
 import { formatUtc, releaseTime, utcDate } from "./soundingTime";
-import { SourceDate, SourceSelect } from "./SourceFields";
+import { SourceDate, SourceSelect, StationDetails } from "./SourceFields";
+import panel from "./SourcePanel.module.css";
 import styles from "./Sounding.module.css";
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
@@ -50,24 +52,37 @@ export function Era5Form(): ReactNode {
 
   return (
     <form className={styles.form} onSubmit={submit} aria-label="ERA5 sounding">
-      <p className={styles.hint}>Global reanalysis on a 0.25° grid, hourly from 1940. Recent data usually arrives about five days late.</p>
-      <SourceDate value={inputs.date} min="1940-01-01" max={maxDate} onChange={(date) => { edit({ date }); }} />
-      <SourceSelect label="Analysis hour (UTC)" value={hour} options={availableHours.map((item) => ({ value: item, label: `${String(item).padStart(2, "0")}Z` }))} onChange={(nextHour) => { edit({ hour: nextHour }); }} />
-      <Toggle label={station === null ? "Use selected station" : `At station ${station.id}`} checked={atStation} disabled={station === null} onChange={(atStation) => { edit({ atStation }); }} />
-      {atStation ? null : (
+      <fieldset className={panel.locationMode} aria-label="ERA5 location">
+        <label>
+          <input type="radio" name="location" value="station" checked={atStation} disabled={station === null}
+            onChange={() => { edit({ atStation: true }); }} />
+          <MapPinIcon className="icon-sm" aria-hidden="true" />Station
+        </label>
+        <label>
+          <input type="radio" name="location" value="coordinates" checked={!atStation}
+            onChange={() => { edit({ atStation: false }); }} />
+          <CrosshairIcon className="icon-sm" aria-hidden="true" />Coordinates
+        </label>
+      </fieldset>
+      {atStation ? (
+        <div className={panel.station}>
+          <span className={panel.stationInfo}><StationDetails station={station} /></span>
+          <span className={panel.stationCode}>{station.id}</span>
+        </div>
+      ) : (
         <div className={styles.pair}>
           <label className={styles.field} htmlFor={ids.lat}>
             Latitude
             <input id={ids.lat} className={styles.input} inputMode="decimal" aria-label="Latitude, degrees north"
               aria-invalid={latInvalid} aria-describedby={latInvalid ? `${ids.lat}-error` : undefined}
-              placeholder="Latitude" value={inputs.latitude} onChange={(event) => { edit({ latitude: event.target.value }); }}
+              placeholder="−90 to 90" value={inputs.latitude} onChange={(event) => { edit({ latitude: event.target.value }); }}
               onBlur={() => { setTouched((state) => ({ ...state, lat: true })); }} />
           </label>
           <label className={styles.field} htmlFor={ids.lon}>
             Longitude
             <input id={ids.lon} className={styles.input} inputMode="decimal" aria-label="Longitude, degrees east"
               aria-invalid={lonInvalid} aria-describedby={lonInvalid ? `${ids.lon}-error` : undefined}
-              placeholder="Longitude" value={inputs.longitude} onChange={(event) => { edit({ longitude: event.target.value }); }}
+              placeholder="−180 to 180" value={inputs.longitude} onChange={(event) => { edit({ longitude: event.target.value }); }}
               onBlur={() => { setTouched((state) => ({ ...state, lon: true })); }} />
           </label>
         </div>
@@ -78,13 +93,20 @@ export function Era5Form(): ReactNode {
           {!lonInvalid ? null : <div id={`${ids.lon}-error`}><dt>Longitude</dt><dd>−180° to 180°</dd></div>}
         </dl>
       </Notice>}
-      {atStation ? null : <p className={styles.hint}>Negative = south / west</p>}
+      {atStation ? null : <p className={styles.hint}>Use negative values for south and west.</p>}
+      <div className={styles.settings}>
+        <SourceDate value={inputs.date} min="1940-01-01" max={maxDate} onChange={(date) => { edit({ date }); }} />
+        <SourceSelect label="Analysis hour (UTC)" inlineLabel="Analysis hour (UTC)" value={hour} popup="grid"
+          options={availableHours.map((item) => ({ value: item, label: `${String(item).padStart(2, "0")}Z` }))}
+          onChange={(nextHour) => { edit({ hour: nextHour }); }} />
+      </div>
+      <p className={styles.hint}>Hourly global data since 1940 on a 0.25° grid. Recent data usually lags by five days.</p>
       <p className={styles.hint}>Uses your backend’s Copernicus CDS profile. <a href="https://cds.climate.copernicus.eu/how-to-api" target="_blank" rel="noreferrer">CDS setup</a></p>
       <div className={styles.actions}>
         <Action tone="accent" disabled={!valid || open.isPending} onClick={() => { submit(); }} data-testid="open-era5">Open sounding</Action>
         {pendingRequest === null ? null : <span className={styles.busy} role="status">{`Retrieving ERA5 ${formatUtc(pendingRequest.time)}`}</span>}
       </div>
-      {open.isPending ? <p className={styles.hint}>Copernicus queues requests; a download can take several minutes.</p> : null}
+      {open.isPending ? <p className={styles.hint}>Copernicus queues requests. A download can take several minutes.</p> : null}
       {open.isError ? <SoundingErrorNotice error={open.error} operation="open_sounding" onRetry={() => { submit(); }} busy={open.isPending} testId="era5-error" /> : null}
     </form>
   );

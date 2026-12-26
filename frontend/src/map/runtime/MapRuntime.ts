@@ -10,7 +10,7 @@ import type { Station } from "../../types/contracts";
 import { documentTokenReader, readCameraDurationMs, readCanvasTokens, type CanvasTokens } from "../canvasTokens";
 import { applyBasemapLabels, prepareBasemap } from "../basemap/basemapLayers";
 import { basemapStyle } from "../basemap/basemapStyle";
-import { clearRemovedSpotterHover, useHoverStore } from "../hover/hoverStore";
+import { clearRemovedMarker, useHoverStore } from "../hover/hoverStore";
 import { LAYER_REGISTRY } from "../layers/descriptors";
 import { applyStyleLayers, type SceneData } from "../layers/registry";
 import { useMapNoticeStore } from "../notices/mapNoticeStore";
@@ -100,8 +100,8 @@ export class MapRuntime implements RuntimeEventTarget {
   setScene(patch: Partial<SceneData>): void {
     if (this.disposed || this.scene === null) return;
     const changed = this.scene.setData(patch);
-    if (changed.includes("spotterPositions") && patch.spotterPositions !== undefined) {
-      clearRemovedSpotterHover(this.panel, patch.spotterPositions);
+    if (changed.some((key) => key === "spotterPositions" || key === "surfacePlots" || key === "reports")) {
+      clearRemovedMarker(this.panel, patch);
     }
     if (changed.some((key) => key === "places" || key === "radarSites" || key === "surfacePlots" || key === "contours" || key === "selectedRadarSite")) {
       this.redraw();

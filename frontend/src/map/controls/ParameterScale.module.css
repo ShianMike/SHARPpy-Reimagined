@@ -13,6 +13,7 @@
   gap: var(--space-3);
   width: var(--control-h-sm);
   min-height: 0;
+  container: map-scale / size;
   pointer-events: none;
   transition: top var(--motion-base) var(--ease-travel), bottom var(--motion-base) var(--ease-travel), height var(--motion-base) var(--ease-travel);
 }
@@ -30,3 +31,14 @@
 .panel .visibility[data-size="sm"]:not(:hover, :focus-visible) > svg { opacity: var(--glass-icon-opacity); }
 .panel .visibility:hover:not(:disabled) { background: var(--fill-hover); color: var(--accent-bright); }
 .visibility > svg { width: var(--icon-size-sm); height: var(--icon-size-sm); }
+
+/* An expanded selection can leave only a short strip above the timeline. */
+@container map-scale (height < 10rem) {
+  .panel > figure li:not(:first-child, :last-child) { display: none; }
+}
+@container map-scale (height < 5rem) {
+  .panel > figure { display: none; }
+}
+@container map-scale (height < 2.25rem) {
+  .panel > .controls { display: none; }
+}

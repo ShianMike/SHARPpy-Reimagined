@@ -42,7 +42,7 @@ def test_missing_windowed_streams_are_ignored(monkeypatch):
         stdout=object(), stderr=object()) == ()
 
 
-def test_cp1252_stream_can_write_herbie_status_glyph_after_configuration(
+def test_cp1252_stream_can_write_unicode_status_glyph_after_configuration(
         monkeypatch):
     stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
     stderr = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")

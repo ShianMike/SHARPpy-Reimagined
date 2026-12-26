@@ -1,17 +1,16 @@
-import { ArrowUpRightIcon, CaretDownIcon, FileArrowUpIcon, ClockCounterClockwiseIcon, StackIcon, MapTrifoldIcon, CellTowerIcon, ScanIcon, StarIcon } from "@phosphor-icons/react";
+import { ArrowRightIcon, CaretDownIcon, FileArrowUpIcon, ClockCounterClockwiseIcon, StackIcon, MapTrifoldIcon, CellTowerIcon, ScanIcon, StarIcon } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { version } from "../../../package.json";
-import { cx } from "../../lib/cx";
 import { useMapCatalog } from "../../map/mapQueries";
 import { productOf } from "../../map/panelField";
 import { useStationCatalog } from "../../stations/stationQueries";
 import { useAppStore, type WorkspaceId } from "../../stores/appStore";
 import { useLogStore } from "../../stores/logStore";
 import { panelProduct, useMapStore } from "../../stores/mapStore";
-import { useSoundingStore, type SoundingSource } from "../../stores/soundingStore";
+import { LIVE_HISTORY_MINUTES } from "../../stores/liveTrackingStore";
+import { useActiveSounding, useSoundingStore, type SoundingSource } from "../../stores/soundingStore";
 import { Action } from "../../ui/Controls";
-import actionStyles from "../../ui/Controls.module.css";
-import { BrandMark } from "../../ui/BrandMark";
+import { BrandLink } from "../../ui/BrandMark";
 import { useForecast } from "../forecast/useForecast";
 import { compactUtc, forecastLabel, formatUtc } from "../sounding/soundingTime";
 import { HealthIndicator } from "../toolbar/HealthIndicator";
@@ -37,50 +36,91 @@ export function OperationsWorkspace(): ReactNode {
   const chosen = useMapStore((state) => panelProduct(state, panel));
   const product = productOf(catalog.data, chosen, panel);
   const entries = useLogStore((state) => state.entries);
+  const live = useMapStore((state) => state.livePanels[panel]);
+  const active = useActiveSounding();
   const openSoundings = useSoundingStore((state) => state.open.length);
   const errors = entries.filter((entry) => entry.level === "error").length;
   const navigate = (id: WorkspaceId): void => { useAppStore.getState().setActiveWorkspace(id); };
   return <div className={styles.page}>
     <header className={styles.heading}>
       <div className={styles.identity}>
-        <BrandMark className={styles.brandMark} />
-        <div className={styles.title}>
-          <h1>SHARPpy Reimagined</h1>
-          <span className={styles.version} title="Current app version">v{version}</span>
-        </div>
+        <BrandLink markClassName={styles.brandMark}>
+          <div className={styles.title}>
+            <h1>SHARPpy Reimagined</h1>
+            <span className={styles.version} title="Current app version">v{version}</span>
+          </div>
+        </BrandLink>
       </div>
       <HealthIndicator />
     </header>
-    <div className={styles.briefings}>
+    <div className={styles.desk}>
       <OutlookBriefing />
-    </div>
-    <div className={styles.workflows}>
-      <section className={styles.workflow} aria-labelledby="continue-title">
-        <header className={styles.workflowHeading}><MapTrifoldIcon className="icon" aria-hidden="true" /><h2 id="continue-title">Model Viewer</h2><span>Panel {String(panel + 1)}</span></header>
-        {context === null ? <div className={styles.forecastCopy}>{forecast.status === "error"
-          ? <SoundingErrorNotice error={forecast.error} operation="get_model_catalog" onRetry={forecast.retry} busy={forecast.retrying} testId="overview-model-error" />
-          : <><h3>{forecast.status === "loading" ? "Preparing your forecast…" : "Forecast unavailable"}</h3><p>{forecast.status === "empty" ? "No forecast models are available." : "Loading models and parameters."}</p></>}</div> : <>
-          <div className={styles.forecastCopy}><h3>{context.model.label} <span>{forecastLabel(context.hour)}</span></h3><p>{context.fieldsAvailable ? product?.label ?? "Model guidance" : context.model.soundingsAvailable ? "Point soundings available for this model" : "Maps only"}</p></div>
-          <dl className={styles.facts}>
-            <div><dt>Valid · UTC</dt><dd><time dateTime={context.validTime} title={formatUtc(context.validTime)}>{compactUtc(context.validTime)}</time></dd></div>
-            <div><dt>Run · UTC</dt><dd><time dateTime={context.run} title={formatUtc(context.run)}>{compactUtc(context.run)}</time></dd></div>
-          </dl>
-        </>}
-        <div className={styles.workflowFooter}><Action tone="accent" onClick={() => { navigate("map"); }}>Open Model Viewer <ArrowUpRightIcon className="icon-sm" aria-hidden="true" /></Action></div>
-      </section>
-      <section className={styles.workflow} aria-labelledby="live-start-title">
-        <header className={styles.workflowHeading}><ScanIcon className="icon" aria-hidden="true" /><h2 id="live-start-title">Live Tracking</h2></header>
-        <ul className={styles.liveFeatures}>
-          <li><strong>Follow the weather as it unfolds.</strong><p>Radar, satellite, surface observations, warnings and storm reports.</p></li>
-          <li><p>Inspect Correlation Coefficient and Enhanced Echo Tops, or replay the past hour.</p></li>
-        </ul>
-        <div className={styles.workflowFooter}><Action onClick={() => { navigate("live"); }}>Open Live Tracking <ArrowUpRightIcon className="icon-sm" aria-hidden="true" /></Action></div>
-      </section>
-      <section className={styles.workflow} aria-labelledby="sounding-start-title">
-        <header className={styles.workflowHeading}><CellTowerIcon className="icon" aria-hidden="true" /><h2 id="sounding-start-title">Soundings</h2>{openSoundings > 0 ? <span>{String(openSoundings)} open</span> : null}</header>
-        <div className={styles.sources}>{SOURCES.map(({ source, label, hint, icon: Icon }) => <Action key={source} className={styles.source} aria-label={label} title={hint} onClick={() => { useSoundingStore.getState().setSource(source); navigate("sounding"); }}><Icon className="icon-sm" aria-hidden="true" /><strong>{label}</strong><ArrowUpRightIcon className="icon-sm" aria-hidden="true" /></Action>)}</div>
-        {openSoundings > 0 ? <div className={styles.workflowFooter}><Action onClick={() => { navigate("sounding"); }}>Resume sounding <ArrowUpRightIcon className="icon-sm" aria-hidden="true" /></Action></div> : <p className={styles.soundingHint}>Severe & Winter · Inspect, edit and export</p>}
-      </section>
+      <div className={styles.workflows}>
+        <section className={styles.workflow} aria-label="Model Viewer">
+          <h2>
+            <button type="button" className={styles.launch} aria-label="Open Model Viewer" onClick={() => { navigate("map"); }}>
+              <MapTrifoldIcon className="icon" aria-hidden="true" />Model Viewer
+              <ArrowRightIcon className="icon" aria-hidden="true" />
+            </button>
+          </h2>
+          {context === null ? <div className={styles.forecastCopy}>{forecast.status === "error"
+            ? <SoundingErrorNotice error={forecast.error} operation="get_model_catalog" onRetry={forecast.retry} busy={forecast.retrying} testId="overview-model-error" />
+            : <p>{forecast.status === "loading" ? "Loading models and parameters…" : "No forecast models are available."}</p>}</div> : (
+            <div className={styles.forecastCopy}>
+              <div className={styles.line}>
+                <h3>{context.model.label} <span>{forecastLabel(context.hour)}</span></h3>
+                <small>Panel {String(panel + 1)}</small>
+              </div>
+              <p>{context.fieldsAvailable ? product?.label ?? "Model guidance" : context.model.soundingsAvailable ? "Point soundings available for this model" : "Maps only"}</p>
+              <dl className={styles.facts}>
+                <div><dt>Run</dt><dd><time dateTime={context.run} title={formatUtc(context.run)}>{compactUtc(context.run)}</time></dd></div>
+                <div><dt>Valid</dt><dd><time dateTime={context.validTime} title={formatUtc(context.validTime)}>{compactUtc(context.validTime)}</time></dd></div>
+              </dl>
+            </div>
+          )}
+        </section>
+        <section className={styles.workflow} aria-label="Live Tracking">
+          <h2>
+            <button type="button" className={styles.launch} aria-label="Open Live Tracking" onClick={() => { navigate("live"); }}>
+              <ScanIcon className="icon" aria-hidden="true" />Live Tracking
+              <ArrowRightIcon className="icon" aria-hidden="true" />
+            </button>
+          </h2>
+          <div className={styles.live}>
+            <div className={styles.line}>
+              <strong>{!live?.layers.radar.visible ? "Radar off" : live.radarScope === "site" ? live.radarSite ?? "Site radar" : "Radar mosaic"}</strong>
+              <small>{LIVE_HISTORY_MINUTES} min replay</small>
+            </div>
+            <p>Satellite, surface observations, warnings and storm reports</p>
+            <details>
+              <summary>Site radar products <CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
+              <p>Available products vary by site and include Correlation Coefficient and Enhanced Echo Tops.</p>
+            </details>
+          </div>
+        </section>
+        <section className={styles.workflow} aria-labelledby="sounding-start-title">
+          <div className={styles.soundingHeading}>
+            <CellTowerIcon className="icon" aria-hidden="true" />
+            <h2 id="sounding-start-title">Soundings</h2>
+            {openSoundings > 0 ? <small>{String(openSoundings)} open</small> : null}
+          </div>
+          {active === null ? null : (
+            <button type="button" className={styles.resume} aria-label="Resume sounding" aria-description={active.title}
+              onClick={() => { navigate("sounding"); }}>
+              <span>Resume</span><strong title={active.title}>{active.title}</strong>
+              <ArrowRightIcon className="icon-sm" aria-hidden="true" />
+            </button>
+          )}
+          <div className={styles.sources}>
+            {SOURCES.map(({ source, label, hint, icon: Icon }) => (
+              <button type="button" key={source} className={styles.source} title={hint}
+                onClick={() => { useSoundingStore.getState().setSource(source); navigate("sounding"); }}>
+                <Icon className="icon" aria-hidden="true" />{label}
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
     </div>
     <div className={styles.diagnostics}>
       {context === null ? null : <details className={styles.disclosure} data-motion="details" onToggle={(event) => { setProvidersOpen(event.currentTarget.open); }}>
@@ -98,7 +138,7 @@ export function OperationsWorkspace(): ReactNode {
     <footer className={styles.footer}>
       <div className={styles.repoPrompt}>
         <p>Support SHARPpy Reimagined with a star on GitHub.</p>
-        <a className={cx(actionStyles.action, styles.repoLink)} href="https://github.com/ShianMike/SHARPpy-Reimagined" target="_blank" rel="noopener noreferrer">
+        <a className={styles.repoLink} href="https://github.com/ShianMike/SHARPpy-Reimagined" target="_blank" rel="noopener noreferrer">
           <StarIcon className="icon-sm" aria-hidden="true" /> Star the Repo
         </a>
       </div>

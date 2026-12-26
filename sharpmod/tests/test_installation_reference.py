@@ -177,14 +177,3 @@ def test_every_referenced_file_exists(contributing_text):
     for relative in sorted(named):
         assert (ROOT / relative).exists(), (
             "CONTRIBUTING.md points at %s, which does not exist" % relative)
-
-
-def test_the_upstream_patch_convention_matches_the_module(contributing_text):
-    """The documented contract has to be the one the module actually offers."""
-    from sharpmod import upstream_patches
-
-    assert "upstream_patches.py" in contributing_text
-    assert upstream_patches.HERBIE_SOURCE_FALLBACK_ISSUE.startswith("https://")
-    assert upstream_patches.HERBIE_SOURCE_FALLBACK_PR.startswith("https://")
-    # The self-retiring promise is the load-bearing part of the convention.
-    assert upstream_patches.apply_herbie_source_fallback(None) is False

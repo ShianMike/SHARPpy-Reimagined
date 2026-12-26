@@ -82,8 +82,10 @@ it("hides Point controls only in Live Tracking and returns focus to Layers after
   expect(screen.getByRole("heading", { name: "Layers" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Show point details" })).toBeNull();
   act(() => { useAppStore.getState().selectStation("72357"); });
-  expect(screen.getByRole("heading", { name: "Point" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Norman/Max Westheimer A, OK, USA" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Point" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Close map details" }));
+  expect(useAppStore.getState().selectedStationId).toBe("72357");
   expect(document.activeElement).toBe(layers);
   fireEvent.click(screen.getByRole("button", { name: "Model Viewer" }));
   expect(screen.getByRole("button", { name: "Point details" })).toBeTruthy();

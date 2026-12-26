@@ -1,8 +1,8 @@
 // A sounding file from disk (SPC text, BUFKIT, UWyo text, sharpmod .npz, and
 // the other formats sharpmod's decoders read). The file is read here and sent
 // to the backend, which decides whether it is a sounding.
-import { useRef, useState, type ReactNode } from "react";
-import { FileArrowUpIcon } from "@phosphor-icons/react";
+import { useId, useRef, useState, type ReactNode } from "react";
+import { CaretRightIcon, FileArrowUpIcon, FileTextIcon, FolderOpenIcon } from "@phosphor-icons/react";
 import { Notice } from "../../components/Notice";
 import { Action } from "../../ui/Controls";
 import { SoundingErrorNotice } from "./SoundingErrorNotice";
@@ -10,6 +10,7 @@ import { useOpenSounding } from "./soundingQueries";
 import { SourceSelect } from "./SourceFields";
 import { WrfForm } from "./WrfForm";
 import styles from "./Sounding.module.css";
+import panel from "./SourcePanel.module.css";
 
 /** The bridge accepts 5 MiB; anything larger is refused before it is read. */
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -35,7 +36,7 @@ export function fileToBase64(file: Blob): Promise<string> {
 export function FileForm(): ReactNode {
   const [format, setFormat] = useState("profile");
   return <div className={styles.form}>
-    <SourceSelect label="Import format" value={format} options={[
+    <SourceSelect label="Import format" inlineLabel="Format" value={format} options={[
       { value: "profile", label: "Point sounding" }, { value: "wrf", label: "Raw WRF dataset" },
     ]} onChange={setFormat} />
     {format === "wrf" ? <WrfForm /> : <ProfileFileForm />}
@@ -44,6 +45,7 @@ export function FileForm(): ReactNode {
 
 function ProfileFileForm(): ReactNode {
   const input = useRef<HTMLInputElement>(null);
+  const fileDetails = useId();
   const [file, setFile] = useState<File | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
@@ -72,42 +74,40 @@ function ProfileFileForm(): ReactNode {
       input.current.click();
     }
   };
+  const browseLabel = file === null ? "Browse files" : "Change file";
+  const FileIcon = file === null ? FolderOpenIcon : FileTextIcon;
   return (
     <div className={styles.form}>
-      <div className={styles.fileField}>
-        <FileArrowUpIcon aria-hidden="true" />
-        <strong>{file === null ? "Import a sounding" : file.name}</strong>
-        <span className={styles.hint}>{file === null ? "Files up to 5 MiB" : `${(file.size / 1024).toFixed(1)} KiB`}</span>
-        <Action onClick={chooseFile}>{file === null ? "Browse files" : "Change file"}</Action>
-        <input
-          ref={input}
-          hidden
-          type="file"
-          aria-label="File"
-          onChange={(event) => {
-            setFile(event.target.files?.[0] ?? null);
-            setProblem(null);
-            // A new file makes the last failure's notice stale.
-            if (open.isError) {
-              open.reset();
-            }
-          }}
-        />
-      </div>
-      <p className={styles.hint}>NPZ, SPC, BUFKIT, PECAN or UWyo.</p>
-      <div className={styles.actions}>
-        <Action
-          tone="accent"
-          disabled={file === null || open.isPending || reading}
-          onClick={() => {
-            void submit();
-          }}
-          data-testid="open-file"
-        >
-          Open sounding
-        </Action>
-        {(reading || open.isPending) && file !== null ? <span className={styles.busy} data-motion="fade" role="status">{`Reading ${file.name}`}</span> : null}
-      </div>
+      <button type="button" className={panel.browse} aria-label={browseLabel} aria-describedby={`${fileDetails} ${fileDetails}-detail`}
+        onClick={chooseFile} disabled={reading || open.isPending}>
+        <FileIcon className="icon" aria-hidden="true" />
+        <span className={panel.fileInfo}>
+          {file === null ? <>
+            <span className={panel.fileTitle}>
+              <strong>{browseLabel}</strong>
+              <small id={fileDetails}>5 MiB max</small>
+            </span>
+            <span id={`${fileDetails}-detail`}>NPZ, SPC, BUFKIT, PECAN or UWyo</span>
+          </> : <>
+            <strong id={fileDetails}>{file.name}</strong>
+            <span><span id={`${fileDetails}-detail`}>{(file.size / 1024).toFixed(1)} KiB</span> · <span className={panel.changeFile}>{browseLabel}</span></span>
+          </>}
+        </span>
+        <CaretRightIcon className="icon-sm" aria-hidden="true" />
+      </button>
+      <input ref={input} hidden type="file" aria-label="File" onChange={(event) => {
+        setFile(event.target.files?.[0] ?? null);
+        setProblem(null);
+        if (open.isError) open.reset();
+      }} />
+      {file === null ? null : (
+        <div className={styles.actions}>
+          <Action tone="accent" disabled={open.isPending || reading} onClick={() => { void submit(); }} data-testid="open-file">
+            Open sounding
+          </Action>
+          {reading || open.isPending ? <span className={styles.busy} data-motion="fade" role="status">{`Reading ${file.name}`}</span> : null}
+        </div>
+      )}
       {problem === null ? null : <Notice tone="warning" role="alert" icon={FileArrowUpIcon} title={file?.size === 0 ? "File is empty" : file !== null && file.size > MAX_FILE_BYTES ? "File is too large" : "File could not be read"}
         message={problem} actions={<Action onClick={chooseFile}>Choose another file</Action>} />}
       {open.isError ? (

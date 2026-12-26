@@ -77,14 +77,12 @@ jobs:
 
       - name: Install test dependencies
         run: |
-          extras=dev,render
+          extras=dev,render,quality
           if [[ "$NATIVE" == true ]]; then extras+=,era5,wrf,rust-build; fi
-          if [[ "$AUDIT" == true ]]; then extras+=,quality; fi
-          python -m pip install --no-compile -c constraints/release.txt -e ".[$extras]" ruff==0.17.6
+          python -m pip install --no-compile -c constraints/release.txt -e ".[$extras]"
           python scripts/install_sharppy_compat.py --sharppy-only
         env:
           NATIVE: ${{ steps.changes.outputs.native }}
-          AUDIT: ${{ steps.changes.outputs.dependencies }}
 
       - name: Check release workflow permissions and pinned actions
         if: inputs.live_providers != true
@@ -166,7 +164,20 @@ jobs:
 
       - name: Audit changed Python dependencies
         if: steps.changes.outputs.dependencies == 'true' && inputs.live_providers != true
-        run: python -m pip_audit --skip-editable
+        run: |
+          options=(--skip-editable)
+          # Pillow 13.1.0 is not published yet. The affected ImageMath module
+          # is unused and excluded from the desktop bundles. Expire at either bump.
+          if grep -Fxq '__version__ = "3.12.0"' sharpmod/_version.py &&
+             python -m pip show Pillow | grep -Fx 'Version: 13.0.0'; then
+            if git grep -inE 'imagemath' -- '*.py' '*.pyi'; then
+              echo "::error::Remove the Pillow audit exception before using ImageMath."
+              exit 1
+            fi
+            echo "::warning::Pillow 13.0.0 on SHARPpy 3.12.0 only — GHSA-rr9w-vmjp-9cg9 (unused ImageMath)."
+            options+=(--ignore-vuln CVE-2026-137940)
+          fi
+          python -m pip_audit "${options[@]}"
 
       - name: Probe current public providers
         if: inputs.live_providers == true

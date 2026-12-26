@@ -287,7 +287,8 @@ export class StationScene {
     this.renderedLayers = rendered;
     const pickable = rendered.filter((layer) => layer.props.visible && layer.props.pickable);
     const isPickable = (id: string): boolean => pickable.some((layer) => layer.id === id);
-    this.hasComplexPickableLayer = pickable.some((layer) => !["stations", "station-labels", "radar-site-labels"].includes(layer.id));
+    // Reports, observations and alerts are click-only. Only outlook fills need area hover picks.
+    this.hasComplexPickableLayer = pickable.some((layer) => /^(spc|wpc)-.*-fill$/u.test(layer.id));
     this.stationLabelsVisible = rendered.some((layer) => layer.id === "station-labels" && layer.props.visible);
     this.stationsPickable = this.stations.length > 0 && (isPickable("stations") || isPickable("station-labels"));
     this.radarLabelsPickable = this.radarSiteLabels.length > 0 && isPickable("radar-site-labels");

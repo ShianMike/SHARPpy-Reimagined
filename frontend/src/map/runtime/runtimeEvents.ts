@@ -87,7 +87,7 @@ export function wireMapEvents(map: MapLibreMap, target: RuntimeEventTarget): voi
     }),
     dragStart: live(() => {
       target.dragging = true;
-      useHoverStore.getState().clear();
+      useHoverStore.getState().clear(true);
     }),
     dragEnd: live(() => {
       target.dragging = false;
@@ -125,7 +125,7 @@ export function createPanelOverlay(tokens: CanvasTokens, pixelRatio: number, tar
         if (info.x < 0 || info.y < 0) { useHoverStore.getState().clear(true); return; }
         hoverFromPick(normalizeOverlayPick(target.map, info), target.panel, origin.current());
       }),
-      onClick: live((info) => { clickFromPick(normalizeOverlayPick(target.map, info), target.panel, origin.current()); }),
+      onClick: live((info) => { clickFromPick(normalizeOverlayPick(target.map, info), target.panel); }),
       onAfterRender: live(() => {
         target.overlayReady = true;
         target.watch.afterRender();
@@ -143,7 +143,7 @@ export function createPanelOverlay(tokens: CanvasTokens, pixelRatio: number, tar
   if (target.map !== undefined && target.map !== null) {
     const map = target.map;
     if (typeof map.on === "function") {
-      clearHover = live(() => { useHoverStore.getState().clear(); });
+      clearHover = live(() => { useHoverStore.getState().clear(true); });
       map.on("movestart", clearHover);
     }
     const onOverlayRender = (listener: () => void): (() => void) => { captures.add(listener); return () => { captures.delete(listener); }; };
@@ -178,15 +178,14 @@ export function wireOverlayEvents(map: MapLibreMap, overlay: MapLibreOverlay, ta
     x: event.point.x, y: event.point.y,
     coordinate: [wrapLongitude(event.lngLat.lng), event.lngLat.lat],
   }) as PickingInfo;
-  const clear = (keepPinnedSpotter = false): void => {
+  const clear = (keepPinned = false): void => {
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
     pending = null;
     hadGpuHit = false;
-    useHoverStore.getState().clear(keepPinnedSpotter);
+    useHoverStore.getState().clear(keepPinned);
   };
-  const leave = (): void => { clear(true); };
-  const moveStart = (): void => { clear(); };
+  const clearReadouts = (): void => { clear(true); };
   const move = target.live((event: MapMouseEvent) => {
     if (target.dragging || map.isMoving() || !useHoverStore.getState().inspecting
       || (useMapStore.getState().view === "map" && useBoxSoundingStore.getState().mode === "box")) return;
@@ -207,18 +206,18 @@ export function wireOverlayEvents(map: MapLibreMap, overlay: MapLibreOverlay, ta
     }));
   });
   const click = target.live((event: MapMouseEvent) => {
-    clickFromPick(pick(event, true), target.panel, origin.current());
+    clickFromPick(pick(event, true), target.panel);
   });
   map.on("mousemove", move);
-  map.on("mouseout", leave);
-  map.on("movestart", moveStart);
+  map.on("mouseout", clearReadouts);
+  map.on("movestart", clearReadouts);
   map.on("click", click);
   return () => {
     clear();
     origin.dispose();
     map.off("mousemove", move);
-    map.off("mouseout", leave);
-    map.off("movestart", moveStart);
+    map.off("mouseout", clearReadouts);
+    map.off("movestart", clearReadouts);
     map.off("click", click);
   };
 }

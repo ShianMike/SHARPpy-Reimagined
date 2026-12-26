@@ -39,8 +39,8 @@ export function SurfacePlotControls(): ReactNode {
         </div>
       )}
       <p className={styles.hint}><span className={styles.obsUpper}>Temperature</span> / <span className={styles.obsLower}>dewpoint</span> in {displayUnit("°C", units)} · wind barbs in kt.</p>
-      <p className={styles.hint}>{live ? "Hover for a report or zoom in for station plots."
-        : "Hover for a report, click to select a location, or zoom in for station plots."}</p>
+      <p className={styles.hint}>Click a station to read the observation. Zoom in for station plots.
+        {live ? null : " Choose Select forecast point in the report to use that location."}</p>
     </div>
   );
 }

@@ -41,7 +41,7 @@ function parsePlot(value: unknown, path: string, offsetLimit: number): SurfacePl
     "id", "longitude", "latitude", "valid", "offsetMin", "stale",
     "availability", "windState", "staff", "upperText", "lowerText",
     "label", "description", "temperatureC", "dewpointC",
-  ]);
+  ], ["rawMetar"]);
   const valid = expectNullable(obj.valid, at(path, "valid"), expectTimestamp);
   const offsetMin = expectNullable(obj.offsetMin, at(path, "offsetMin"), (v, p) =>
     expectFiniteNumber(v, p, { min: -offsetLimit, max: offsetLimit }),
@@ -74,6 +74,7 @@ function parsePlot(value: unknown, path: string, offsetLimit: number): SurfacePl
     lowerText: expectString(obj.lowerText, at(path, "lowerText"), { minLength: 1, maxLength: 4 }),
     label: expectString(obj.label, at(path, "label"), { minLength: 1, maxLength: 120 }),
     description: expectString(obj.description, at(path, "description"), { minLength: 1, maxLength: 600 }),
+    ...(obj.rawMetar === undefined ? {} : { rawMetar: expectString(obj.rawMetar, at(path, "rawMetar"), { minLength: 1, maxLength: 2048 }) }),
   };
 }
 

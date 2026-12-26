@@ -195,11 +195,11 @@ class _LocalGribDataset:
 
 @dataclass(frozen=True)
 class ModelConfig:
-    """Herbie-backed forecast model configuration."""
+    """Forecast model configuration and source product."""
 
     key: str
     label: str
-    herbie_model: str
+    nwp_model: str
     product: str
     search: str = _api.NOAA_PRESSURE_SEARCH
     cycles: tuple[int, ...] = (0, 6, 12, 18)
@@ -336,7 +336,7 @@ def provider_capability(model, cycle_hour=None):
             ),
             domain_outline=cfg.domain_outline,
         )
-    transports = ["herbie", "indexed-ranges"]
+    transports = ["oxidize-nwp", "indexed-ranges"]
     if nomads_supported(cfg):
         transports.insert(0, "nomads-subregion")
     if cfg.key == "hrrr":
@@ -346,14 +346,14 @@ def provider_capability(model, cycle_hour=None):
         "HGT", "TMP", "UGRD", "VGRD", "RH-or-SPFH",
         "VVEL-or-DZDT", "ABSV-when-published",
     )
-    if cfg.herbie_model in {"ifs", "aifs"}:
+    if cfg.nwp_model in {"ifs", "ifs-01", "aifs"}:
         fields = (
             "gh", "t", "u", "v", "r-or-q", "w-when-published",
             "vo-when-published",
         )
     return _api.ProviderCapability(
         model_key=cfg.key,
-        provider="Herbie",
+        provider="oxidize-nwp",
         domain=cfg.domain,
         domain_bounds=cfg.domain_bounds,
         cycles=_api.cycle_hours(cfg),

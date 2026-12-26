@@ -1,5 +1,23 @@
-import type { WeatherAlerts } from "../../types/weatherAlerts";
+import type { WeatherAlertDetail, WeatherAlerts } from "../../types/weatherAlerts";
 import { at, ContractError, expectArray, expectExactKeys, expectFiniteNumber, expectLonLatRing, expectObject, expectOneOf, expectString, expectTimestamp } from "./guards";
+
+export function parseWeatherAlertDetail(value: unknown, alertId: string): WeatherAlertDetail {
+  const obj = expectObject(value, "");
+  expectExactKeys(obj, "", ["id", "senderName", "areaDesc", "description", "instruction"]);
+  if (obj.id !== alertId) throw new ContractError("id", "unexpected NWS bulletin");
+  const text = (key: string): string => {
+    const field = expectString(obj[key], key, { maxLength: 512 * 1024 }).trim();
+    if (!field) throw new ContractError(key, "empty NWS bulletin text");
+    return field;
+  };
+  return {
+    id: alertId,
+    senderName: obj.senderName === null ? null : text("senderName"),
+    areaDesc: obj.areaDesc === null ? null : text("areaDesc"),
+    description: text("description"),
+    instruction: obj.instruction === null ? null : text("instruction"),
+  };
+}
 
 function diagnoseAlertCoordinate(value: unknown, path: string): readonly [number, number] {
   const point = expectArray(value, path, expectFiniteNumber);
@@ -74,7 +92,7 @@ export function parseWeatherAlerts(value: unknown, path = ""): WeatherAlerts {
         points += ringLen;
         const first = ring[0];
         const last = ring[ringLen - 1];
-        if (ringLen < 4 || points > 250_000 || first?.[0] !== last?.[0] || first?.[1] !== last?.[1]) {
+        if (ringLen < 4 || points > 400_000 || first?.[0] !== last?.[0] || first?.[1] !== last?.[1]) {
           throw new ContractError(at(at(polygonsPath, pi), ri), "invalid or excessive alert boundary");
         }
         polygon[ri] = ring;

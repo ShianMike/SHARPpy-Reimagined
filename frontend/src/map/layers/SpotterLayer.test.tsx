@@ -9,7 +9,7 @@ import tokensCss from "../../styles/tokens.css?raw";
 import { cssTokenReader } from "../../test/cssTokens";
 import type { SpotterPosition } from "../../types/spotters";
 import { readCanvasTokens } from "../canvasTokens";
-import { ReportTooltip } from "../hover/ReportTooltip";
+import { ReportPopup } from "../hover/ReportPopup";
 import { useHoverStore } from "../hover/hoverStore";
 import { clickFromPick, hoverFromPick } from "../runtime/stationPicking";
 import { NO_SCENE_DATA, type LayerBuildContext } from "./registry";
@@ -44,7 +44,7 @@ function spotterPick(layer: IconLayer<SpotterPosition>, object: SpotterPosition)
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  useHoverStore.getState().setInspecting(true);
+  useHoverStore.setState(useHoverStore.getInitialState(), true);
 });
 
 it("batches both marker kinds with a radar halo and keeps the batch inputs stable on camera changes", async () => {
@@ -89,25 +89,21 @@ it("omits the batch for an absent or empty snapshot", () => {
 it.each([
   { point: active, label: "Active spotter", update: "2026-11-20 09:10:27 UTC" },
   { point: chaseCam, label: "Chase-cam spotter", update: "2026-11-20 09:11:00 UTC" },
-])("inspects $label with the actual UTC update and clears the tooltip", ({ point, label, update }) => {
+])("shows $label with its UTC update on click only", ({ point, label, update }) => {
   const info = spotterPick(spotterLayer(), point);
-  const origin = { left: 20, top: 10 };
-  render(<ReportTooltip />);
-
-  act(() => { useHoverStore.getState().setInspecting(false); hoverFromPick(info, 1, origin); });
+  const map = useMapStore.getState();
+  useMapStore.setState({ view: "live" });
+  render(<ReportPopup />);
+  act(() => { hoverFromPick(info, 1, { left: 20, top: 10 }); });
+  expect(useHoverStore.getState().pinned).toBeNull();
   expect(screen.queryByRole("tooltip")).toBeNull();
-
-  act(() => { useHoverStore.getState().setInspecting(true); hoverFromPick(info, 1, origin); });
-  expect(useHoverStore.getState().report).toEqual({
-    label, description: `Updated ${update}`, caption: "", x: 120, y: 60,
-    source: { kind: "spotter", panel: 1, position: point },
-  });
-  const tooltip = screen.getByRole("tooltip");
-  expect(within(tooltip).getByText(point.displayName ?? label)).toBeTruthy();
-  expect(tooltip.querySelector("time")?.dateTime).toBe(point.updatedAt);
-
-  act(() => { hoverFromPick({ ...info, layer: null }, 1, origin); });
-  expect(screen.queryByRole("tooltip")).toBeNull();
+  act(() => { clickFromPick(info, 1); });
+  const popup = screen.getByRole("dialog");
+  expect(within(popup).getByText(point.displayName ?? label)).toBeTruthy();
+  expect(within(popup).getByText(update).getAttribute("datetime")).toBe(point.updatedAt);
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  useMapStore.setState(map, true);
 });
 
 it("opens a clickable spotter card, keeps it open when the pointer leaves, and restores focus", () => {
@@ -116,14 +112,14 @@ it("opens a clickable spotter card, keeps it open when the pointer leaves, and r
   const layer = spotterLayer();
   const stations = new IconLayer({ id: STATIONS_LAYER_ID });
   const info = spotterPick(layer, chaseCam);
-  render(<><button type="button">Map control</button><ReportTooltip /></>);
+  render(<><button type="button">Map control</button><ReportPopup /></>);
   const anchor = screen.getByRole("button", { name: "Map control" });
 
   try {
     useMapStore.setState({ view: "live" });
     useAppStore.setState({ selectedStationId: null });
     anchor.focus();
-    act(() => { clickFromPick(info, 1, { left: 20, top: 10 }); });
+    act(() => { clickFromPick(info, 1); });
     expect(useAppStore.getState().selectedStationId).toBeNull();
     const card = screen.getByRole("dialog", { name: "Spotter details for Taylor Lake" });
     const close = within(card).getByRole("button", { name: "Close spotter details" });

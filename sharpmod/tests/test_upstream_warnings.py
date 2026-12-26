@@ -5,7 +5,6 @@ from __future__ import annotations
 import warnings
 
 from sharpmod.upstream_warnings import (
-    known_herbie_deprecations,
     known_metpy_bounds_warning,
     known_netcdf4_numpy_shape_deprecation,
     known_sharppy_numerical_warnings,
@@ -44,19 +43,6 @@ def test_metpy_guard_suppresses_only_exact_bounds_warning():
             warnings.warn("different MetPy warning", UserWarning)
 
     assert _messages(caught) == ["different MetPy warning"]
-
-
-def test_herbie_guard_suppresses_only_pinned_deprecations():
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        with known_herbie_deprecations():
-            warnings.warn(
-                "Timestamp.utcnow is deprecated and will be removed",
-                DeprecationWarning,
-            )
-            warnings.warn("new Herbie deprecation", DeprecationWarning)
-
-    assert _messages(caught) == ["new Herbie deprecation"]
 
 
 def test_netcdf4_guard_suppresses_only_numpy_25_shape_deprecation():

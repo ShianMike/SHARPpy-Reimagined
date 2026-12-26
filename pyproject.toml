@@ -77,7 +77,6 @@ License = "https://github.com/ShianMike/SHARPpy-Reimagined/blob/main/LICENSE"
 # ERA5 / GRIB point-sounding extraction tooling (optional install extra).
 era5 = [
     "cdsapi>=0.7.7,<0.8",
-    "herbie-data>=2026.3,<2027.0",
     "cfgrib>=0.9.15,<0.10",
     "eccodes>=2.49,<3.0",
     "xarray>=2026.4,<2027.0",
@@ -109,7 +108,7 @@ dev = [
 quality = [
     "pip-audit==2.10.1",
     "pytest-cov==7.1.0",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
 ]
 # Build frontend for the optional local Rust extension. This does not install
 # Rust itself or make the extension a requirement of the Python package.
@@ -158,8 +157,6 @@ filterwarnings = [
     "ignore:divide by zero encountered in divide:RuntimeWarning:sharppy\\.sharptab\\.thermo",
     "ignore:invalid value encountered in divide:RuntimeWarning:numpy\\.ma\\.extras",
     "ignore:numpy\\.ndarray size changed, may indicate binary incompatibility\\..*:RuntimeWarning",
-    "ignore:.*Custom model templates in the config path is deprecated\\..*:DeprecationWarning",
-    "ignore:Timestamp\\.utcnow is deprecated.*:DeprecationWarning:herbie\\.core",
 ]
 
 [tool.coverage.run]

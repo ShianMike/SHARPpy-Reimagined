@@ -80,7 +80,7 @@ def build_metadata(
         "fields": list(capability.fields),
         "levels_requested": dataset.levels_requested,
         "levels_retained": dataset.levels_retained,
-        "levels": dataset.levels_retained,
+        "levels": len(dataset.columns["pres"]),
         "native_cadence_hours": capability.native_cadence_hours,
         # Stated plainly because a value between native steps is the provider's
         # interpolation, not the model's own output, and a sounding should not

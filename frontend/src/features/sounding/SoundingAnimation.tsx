@@ -16,7 +16,7 @@ export function SoundingAnimation({ id, choice, quality, view, ready }: {
   if (!supported) return null;
   const frameView = viewForSoundingAnimation(view);
   return <>
-    <Action disabled={!ready} onClick={(event) => { setAnchor(event.currentTarget); }}><FilmStripIcon className="icon-sm" />Animate sounding</Action>
+    <Action aria-label="Animate sounding" disabled={!ready} onClick={(event) => { setAnchor(event.currentTarget); }}><FilmStripIcon className="icon-sm" />Animate</Action>
     {anchor === null ? null : <SoundingAnimationDialog key={JSON.stringify([id, choice, quality, frameView])}
       anchor={anchor} summary={summary} choice={choice} quality={quality} view={frameView} onClose={() => { setAnchor(null); }} />}
   </>;

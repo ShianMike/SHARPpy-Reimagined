@@ -3,7 +3,7 @@
 This is a reference for the **v2.0.0 Legacy Qt interface** and its analysis
 tools, available in the [legacy release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/tag/v2.0.0).
 Its GUI source is retired from the current tree. For the current v3 interface, navigation, imports, and map controls,
-use the [v3 desktop guide](USAGE.md#0-desktop-interface-v300).
+use the [v3 desktop guide](USAGE.md#desktop-and-web).
 
 This guide covers the cross-sounding workflows in the sounding window and the
 optional environmental layers in the picker. The guiding rule is exactness:

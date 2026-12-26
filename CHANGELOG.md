@@ -7,6 +7,92 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v3.12.0] - 2026-12-26
+
+### Changed
+
+- Select the SHARPpy logo or title in Overview, the map toolbar or Updates
+  to return to the project website. Returning visitors now see the landing
+  page and can choose **Open web app** when they want to resume.
+- Click a warning or watch in Live Tracking to read the full NWS bulletin.
+  The popup aligns the affected area, timing and impacts, groups forecast
+  details into a list and separates NWS instructions from the description.
+  Switch between overlapping alerts in the same popup.
+  Click storm reports, surface observations and Spotter Network markers for
+  details. Surface observations include the original METAR or SPECI when
+  available. Drag a popup by its header. Only spotter popups close on an
+  outside click. Radar values follow the pointer.
+  Large nationwide NWS updates now support up to 400,000 boundary points.
+- Put the model run, live radar and sounding shortcuts beside the outlook on
+  wide screens. Overview labels the outlook categories and products, shows the
+  active sounding beside Resume and fits the panel to the briefing.
+- Preview the active sounding and its valid time in the restore prompt.
+  Expand the preview to see other saved soundings.
+- Use a single heading for map selections. Stations pair the launch time
+  with availability. Box soundings show dimensions beside grid spacing
+  and keep drawing instructions under How it works. The panel stays above
+  the timeline. The parameter scale adapts to the remaining space, and the
+  GitHub reminder waits while map details are open.
+- Show station names and coordinates beside the editable sounding station ID.
+  Switch between a selected station and manual coordinates in ERA5 without
+  losing a typed point. The file picker groups formats and the size limit,
+  then shows the file name and size before opening. Use the arrow keys, Home
+  or End to switch sources. Selected profiles and menu choices use a tint.
+- Give Soundings controls more room on wide screens. Chart and hodograph
+  settings pair each label with its value and fold away while editing.
+  Dropdowns mark the current choice, and export actions share one row.
+- Redesign the glass Layers panel. Adjust opacity beside active weather layers,
+  add layers from the adjacent list and toggle map features separately from
+  station and place labels. Legends show opacity beside each layer name and
+  give color scales the full panel width.
+- Show category counts, the result total and measurement units as plain,
+  right-aligned text in the Model Viewer parameter picker and preview.
+- Replace Herbie with [oxidize-nwp](https://github.com/ShianMike/oxidize-nwp)
+  for indexed NOAA and ECMWF forecast soundings and availability checks. Check
+  each index against the forecast file size before selecting pressure and
+  surface fields. Source builds now require Rust 1.89 or newer.
+- Combine matching GEFS half-degree forecast files and read humidity at
+  each pressure level. Restore historical CONUS HiResW soundings through
+  the NSSL HREF archive, including their direct dewpoints. Keep unavailable
+  humidity masked in wet-bulb and equivalent potential temperature profiles.
+- Refresh the usage and sounding parameter guides for v3.12.0. Document run
+  comparisons, box soundings, archive limits, hodograph controls and multi-hour
+  exports. Add a worked example from the bundled Omaha sounding.
+- Update the scientific backend to Serde 1.0.230 and Tokio 1.54.2. Update
+  eccodeslib to 2.50.2.38, pip to 26.3.1 and the GitHub release action to
+  3.0.6. CI now uses the project's Ruff 0.17.7 pin.
+
+### Fixed
+
+- Keep the forecast slider steady as frames load and the valid time crosses
+  midnight. Brief requests no longer flash a loading label.
+- Hide map color scales, range labels and layer buttons behind the glass
+  in Soundings, Overview, Settings and Logs. They return with the map.
+- Open Overview at its full panel size while it loads. Keep the spinner and
+  loading text centered until the briefing appears.
+- Keep unexpired NWS warnings and watches visible while Live Tracking
+  refreshes. If an update fails, show the last check time and use the
+  previous snapshot for up to five minutes. Playback still requires a
+  saved snapshot for the selected time.
+- Keep standalone RRFS and REFS downloads in the configured model cache.
+  Repeated point extractions report a cache hit when they reuse a verified
+  grid, and changing cache directories isolates the downloads.
+- Use the model catalog's estimated publication delay for automatic GRIB
+  sounding downloads and availability probes. GFS and GEFS requests no
+  longer default to a new cycle as soon as its clock hour arrives.
+- Start automatic NAM and CONUS HiResW sounding requests at the final
+  archived run for each product. Report later cycles as unavailable and
+  keep earlier dates selectable.
+- Make forecast probes with `--open-subset` fail when a requested GRIB
+  subset cannot be downloaded or opened. With `--lookback-cycles`, the
+  search continues to the next older run.
+- Distinguish a sounding with no effective inflow layer from one missing
+  required hazard inputs. Keep effective shear and helicity masked when the
+  layer is absent. Incomplete soundings still report insufficient data.
+- Keep dewpoint equal to air temperature at exactly 100% relative humidity
+  in GRIB, Zarr and ERA5 conversions. Pressure levels reported above 100%
+  retain their excess moisture for quality control.
+
 ## [v3.11.5] - 2026-12-18
 
 ### Changed

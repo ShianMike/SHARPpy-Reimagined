@@ -35,6 +35,14 @@ _SHARPPY_NUMERICAL_WARNINGS = (
 def known_sharppy_numerical_warnings():
     """Contain understood SHARPpy/NumPy edge warnings around oracle calls."""
     with warnings.catch_warnings():
+        # SHARPpy passes ma.masked as both np.interp bounds, then explicitly
+        # restores the NaN results to a mask in generic_interp_pres.
+        warnings.filterwarnings(
+            "ignore",
+            message=r"^Warning: converting a masked element to nan\.$",
+            category=UserWarning,
+            module=r"^numpy\.lib\._function_base_impl$",
+        )
         for message, module in _SHARPPY_NUMERICAL_WARNINGS:
             warnings.filterwarnings(
                 "ignore",
@@ -53,26 +61,6 @@ def known_metpy_bounds_warning():
             "ignore",
             message=r"Interpolation point out of data bounds encountered",
             category=UserWarning,
-        )
-        yield
-
-
-@contextmanager
-def known_herbie_deprecations():
-    """Contain deprecations fixed upstream but not yet in the pinned Herbie."""
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message=(
-                r"Herbie: Custom model templates in the config path is "
-                r"deprecated\..*"
-            ),
-            category=DeprecationWarning,
-        )
-        warnings.filterwarnings(
-            "ignore",
-            message=r"Timestamp\.utcnow is deprecated.*",
-            category=DeprecationWarning,
         )
         yield
 

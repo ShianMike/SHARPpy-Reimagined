@@ -31,6 +31,9 @@ describe("surface plot contracts", () => {
   });
 
   it.each([
+    ["an oversized raw report", (c: Record<string, unknown>) => {
+      ((c.plots as unknown[])[0] as Record<string, unknown>).rawMetar = "A".repeat(2049);
+    }],
     ["a nonfinite temperature", (c: Record<string, unknown>) => {
       ((c.plots as unknown[])[0] as Record<string, unknown>).temperatureC = Infinity;
     }],

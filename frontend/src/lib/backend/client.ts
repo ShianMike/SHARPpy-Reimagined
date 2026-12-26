@@ -11,8 +11,8 @@ import { parseAvailabilityReport, parseMapCatalog, parsePlaceLabels, parseRadarS
 import { parseReportOptions, parseStormReports } from "../contracts/reports";
 import { parseLatestSurfacePlots, parseSurfacePlots } from "../contracts/surface";
 import { parseSpotterPositions } from "../contracts/spotters";
-import { parseWeatherAlerts } from "../contracts/weatherAlerts";
-import type { WeatherAlerts } from "../../types/weatherAlerts";
+import { parseWeatherAlertDetail, parseWeatherAlerts } from "../contracts/weatherAlerts";
+import type { WeatherAlertDetail, WeatherAlerts } from "../../types/weatherAlerts";
 import { parseStationCatalog } from "../contracts/stations";
 import { parseThresholdEvaluation, thresholdArgs } from "../contracts/thresholds";
 import { parseThresholdCsv, parseThresholdMetrics } from "../contracts/thresholdCatalog";
@@ -151,6 +151,10 @@ export class BackendClient {
 
   getWeatherAlerts(validTime: string): Promise<WeatherAlerts> {
     return this.request("get_weather_alerts", parseWeatherAlerts, { validTime });
+  }
+
+  getWeatherAlertDetail(alertId: string): Promise<WeatherAlertDetail> {
+    return this.request("get_weather_alert_detail", (data) => parseWeatherAlertDetail(data, alertId), { alertId });
   }
 
   /** The newest radar mosaic frame; `product` null takes the backend's default. */

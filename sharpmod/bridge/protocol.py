@@ -88,6 +88,7 @@ HANDLER_VALIDATED = frozenset({
     "outlooks.wpc",
     "outlooks.build_forecast",
     "alerts.weather",
+    "alerts.detail",
     "radar.mosaic",
     "radar.site",
     "radar.sites",

@@ -11,6 +11,11 @@ export function displayName(name: string): string {
   return normalized === "" ? UNNAMED_STATION : normalized;
 }
 
+/** Station catalogues sometimes supply US locations as "Miami, Fl, Usa". */
+export function stationLocation(name: string): string {
+  return displayName(name).replace(/, ([a-z]{2})\.?, usa$/iu, (_, state: string) => `, ${state.toUpperCase()}, USA`);
+}
+
 function formatAngle(value: number, positive: string, negative: string): string {
   const text = Math.abs(value).toFixed(2);
   const hemisphere = value < 0 && text !== "0.00" ? negative : positive;

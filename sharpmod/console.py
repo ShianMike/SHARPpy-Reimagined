@@ -13,7 +13,7 @@ def configure_windows_unicode_streams(
 ) -> tuple[str, ...]:
     """Make Windows text streams safe for third-party Unicode status output.
 
-    Herbie and several scientific dependencies print symbols such as checkmarks
+    Some scientific dependencies print symbols such as checkmarks
     even when their verbose mode is disabled.  A redirected Windows stream may
     still use ``cp1252`` and raise :class:`UnicodeEncodeError` before a model
     download begins.  Reconfigure real text streams to UTF-8 with a

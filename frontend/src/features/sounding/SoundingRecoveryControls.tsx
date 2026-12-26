@@ -1,15 +1,15 @@
-import { CaretRightIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react";
+import { ArrowCounterClockwiseIcon, CaretDownIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { useId, useState, type ReactNode } from "react";
 import { Popover } from "../../components/Popover";
 import { Notice } from "../../components/Notice";
+import { stationLocation } from "../../stations/stationFormat";
 import { useSoundingRecoveryStore } from "../../stores/soundingRecoveryStore";
 import { useUiStore } from "../../stores/uiStore";
 import { Action } from "../../ui/Controls";
 import type { RecoverySession } from "./recoverySession";
-import { forecastLabel, formatUtc } from "./soundingTime";
+import { formatUtc } from "./soundingTime";
 import styles from "./SoundingRecovery.module.css";
 
-const SOURCE_LABELS = { observed: "Observed", model: "Model", era5: "ERA5 reanalysis", file: "Local file" };
 const RECOVERY_STATUS = {
   starting: "Starting autosave…",
   idle: "Autosave on",
@@ -29,45 +29,38 @@ function RecoveryDialog({ session }: { session: RecoverySession }): ReactNode {
   const { status, restore, discard, message } = useSoundingRecoveryStore();
   const [anchor] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : document.body);
   const id = useId();
-  const savedAt = new Date(session.savedAt);
   const count = session.open.length;
+  const activeIndex = Math.max(0, session.open.findIndex(item => item.soundingId === session.activeId));
+  const profiles = session.open.map(item => {
+    const { soundingId, stationId, stationName, title, times } = item;
+    const validTime = times === undefined ? item.validTime : times[session.timeIndices[soundingId] ?? 0] ?? null;
+    const name = stationId !== null && stationName !== null && title === `${stationId} ${stationName}`
+      ? stationLocation(stationName) : title;
+    return <span className={styles.profile} key={soundingId}>
+      <span className={styles.profileTitle} title={title}>{name}</span>
+      <span className={styles.profileTime}>
+        {validTime === null ? "Undated" : <time dateTime={validTime}>{formatUtc(validTime)}</time>}
+      </span>
+    </span>;
+  });
   const restoring = status === "restoring";
   const busy = restoring || status === "saving";
   const later = (): void => { if (!busy) useSoundingRecoveryStore.setState({ prompt: false }); };
   return <Popover open anchor={anchor} role="dialog" labelledBy={`${id}-title`} initialFocus="first" movable backdrop
     onClose={later} className={styles.prompt}>
     <header className={styles.header} data-popover-drag>
-      <h2 id={`${id}-title`}>Restore sounding session?</h2>
-      <p className={styles.sessionMeta}>
-        <span>Saved <time dateTime={savedAt.toJSON()}>{savedAt.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time></span>
-        <span>{session.mode === "winter" ? "Winter view" : "Severe view"}</span>
-      </p>
+      <h2 id={`${id}-title`}>{count === 1 ? "Restore sounding?" : `Restore ${String(count)} soundings?`}</h2>
     </header>
     <div className={styles.body}>
-      <div className={styles.listHeading}>
-        <h3 id={`${id}-soundings`}>{count} {count === 1 ? "sounding" : "soundings"}</h3>
-        <span>Valid time (UTC)</span>
-      </div>
-      <ul className={styles.list} aria-labelledby={`${id}-soundings`} tabIndex={0}>
-        {session.open.map(item => {
-          const active = item.soundingId === session.activeId;
-          const validTime = item.times === undefined ? item.validTime : item.times[session.timeIndices[item.soundingId] ?? 0] ?? null;
-          const source = item.kind === "model" && item.forecastHour !== null ? forecastLabel(item.forecastHour)
-            : item.kind === "observed" ? item.providerName ?? SOURCE_LABELS.observed : SOURCE_LABELS[item.kind];
-          return <li key={item.soundingId} className={styles.profile} data-last-viewed={active}>
-            <div>
-              <strong className={styles.profileTitle}>{item.title}</strong>
-              <div className={styles.profileMeta}>
-                <span>{source}</span>
-                {active ? <span className={styles.lastViewed}>Last viewed</span> : null}
-              </div>
-            </div>
-            <span className={styles.profileTime}>
-              {validTime === null ? "Undated" : <time dateTime={validTime}>{formatUtc(validTime)}</time>}
-            </span>
-          </li>;
-        })}
-      </ul>
+      {count === 1 ? profiles[0] : <details className={styles.more}>
+        <summary aria-description="Show or hide the other saved soundings">
+          {profiles[activeIndex]}
+          <CaretDownIcon className="icon-sm" aria-hidden="true" />
+        </summary>
+        <div className={styles.list} tabIndex={0}>
+          {profiles.filter((_, index) => index !== activeIndex)}
+        </div>
+      </details>}
     </div>
     <footer className={styles.footer}>
       {status === "error" ? <Notice tone="danger" role="alert" title="Couldn’t update the saved session" message={message ?? "Your saved copy is still available. Try again."} /> : null}
@@ -76,7 +69,7 @@ function RecoveryDialog({ session }: { session: RecoverySession }): ReactNode {
         <Action className={styles.discard} disabled={busy} onClick={() => { void discard(); }} aria-description="Delete the saved copy from this device">Discard copy</Action>
         <div className={styles.primaryActions}>
           <Action data-autofocus disabled={busy} onClick={() => { later(); if (anchor.isConnected) anchor.focus(); }}>Not now</Action>
-          <Action disabled={busy} tone="accent" onClick={() => { void restore(); }}>{restoring ? "Restoring…" : "Restore session"}</Action>
+          <Action disabled={busy} tone="accent" onClick={() => { void restore(); }}>{restoring ? "Restoring…" : "Restore"}</Action>
         </div>
       </div>
     </footer>

@@ -31,13 +31,6 @@ enum Member {
     Failed(String),
 }
 
-#[pyclass]
-#[derive(Default)]
-struct WarningScope {
-    active: usize,
-    context: Option<Py<PyAny>>,
-}
-
 impl Request {
     fn member(&self, py: Python<'_>, index: usize) -> PyResult<Member> {
         let (label, argument) = &self.members[index];
@@ -96,10 +89,10 @@ impl Request {
     }
 }
 
-#[pyfunction(pass_module)]
+#[pyfunction]
 #[allow(clippy::too_many_arguments)] // One validated ensemble request and its isolated directory.
 fn acquire_ensemble_members<'py>(
-    module: &Bound<'py, PyModule>,
+    py: Python<'py>,
     model: String,
     latitude: f64,
     longitude: f64,
@@ -110,7 +103,6 @@ fn acquire_ensemble_members<'py>(
     allowed: &Bound<'py, PyDict>,
     directory: PathBuf,
 ) -> PyResult<Bound<'py, PyTuple>> {
-    let py = module.py();
     if members.is_empty() || members.len() > 32 {
         return Err(PyValueError::new_err(
             "ensemble requires 1 to 32 validated members",
@@ -158,7 +150,7 @@ fn acquire_ensemble_members<'py>(
             .getattr("MAX_REASON")?
             .extract()?,
     };
-    // The explicitly selected xarray path redirects process-wide Python streams.
+    // Serialize explicit xarray decoding, which uses process-wide warning filters.
     let parallel = std::env::var("SHARPMOD_GRIB_DECODER")
         .unwrap_or_default()
         .trim()
@@ -166,36 +158,11 @@ fn acquire_ensemble_members<'py>(
         != "xarray";
     let results = if parallel {
         let pool = crate::ensemble::pool().map_err(PyValueError::new_err)?;
-        let owner = module.getattr("_ensemble_warning_scope")?;
-        {
-            let mut scope = owner.cast::<WarningScope>()?.borrow_mut();
-            if scope.active == 0 {
-                let context = PyModule::import(py, "sharpmod.upstream.upstream_warnings")?
-                    .call_method0("known_herbie_deprecations")?;
-                context.call_method0("__enter__")?;
-                scope.context = Some(context.unbind());
-            }
-            scope.active += 1;
-        }
-        let result = py.detach(|| {
+        py.detach(|| {
             crate::ensemble::acquire(pool, request.members.len(), |index| {
                 Python::attach(|py| request.member(py, index))
             })
-        });
-        // Nested legacy warning scopes must all join before restoring the original filters.
-        {
-            let mut scope = owner.cast::<WarningScope>()?.borrow_mut();
-            scope.active -= 1;
-            if scope.active == 0 {
-                scope
-                    .context
-                    .take()
-                    .unwrap()
-                    .bind(py)
-                    .call_method1("__exit__", (py.None(), py.None(), py.None()))?;
-            }
-        }
-        result?
+        })?
     } else {
         (0..request.members.len())
             .map(|index| request.member(py, index))
@@ -219,10 +186,6 @@ fn acquire_ensemble_members<'py>(
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add(
-        "_ensemble_warning_scope",
-        Py::new(module.py(), WarningScope::default())?,
-    )?;
     module.add_function(wrap_pyfunction!(acquire_ensemble_members, module)?)?;
     Ok(())
 }

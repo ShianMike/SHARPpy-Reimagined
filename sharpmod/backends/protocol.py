@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 # incompatible way.  It is deliberately separate from the package version:
 # package versions keep wheels in lockstep, while this value describes the
 # shape of the extension API itself.
-BACKEND_API_VERSION = 7
+BACKEND_API_VERSION = 8
 
 # Large batches may use every available CPU; Rust also respects process limits.
 # Keep facade and adapter defaults together, including on Python 3.11/3.12.
@@ -99,7 +99,10 @@ REQUIRED_RUST_CAPABILITIES = (
     "hrrr_surface_plan",
     "decode_hrrr_zarr_point",
     "hrrr_zarr_point_dataset",
-    "download_herbie_compat",
+    "ifs_cycle_candidates",
+    "NwpSource",
+    "NwpProbeBudget",
+    "download_indexed_compat",
     "download_nomads_native",
     "apply_sounding_edits",
     "sounding_original_values",

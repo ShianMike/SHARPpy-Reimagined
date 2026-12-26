@@ -3,12 +3,16 @@ import fixture from "@contracts/public/map/alerts.json";
 import type { PickingInfo } from "@deck.gl/core";
 import { afterEach, expect, it } from "vitest";
 import { parseWeatherAlerts } from "../../lib/contracts/weatherAlerts";
+import { useMapStore } from "../../stores/mapStore";
 import { useHoverStore } from "../hover/hoverStore";
-import { hoverFromPick } from "../runtime/stationScene";
+import { clickFromPick, hoverFromPick } from "../runtime/stationScene";
 import { layerInView, LAYER_IDS, type LayerBuildContext } from "./registry";
 import { buildAlertLayers, type AlertShape } from "./WeatherAlertLayer";
 
-afterEach(() => { useHoverStore.setState({ outlook: null, hovered: null, report: null, pointer: null }); });
+afterEach(() => {
+  useHoverStore.setState(useHoverStore.getInitialState(), true);
+  useMapStore.setState(useMapStore.getInitialState(), true);
+});
 
 it("keeps forecast context separate from live layers even with old saved visibility", () => {
   for (const id of LAYER_IDS) {
@@ -25,7 +29,7 @@ it("keeps forecast context separate from live layers even with old saved visibil
   }
 });
 
-it("preserves official polygons and colours, shares buffers and reads alert hover details", () => {
+it("preserves official polygons and colours and shares buffers", () => {
   const context = { alerts: parseWeatherAlerts(fixture).alerts } as LayerBuildContext;
   const [warning] = buildAlertLayers("warning", context, { visible: true, opacity: 0.7 });
   const [watch] = buildAlertLayers("watch", context, { visible: false, opacity: 1 });
@@ -36,10 +40,21 @@ it("preserves official polygons and colours, shares buffers and reads alert hove
   const shape = (warning?.props.data as AlertShape[])[0];
   expect(shape?.colour).toEqual([255, 0, 0, 255]);
   expect(shape?.polygon).toEqual(fixture.alerts[0]?.polygons[0]);
-  for (const id of ["warnings", "warnings-fill", "warnings-stroke"]) {
-    hoverFromPick({ layer: { id }, object: shape, x: 100, y: 50 } as unknown as PickingInfo, 1, { left: 20, top: 10 });
-    expect(useHoverStore.getState().outlook).toMatchObject({ label: "Tornado Warning", title: "NWS KOUN", subtitle: "Issued 2026-10-04 20:45Z · Expires 2026-10-04 22Z", x: 120, y: 60 });
-    hoverFromPick({ layer: { id }, object: null, x: 0, y: 0 } as unknown as PickingInfo, 1, { left: 0, top: 0 });
-    expect(useHoverStore.getState().outlook).toBeNull();
+});
+
+it.each(["warning", "watch"] as const)("only pins a %s on click and keeps radar hover available", (kind) => {
+  useMapStore.setState({ view: "live" });
+  const alert = parseWeatherAlerts(fixture).alerts.find((item) => item.kind === kind);
+  const layer = kind === "warning" ? "warnings" : "watches";
+  for (const id of [layer, `${layer}-fill`, `${layer}-stroke`]) {
+    const pick = { layer: { id }, object: { alert }, x: 100, y: 50, coordinate: [-97, 35] } as unknown as PickingInfo;
+    hoverFromPick(pick, 1, { left: 20, top: 10 });
+    expect(useHoverStore.getState()).toMatchObject({ outlook: null, pinned: null, pointer: { longitude: -97, latitude: 35 } });
+    clickFromPick(pick, 1);
+    useHoverStore.getState().clear(true);
+    expect(useHoverStore.getState()).toMatchObject({ pinned: { kind: "alert", panel: 1, id: alert?.id, point: [-97, 35] }, pointer: null });
+    clickFromPick({ object: null } as PickingInfo, 1);
+    expect(useHoverStore.getState().pinned?.kind).toBe("alert");
+    useHoverStore.getState().pin(null);
   }
 });

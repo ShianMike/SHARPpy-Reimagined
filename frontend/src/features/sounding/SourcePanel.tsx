@@ -1,18 +1,18 @@
 // The sounding source as a tab list over one form.
-import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
-import { CellTowerIcon, CloudSunIcon, ClockCounterClockwiseIcon, FileArrowUpIcon } from "@phosphor-icons/react";
+import type { KeyboardEvent, ReactNode } from "react";
+import { CellTowerIcon, CloudSunIcon, ClockCounterClockwiseIcon, FileArrowUpIcon, type Icon } from "@phosphor-icons/react";
 import { useSoundingStore, type SoundingSource } from "../../stores/soundingStore";
 import { FileForm } from "./FileForm";
 import { ModelForm } from "./ModelForm";
 import { ObservedForm } from "./ObservedForm";
 import { Era5Form } from "./Era5Form";
-import styles from "./Sounding.module.css";
+import styles from "./SourcePanel.module.css";
 
-const SOURCES: readonly { id: SoundingSource; label: string }[] = [
-  { id: "observed", label: "Obs." },
-  { id: "model", label: "Model" },
-  { id: "era5", label: "ERA5" },
-  { id: "file", label: "File" },
+const SOURCES: readonly { id: SoundingSource; label: string; icon: Icon }[] = [
+  { id: "observed", label: "Obs.", icon: CellTowerIcon },
+  { id: "model", label: "Model", icon: CloudSunIcon },
+  { id: "era5", label: "ERA5", icon: ClockCounterClockwiseIcon },
+  { id: "file", label: "File", icon: FileArrowUpIcon },
 ];
 
 export function SourcePanel(): ReactNode {
@@ -20,12 +20,10 @@ export function SourcePanel(): ReactNode {
   const setSource = useSoundingStore((state) => state.setSource);
   const index = SOURCES.findIndex((item) => item.id === source);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") {
-      return;
-    }
+    if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const step = event.key === "ArrowRight" ? 1 : SOURCES.length - 1;
-    const next = SOURCES[(index + step) % SOURCES.length];
+    const next = event.key === "Home" ? SOURCES[0] : event.key === "End" ? SOURCES.at(-1) : SOURCES[(index + step) % SOURCES.length];
     if (next !== undefined) {
       setSource(next.id);
       document.getElementById(`sounding-source-${next.id}`)?.focus();
@@ -33,8 +31,7 @@ export function SourcePanel(): ReactNode {
   };
   return (
     <section className={styles.section} aria-label="Open a sounding">
-      <div className={styles.tabs} role="tablist" aria-label="Source" onKeyDown={onKeyDown}
-        data-selection-track="horizontal" style={{ "--selection-index": index } as CSSProperties}>
+      <div className={styles.tabs} role="tablist" aria-label="Source" onKeyDown={onKeyDown}>
         {SOURCES.map((item) => (
           <button
             key={item.id}
@@ -49,7 +46,7 @@ export function SourcePanel(): ReactNode {
               setSource(item.id);
             }}
           >
-            {item.id === "observed" ? <CellTowerIcon className="icon" aria-hidden="true" /> : item.id === "model" ? <CloudSunIcon className="icon" aria-hidden="true" /> : item.id === "era5" ? <ClockCounterClockwiseIcon className="icon" aria-hidden="true" /> : <FileArrowUpIcon className="icon" aria-hidden="true" />}
+            <item.icon className="icon" aria-hidden="true" />
             {item.label}
           </button>
         ))}

@@ -66,7 +66,7 @@ def test_invalid_model_cycle_and_hour_never_reach_a_probe(change):
 
 
 @pytest.mark.parametrize("model", sorted(mx.DIRECT_GRIB_KEYS))
-def test_direct_model_status_checks_both_nomads_products_without_herbie(monkeypatch, model):
+def test_direct_model_status_checks_both_nomads_products_directly(monkeypatch, model):
     calls = []
     pressure = ["HGT:1000 mb", "TMP:1000 mb", "RH:1000 mb",
                 "UGRD:1000 mb", "VGRD:1000 mb"]

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { BrandMark } from "../../ui/BrandMark";
+import { BrandLink } from "../../ui/BrandMark";
 import { Surface } from "../../ui/Surface";
 import { cx } from "../../lib/cx";
 import { StationSearch } from "../search/StationSearch";
@@ -15,8 +15,9 @@ export function Toolbar({ className, isMap, live = false, radarScansRef, childre
   if (!isMap) return null;
   return <header aria-label={live ? "Live tracking controls" : undefined} aria-labelledby={live ? undefined : APP_TITLE_ID} className={cx(styles.toolbar, className)} data-testid="toolbar">
     <Surface className={styles.brand} data-motion="fade" elevation="chrome">
-      <BrandMark className={styles.brandMark} />
-      <span id={APP_TITLE_ID} className={styles.title} data-testid="product-name">SHARPpy <span>Reimagined</span></span>
+      <BrandLink markClassName={styles.brandMark}>
+        <span id={APP_TITLE_ID} className={styles.title} data-testid="product-name">SHARPpy <span>Reimagined</span></span>
+      </BrandLink>
     </Surface>
     {live ? <LiveRadarControls className={styles.forecast} scansRef={radarScansRef} /> : <ForecastControls className={styles.forecast} />}
     <Surface className={styles.actions} data-motion="fade" elevation="chrome" role="group" aria-label="Map actions">

@@ -277,11 +277,11 @@ def uv_to_dir_spd(u, v):
     return wdir, spd
 
 
-def dewpoint_from_rh(tmpc, rh):
+def dewpoint_from_rh(tmpc, rh, *, pressure_level=False):
     """Dewpoint (degrees C) from temperature (deg C) and relative humidity (%).
 
-    Uses the Magnus-Tetens approximation. NaNs propagate as NaN so the caller
-    can mark the level missing.
+    Uses the Rust Magnus-Tetens conversion. Pressure levels preserve reported
+    supersaturation for quality control. NaNs propagate as missing values.
     """
     import sharpmod_rs
 
@@ -291,6 +291,7 @@ def dewpoint_from_rh(tmpc, rh):
     result = sharpmod_rs.era5_dewpoint_from_rh(
         np.ascontiguousarray(tmpc_arr.reshape(-1), dtype=float),
         np.ascontiguousarray(rh_arr.reshape(-1), dtype=float),
+        pressure_level=pressure_level,
     )
     if tmpc_arr.ndim == 0:
         return np.float64(result[0])

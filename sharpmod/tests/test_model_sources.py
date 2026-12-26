@@ -181,8 +181,8 @@ def test_model_specific_nomads_routes_use_official_filter_and_directory(
 
 def test_nomads_support_is_capability_checked():
     assert nomads_supported(SimpleNamespace(key="hrrr"))
-    assert nomads_supported(SimpleNamespace(key="nam-3km-conus"))
-    assert nomads_supported(SimpleNamespace(key="hrw-wrf-arw"))
-    assert nomads_supported(SimpleNamespace(key="hrw-fv3"))
+    assert not nomads_supported(SimpleNamespace(key="nam-3km-conus"))
+    assert not nomads_supported(SimpleNamespace(key="hrw-wrf-arw"))
+    assert not nomads_supported(SimpleNamespace(key="hrw-fv3"))
     assert nomads_supported(SimpleNamespace(key="cfs"))
     assert not nomads_supported(SimpleNamespace(key="ecmwf-ifs"))

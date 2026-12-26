@@ -141,7 +141,7 @@ describe("station labels", () => {
     hoverFromPick({ layer: { id }, object: null, x: 0, y: 0 } as unknown as PickingInfo, 0, { left: 0, top: 0 });
     expect(useHoverStore.getState().hovered).toBeNull();
     expect(useHoverStore.getState().outlook).toBeNull();
-    expect(useHoverStore.getState().report).toBeNull();
+    expect(useHoverStore.getState().pinned).toBeNull();
   });
 });
 
@@ -175,8 +175,9 @@ it("spaces whole surface plots, prioritizes fresh observations and reveals more 
   const saved = useAppStore.getState();
   try {
     hoverFromPick({ layer: { id: "surface-plots" }, object: { plot: plots[2] }, x: 100, y: 50 } as unknown as PickingInfo, 0, { left: 0, top: 0 });
-    expect(useHoverStore.getState().report?.observation).toEqual({ temperatureC: base.temperatureC, dewpointC: base.dewpointC });
+    expect(useHoverStore.getState().pinned).toBeNull();
     clickFromPick({ layer: { id: "surface-plots" }, object: { plot: plots[2] }, coordinate: [1, 1] } as unknown as PickingInfo);
+    expect(useHoverStore.getState().pinned).toMatchObject({ kind: "surface", plot: plots[2] });
     expect(useAppStore.getState().selectedPoint).toBe(saved.selectedPoint);
   } finally { useAppStore.setState(saved, true); }
 });

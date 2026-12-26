@@ -51,11 +51,17 @@ function AlertKey({ kind }: { kind: "warning" | "watch" }) {
   const query = useWeatherAlerts(time, true);
   const alerts = query.data?.alerts.filter((alert) => alert.kind === kind) ?? [];
   const plural = kind === "watch" ? "watches" : "warnings";
-  return time === null ? <p>Choose a time to view NWS alerts.</p> : query.isError ? <OverlayErrorNotice error={query.error} operation="get_weather_alerts" onRetry={() => { void query.refetch(); }} busy={query.isFetching} testId="legend-alert-error" />
-    : query.data === undefined ? <p>Loading NWS alerts…</p> : <>
+  if (time === null) return <p>Choose a time to view NWS alerts.</p>;
+  const label = alerts.length === 1 ? kind : plural;
+  return <>
+    {query.isError ? <OverlayErrorNotice error={query.error} operation="get_weather_alerts" onRetry={() => { void query.refetch(); }} busy={query.isFetching} testId="legend-alert-error" /> : null}
+    {query.data === undefined && !query.isError ? <p>Loading NWS alerts…</p> : null}
+    {query.data === undefined ? null : <>
       <ColourKeys entries={alerts.map((alert) => ({ label: alert.event, fill: null, stroke: alert.colour }))} />
-      <p>{alerts.length === 0 ? `No active ${plural} at this time.` : `${String(alerts.length)} active ${alerts.length === 1 ? kind : plural}`}</p>
-    </>;
+      <p>{query.isPrevious ? `${String(alerts.length)} ${label} shown · checked ${formatUtc(query.data.fetchedAt)}`
+        : alerts.length === 0 ? `No active ${plural} at this time.` : `${String(alerts.length)} active ${label}`}</p>
+    </>}
+  </>;
 }
 
 function OutlookKey({ product }: { product: OutlookKey }) {
@@ -138,11 +144,11 @@ function WeatherKey({ id, panel }: { id: OrderableLayerId; panel: number }): Rea
 export function WeatherLegend({ active, panel, availabilities }: { active: readonly OrderableLayerId[]; panel: number; availabilities: ReadonlySet<StationAvailability> }) {
   const layers = useMapStore((state) => panelLayers(state, panel));
   return <section aria-label="Map legend" className={styles.weather}>
-    <h3>Enabled layers <span>{active.length} · top first</span></h3>
+    <h3>Enabled layers <span>{active.length}{active.length > 1 ? " · top first" : ""}</span></h3>
     {active.length === 0 ? <p>No weather layers enabled. Add one in Weather to see its key.</p> : <ol className={styles.stack}>
-      {active.map((id, index) => <li key={id} className={styles.card} data-testid={`legend-${id}`}>
-        <h4><span>{index + 1}</span><span>{LAYER_REGISTRY.find((layer) => layer.id === id)?.label}
-          <small title="Color keys show source colors before map opacity is applied.">{Math.round(layers[id].opacity * 100)}% opacity</small></span></h4>
+      {active.map((id, index) => <li key={id} className={styles.layer} data-testid={`legend-${id}`}>
+        <h4><span>{index + 1}</span>{LAYER_REGISTRY.find((layer) => layer.id === id)?.label}
+          <small title="Color keys show source colors before map opacity is applied.">{Math.round(layers[id].opacity * 100)}% opacity</small></h4>
         <div className={styles.keyBody}>{layers[id].opacity === 0 ? <p>Fully transparent on the map.</p> : null}<WeatherKey id={id} panel={panel} /></div>
       </li>)}
     </ol>}

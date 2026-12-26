@@ -5,6 +5,7 @@ import { VisuallyHidden } from "../components/VisuallyHidden";
 import { useBackendClient, useBackendHealth } from "../lib/backend/BackendProvider";
 import { ReducedRenderingView } from "../features/fallback/ReducedRenderingView";
 import { Inspector } from "../features/inspector/Inspector";
+import { InspectorHeader } from "../features/inspector/InspectorHeader";
 import { BoxInspector } from "../features/inspector/BoxInspector";
 import { useBoxSoundingStore } from "../stores/boxSoundingStore";
 import { useForecastDrawingStore } from "../stores/forecastDrawingStore";
@@ -15,7 +16,7 @@ import { WhatsNew } from "../features/settings/WhatsNew";
 import { TimelineRegion } from "../features/timeline/TimelineRegion";
 import { LiveTimeline } from "../features/tracking/LiveTimeline";
 import { useTheme, useUiStore } from "../stores/uiStore";
-import { Action, EmptyPanel, IconAction } from "../ui/Controls";
+import { Action, IconAction } from "../ui/Controls";
 import { Notice } from "../components/Notice";
 import { Surface } from "../ui/Surface";
 import { Toolbar } from "../features/toolbar/Toolbar";
@@ -171,15 +172,13 @@ export function Shell(): ReactNode {
             <div className={styles.overlay} data-testid="map-overlay">
               <div ref={attachCentre} className={styles.centre} />
             </div>
-            <Surface ref={sidePanelRef} as="aside" id="map-details" className={styles.sidePanel} data-motion="panel" data-view="point" aria-label="Map details" inert={!pointDetailsOpen} hidden={!pointDetailsOpen}
+            <Surface ref={sidePanelRef} as="aside" id="map-details" className={styles.sidePanel} data-motion="panel" aria-label="Map details" inert={!pointDetailsOpen} hidden={!pointDetailsOpen}
               onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeDetails(); } }}>
-              <div className={styles.sideHeader} role="group" aria-label="Detail panel">
-                <h2>{boxMode && !isLive ? "Region" : "Point"}</h2>
-                <IconAction icon={XIcon} size="sm" label="Close map details" onClick={closeDetails} />
-              </div>
               <div className={styles.point} data-motion="fade">
-                {boxMode && workspace.id === "map" ? <BoxInspector /> : hasSelection ? <Inspector /> : <EmptyPanel title={isLive ? "Explore live weather" : "Explore a forecast point"}
-                  message={isLive ? "Hover over weather layers for details, or choose a station to open its sounding." : "Choose a location on the map to see its weather values and open a sounding."} />}
+                {boxMode && workspace.id === "map" ? <BoxInspector onClose={closeDetails} /> : hasSelection ? <Inspector onClose={closeDetails} /> : <>
+                  <InspectorHeader icon={MapPinIcon} title={isLive ? "Explore live weather" : "Explore a forecast point"} onClose={closeDetails} />
+                  <p className={styles.pointHint}>{isLive ? "Choose a station to open its sounding." : "Choose a location on the map to see its weather values and open a sounding."}</p>
+                </>}
               </div>
             </Surface>
             <Popover id="map-layers-popup" open={isMap && detailsOpen && sideTab === "layers"} anchor={layersAnchor} role="dialog" label="Layers"
@@ -206,7 +205,7 @@ export function Shell(): ReactNode {
             message={fullscreenError} actions={<><Action onClick={dismissFullscreenError}>Dismiss</Action>
               <Action tone="accent" disabled={fullscreenBusy} onClick={() => { void toggleFullscreen(); }}>Try fullscreen again</Action></>} />}
           <UpdateNotice />
-          <GitHubStarNotice />
+          <GitHubStarNotice mapDetailsOpen={isMap && pointDetailsOpen} />
         </div>
         {whatsNewOpen ? <WhatsNew /> : null}
         <VisuallyHidden role="status" aria-live="polite" data-testid={liveText === "" ? undefined : "catalogue-announcement"}>{liveText}</VisuallyHidden>

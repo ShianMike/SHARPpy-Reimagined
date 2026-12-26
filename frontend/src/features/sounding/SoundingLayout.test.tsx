@@ -76,6 +76,10 @@ it("swaps sources and controls without losing a file or draft, with no Info pane
   expect(sidebar?.contains(screen.getByRole("toolbar", { name: "Sounding image controls" }))).toBe(true);
   expect(screen.queryByRole("combobox", { name: "Undo history" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Undo edit" })).toBeNull();
+  const charts = screen.getByRole("region", { name: "Chart panels" }).querySelector("details");
+  const hodograph = screen.getByRole<HTMLDetailsElement>("group", { name: "Hodograph" });
+  expect(charts?.open).toBe(true);
+  expect(hodograph.open).toBe(true);
   expect(screen.getByRole("group", { name: "View controls" }).hasAttribute("open")).toBe(true);
   expect(screen.getByTestId("sounding-viewer").getAttribute("aria-description")).toContain("39 levels");
   expect(screen.getByTestId("sounding-viewer").dataset.surface).toBe("flat");
@@ -85,6 +89,11 @@ it("swaps sources and controls without losing a file or draft, with no Info pane
   await userEvent.keyboard("{Home}{Enter}");
   const input = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Temperature °C" });
   const editor = screen.getByRole("region", { name: "Level editor" });
+  expect(charts?.open).toBe(false);
+  expect(hodograph.open).toBe(false);
+  await userEvent.click(within(hodograph).getByRole("heading", { name: "Hodograph" }));
+  expect(hodograph.open).toBe(true);
+  expect(within(hodograph).getByRole("combobox", { name: "Center and zoom" })).toBeTruthy();
   expect(screen.getByRole("group", { name: "View controls" }).hasAttribute("open")).toBe(false);
   expect(within(editor).getByRole("combobox", { name: "Profile level" })).toBeTruthy();
   expect(within(editor).getByRole("form", { name: "Edit selected level" }).contains(input)).toBe(true);
@@ -108,6 +117,7 @@ it("swaps sources and controls without losing a file or draft, with no Info pane
   expect(screen.queryByRole("region", { name: "Level editor" })).toBeNull();
   expect(screen.getByRole("button", { name: "Inspect" }).getAttribute("aria-pressed")).toBe("true");
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Inspect" }));
+  expect(charts?.open).toBe(true);
   expect(screen.getByRole("group", { name: "View controls" }).hasAttribute("open")).toBe(true);
 });
 
@@ -139,7 +149,16 @@ it("sends explicit hodograph choices from Controls and retains them across mode,
   expect(lastRender()?.view).toEqual({ edits: [] });
 
   const traceTop = getControl("Trace top");
+  const trigger = vi.spyOn(traceTop, "getBoundingClientRect").mockReturnValue(new DOMRect(100, window.innerHeight - 60, 300, 40));
   await user.click(traceTop);
+  const menu = screen.getByRole("listbox", { name: "Trace top" });
+  expect(menu.dataset.side).toBe("top");
+  expect(menu.style.getPropertyValue("--popover-anchor-w")).toBe("300px");
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(traceTop);
+  trigger.mockReturnValue(new DOMRect(100, 20, 300, 40));
+  await user.click(traceTop);
+  expect(screen.getByRole("listbox", { name: "Trace top" }).dataset.side).toBe("bottom");
   await user.keyboard("{End}{Enter}");
   expect(document.activeElement).toBe(traceTop);
   const traceTopRequest = { edits: [], hodograph: { topPressure: 100 } };

@@ -72,7 +72,7 @@ def test_native_source_versions_and_numpy_dependency_match():
     ]
 
     assert cargo["package"]["version"] == python_version
-    assert cargo["package"]["rust-version"] == "1.88"
+    assert cargo["package"]["rust-version"] == "1.89"
     assert cargo["dependencies"]["libloading"] == "0.9"
     assert maturin["project"]["version"] == python_version
     assert len(lock_packages) == 1

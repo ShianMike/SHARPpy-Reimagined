@@ -6,7 +6,6 @@ modules."""
 
 from __future__ import annotations
 
-from dataclasses import field
 from sharpmod.models.model_fields import IFS_SURFACE_FIELDS
 from sharpmod.models.model_fields import NOAA_SURFACE_FIELDS
 from sharpmod.models.model_fields import choose_search
@@ -65,7 +64,7 @@ def require_runtime_dependencies():
     the first time from a ``QThread`` can terminate the whole process before
     Python can report the import error.  The GUI calls this function on its
     main thread before it creates model-availability or model-fetch workers.
-    The slower pure-Python Herbie, cfgrib, and xarray imports stay on those
+    The slower cfgrib and xarray imports stay on those
     background workers.
     """
     _api._prepare_windows_eccodes_runtime()
@@ -90,10 +89,10 @@ def require_runtime_dependencies():
         ) from exc
 
 
-def _planned_model_search(herbie, config):
+def _planned_model_search(source, config):
     """Choose one field from each equivalent group without dropping levels."""
+    inventory = source.inventory(config.search)
     try:
-        inventory = herbie.inventory(config.search).copy()
         search, fields = choose_search(config, inventory)
         selected_fields = tuple(fields)
         if _api._is_ecmwf_open_data(config):
@@ -106,34 +105,17 @@ def _planned_model_search(herbie, config):
                 field for field in NOAA_SURFACE_FIELDS
                 if field not in selected_fields
             )
-        # Narrow with the chosen search rather than by variable name. Name
-        # matching alone cannot express levels, so it both over-selects (NOAA
-        # ``TMP`` at 80 m above ground) and would mis-select for ECMWF, where
-        # ``z`` is the invariant surface field *and* a pressure-level field on
-        # every published isobar. Matching the search keeps the planned byte
-        # ranges identical to what the download expression asks for.
-        planned = inventory
-        if "search_this" in inventory:
-            planned = inventory[
-                inventory["search_this"].astype(str).str.contains(
-                    search, regex=True, na=False
-                )
-            ].copy()
-        # Confirm the in-memory narrowed inventory really contains records
-        # before using the expression to name a persistent subset file.  This
-        # avoids two more regex scans/copies of Herbie's cached DataFrame.
-        if len(planned) == 0:
+        # Reuse the parsed index. Variable-only matching also includes fields
+        # on the wrong levels, e.g. pressure-level z instead of terrain.
+        planned = source.inventory(search)
+        if not len(planned["variable"]):
             raise ValueError("planned model search matched no messages")
         return search, selected_fields, planned
     except Exception as exc:
         _api._LOGGER.info(
             "model_fields.fallback model=%s reason=%s", config.key, exc
         )
-        try:
-            fallback_inventory = herbie.inventory(config.search).copy()
-        except Exception:
-            fallback_inventory = None
-        return config.search, (), fallback_inventory
+        return config.search, (), inventory
 
 
 def main(argv=None):  # pragma: no cover - CLI wrapper
@@ -187,7 +169,7 @@ def main(argv=None):  # pragma: no cover - CLI wrapper
             fxx_label = "F%03d-F%03d" % (min(fxx), max(fxx)) if fxx else "F---"
             print("  %-20s %-24s %-16s %-11s %s/%s" % (
                 cfg.key, cfg.label, cfg.domain, fxx_label,
-                cfg.herbie_model, cfg.product))
+                cfg.nwp_model, cfg.product))
         print("\nKnown but not enabled:")
         for key, reason in sorted(_api.unsupported_models().items()):
             print("  %-15s %s" % (key, reason))

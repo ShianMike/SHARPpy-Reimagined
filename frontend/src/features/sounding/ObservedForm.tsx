@@ -1,17 +1,18 @@
 // Observed sounding: a station, a UTC date and launch hour, and a provider.
 // The station defaults to the map selection. Which reports exist is the
 // backend's answer: the form never guesses availability.
+import { PencilSimpleLineIcon } from "@phosphor-icons/react";
 import { useId, type ReactNode, type SyntheticEvent } from "react";
 import { Action } from "../../ui/Controls";
 import { useSoundingStore } from "../../stores/soundingStore";
 import { stationIndex } from "../../stations/stationIndex";
-import { displayName } from "../../stations/stationFormat";
 import { useStationCatalog } from "../../stations/stationQueries";
 import { OBSERVED_PROVIDERS, type ObservedProvider } from "../../types/soundings";
 import { SoundingErrorNotice } from "./SoundingErrorNotice";
 import { useOpenSounding } from "./soundingQueries";
 import { formatUtc, RELEASE_HOURS, releaseTime } from "./soundingTime";
-import { SourceDate, SourceSelect } from "./SourceFields";
+import { SourceDate, SourceSelect, StationDetails } from "./SourceFields";
+import panel from "./SourcePanel.module.css";
 import styles from "./Sounding.module.css";
 
 const PROVIDER_LABELS: Readonly<Record<ObservedProvider, string>> = {
@@ -27,7 +28,7 @@ export function ObservedForm(): ReactNode {
   const catalog = useStationCatalog();
   const open = useOpenSounding();
   const pendingRequest = open.isPending && open.variables.kind === "observed" ? open.variables : null;
-  const stationInput = useId();
+  const stationDescription = useId();
   /** An edit clears a failure notice: it described the request before the edit. */
   const edit = (patch: Parameters<typeof setObserved>[0]): void => {
     if (open.isError) {
@@ -49,32 +50,26 @@ export function ObservedForm(): ReactNode {
 
   return (
     <form className={styles.form} onSubmit={submit} aria-label="Observed sounding">
-      <label className={styles.field} htmlFor={stationInput}>
-        Station
-        <input
-          id={stationInput}
-          className={styles.input}
-          value={inputs.stationId}
-          maxLength={16}
-          placeholder="WMO id, e.g. 72357"
-          spellCheck={false}
-          onChange={(event) => {
-            edit({ stationId: event.target.value });
-          }}
-        />
+      <label className={panel.station}>
+        <span className={panel.stationInfo} id={stationDescription} data-testid="observed-station-name">
+          {known !== undefined ? <StationDetails station={known} /> : <>
+            <strong>Station</strong>
+            <span>{stationId === "" ? "Enter an ID or select a station on the map."
+              : catalog.isPending ? "Looking up station…" : "No local match. You can still try the provider."}</span>
+          </>}
+        </span>
+        <span className={panel.stationEdit}>
+          <input aria-label="Station" aria-describedby={stationDescription} value={inputs.stationId} maxLength={16}
+            placeholder="ID" spellCheck={false}
+            onChange={(event) => { edit({ stationId: event.target.value }); }} />
+          <PencilSimpleLineIcon className="icon-sm" aria-hidden="true" />
+        </span>
       </label>
-      <p className={styles.hint} data-testid="observed-station-name">
-        {known !== undefined
-          ? displayName(known.name)
-          : stationId === ""
-            ? "Pick a station on the map or type its id."
-            : "Not in the bundled list; the providers may still know it."}
-      </p>
-      <div className={styles.observedTime}>
+      <div className={styles.settings}>
         <SourceDate value={inputs.date} onChange={(date) => { edit({ date }); }} />
-        <SourceSelect label="Launch" value={inputs.hour} popup="grid" options={RELEASE_HOURS.map((hour) => ({ value: hour, label: `${String(hour).padStart(2, "0")}Z`, group: "UTC" }))} onChange={(hour) => { edit({ hour }); }} />
+        <SourceSelect label="Launch" inlineLabel="Launch" value={inputs.hour} popup="grid" options={RELEASE_HOURS.map((hour) => ({ value: hour, label: `${String(hour).padStart(2, "0")}Z`, group: "UTC" }))} onChange={(hour) => { edit({ hour }); }} />
+        <SourceSelect label="Provider" inlineLabel="Provider" value={inputs.provider} options={OBSERVED_PROVIDERS.map((provider) => ({ value: provider, label: PROVIDER_LABELS[provider] }))} onChange={(provider) => { edit({ provider }); }} />
       </div>
-      <SourceSelect label="Provider" value={inputs.provider} options={OBSERVED_PROVIDERS.map((provider) => ({ value: provider, label: PROVIDER_LABELS[provider] }))} onChange={(provider) => { edit({ provider }); }} />
       <div className={styles.actions}>
         <Action
           tone="accent"

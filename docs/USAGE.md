@@ -1,55 +1,57 @@
-# SHARPpy Reimagined Usage Guide
+# SHARPpy Reimagined usage guide
 
-This guide describes the **v3.8.6 desktop interface** and the
-command-line tools. For installation, see the [README](../README.md#get-started)
-and [dependency reference](../installation.txt). The previous Qt interface has
-its own [v2.0.0 Legacy guide](https://github.com/ShianMike/SHARPpy-Reimagined/blob/v2.0.0/docs/USAGE.md).
+Open a model sounding, compare it with a balloon launch and trace the same level on the Skew-T and hodograph.
 
-For a visual walkthrough, see the [current screenshots](../README.md#screenshots).
+## Your first sounding
+
+1. In **Model Viewer**, select **HRRR** and a published run. Choose a forecast
+   hour and **Composite Reflectivity** where available.
+2. Select **Point sounding**, click a location inside the grid and choose
+   **Open sounding**. Check the **valid time** before comparing the forecast
+   with an observation.
+3. In **Soundings**, hover over the temperature trace or hodograph. The
+   two plots mark the same level. Switch from **Severe** to **Winter** to
+   inspect the thermal layers in the same column.
+
+**Try a saved profile.** Download the [Omaha sounding](../examples/soundings/14061619.OAX)
+and open it under **Soundings → File → Point sounding**. At 850 hPa on
+16 June 2014 at 19 UTC, the temperature was 21 °C, the dew point was 14 °C
+and the wind was from 180° at 50 kt.
 
 ## Choose a workflow
 
-| Task | Start here |
-| --- | --- |
-| Browse forecast fields and open a map point's sounding | **Model Viewer** |
-| Follow radar, satellite, observations, warnings, and watches | **Live Tracking** |
-| Fetch an observation, model profile, or ERA5 column | **Soundings → Obs. / Model / ERA5** |
-| Import NPZ or a text sounding | **Soundings → File → Point sounding** |
-| Extract a column from raw WRF NetCDF output | **Soundings → File → Raw WRF dataset** |
-| Script extraction or render a PNG | CLI sections [1](#1-university-of-wyoming-soundings-uwyo-sounding)–[5](#5-rendering-soundings-sharpmod-render) below |
+- **Compare forecasts.** Open [two or four runs](#compare-forecast-runs)
+  for the same valid time or [average a box](#generate-a-box-sounding)
+  over several grid cells.
+- **Check an observation.** [Fetch a balloon launch](#fetch-an-observed-or-forecast-sounding)
+  or review [radar scans and surface reports](#live-tracking).
+- **Revisit a case.** Open an [ERA5 analysis](#2-era5-reanalysis-point-soundings-era5-extract),
+  [a saved profile](#import-a-point-sounding-file) or a [local WRF grid](#import-raw-wrf-arw-output).
+- **Save the result.** [Export forecast hours](#export-forecast-hours),
+  [animate soundings](#animate-a-sounding) or [render a PNG from the command line](#5-rendering-soundings-sharpmod-render).
 
-The extractors write portable `.npz` point soundings that can be imported into
-the desktop or passed to `sharpmod-render`. Forecast fields, profile data, and
-rendered images retain their source and time metadata.
-
-## 0. Desktop interface
+## Desktop and web
 
 ### Open the app
 
-For published Windows builds, run the installer or extract the **entire**
-portable ZIP before starting the application. The portable app needs its
-bundled `backend` folder. Find v3 downloads on the
-[Releases page](https://github.com/ShianMike/SHARPpy-Reimagined/releases);
-v2.0.0 Legacy remains available there.
+The [web app](https://app.sharppyre.online/) opens in a browser. For a local
+installation, choose the [desktop package](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
+for your platform. The Windows installer, Windows portable ZIP and Linux x64
+DEB include the analysis backend. Extract the **entire** portable folder,
+including `backend`. The desktop window requires at least **1280 × 800**.
 
-From a prepared source checkout, run `npm run tauri -- dev` in `frontend/`.
-The [README setup](../README.md#get-started) installs the Python analysis
-environment and frontend dependencies. The old `sharpmod-gui` entry point and
-Qt interface are retired from this source tree; use the
-[v2.0.0 Legacy release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/tag/v2.0.0)
-to run that interface. Qt still renders the current app's sounding images
-headlessly.
+**Overview** shows the forecast run and valid time. Open **Model Viewer**
+from the forecast panel or start with **Observed**, **Forecast**,
+**ERA5 archive** or **Open a file**. Use the navigation rail to switch
+workspaces, view **Logs** or change **Settings**. Tab moves between controls,
+arrow keys move within selection menus and Escape dismisses the open popover.
 
-The app opens **Overview** and starts its map at launch, with direct entry cards
-for Model Viewer, Live Tracking, and soundings. Your saved layers, products, and panel layout remain
-available. Expand **Model availability** when you want to check providers.
-
-The navigation rail opens **Overview**, **Model Viewer**, **Live Tracking**,
-**Soundings**, **Logs**, and **Settings**. Hover or focus a rail icon to see its name. Use Tab
-to move between controls and the arrow keys within navigation and selection
-menus; Escape closes popovers.
-
-The desktop window has a minimum size of **1280 × 800**.
+For the command-line tools, follow the [source setup](../README.md#get-started)
+and [dependency guide](../installation.txt). Run `sharpmod-rust-sync` in the
+activated environment. To start the desktop interface from a prepared
+checkout, run `npm run tauri -- dev` in `frontend/`. The
+[Qt interface guide](https://github.com/ShianMike/SHARPpy-Reimagined/blob/v2.0.0/docs/USAGE.md)
+applies to the legacy v2 application.
 
 ### Application updates
 
@@ -82,69 +84,6 @@ Unapplied editor inputs and unfinished recalculations are not included.
 The original v3.0.0 app has no updater. Install the current Windows release using
 its installer once; v3.0.1 and newer can update through **Settings → Updates**.
 
-### Live Tracking
-
-Open **Live Tracking** for radar, GOES imagery, surface observations, NWS
-warnings and watches, SPC outlooks, and storm reports. It has its own saved
-layers and products, with one, two, or four synchronized panels.
-Live Tracking uses the flat map; Model Viewer keeps its saved projection.
-
-Use **Network** to narrow the radar list, **Site** to select the nearest radar or
-pin an antenna, **Site Product** to choose a product, and **Site Tilt** to choose
-a verified available elevation where the provider offers one. Selecting a
-network selects a nearby site in that network and centers the map on it. The
-map and site controls use radar codes such as `KTLX` for Oklahoma City and
-`NOHUR` for OPERA's Hurum site. Search by code or place name. The site list
-includes the place and network for reference. Click any radar site label on
-the map to select that site on the panel; the selected site border turns green,
-and unavailable site borders are highlighted in red.
-
-The German DWD network provides precipitation-scan reflectivity at 17 sites; its
-scan elevation varies with direction, so it has no selectable tilt. Weak DWD
-returns below 0 dBZ are transparent, and clutter-flagged gates are masked.
-The **Europe · OPERA** network lists participating stations discovered from
-EUMETNET. Compatible scans show Doppler-filtered reflectivity at the lowest
-available elevation, with returns below 0 dBZ transparent. OPERA stations may
-appear in the list even when their current format, licence, or scan is not
-supported; a listing does not guarantee a usable scan. German antennas use the
-separate DWD network to avoid duplicate site markers. Availability depends on
-the provider and the selected time.
-Additional Météo-France sites in France and its overseas territories are
-available via MRRL. These converted scans offer reflectivity at the lowest
-available elevation; they do not offer velocity or selectable tilts. The
-displayed scan time is the time supplied in the converted file. The source credit
-for the displayed radar appears in Layers under Legend.
-Enhanced Echo Tops uses the full volume, so its tilt control is disabled. The
-toolbar and Layers controls edit the active panel.
-
-Hover over native radar to read Base Reflectivity in dBZ, Velocity in mph,
-unitless Correlation Coefficient, or Enhanced Echo Tops in thousands of feet.
-The readout identifies the site and product, preserves missing and range-folded
-gates, and marks lower-bound echo-top heights with **≥**. Image-only products
-without numeric calibration do not expose measured hover values.
-
-Live radar loads the provider's latest available scan automatically. **Radar
-time** shows its actual UTC time and age; a delayed scan is identified. Use the
-timeline to step, scrub, or animate up to the past **60 minutes** when the
-provider supplies history. Scan intervals vary, so multiple requested times can
-resolve to the same scan. Radar history uses a recent scan at or before the
-selected time, and the radar time shows the scan's actual time. Playback loads
-frames as needed and returns to live
-at the present; **Live** also returns immediately. An unavailable scan is
-reported rather than substituted silently. Selecting a different radar site or
-switching to the mosaic stops playback and returns to the latest live scan.
-
-Downloaded live data appears in **Settings → Storage**. Caches are bounded and
-cleared when the app session closes; cleared data downloads again when needed.
-Desktop session cleanup waits for the bridge and its render workers to exit
-and retries briefly if Windows still has a file open. After an interrupted or
-forced process exit, the next launch recovers identifiable abandoned sessions;
-it also checks again every 30 seconds. Recovery skips active sessions and paths
-containing links or junctions. Saved exports, preferences and reusable weather
-caches keep their existing storage rules.
-See the [worldwide radar inventory](worldwide-radar-research.md) for source
-coverage, attribution, limitations and other providers researched.
-
 ### Display units
 
 In **Settings → Units**, choose original temperature units, Celsius or Fahrenheit,
@@ -157,7 +96,7 @@ In **Settings → Appearance → Sounding display**, choose Dark, Light or
 Protanopia for sounding images. This choice is saved independently of the
 workspace theme and applies to the interactive view and exported images.
 
-### Model Viewer
+## Model Viewer
 
 1. Choose the **Model**, **Run · UTC**, **Forecast hour**, and **Parameter** in
    the top toolbar. The available products depend on the model's published
@@ -186,19 +125,58 @@ workspace theme and applies to the interactive view and exported images.
 6. Use the small eye control beneath a panel's colour range to switch its
    model layer on or off. Other overlay visibility is controlled separately.
 
-Use **Export forecast**, beside the Smooth/Fast button, to export the active
-panel's selected model parameter. Its model layer must be on. Choose individual
-forecast hours, an output size (1280 × 720, 1920 × 1080, 2560 × 1440, or
-3840 × 2160), and the
-time each hour stays on screen, then choose **Create GIF**. Every selected hour
-loads and is checked before capture starts. Export stops if an hour or parameter
-is unavailable, rather than silently omitting it.
+### Compare forecast runs
 
-Enabled storm reports, SPC outlooks and isobars also load for every selected
-panel and hour before capture. Each image waits for the current-time overlays
-to finish drawing, including full-layout PNG, GIF and WebP exports.
+Choose two or four panels, select a field and turn on **Compare runs**.
+The panels align on the same **valid time**. For example, the 12 UTC run
+at F006 and the 15 UTC run at F003 both target 18 UTC. Check the run and
+lead time on each panel. A missing field leaves that panel empty.
 
-Export resolution, time per forecast hour and the panel/layout choice are saved
+In four panels, **Compare two parameters** pairs two fields across two runs.
+Turn off **Compare runs** to return to the usual layout before exporting.
+
+### Generate a box sounding
+
+On a native-grid model such as HRRR, choose **Box sounding** and drag over
+the area. Drag inside to move the box, use the corners to resize it or hold
+Space to pan. With the map focused, Enter creates a small box and the arrow
+keys resize a focused corner.
+
+Choose **Generate sounding**. The thick trace and diagnostics use the mean
+profile above the contributing terrain. The thin traces show up to 64
+individual columns. Check the number of valid columns before comparing
+the mean with a [point profile](#fetch-an-observed-or-forecast-sounding).
+The map box tool excludes Open-Meteo, GDPS and RDPS point routes.
+For sampled fields and statistics, see [box-extract](#area-soundings-box-extract).
+
+### Draw Forecast
+
+Choose **Draw Forecast** beside the map interaction controls. Pick a
+categorical, tornado, hail or wind outlook and a risk level. Place vertices
+on the map to outline the area. Drag a vertex to reshape the boundary or
+use **Move area** to reposition it. You can adjust the surrounding lower
+risk contours or copy a categorical outline to a probability outlook.
+Review the author and day before export. The output identifies the
+drawing as an unofficial forecast.
+
+### Export forecast hours
+
+Open **Export forecast** with the model layer enabled. Choose the active
+panel or **Export area → Whole layout**, then select the forecast hours
+and resolution (1280 × 720, 1920 × 1080, 2560 × 1440 or 3840 × 2160).
+
+- **Image** accepts one or more hours. Choose **Create PNG** for a separate
+  lossless image per hour. Save individually or choose **Save all** for a
+  batch. A single PNG can also be copied where the clipboard supports it.
+- **Animation** requires at least two hours. Set the time per forecast hour
+  and select **Create GIF** or **Create WebP**. WebP retains full colour.
+
+The exporter checks each selected panel and hour before capture. Enabled
+overlays, including WPC rainfall and winter outlooks, SPC outlooks, storm
+reports and isobars, follow each frame's valid time. If a field is unavailable,
+change the panel or hours and retry.
+
+Export resolution, animation speed and export area are saved
 on this device. **Next 6 hours** and **Next 12 hours** select available hours
 from the displayed hour through the endpoint. **Every 3 hours** keeps selected
 hours three hours apart, starting with the first selected hour. Click an hour,
@@ -217,10 +195,6 @@ The app limits both stored PNG frames and the completed GIF to 128 MiB each;
 choose fewer hours or a smaller size if that limit is reached. GIF supports at
 most 256 colors; a shared palette samples every selected frame and the parameter
 color ramp, keeping stationary colors consistent throughout the animation.
-
-Choose **Create PNG** to capture the currently displayed forecast hour as a
-lossless image at the selected resolution. PNG does not require selecting GIF
-hours. Choose **Save PNG** or **Copy PNG** after it finishes.
 
 Choose **Copy GIF** after an animation finishes to copy the encoded GIF. The
 Windows app offers GIF bytes and a file-paste entry, with a 16 MiB copy limit.
@@ -244,24 +218,25 @@ requests must fit within the backend's 8 MiB message limit; choose a smaller
 resolution if a particularly complex frame exceeds it. Stored PNG frames and
 the completed animation each have a 128 MiB limit.
 
-In **Soundings → Controls**, choose **Animate sounding** for a
-deterministic point forecast or a file containing multiple profiles. Choose
-2–12 forecast hours from the same model run and location, or file profiles in
-collection order, and select **Prepare playback**. All profiles load before
-rendering. The plot range is measured across the complete selection and
-fixed for every frame. Use **Play / Pause** and the frame slider to inspect
-the sequence. **Create GIF** and **Create WebP** use the prepared images;
-neither adds transition frames. Both Severe and Winter layouts are supported,
-using the current image quality, theme and each hour's saved profile edits.
-The open-sounding list and currently displayed forecast hour are preserved.
-Observed or archive files with only one profile, and box-averaged forecasts,
-do not offer animation. A single currently displayed map crop is not reused
-across different sounding hours, because its weather overlays could be wrong.
+### Model and field availability
 
-The forecast and sounding pickers omit retired **NAM** (including NAM 3 km),
-**SREF**, **HREF**, and **HiResW** models. **RRFS** and the offered **REFS**
-members remain available. Archived-data support in the backend is separate
-from the models the pickers offer.
+Check the selected **run and forecast hour** before looking for a parameter.
+The map catalogue and the point-sounding list have different requirements.
+
+- **NAM** and **NAM 3 km CONUS** are archive-only choices. Their last run
+  was **3 November 2026 at 06 UTC**. Earlier runs depend on archive coverage.
+- **NSSL MPAS-HTPO** (through F048) and **MPAS-RN** (through F084) appear
+  when a downloadable CONUS run is available.
+- **HRDPS** provides hourly 2.5 km maps through F048. **ICON Global** maps
+  extend through F180. **AIGFS**, **HRDPS** and **REFS Mean** are map-only.
+  Under **REFS Mean → Guidance**, look for SPC tornado, hail and damaging
+  wind probabilities. Individual REFS members offer a different field set.
+- Search for **Updraft Helicity** under **Explicit Convective**. Where the
+  hourly fields exist, **Run Max** at 0–3 or 2–5 km AGL is the largest
+  value at each grid cell from F001 through the selected hour. Shorter
+  maximum periods cover only their labelled interval.
+- For **500 mb height anomalies**, compare forecast heights with the
+  1990–2019 ERA5 climatology. The product uses 3 dam contours.
 
 Both **ECMWF** and **ECMWF 9km** offer global map products: five
 height/wind levels, surface temperature, dewpoint, humidity, theta-e and winds,
@@ -273,6 +248,8 @@ pressure-level download and its surface companion. Older archived
 soundings can remain available after their direct map files expire.
 Snow depth uses snow density to convert water equivalent to physical depth;
 gusts and MUCAPE retain ECMWF's own interval and parcel definitions.
+
+### Playback and overlays
 
 **Load hours** saves the selected panels' forecast
 frames and required contours or winds to disk. Its details button separates
@@ -289,7 +266,7 @@ hover readout comes from the model field.
 
 The layer controls offer SPC categorical, tornado, wind, and hail outlooks,
 radar, satellite imagery, surface observations, and storm reports. Open the
-controls for the active panel to configure its overlays. Hover a report or
+controls for the active panel to configure its overlays. Click a report or
 observation for its time, location, measured values, remarks, and source.
 Each panel keeps its own storm-report hazard filter and event window. Changing
 one panel preserves the other panels' choices, including after a restart.
@@ -310,7 +287,7 @@ Composite reflectivity and precipitable water are not in this GDPS catalogue.
 
 Turn on **Isobars** in the Model Viewer layer controls for the active panel.
 On supported HRRR, GFS, GDPS, and ECMWF runs, smooth mean sea-level pressure lines
-follow the selected forecast hour and show labels at 4 hPa intervals. The
+follow the selected forecast hour with 4 hPa spacing, or 2 hPa on surface wind maps. The
 layer has its own opacity control and can be used over a different shaded
 field. If mean sea-level pressure is unavailable, the layer stays empty.
 
@@ -322,12 +299,15 @@ in its own panel with **Reload maps**; the chosen products and camera are kept.
 The point inspector separates the selected parameter from **Forecast &
 source** details. Hide or close the inspector when you need more map space.
 
+## Soundings
+
 ### Fetch an observed or forecast sounding
 
 Open **Soundings** and choose a source:
 
 - **Obs.** — select a station, UTC date and launch hour, and provider. The
-  automatic provider option tries the available observation sources.
+  automatic option tries the University of Wyoming, then IEM RAOB. Choose
+  **NOAA IGRA archive** explicitly for IGRA v2 records.
 - **Model** — choose a model, run, forecast hour, latitude, and longitude.
 - **ERA5** — choose an analysis date/hour and point. Source installations need
   the ERA5 dependencies and a configured CDS account, as described in
@@ -337,13 +317,6 @@ Submit the form to load the profile. Provider or input errors appear beside the
 form with a retry action. Use **Hide sources** to give the image more room;
 **Show sources** brings the form back. The open-sounding list switches between
 profiles already loaded during the current backend session.
-In Severe mode, the parcel table shows ECAPE, 3CAPE, and 6CAPE next to CAPE in
-J/kg. The mixed-layer EL, LFC, and MPL appear together at lower right in
-metres AGL, with NSTP and WBZ below the parcel table. To see the heights in
-the table, open **Controls → Chart panels → Parcel table columns** and
-select **LFC / EL / MPL**. That selection brings the lower CAPE readouts back.
-It carries across profiles and times during the session and applies to
-sounding exports.
 
 **Stop download** cancels a model request and removes
 that attempt's temporary files after its I/O stops. Provider calls stop at
@@ -403,6 +376,23 @@ Mismatched model runs or valid times, off-screen locations and unavailable map
 captures leave the original sounding image usable. Live Tracking locators are
 not included.
 
+#### Severe parcels and the hodograph
+
+In **Severe**, compare CAPE, ECAPE, 3CAPE and 6CAPE in J/kg for the SFC,
+ML, FCST and MU parcels. Under **Controls → Chart panels → Parcel table
+columns**, choose **LFC / EL / MPL** to put heights in the table instead.
+The choice follows the profile into the PNG. See [parcel definitions](sounding_parameter_guide.md#parcel-definitions)
+for the starting layer of each parcel.
+
+Open **Controls → Hodograph**. **Trace top** defaults to 150 mb. Choose
+200 mb to shorten the trace or 100 mb to extend it if winds are available.
+**Center and zoom** can fit the trace or centre on the right mover, left
+mover, mean wind or wind origin. Use **Wind vectors** to show all vectors,
+both movers, one mover or the trace alone. Winter defaults to the trace
+alone. See [storm-relative winds](sounding_parameter_guide.md#wind-and-storm-relative-parameters).
+
+#### Winter view
+
 Choose **Severe** or **Winter** above **Profile** in Sounding
 controls. Both modes use the same image dimensions and compact forecast/version
 header. Severe uses the existing composition. Winter retains
@@ -441,6 +431,8 @@ context, snow squalls and drizzle in place of the corresponding guide footers.
 See the [winter panel references](sounding_parameter_guide.md#winter-panel-references)
 for links and the distinction between research context and implemented methods.
 
+#### Edit and export a profile
+
 - **Inspect** — use the zoom buttons, actual-pixel percentage, or **Fit sounding
   to view**; drag the image to pan.
 - **Edit profile** — select a plotted profile point or choose a **Profile level**,
@@ -456,7 +448,23 @@ for links and the distinction between research context and implemented methods.
 Opening a file and rendering its image are separate operations. The first image
 can take longer while the render worker starts.
 
-#### Recovering a sounding session
+### Animate a sounding
+
+In **Soundings → Controls**, choose **Animate sounding** for a
+deterministic point forecast or a file containing multiple profiles. Choose
+2–12 forecast hours from the same model run and location, or file profiles in
+collection order, and select **Prepare playback**. All profiles load before
+rendering. The plot range is measured across the complete selection and
+fixed for every frame. Use **Play / Pause** and the frame slider to inspect
+the sequence. **Create GIF** and **Create WebP** use the prepared images;
+neither adds transition frames. Both Severe and Winter layouts are supported,
+using the current image quality, theme and each hour's saved profile edits.
+The open-sounding list and currently displayed forecast hour are preserved.
+Observed or archive files with only one profile, and box-averaged forecasts,
+do not offer animation. A single currently displayed map crop is not reused
+across different sounding hours, because its weather overlays could be wrong.
+
+### Recovering a sounding session
 
 Open soundings are saved automatically on this device. After an accidental exit,
 Alt+F4 or a normal close, reopening offers **Restore previous session**. This
@@ -485,14 +493,106 @@ it does not sync between installations, browsers or preview ports. Removing app
 or browser site data removes recovery copies. Keep original input files and
 exported images for long-term storage.
 
-### Settings and troubleshooting
+## Live Tracking
+
+Open **Live Tracking** for radar, GOES imagery, surface observations, NWS
+warnings and watches, SPC outlooks, and storm reports. It has its own saved
+layers and products, with one, two, or four synchronized panels.
+Live Tracking uses the flat map; Model Viewer keeps its saved projection.
+
+### Choose a radar and tilt
+
+In a split layout, select the panel first. Each panel keeps its own radar
+network filter. Check **Layers → Legend** for the active provider's credit.
+
+Use **Network** to narrow the radar list, **Site** to select the nearest radar or
+pin an antenna, **Site Product** to choose a product, and **Site Tilt** to choose
+a verified available elevation where the provider offers one. Selecting a
+network selects a nearby site in that network and centers the map on it. The
+map and site controls use radar codes such as `KTLX` for Oklahoma City and
+`NOHUR` for OPERA's Hurum site. Search by code or place name. The site list
+includes the place and network for reference. Click any radar site label on
+the map to select that site on the panel; the selected site border turns green,
+and unavailable site borders are highlighted in red.
+
+The German DWD network provides precipitation-scan reflectivity at 17 sites; its
+scan elevation varies with direction, so it has no selectable tilt. Weak DWD
+returns below 0 dBZ are transparent, and clutter-flagged gates are masked.
+The **Europe · OPERA** network lists participating stations discovered from
+EUMETNET. Compatible scans show Doppler-filtered reflectivity at the lowest
+available elevation, with returns below 0 dBZ transparent. OPERA stations may
+appear in the list even when their current format, licence, or scan is not
+supported; a listing does not guarantee a usable scan. German antennas use the
+separate DWD network to avoid duplicate site markers. Availability depends on
+the provider and the selected time.
+Additional Météo-France sites in France and its overseas territories are
+available via MRRL. These converted scans offer reflectivity at the lowest
+available elevation; they do not offer velocity or selectable tilts. The
+displayed scan time is the time supplied in the converted file.
+Enhanced Echo Tops uses the full volume, so its tilt control is disabled. The
+toolbar and Layers controls edit the active panel.
+
+Hover over native radar to read Base Reflectivity in dBZ, Velocity in mph,
+unitless Correlation Coefficient, or Enhanced Echo Tops in thousands of feet.
+The readout identifies the site and product, preserves missing and range-folded
+gates, and marks lower-bound echo-top heights with **≥**. Image-only products
+without numeric calibration do not expose measured hover values.
+
+### Replay a scan
+
+Live radar loads the provider's latest available scan automatically. **Radar
+time** shows its actual UTC time and age; a delayed scan is identified. Use the
+timeline to step, scrub, or animate up to the past **60 minutes** when the
+provider supplies history. Scan intervals vary, so multiple requested times can
+resolve to the same scan. Radar history uses a recent scan at or before the
+selected time, and the radar time shows the scan's actual time. Playback loads
+frames as needed and returns to live
+at the present; **Live** also returns immediately. An unavailable scan is
+reported rather than substituted silently. Selecting a different radar site or
+switching to the mosaic stops playback and returns to the latest live scan.
+
+### Observations and storage
+
+Open **Layers** and turn on the weather layers you want to inspect. Click a
+warning or watch to read the full NWS bulletin and any instructions. If alerts
+overlap, use the next alert button in the popup. Click a storm report or a
+surface observation for its readings, time and source. Surface observations
+also show the original METAR or SPECI when available. In Model Viewer, choose
+**Select forecast point** in the report to use that location for a sounding.
+
+The local app also offers **Spotter Network** positions updated within the
+last ten minutes. Click a marker for its last position, update time and any
+reported movement. Spotter refresh pauses while you view earlier radar frames.
+Drag any popup by its heading. Click outside a spotter popup to dismiss it.
+Other reports stay open while you use the map. Use **Esc** or the close button
+to dismiss them.
+
+Downloaded live data appears in **Settings → Storage**. Caches are bounded and
+cleared when the app session closes. Clearing the cache also removes loaded
+live overlays from memory. The app requests them again when needed.
+Desktop session cleanup waits for the bridge and its render workers to exit
+and retries briefly if Windows still has a file open. After an interrupted or
+forced process exit, the next launch recovers identifiable abandoned sessions;
+it also checks again every 30 seconds. Recovery skips active sessions and paths
+containing links or junctions. Saved exports, preferences and reusable weather
+caches keep their existing storage rules.
+See the [worldwide radar inventory](worldwide-radar-research.md) for source
+coverage, attribution, limitations and other providers researched.
+
+## Settings and troubleshooting
 
 **Settings** saves appearance, forecast playback, and map rendering choices on
 this device. Device diagnostics show the graphics capabilities used by the map.
 Reduced-motion preferences are respected by interface transitions.
 
-If a request fails, check its inline message and **Logs** for backend health
-and diagnostic details. For source development, confirm that the selected
+If a request fails, check its inline message and **Logs**. Copy the diagnostic
+summary to share the operation, provider, time and recovery action.
+For an HRRR **height_not_strictly_increasing** error, check the model run,
+hour and coordinates. The reader keeps the model surface and skips an
+overlapping near-surface pressure level. It still rejects profiles with
+invalid height ordering aloft.
+
+For source development, confirm that the selected
 Python environment has `sharpmod` and its required extras installed. Desktop
 development discovers `.gribenv`, then `.venv`; an explicit `SHARPPY_PYTHON`
 takes priority and must name an existing interpreter by absolute path.
@@ -501,15 +601,10 @@ A live browser preview runs with `npm run dev:browser`; fixture preview uses
 `npm run dev:fixture` and contains sample data. These are development modes,
 described in [Frontend architecture](frontend/ARCHITECTURE.md#running-the-interface).
 
-The remaining sections document the unchanged command-line extraction and
-rendering workflows. Features described by the
-[legacy advanced-analysis guide](https://github.com/ShianMike/SHARPpy-Reimagined/blob/v2.0.0/docs/ADVANCED_ANALYSIS.md)
-belong to the v2 GUI and are not a tour of the v3 navigation.
-
 ## 1. University of Wyoming soundings (`uwyo-sounding`)
 
-Every fixed UWyo upper-air station is bundled offline (933 stations), so you can
-browse without network access. Fetching a sounding does require network.
+Search the bundled station catalogue offline. Fetching the actual launch
+requires a connection to the University of Wyoming archive.
 
 ### List / search stations
 
@@ -535,48 +630,60 @@ Output columns are `ID  NAME  LAT  LON  SRC` (SRC is the UWyo data source, e.g.
 # Station id + time -> writes uwyo_72357_2024052000.npz
 uwyo-sounding fetch 72357 "2024-05-20 00"
 
-# You can pass a name query instead of an id
-uwyo-sounding fetch "Norman" "2024-05-20 00" --out oun.npz
+# A name query must identify a single station
+uwyo-sounding fetch "Norman/Max Westheimer" "2024-05-20 00" --out oun.npz
 
-# Fetch AND open it in the app (render to PNG) in one step
+# Fetch the profile and render a PNG in one step
 uwyo-sounding fetch 72357 "2024-05-20 00" --out oun.npz --render oun.png
 uwyo-sounding fetch 72357 "2024-05-20 00" --render        # PNG in rendered_soundings
 ```
 
 Time accepts `YYYY-MM-DD HH` (UTC), `YYYY-MM-DD HH:MM`, or ISO-8601. Radiosondes
 are typically launched at **00Z** and **12Z** (some sites also 06Z/18Z), while
-the GUI additionally offers 03Z/09Z/15Z/21Z for special launches.
+the launch selector also offers 03Z/09Z/15Z/21Z for special launches.
 
 ### Python API
+
+Fetch the Norman, Oklahoma launch from the University of Wyoming archive.
+Use station ID `72357` because searching for `Norman` also finds stations
+in Canada and Jamaica. The decoder treats the time as UTC.
 
 ```python
 from datetime import datetime
 from sharpmod.io.uwyo_decoder import UWyo_Decoder
 
-dec = UWyo_Decoder(full_catalog=True)      # resolve against all 933 stations
-meta = dec.resolve_station("Norman")        # -> StationMeta(id='72357', ...)
-UWyo_Decoder.search_stations("denver")      # -> [{'id','name','lat','lon','src'}, ...]
+decoder = UWyo_Decoder(full_catalog=True)
+station = decoder.resolve_station("72357")
+launch = datetime(2024, 5, 20, 0)
+profile = decoder.fetch(station.id, launch)
 
-prof = dec.fetch("72357", datetime(2024, 5, 20, 0))   # -> Profile
-print(prof.pres[0], prof.tmpc[0], prof.wspd[1])       # wind speed already in knots
+print(profile.pres[0], profile.tmpc[0], profile.wspd[0])
 ```
+
+The first row gives pressure in hPa, temperature in °C and wind speed
+in knots. To find another ID offline, call
+`UWyo_Decoder.search_stations("denver")`.
+
+If a launch is missing, use the [observed-sounding command](#redundant-observed-source-observed-sounding)
+to try another archive. For other inputs, see the Python examples for
+[ERA5](#python-api-for-era5), [WRF](#python-api-for-wrf) and [PNG rendering](#python-api-for-rendering).
 
 ### Redundant observed source (`observed-sounding`)
 
-The provider-neutral command defaults to an explicit UWyo → Iowa
-Environmental Mesonet (IEM) RAOB fallback. A result always comes wholly from
-one provider: levels are never merged across archives. The `.npz` and JSON
-sidecar retain the actual provider, provider station, exact request URL, and
-any failed earlier attempt.
+The command tries the University of Wyoming first, then Iowa Environmental
+Mesonet (IEM) RAOB. Every level in the profile comes from the same archive.
+The `.npz` and JSON sidecar record the provider, station, request URL and
+any earlier failed attempt.
 
 ```bash
 observed-sounding providers
 observed-sounding fetch 72357 "2024-05-20 00" --out oun.npz
 
-# Pin one source and disable fallback
+# Request only the named archive
 observed-sounding fetch KOUN "2024-05-20 00" --provider iem --out oun_iem.npz
 ```
 
+Select `--provider igra2` explicitly for the NOAA IGRA v2 archive.
 The IEM adapter uses Iowa State University's public RAOB JSON service and its
 RAOB station catalogue. It accepts IEM station IDs, WMO numbers, or an
 unambiguous station name. Programmatic callers can pass an explicit provider
@@ -599,7 +706,7 @@ Requires the `[era5]` extra (`cdsapi`, `cfgrib`, `xarray`), a free Copernicus
 Climate Data Store account, and network access. Accept the ERA5 pressure-level
 and single-level dataset licences and copy the credentials from
 <https://cds.climate.copernicus.eu/how-to-api> into `$HOME/.cdsapirc`.
-The GUI exposes the same extractor on **Reanalysis (ERA5)** and never displays
+The local app uses **Soundings → ERA5** and does not display
 credential values.
 
 ```bash
@@ -617,10 +724,9 @@ requests only the nearest 0.25-degree point, six sounding variables, and all 37
 pressure levels. A colocated `reanalysis-era5-single-levels` request supplies
 surface pressure/geopotential, 2-m temperature/dewpoint, and 10-m wind. The
 extractor drops pressure levels below terrain, inserts that verified ground
-row, and fails without writing when the merge or physical profile QC fails. It
-does not depend on a Herbie `era5` model plugin.
+row, and fails without writing when the merge or physical profile QC fails.
 
-### Python API
+### Python API for ERA5
 
 ```python
 from datetime import datetime
@@ -635,9 +741,13 @@ era5_extract.extract(lat=35.18, lon=-97.44,
 
 ## 3. Public forecast-model point soundings (`model-extract`)
 
-Requires the `[era5]` extra (`herbie-data`, `cfgrib`, `xarray`, `numcodecs`,
-`pyproj`) and network access. Use `model-extract --list` to see all supported
-models and their forecast ranges.
+Install the `[era5]` extra for GRIB and Zarr decoding. Forecast retrieval
+requires network access. The `sharpmod_rs` extension includes
+[oxidize-nwp](https://github.com/ShianMike/oxidize-nwp/tree/04af8e7cba3ccd1e7f87f8498fc94e998aac6ef3) for indexed
+NOAA and ECMWF file discovery and inventory parsing. When upgrading a source
+checkout, run `sharpmod-rust-sync --force` with Rust 1.89 or newer. No separate
+forecast downloader is required. Use `model-extract --list` to see the model
+catalog and forecast ranges.
 
 ```bash
 # model-extract MODEL LAT LON [out.npz] [--run TIME] [--fxx HOUR] [--render [PNG]]
@@ -648,7 +758,7 @@ model-extract gdps 45.50 -73.60 --run "2026-07-22 00:00" --fxx 6
 model-extract ecmwf-9km 35.18 -97.44 --run "2026-10-26 12:00" --fxx 12
 
 # Provider-contract monitoring across recent completed cycles
-model-extract aigfs --probe --lookback-cycles 8 --require-surface-contract
+model-extract gfs --probe --lookback-cycles 8 --require-surface-contract
 ```
 
 The extractor requests every pressure level published for the chosen model,
@@ -657,10 +767,18 @@ portable `.npz` and `.json` sidecar. With `--render`, the PNG is the served
 artifact: the downloaded GRIB subset and transient `.npz`/`.json` are removed
 after rendering, including failure cleanup.
 
+Without `--run`, GRIB downloads and probes start at the model catalog's
+suggested cycle. The catalog allows two hours for hourly models, ten hours
+for ECMWF 9km, and five hours for other models. These are estimates.
+Use `--run` to check a newer cycle or request a specific historical run.
+
 The contract probe reports every present and missing ground component.
 `--require-surface-contract` returns a failing exit status until all six
 components are published, while `--lookback-cycles` avoids mistaking a
 not-yet-published wall-clock cycle for provider schema drift.
+For GRIB models, add `--open-subset` to test the download and decoder.
+If either fails, the probe tries the next older cycle within the lookback
+limit and exits with an error if none opens successfully.
 
 **ECMWF 9km** (`ecmwf-ifs-9km`, alias `ecmwf-9km`) uses the IFS forecast
 distributed on ECMWF's new 0.1-degree grid. It downloads indexed pressure and
@@ -680,19 +798,39 @@ becoming SHARPpy's surface. Products whose current public inventory lacks this
 complete contract report that limitation explicitly rather than producing a
 plausible-looking unsafe sounding.
 
-Retrieval automatically uses the smallest compatible source: the public HRRR
-Zarr point archive for F000 analyses, a small NOAA NOMADS geographic subset for
-large supported NCEP transfers, or validated/coalesced byte ranges from a
-healthy Herbie provider. Indexed subsets at or below 32 MiB prefer ranges so
-they do not pay the CGI preparation cost. If an optimized route is missing or
-incompatible, the normal Herbie downloader is used. These choices reduce
-transfer size without reducing the published pressure-level set.
+For indexed forecasts, oxidize-nwp locates a GRIB file and its inventory on
+the same mirror. SHARPpy checks the message offsets and lengths against the
+file size and tries another mirror if the index is unusable. Availability
+checks share a time limit across the pressure, surface and terrain files.
 
-All indexed Herbie models default to four bounded range workers. A coalesced
+GEFS offers three-hour steps through F240 and six-hour steps from F246 to
+F384. SHARPpy combines the half-degree A and B files for the same run, lead
+and member. This fills the 300 and 400 hPa gaps in the A file and extends
+the column to 1 hPa when those levels are published.
+
+NAM and NAM 3 km CONUS use archived files through the 06 UTC run on
+3 November 2026. The three CONUS HiResW keys use individual NSSL HREF
+archive files through 00 UTC that day. Without `--run`, extraction and
+availability checks start at the last scheduled initialization for each
+archive. Use `--run` for an earlier date. A forecast may be valid after the
+last initialization. Coverage varies by date and hour. Each HiResW
+extraction downloads a full member file up to 128 MiB because this archive
+lacks remote field indexes.
+The available pressure levels can end at 500 hPa, limiting deep-layer
+diagnostics. Dewpoint remains missing wherever the source provides no
+moisture measurement, such as the top level of some AIFS runs.
+
+HRRR F000 analyses can use the public Zarr point archive. For large NCEP
+transfers, SHARPpy can request a geographic subset from NOAA NOMADS. Indexed
+subsets at or below 32 MiB prefer byte ranges to avoid the CGI preparation
+delay. The range downloader keeps every published pressure level.
+
+Indexed downloads default to four bounded range workers. A coalesced
 span is split into balanced fragments when it is large enough to benefit, then
 reassembled in byte order under a pinned ETag or Last-Modified identity. A
 server without a validator, a rejected parallel transfer, or a partial failure
-downgrades to the validated sequential route. Set
+downgrades to the validated sequential route. If needed, the compatibility
+downloader reads the same indexed ranges from the selected source. Set
 `SHARPMOD_RANGE_WORKERS=1` for that compatibility path, or 2-8 to tune network
 concurrency. This setting never adds decoder threads.
 
@@ -707,10 +845,8 @@ intermediate xarray dataset.
 
 RRFS-A exposes separate `rrfs-a`, `rrfs-a-alaska`, `rrfs-a-hawaii`,
 `rrfs-a-puerto-rico`, and `rrfs-a-north-america` adapters, all F000-F084
-hourly. It is the one product this project locates itself instead of through
-Herbie, whose `rrfs` template still resolves to a retired AWS prefix and whose
-product list predates the current file layout. The adapter reads the published
-NOMADS `.idx` inventory and pulls the selected GRIB messages over HTTP byte
+hourly. The dedicated RRFS and REFS adapters read the published
+NOMADS `.idx` inventory and pull the selected GRIB messages over HTTP byte
 ranges with eight workers by default, tuned by `SHARPMOD_RANGE_WORKERS`.
 
 Three RRFS-specific consequences are worth knowing:
@@ -735,6 +871,12 @@ payload is cached per model hour rather than per point, so one transfer serves
 every point at that run and forecast hour. Prefer `rrfs-a-north-america` for a
 cheaper CONUS-covering option.
 
+Standalone RRFS and REFS extractions keep the combined grid and its
+provenance file in the model cache's `subsets` directory. Set
+`SHARPMOD_MODEL_CACHE` to choose a different cache root. The sounding's
+JSON sidecar reports `cache_hit` when a verified grid is reused.
+Changing the cache root starts a separate set of downloads.
+
 Canadian `gdps` and `rdps` use ECCC MSC GeoMet's point-value route. The adapter
 fetches six surface layers first, skips isobaric layers at or below the point's
 surface pressure, then fans out the remaining variable/pressure layers with
@@ -746,11 +888,10 @@ the same portable sounding contract. Set
 00/12Z through F240 every three hours; RDPS supports 00/06/12/18Z through F084
 hourly.
 
-The GUI retains its downloaded model cache for reuse (3 GB / 48 hours by
-default), exposes **Clear Downloaded Model Cache** and an opt-in **Prefetch Next
-Forecast Hour** action in the File menu, and provides a Cancel button on the
-model tab. Set `SHARPMOD_MODEL_CACHE`, `SHARPMOD_MODEL_CACHE_GB`, or
-`SHARPMOD_MODEL_CACHE_HOURS` to change retention. Set
+Use **Settings → Storage** to inspect downloads and clear cached data.
+Use **Stop download** to cancel a pending model profile. For a local
+installation, `SHARPMOD_MODEL_CACHE`, `SHARPMOD_MODEL_CACHE_GB` and
+`SHARPMOD_MODEL_CACHE_HOURS` control the model cache. Set
 `SHARPMOD_POINT_BACKENDS=grib` or `SHARPMOD_HRRR_BACKEND=grib` to bypass the
 point routes while troubleshooting. The cache namespace is versioned with the
 extraction contract; old entries are shown for inspection but are not reused.
@@ -799,13 +940,13 @@ runner leaves an external cache alive for timeline/offline reuse.
 
 ### Area soundings (`box-extract`)
 
-A *box sounding* samples the model's own grid inside a lat/lon rectangle. Because
-every sampled point shares one model, run, forecast hour, and member, the whole
-box is one download and one bulk decode.
+A *box sounding* samples a latitude and longitude rectangle for one
+model, run, forecast hour and member. Gridded sources can share downloads
+across points. Point-only providers require individual requests.
 
-The desktop app averages those samples into a single sounding by default; the CLI
-below extracts and reports them as a field. Both use the same Qt-independent
-core, and `sharpmod.box_mean` performs the averaging for either.
+Use the [map box tool](#generate-a-box-sounding) for a mean profile on
+supported grids. The CLI can also report fields and export sampled points.
+The same `sharpmod.box_mean` rules apply to the averaged profile.
 
 Two rules govern the sampling, and both are reported rather than applied
 silently. First, the requested spacing is rounded **up** to a whole multiple of
@@ -859,8 +1000,8 @@ column.
 Exit codes: `0` success, `1` no point could be extracted, `2` invalid arguments
 or an unusable box, `130` cancelled.
 
-The Python API is Qt-independent and is what the desktop workspace uses, so a
-script and the GUI cannot disagree:
+Use `plan_box_samples` to check the grid before submitting requests. The
+analysis below uses the downloaded profiles from that plan.
 
 ```python
 from sharpmod.box_sounding import BoxRegion, plan_box_samples, box_requests
@@ -1048,9 +1189,8 @@ download.
 
 #### Exporting a box
 
-`sharpmod.box_export` writes files from either a `BoxAnalysis` or a `BoxSequence`,
-so a one-hour box and a sequence produce the same shape of output and the CLI and
-the GUI cannot drift apart:
+`sharpmod.box_export` accepts either a `BoxAnalysis` or a `BoxSequence`.
+Both use the same output format.
 
 ```python
 from sharpmod.box_export import write_box_csv, write_box_geojson
@@ -1073,8 +1213,8 @@ feature carries the box outline. A cell crossing the antimeridian is split into 
 Requires the `[wrf]` extra (`xarray`, `netCDF4`). Reads a raw `wrfout*` NetCDF
 file, selects the nearest grid point, destaggers the vertical and wind grids,
 rotates winds to earth-relative (`COSALPHA`/`SINALPHA`), and writes the `.npz`.
-The GUI's **Open File → Raw WRF wrfout** workflow performs the same operation
-after asynchronous domain/time inspection and inside-grid validation.
+In the desktop app, [Soundings → File → Raw WRF dataset](#import-raw-wrf-arw-output)
+reads the grid and forecast times before you select a point.
 
 ```bash
 # wrf-extract WRFOUT LAT LON [out.npz] [--time "<UTC>"] [--loc LABEL] [--render [PNG]]
@@ -1087,7 +1227,7 @@ wrf-extract wrfout_d01_2024-05-20_00:00:00 35.18 -97.44 wrf_oun.npz \
 If the file holds several times, `--time` picks the nearest; omit it to use the
 first time in the file.
 
-### Python API
+### Python API for WRF
 
 ```python
 from sharpmod.tools import wrf_extract
@@ -1102,8 +1242,8 @@ wrf_extract.extract("wrfout_d01_2024-05-20_00:00:00",
 
 ## 5. Rendering soundings (`sharpmod-render`)
 
-Requires the SHARPpy render stack (see README). Renders headlessly — no display
-is needed.
+Render a Severe or Winter PNG from a local file. The
+[render stack](../README.md#get-started) runs headlessly.
 
 ```bash
 # sharpmod-render <input> [output.png]
@@ -1133,9 +1273,12 @@ see [using sounding images in another app](SOUNDING_IMAGE_INTEGRATION.md).
 
 Choose the parcel visualized on the Skew-T with `--parcel SFC`, `--parcel ML`,
 `--parcel FCST`, `--parcel MU`, `--parcel EFF`, or `--parcel USER`. Parcel keys
-are case-insensitive and default to `MU`, matching the GUI's original behavior.
+are case-insensitive and default to `MU`.
 
-### Python API
+### Python API for rendering
+
+Render the saved Norman profile with the default most-unstable parcel or
+select the surface parcel explicitly.
 
 ```python
 from sharpmod.render import render
@@ -1168,23 +1311,27 @@ before the command.
 
 ## End-to-end recipes
 
-**Observed sounding for Norman, OK at 00Z and open it:**
+**Fetch a Norman, Oklahoma launch at 00 UTC and render a PNG**
+
 ```bash
 observed-sounding fetch 72357 "2024-05-20 00" --out oun.npz --render oun.png
 ```
 
-**Find a station by name, then fetch + render:**
+**Find a station by name and render the launch**
+
 ```bash
 uwyo-sounding search "Dodge City"          # note the id (72451)
 uwyo-sounding fetch 72451 "2024-05-20 12" --render
 ```
 
-**Reanalysis sounding at an arbitrary point:**
+**Extract an ERA5 column near Denver**
+
 ```bash
 era5-extract "2024-05-20 00:00" 39.77 -104.87 dnr_era5.npz --render
 ```
 
-**Model sounding from your own WRF run:**
+**Extract a column from a WRF run**
+
 ```bash
 wrf-extract wrfout_d02_2024-05-20_00:00:00 41.32 -96.37 oax_wrf.npz --render
 ```
@@ -1211,7 +1358,7 @@ wrf-extract wrfout_d02_2024-05-20_00:00:00 41.32 -96.37 oax_wrf.npz --render
 - **A rendered PNG looks empty / a widget overflows** — extremely degenerate
   input (e.g. constant winds at every level) can overflow the storm-relative
   hodograph; use real data.
-- **Herbie prints a checkmark/emoji and Windows reports
+- **Windows reports
   `UnicodeEncodeError: 'charmap' codec can't encode...`** — importing
   `sharpmod` now configures Windows stdout/stderr for non-throwing UTF-8 output.
   For a standalone script that never imports this package, launch Python with

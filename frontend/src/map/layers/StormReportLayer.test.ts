@@ -9,7 +9,7 @@ import { cssTokenReader } from "../../test/cssTokens";
 import type { ReportPoint } from "../../types/map";
 import { readCanvasTokens } from "../canvasTokens";
 import { useHoverStore } from "../hover/hoverStore";
-import { hoverFromPick } from "../runtime/stationScene";
+import { clickFromPick, hoverFromPick } from "../runtime/stationScene";
 import { LAYER_REGISTRY } from "./descriptors";
 import { buildDeckLayers, defaultLayerStates, NO_SCENE_DATA, type LayerBuildContext } from "./registry";
 import { buildReportLayers, REPORT_ICONS } from "./StormReportLayer";
@@ -88,12 +88,14 @@ describe("storm report readability", () => {
     }
   });
 
-  it.each(["storm-reports", "storm-reports-captions"])("opens and clears the full report when hovering %s", (id) => {
+  it.each(["storm-reports", "storm-reports-captions"])("opens the full report only when clicking %s", (id) => {
     const report = reports[0] as ReportPoint;
     const info = { layer: { id }, object: report, x: 100, y: 50 } as unknown as PickingInfo;
     hoverFromPick(info, 0, { left: 20, top: 10 });
-    expect(useHoverStore.getState().report).toEqual({ label: report.label, description: report.description, caption: report.caption, x: 120, y: 60 });
+    expect(useHoverStore.getState().pinned).toBeNull();
+    clickFromPick(info, 0);
+    expect(useHoverStore.getState().pinned).toEqual({ kind: "storm", panel: 0, report });
     hoverFromPick({ ...info, object: null }, 0, { left: 20, top: 10 });
-    expect(useHoverStore.getState().report).toBeNull();
+    expect(useHoverStore.getState().pinned?.kind).toBe("storm");
   });
 });

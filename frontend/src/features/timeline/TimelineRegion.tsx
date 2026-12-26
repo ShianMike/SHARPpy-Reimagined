@@ -1,5 +1,5 @@
 import type { Query } from "@tanstack/react-query";
-import { IntersectIcon, FilmStripIcon, RepeatIcon, LightningIcon } from "@phosphor-icons/react";
+import { ClockIcon, IntersectIcon, FilmStripIcon, RepeatIcon, LightningIcon } from "@phosphor-icons/react";
 import { lazy, Suspense, useCallback, useState, type CSSProperties, type ReactNode } from "react";
 import { useHasFetchingQuery } from "../../lib/backend/useHasFetchingQuery";
 import { IconAction } from "../../ui/Controls";
@@ -81,7 +81,11 @@ export function TimelineRegion({ className }: TimelineRegionProps): ReactNode {
       <span className={hints.hint} data-side="top" aria-hidden="true">{context === null ? "Forecast unavailable" : `${forecastLabel(context.hour)} · Valid ${validTime}`}</span>
     </div>
     <output className={cx(styles.valid, styles.forecastValid, hints.target)} tabIndex={0} aria-label="Valid time" aria-description={validHint} aria-busy={loading}>
-      <span>{loading ? "Loading" : "Valid"}</span><strong>{validTime}</strong>
+      <span className={styles.frameState}>
+        <span><ClockIcon className="icon-sm" aria-hidden="true" />Valid</span>
+        <span>Loading</span>
+      </span>
+      <strong>{validTime}</strong>
       <span className={hints.hint} data-side="top" aria-hidden="true">{validHint}</span>
     </output>
     <div className={styles.options}>

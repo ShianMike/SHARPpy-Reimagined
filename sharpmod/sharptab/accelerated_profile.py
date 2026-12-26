@@ -21,6 +21,7 @@ from sharppy.sharptab import utils as sp_utils
 
 from sharpmod import backends
 from sharpmod.sharptab.constants import OPTIONAL_SOURCE_SURFACE_FIELDS
+from sharpmod.upstream.upstream_warnings import known_sharppy_numerical_warnings
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,8 @@ _PARCEL_DESCRIPTIONS = {
 
 
 def _value(value):
+    if value is ma.masked:
+        return ma.masked
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -258,6 +261,21 @@ def _microburst(prof):
 class AcceleratedConvectiveProfile(sp_profile.ConvectiveProfile):
     """Convective profile using backend parcel and DCAPE workspaces."""
 
+    def get_wetbulb_profile(self):
+        from sharpmod_rs import profile_moisture
+
+        return profile_moisture(self, False)
+
+    def get_thetae_profile(self):
+        from sharpmod_rs import profile_moisture
+
+        return profile_moisture(self, True)
+
+    def get_precip(self):
+        from sharpmod_rs import profile_precip
+
+        self.__dict__.update(profile_precip(self))
+
     def get_thermo(self):
         try:
             from sharpmod_rs import profile_thermo
@@ -293,6 +311,7 @@ class AcceleratedConvectiveProfile(sp_profile.ConvectiveProfile):
         self.__dict__.update(profile_wind_layers(self))
 
     @classmethod
+    @known_sharppy_numerical_warnings()
     def copy(cls, prof, strictQC=False, **kwargs):
         """Copy ``prof``, carrying source-supplied surface scalars across.
 

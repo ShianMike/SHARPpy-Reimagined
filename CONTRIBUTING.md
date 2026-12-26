@@ -80,7 +80,7 @@ When the bug is upstream, fix it upstream. Open the report and the pull request
 against the project that owns the code, and reference both from ours.
 
 Where waiting for a release would leave the symptom in front of users, a local
-repair goes in `sharpmod/upstream/upstream_patches.py`, and it has to earn its place:
+repair belongs at the dependency boundary and must meet these requirements.
 
 - **Name the upstream report and fix** as module constants, so the reason a
   patch exists is discoverable from the patch.

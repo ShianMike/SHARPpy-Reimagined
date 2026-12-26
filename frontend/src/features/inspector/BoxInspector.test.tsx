@@ -29,7 +29,15 @@ it("generates a model request from geographic bounds and clears the selection", 
   const call = vi.fn((...args: Parameters<typeof base.call>) => base.call(...args));
   useBoxSoundingStore.getState().commit({ west: -98, east: -97, south: 35, north: 36 });
   renderWithBackend(<BoxInspector />, { ...base, call });
-  await userEvent.click(await screen.findByRole("button", { name: "Generate sounding" }));
+  const generate = await screen.findByRole("button", { name: "Generate sounding" });
+  expect(screen.getByRole("heading", { name: "Box sounding" })).toBeTruthy();
+  expect(screen.getByText("90.5 × 111.2 km")).toBeTruthy();
+  expect(screen.getByText("3 km grid")).toBeTruthy();
+  const help = screen.getByText("How it works");
+  expect(help.closest("details")?.open).toBe(false);
+  await userEvent.click(help);
+  expect(screen.getByText(/Hold Space to pan/).closest("details")?.open).toBe(true);
+  await userEvent.click(generate);
   await waitFor(() => { expect(useSoundingStore.getState().open).toHaveLength(1); });
   const request = call.mock.calls.find(([command]) => command === "open_sounding")?.[1]?.request;
   expect(request).toMatchObject({ kind: "model", model: "hrrr", latitude: 35.5, longitude: -97.5,
@@ -48,6 +56,7 @@ it.each(["edit", "model", "cancel", "navigation"] as const)("ignores a result co
   const harness = renderWithBackend(<BoxInspector />, { ...base, call });
   await userEvent.click(await screen.findByRole("button", { name: "Generate sounding" }));
   await screen.findByRole("button", { name: "Cancel" });
+  expect(screen.queryByRole("button", { name: /Generat/ })).toBeNull();
   if (change === "edit") act(() => { useBoxSoundingStore.getState().begin(); });
   else if (change === "model") act(() => { useForecastStore.getState().setModel("gfs"); });
   else if (change === "navigation") act(() => { useAppStore.getState().setActiveWorkspace("overview"); });

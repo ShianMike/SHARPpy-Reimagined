@@ -11,7 +11,7 @@ height), ``t`` (temperature), ``r`` (relative humidity), ``u``/``v`` (winds),
 and ``w`` (vertical velocity) on the 0.25-degree global grid at 14 mandatory
 levels (1000..10 hPa). Those fields map directly onto the coordinate/variable
 name candidates the shared ERA5 column-builder already understands, so this
-module retrieves the IFS column via Herbie and reuses
+module retrieves the IFS column through oxidize-nwp and reuses
 :mod:`sharpmod.tools.era5_extract`'s selection / conversion / atomic-write
 machinery -- only the retrieval and the recorded model label differ.
 
@@ -28,7 +28,7 @@ Behaviour mirrors the ERA5 extractor:
 * Record the requested and selected lat/lon and run/valid time in a ``.json``
   metadata sidecar.
 
-The ECMWF tooling (``herbie-data``, ``cfgrib``, ``xarray``) is the same optional
+The ECMWF tooling (``cfgrib``, ``xarray``) is the same optional
 ``[era5]`` install extra, imported lazily inside :func:`_retrieve_dataset`.
 """
 
@@ -36,14 +36,10 @@ import os
 from datetime import datetime, timezone
 
 from sharpmod.export_paths import export_file_path
-from sharpmod.tools import era5_extract as _e5
-from sharpmod.upstream.upstream_patches import apply_herbie_source_fallback
-from sharpmod.upstream.upstream_warnings import known_herbie_deprecations
 from sharpmod.tools.era5_extract import (
     ERA5ExtractionError as IFSExtractionError,  # re-export under IFS names
     ParameterRangeError,
     RetrievalError,
-    MISSING,
     _as_datetime,
     _atomic_write_sounding_pair,
     _build_columns,
@@ -51,7 +47,6 @@ from sharpmod.tools.era5_extract import (
     _select_time,
     great_circle_distance_km,
     select_nearest_grid_point,
-    select_nearest_time,
     _LAT_COORDS,
     _LON_COORDS,
 )
@@ -69,14 +64,6 @@ MODEL_LABEL = "ECMWF-IFS"
 LAT_MIN, LAT_MAX = -90.0, 90.0
 LON_MIN, LON_MAX = -180.0, 360.0
 
-# Pressure-level fields to pull (gh=height, t, r=RH, u, v, w=vertical velocity,
-# vo=relative vorticity for NSTP).
-_IFS_PL_SEARCH = r":(gh|t|u|v|r|w|vo):\d+:pl:"
-
-# IFS open-data operational cycles.
-_CYCLE_HOURS = (0, 6, 12, 18)
-
-
 def _validate_request(lat, lon):
     """Range-validate lat/lon before any retrieval or I/O."""
     import sharpmod_rs
@@ -87,68 +74,33 @@ def _validate_request(lat, lon):
         raise ParameterRangeError(str(exc)) from None
 
 
-def _nearest_cycle(dt):
-    """Return the most recent IFS cycle datetime at or before ``dt`` (UTC)."""
-    import sharpmod_rs
+def _retrieve_dataset(valid_time, lat, lon):
+    """Fetch the IFS pressure-level column dataset through oxidize-nwp.
 
-    dt = _as_datetime(dt)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    dt = dt.astimezone(timezone.utc)
-    hour = sharpmod_rs.ifs_nearest_cycle_hour(dt.hour)
-    return dt.replace(hour=hour, minute=0, second=0, microsecond=0)
-
-
-def _retrieve_dataset(valid_time):
-    """Fetch the IFS pressure-level column dataset via Herbie.
-
-    IFS open data only runs the 00/06/12/18 UTC cycles, so an arbitrary
-    requested valid time (e.g. 09 UTC) is served as a **forecast step** off the
-    most recent cycle at or before it (e.g. the 06 UTC run at F03). Walks recent
-    cycles back from ``valid_time`` -- increasing the forecast hour by 6 each
-    step -- until an available run is found. Returns
+    Round to the nearest published three-hour step. For example, the 06 UTC
+    run at F03 serves 09 UTC. Each earlier cycle adds six forecast hours to
+    preserve the same valid time. Returns
     ``(dataset, run_datetime, fxx)``. Any failure surfaces as a
     :class:`RetrievalError` so no partial output is written.
     """
-    try:
-        with known_herbie_deprecations():
-            from herbie import Herbie
-    except Exception as exc:  # pragma: no cover - depends on optional extra
-        raise RetrievalError(
-            "ECMWF IFS support requires the optional [era5] extra "
-            "(herbie-data, cfgrib, xarray): %s" % exc) from exc
+    from contextlib import closing
+    from tempfile import TemporaryDirectory
 
-    apply_herbie_source_fallback(Herbie)
+    from sharpmod_rs import ifs_cycle_candidates
+    from sharpmod.tools import model_extract
 
-    from datetime import timedelta
-
-    run = _nearest_cycle(valid_time)
-    fxx = int(round(
-        (_as_datetime(valid_time).astimezone(timezone.utc) - run)
-        .total_seconds() / 3600.0))
+    config = model_extract.get_config("ecmwf-ifs")
     last_exc = None
-    # IFS open data is typically available within a few hours of the cycle;
-    # step back up to ~2 days of cycles to find the newest usable run/step.
-    for _ in range(8):
-        try:  # pragma: no cover - network / optional dependency path
-            with known_herbie_deprecations():
-                H = Herbie(
-                    run.strftime("%Y-%m-%d %H:%M"),
-                    model="ifs",
-                    product="oper",
-                    fxx=fxx,
+    for run, fxx in ifs_cycle_candidates(valid_time.astimezone(timezone.utc)):
+        try:
+            with TemporaryDirectory(prefix="sharpmod-ifs-") as directory:
+                source, _ = model_extract._retrieve_dataset(
+                    config, run, fxx, download_dir=directory,
                 )
-            if H.grib is None:
-                raise RetrievalError(
-                    "no IFS grib for run %s F%03d" % (run.isoformat(), fxx))
-            ds = H.xarray(_IFS_PL_SEARCH, remove_grib=False)
-            if isinstance(ds, list):
-                ds = _merge_datasets(ds)
-            return ds, run, fxx
+                with closing(source), source.fallback_point_dataset(lat, lon, run) as point:
+                    return point.load(), run, fxx
         except Exception as exc:  # pragma: no cover - network failure path
             last_exc = exc
-            run = run - timedelta(hours=6)
-            fxx += 6
 
     raise RetrievalError(
         "failed to retrieve an available ECMWF IFS run near %s: %s"
@@ -187,7 +139,7 @@ def extract(lat, lon, valid_time=None, out_path=None, dataset=None,
         alongside it (same stem).
     dataset : optional
         A pre-loaded xarray ``Dataset`` (used mainly for testing). When omitted,
-        the IFS column is retrieved via Herbie (optional ``[era5]`` extra).
+        the IFS column is retrieved through oxidize-nwp (optional ``[era5]`` extra).
     run_time : datetime, optional
         The IFS cycle the ``dataset`` belongs to (used with ``dataset``).
     loc : str
@@ -215,7 +167,7 @@ def extract(lat, lon, valid_time=None, out_path=None, dataset=None,
 
     # 2. Acquire the dataset (retrieval failures write nothing).
     if dataset is None:
-        ds, run_dt, ret_fxx = _retrieve_dataset(valid_dt)
+        ds, run_dt, ret_fxx = _retrieve_dataset(valid_dt, lat, lon)
     else:
         ds = dataset
         run_dt = _as_datetime(run_time) if run_time is not None else valid_dt

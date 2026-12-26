@@ -15,6 +15,9 @@ fn ref_validate_plot(p: &SurfacePlot, offset_ok: fn(f64) -> bool) -> Result<(), 
     }
     check_text("label", &p.label, 1, 120)?;
     check_text("description", &p.description, 1, 600)?;
+    if let Some(raw) = &p.raw_metar {
+        check_text("rawMetar", raw, 1, 2048)?;
+    }
     check_text("upperText", &p.upper_text, 1, 4)?;
     check_text("lowerText", &p.lower_text, 1, 4)?;
     if !matches!(
@@ -106,6 +109,7 @@ fn sample_plot(id: &str) -> SurfacePlot {
         lower_text: "éééé".into(),
         label: "é".repeat(120),
         description: "ß".repeat(600),
+        raw_metar: None,
     }
 }
 

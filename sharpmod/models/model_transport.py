@@ -74,35 +74,13 @@ def plan_ranges(
     ]
 
 
-def inclusive_end_bytes(herbie, inventory):
-    """Normalize eccodes-style end offsets to inclusive HTTP range bounds.
-
-    Herbie's wgrib2 inventories set ``end_byte`` to the last byte of a message
-    (the next message's start minus one), which is what an inclusive HTTP
-    ``Range`` header needs. Its eccodes inventories (ECMWF open data) instead
-    set ``end_byte`` to ``_offset + _length``, the *first byte of the next
-    message*, so requesting that range over-reads by one byte and the
-    assembled stream no longer ends at the GRIB ``7777`` trailer. That only
-    stayed invisible while a selection happened to include the file's final
-    message, where the server clamps the range at EOF.
-    """
-    if str(getattr(herbie, "IDX_STYLE", "wgrib2")).lower() != "eccodes":
-        return inventory
-    columns = getattr(inventory, "columns", ())
-    if "end_byte" not in tuple(columns):
-        return inventory
-    adjusted = inventory.copy()
-    adjusted["end_byte"] = adjusted["end_byte"] - 1
-    return adjusted
-
-
 def ranges_from_inventory(
     inventory,
     *,
     max_gap: int = 2 * 1024 * 1024,
     max_overhead_ratio: float = 0.25,
 ) -> list[ByteRange]:
-    """Create an adaptive range plan from a Herbie inventory DataFrame."""
+    """Create an adaptive range plan from an indexed forecast inventory."""
     try:
         rows = zip(inventory["start_byte"], inventory["end_byte"])
     except (KeyError, TypeError) as exc:
@@ -175,6 +153,6 @@ def _check_cancelled(cancelled, stop_event=None) -> None:
 
 from sharpmod.models.model_transfer import (  # noqa: E402
     download_ranges,
-    download_herbie_subset,
-    download_herbie_subset_fallback
+    download_indexed_subset,
+    download_indexed_subset_fallback
 )

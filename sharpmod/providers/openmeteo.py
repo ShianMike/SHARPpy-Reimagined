@@ -1,7 +1,7 @@
 """Open-Meteo Single Runs point soundings.
 
 A Qt-free provider adapter that turns one Open-Meteo pressure-level response
-into the same portable point-sounding contract the Herbie, ECCC GeoMet, IFS,
+into the same portable point-sounding contract the indexed GRIB, ECCC GeoMet, IFS,
 ERA5, UWyo, and WRF paths already write. It needs no GRIB runtime.
 
 The enabled ICON Global and ECMWF IFS 0.25-degree models carry pressure ladders
@@ -17,7 +17,7 @@ which initialisation produced a value, which makes it unusable for a sounding
 that claims to depict a specific cycle.
 
 *Explicit ECMWF source.* The React model picker uses Open-Meteo's archived
-0.25-degree IFS runs. The legacy Herbie open-data route keeps its own key.
+0.25-degree IFS runs. The direct ECMWF open-data route keeps its own key.
 Native 9 km IFS is withheld because Open-Meteo supplies no pressure levels.
 
 *Completeness is enforced per request, not merely declared.* A level missing
@@ -255,7 +255,7 @@ ARCHIVE_START = date(2026, 4, 2)
 _GLOBAL_BOUNDS = (-180.0, 180.0, -90.0, 90.0)
 
 #: Enabled models. Keyed by a namespaced SHARPpy key so they can never be
-#: confused with, or overwrite, a built-in Herbie route of the same name.
+#: confused with, or overwrite, a built-in oxidize-nwp route of the same name.
 CAPABILITIES: dict[str, OpenMeteoCapability] = {
     "openmeteo-icon-global": OpenMeteoCapability(
         model_key="openmeteo-icon-global",
@@ -325,9 +325,9 @@ WITHHELD_API_MODELS: dict[str, str] = {
         "ECMWF AIFS is already a built-in route, and Open-Meteo offers it only "
         "at 0.25 degrees, so there is no resolution gain."
     ),
-    "ncep_gfs_global": "GFS is already a built-in route through Herbie.",
-    "ncep_hrrr_conus": "HRRR is already a built-in route through Herbie.",
-    "ncep_nam_conus": "NAM is already a built-in route through Herbie.",
+    "ncep_gfs_global": "GFS is already a built-in route through oxidize-nwp.",
+    "ncep_hrrr_conus": "HRRR is already a built-in route through oxidize-nwp.",
+    "ncep_nam_conus": "NAM is already a built-in route through oxidize-nwp.",
     "cmc_gem_gdps": "GDPS is already a built-in route through ECCC GeoMet.",
     "cmc_gem_rdps": "RDPS is already a built-in route through ECCC GeoMet.",
     "jma_gsm": (

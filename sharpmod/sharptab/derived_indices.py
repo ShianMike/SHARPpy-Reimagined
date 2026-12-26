@@ -45,6 +45,8 @@ def _oracle_profile(prof):
     except Exception:
         return None
 
+    if isinstance(prof, sp_profile.ConvectiveProfile):
+        return prof
     try:
         sp = sp_profile.create_profile(
             profile="default",
@@ -106,6 +108,8 @@ def _convective_oracle_profile(prof):
         from sharppy.sharptab import profile as sp_profile
     except Exception:
         return None
+    if isinstance(prof, sp_profile.ConvectiveProfile):
+        return prof
 
     kwargs = dict(
         profile="convective",

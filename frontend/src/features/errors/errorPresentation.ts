@@ -78,6 +78,7 @@ const TITLES: Readonly<Record<string, string>> = {
   get_wpc_outlook: "WPC outlook unavailable",
   build_forecast_drawing: "Forecast drawing unavailable",
   get_weather_alerts: "Warnings and watches unavailable",
+  get_weather_alert_detail: "NWS alert text unavailable",
   get_radar_frame: "Radar mosaic unavailable",
   get_radar_sites: "Radar sites unavailable",
   get_radar_site_frame: "Radar image unavailable",

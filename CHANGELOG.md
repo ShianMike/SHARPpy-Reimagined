@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Group weekly Python minor and patch updates and Rust patches by ecosystem
+  to reduce repeat CI runs. Keep Ruff and security updates separate.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

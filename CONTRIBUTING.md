@@ -34,6 +34,13 @@ Pull requests and pushes to `main` run the [science checks](.github/workflows/te
 and [frontend checks](.github/workflows/frontend.yml). Native and dependency
 checks run within those jobs when their inputs change.
 
+To review several PRs together, run `node scripts/pr-status.mjs 12 13 14`
+from this checkout with the GitHub CLI signed in. Substitute up to 20 PR
+numbers. One request returns a JSON line per PR with its head SHA, checks,
+merge state and unresolved thread count. If `moreThreads` or `moreChecks`
+is true, open the PR for the rest. A null status means no checks were found.
+This is a snapshot. Verify the exact commit and required checks before merging.
+
 For a full local offline Python run with the Rust extension installed:
 
 ```powershell

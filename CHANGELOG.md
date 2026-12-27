@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Inspect checks, revisions and unresolved review threads for up to 20 pull
+  requests in one GitHub request with `node scripts/pr-status.mjs`.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

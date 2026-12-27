@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Read each file once during frontend boundary checks while keeping all six
+  rules and the Rust and bridge file limits.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

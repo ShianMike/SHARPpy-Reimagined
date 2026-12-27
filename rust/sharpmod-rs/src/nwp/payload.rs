@@ -3,7 +3,7 @@
 use super::{inventory::Indexed, NwpSource};
 use crate::range_bindings::download_model_ranges;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 // Only pressure levels. In particular, never replace the verified A surface
 // with an unrelated surface or layer from the B file.
@@ -44,7 +44,7 @@ impl Supplement {
             NwpSource {
                 model: "gefs-b".into(),
                 grib: b.source.url.clone(),
-                inventory: b.inventory.clone(),
+                inventory: Arc::clone(&b.inventory),
                 nomads_url: None,
                 supplement: Self::None,
                 save_dir: directory,
@@ -126,7 +126,7 @@ mod tests {
             ));
         }
         let parse = |index: &str| Indexed {
-            inventory: Inventory::parse(index).unwrap(),
+            inventory: Arc::new(Inventory::parse(index).unwrap()),
             source: Source::new("aws", "https://example.org/b"),
             archive_bytes: None,
         };

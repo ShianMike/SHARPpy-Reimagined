@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Build forecast search strings once per field and share the paired GEFS
+  index during download to reduce temporary allocations.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

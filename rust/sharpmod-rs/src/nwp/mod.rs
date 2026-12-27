@@ -18,6 +18,7 @@ use pyo3::{
 use sharpmod_weather::model_http::Error;
 use std::{
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -124,7 +125,7 @@ struct NwpSource {
     grib: String,
     #[pyo3(get)]
     nomads_url: Option<String>,
-    inventory: Inventory,
+    inventory: Arc<Inventory>,
     supplement: payload::Supplement,
     #[pyo3(get, set)]
     save_dir: Option<PathBuf>,

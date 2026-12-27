@@ -17,6 +17,7 @@
     "preview:fixture": "vite preview --mode fixture --outDir dist-fixture",
     "typecheck": "tsc -b",
     "lint": "eslint . && node scripts/check-boundaries.mjs",
+    "lint:quick": "eslint . --cache --cache-strategy content --cache-location node_modules/.cache/sharppy-eslint && node scripts/check-boundaries.mjs",
     "test": "node --test ../packaging/release-policy.test.mjs && vitest run",
     "test:performance": "vitest run --mode performance --maxWorkers=1",
     "e2e": "playwright test",

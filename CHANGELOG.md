@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Add `npm run lint:quick` for repeated frontend checks during local edits.
+  Keep full lint in CI and run all boundary rules on every invocation.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

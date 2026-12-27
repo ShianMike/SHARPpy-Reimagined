@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Run frontend tests related to specific source files with
+  `npm run test:related -- <path>` during local development.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

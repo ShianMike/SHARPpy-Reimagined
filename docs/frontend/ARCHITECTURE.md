@@ -51,6 +51,20 @@ the browser smoke checks, and the [Tauri config](../../src-tauri/tauri.conf.json
 [capabilities](../../src-tauri/capabilities/main.json) for the desktop's
 permissions and updater configuration.
 
+### Test the code you are editing
+
+From `frontend/`, pass one or more source files to Vitest to find tests
+that import them, including through other modules.
+
+```sh
+npm run test:related -- src/map/radarValues.ts
+```
+
+This runs once and fails if no tests match. For a known test file, use
+`npm exec -- vitest run src/map/radarValues.test.ts` directly. Indirect file
+reads, runtime-generated imports and configuration changes can fall outside
+the import graph. Keep `npm test` for the complete suite and release policy.
+
 ## Windows update signing
 
 Preserve the signing key across releases. Installed versions trust its

@@ -18,6 +18,7 @@
     "typecheck": "tsc -b",
     "lint": "eslint . && node scripts/check-boundaries.mjs",
     "test": "node --test ../packaging/release-policy.test.mjs && vitest run",
+    "test:related": "vitest related --run --passWithNoTests=false",
     "test:performance": "vitest run --mode performance --maxWorkers=1",
     "e2e": "playwright test",
     "tauri": "node scripts/tauri.mjs"

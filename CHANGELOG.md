@@ -7,6 +7,10 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Skip Windows browser builds and tests on pull requests limited to backend
+  dependencies, the science crate, release tooling or changelog edits. Keep
+  dependency audits and full checks on the main branch.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

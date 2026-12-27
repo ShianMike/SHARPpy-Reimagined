@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Reduce memory use when inspecting radar scans. High-precision sweeps keep
+  only their native measurement grid after validating the display pixels.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

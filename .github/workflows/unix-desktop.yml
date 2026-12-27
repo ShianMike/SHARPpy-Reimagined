@@ -84,7 +84,7 @@ jobs:
             ~/.cargo/git/db
           key: cargo-unix-desktop-${{ env.PLATFORM }}-${{ hashFiles('src-tauri/Cargo.lock', 'rust/sharpmod-rs/Cargo.lock') }}
 
-      - name: Set up Rust and identify the macOS build toolchain
+      - name: Set up Rust and identify the native build toolchain
         id: rust-environment
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
@@ -96,10 +96,20 @@ jobs:
               xcrun --sdk macosx --show-sdk-version
               printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET"
             } | shasum -a 256 | awk '{print "fingerprint=" $1}' >> "$GITHUB_OUTPUT"
+          else
+            # The apt install plan omits libraries already on the runner.
+            # Use installed compiler and library versions for partial restores.
+            read -r -a packages <<< "$LINUX_BUILD_PACKAGES"
+            {
+              rustc -Vv
+              cc --version
+              ld --version
+              cat /etc/os-release
+              dpkg-query -W libc6-dev "${packages[@]}"
+            } | sha256sum | awk '{print "fingerprint=" $1}' >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Cache compiled Rust dependencies on macOS
-        if: runner.os == 'macOS'
+      - name: Cache compiled Rust dependencies
         id: native-dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -253,8 +263,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Keep only dependencies in the macOS cache
-        if: runner.os == 'macOS' && steps.native-dependencies.outputs.cache-hit != 'true'
+      - name: Keep only dependencies in the native cache
+        if: steps.native-dependencies.outputs.cache-hit != 'true'
         run: |
           cargo clean --release --manifest-path rust/sharpmod-rs/Cargo.toml -p sharpmod-rs -p sharpmod-weather
           cargo clean --release --manifest-path src-tauri/Cargo.toml --target "$DESKTOP_TARGET" \

@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Reuse compiled Rust dependencies across compatible Linux desktop builds.
+  Rebuild SHARPpy from source and test each installed package.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

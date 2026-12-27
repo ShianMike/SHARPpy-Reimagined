@@ -96,11 +96,12 @@ jobs:
         if: inputs.live_providers != true
         run: python -m ruff check sharpmod scripts packaging
 
-      - name: Cache native test build
+      - name: Restore native test build
         if: steps.changes.outputs.native == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: native-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
+          path: &native-paths |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
@@ -108,6 +109,9 @@ jobs:
             rust/sharpmod-rs/target/debug/build
             rust/sharpmod-rs/target/debug/deps
           key: science-dev-v1-${{ runner.os }}-${{ runner.arch }}-rust1.99.1-${{ env.pythonLocation }}-${{ hashFiles('rust/sharpmod-rs/Cargo.lock', 'rust/weather-core/Cargo.lock') }}
+          # Let Cargo reuse unchanged crates on a lockfile PR. Main starts clean
+          # on a miss so obsolete dependency versions don't accumulate in saves.
+          restore-keys: ${{ github.event_name == 'pull_request' && format('science-dev-v1-{0}-{1}-rust1.99.1-{2}-', runner.os, runner.arch, env.pythonLocation) || '' }}
 
       - name: Build and install native test wheel
         if: steps.changes.outputs.native == 'true'
@@ -185,3 +189,11 @@ jobs:
           SHARPMOD_RUN_LIVE_PROVIDER_TESTS: '1'
           SHARPMOD_BACKEND: rust
         run: python -m pytest -q -m live_provider --timeout=180 sharpmod/tests/test_live_provider_contracts.py
+
+      # A merge-ref cache cannot be used by main or by another pull request.
+      - name: Save native test build for subsequent pull requests
+        if: github.event_name == 'push' && steps.native-cache.outputs.cache-primary-key != '' && steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *native-paths
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}

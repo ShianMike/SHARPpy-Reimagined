@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Reuse compatible Rust test dependencies when a pull request changes a
+  lockfile. Save new science build caches only from successful main pushes.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

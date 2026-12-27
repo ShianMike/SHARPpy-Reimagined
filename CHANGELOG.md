@@ -7,6 +7,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Read the changelogs and changed production modules in a single Git batch
+  when checking repository policy.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

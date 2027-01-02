@@ -189,7 +189,13 @@ pub(super) fn paint_skew_layers(
             "#d994c5",
             f64::INFINITY,
         ),
-        ("WARM", &data.warm, right - 34., "#f2a45e", 5000.),
+        (
+            "WARM",
+            &data.warm,
+            right - 34.,
+            "#f2a45e",
+            crate::winter::WARM_BASE_LIMIT_M,
+        ),
     ] {
         if layers.is_empty() || !(left + 10. ..=right - 10.).contains(&x) {
             continue;

@@ -561,11 +561,7 @@ PALETTE_SRH_LOW = Palette(
 )
 
 #: Keep the deeper layer's existing floor while sharing the reference colors.
-PALETTE_SRH = Palette(
-    stops=PALETTE_SRH_LOW.stops,
-    units="m^2/s^2", stepped=True, floor=50.0,
-    ticks=PALETTE_SRH_LOW.ticks,
-)
+PALETTE_SRH = replace(PALETTE_SRH_LOW, floor=50.0)
 
 PALETTE_EHI = Palette(
     stops=(
@@ -1039,6 +1035,7 @@ CATEGORIES = (
     "Composite Parameters",
     "Explicit Convective",
     "Guidance",
+    "Upper Air", "Clouds and Visibility", "Energy Fluxes",
 )
 
 
@@ -1398,8 +1395,11 @@ ICON_MODEL = "openmeteo-icon-global"
 GLOBAL_MODELS = (*ECMWF_MODELS, "aigfs", "gfs", "gdps", ICON_MODEL)
 HRW_MODELS = ("hrw-wrf-arw", "hrw-wrf-nssl", "hrw-fv3")
 NSSL_MPAS_MODELS = ("nssl-mpas-htpo", "nssl-mpas-rn")
+ENSEMBLE_MODELS = ("aigefs", "icon-eps", "mogreps-g", "pearp", "reps", "icon-eu-eps",
+                   "icon-d2-eps", "mogreps-uk", "hgefs", "naefs", "gefs")
 FIELD_MODELS = ("hrrr", "rap", "rdps", "hrdps", "rrfs-a", "nam", "nam-3km-conus", "refs",
-                *(f"refs-m{i}" for i in range(1, 6)), *GLOBAL_MODELS, *HRW_MODELS, *NSSL_MPAS_MODELS)
+                *(f"refs-m{i}" for i in range(1, 6)), *GLOBAL_MODELS, *HRW_MODELS, *NSSL_MPAS_MODELS,
+                *ENSEMBLE_MODELS)
 _HRW_UNSUPPORTED = frozenset({"ltng", "efhl", "prate", "prate-frzr", "prate-sleet", "prate-snow", "snod", "mucape", "scp", "stp"})
 # The reduced REFS member stream omits these products' ingredients.
 _REFS_UNSUPPORTED = frozenset({
@@ -1430,7 +1430,7 @@ def _available_products(model: str) -> tuple[HrrrProduct, ...]:
         raise ValueError(f"{model!r} has no map field catalogue")
     if model == "hrrr":
         return tuple(PRODUCTS.values())
-    if model in {"gdps", "hrdps", "rap", "rdps", "refs", ICON_MODEL, *NSSL_MPAS_MODELS}:
+    if model in {"gdps", "hrdps", "rap", "rdps", "refs", ICON_MODEL, *NSSL_MPAS_MODELS, *ENSEMBLE_MODELS}:
         return ()  # The native catalogue owns these provider product sets.
     if model == "aigfs":
         keys = {*(f"hgt-wind-{level}" for level in (200, 300, 500, 700, 850)),

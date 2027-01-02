@@ -19,7 +19,9 @@ import { HodographControls } from "./HodographControls";
 import { LevelEditor } from "./LevelEditor";
 import { SoundingAnimation } from "./SoundingAnimation";
 import { SoundingExport } from "./SoundingExport";
+import { SoundingLayoutPicker } from "../../ui/SoundingLayoutPicker";
 import { SoundingViewControls } from "./SoundingViewControls";
+import { useSoundingSection } from "./useSoundingSection";
 import { SourceSelect } from "./SourceFields";
 import styles from "./SoundingControls.module.css";
 
@@ -100,10 +102,12 @@ export const SoundingControls = memo(function SoundingControls({
   onFit,
   onQualityChange,
 }: SoundingControlsProps): ReactNode {
-  const allHeightCharts = (state.options.panel ?? data?.selection.panel) === "HEIGHT CHARTS";
+  const charts = useSoundingSection("charts");
+  const allHeightCharts = (request.panel ?? data?.selection.panel) === "HEIGHT CHARTS";
   const allHeightChoice = data?.options.find((group) => group.key === "panel")?.choices.find((option) => option.key === "HEIGHT CHARTS");
   return (
     <div className={styles.tools} data-docked={docked} role="toolbar" aria-label="Sounding image controls">
+      <SoundingLayoutPicker />
       <div className={styles.choiceRow} role="group" aria-label="Sounding weather mode">
         <span>Mode</span>
         <div className={styles.choices}>
@@ -133,12 +137,12 @@ export const SoundingControls = memo(function SoundingControls({
       </div>
       {!editing || data === undefined ? null : <LevelEditor points={data.points} selected={selected} edited={editedLevels} busy={unavailable} onSelect={onSelectPoint}
         onApply={onApplyPointEdit} onDone={() => { onInspect(); inspectButton.current?.focus(); }} />}
-      {mode !== "severe" || !data?.options.length ? null : <section className={styles.panelPicker} aria-label="Chart panels">
-        <details open={!editing} data-motion="details">
-          <summary><h2>Chart panels</h2><CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
+      {mode !== "severe" || !data?.options.length ? null : <section className={styles.panelPicker} aria-label="Chart Panels">
+        <details {...charts} data-motion="details">
+          <summary><h2>Chart Panels</h2><CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
           {data.options.map((group) => <SourceSelect key={group.key} label={group.label} disabled={busy}
             inlineLabel={group.key === "chart" ? "Height" : "Diagnostic"}
-            value={group.key === "chart" && allHeightCharts ? "HEIGHT CHARTS" : state.options[group.key] ?? data.selection[group.key]}
+            value={group.key === "chart" && allHeightCharts ? "HEIGHT CHARTS" : request[group.key] ?? data.selection[group.key]}
             options={[
               ...(group.key === "panel" && allHeightCharts ? [{ value: "HEIGHT CHARTS", label: "All height charts shown" }] : []),
               ...group.choices.filter((option) => option.key !== "HEIGHT CHARTS").map((option) => ({ value: option.key, label: option.label })),
@@ -148,8 +152,8 @@ export const SoundingControls = memo(function SoundingControls({
           {parcelColumnControl}
         </details>
       </section>}
-      <HodographControls mode={mode} open={!editing} />
-      <SoundingViewControls open={!editing} scale={scale} ratio={ratio} fitted={fitted} fitWidth={fitWidth}
+      <HodographControls mode={mode} />
+      <SoundingViewControls scale={scale} ratio={ratio} fitted={fitted} fitWidth={fitWidth}
         onZoom={onZoom} onFit={onFit} />
       <SoundingExport view={data} quality={quality} onQualityChange={onQualityChange} ready={ready && !locatorPending} busy={busy || locatorPending}
         filename={filename}>

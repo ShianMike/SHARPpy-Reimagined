@@ -104,29 +104,6 @@ BG_COLOR = BLACK
 PLOT_FRAME_WIDTH = 1.0
 
 
-def _rgb(color: str) -> tuple[int, int, int]:
-    """Parse a CSS-style hex color without pulling Qt into this module."""
-    import sharpmod_rs
-
-    return sharpmod_rs.color_parse_rgb(str(color))
-
-
-def _hex(rgb: tuple[int, int, int]) -> str:
-    return "#%02x%02x%02x" % rgb
-
-
-def _relative_luminance(color: str) -> float:
-    channels = []
-    for channel in _rgb(color):
-        value = channel / 255.0
-        channels.append(
-            value / 12.92
-            if value <= 0.04045
-            else ((value + 0.055) / 1.055) ** 2.4
-        )
-    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
-
-
 def contrast_ratio(foreground: str, background: str) -> float:
     """Return the WCAG contrast ratio between two ``#rrggbb`` colors."""
     import sharpmod_rs
@@ -161,38 +138,6 @@ def resolve_theme_color(
         # Rendering should never fail because a third-party config supplied a
         # malformed optional semantic color.
         return str(fg_color)
-
-
-_SEMANTIC_COLORS = {
-    "neutral": WHITE,
-    "header": WHITE,
-    "rule": "#8a8a8a",
-    "cyan": "#00b0b0",
-    "magenta": "#ff40ff",
-    "red": "#ff4040",
-    "yellow": "#e0c000",
-    "green": "#00ff00",
-    "orange": "#ffa500",
-    "blue": "#3399ff",
-    "amber_l1": globals().get("ALERT_L1_COLOR", "#c8911f"),
-    "amber_l2": globals().get("ALERT_L2_COLOR", "#e0a800"),
-    "profile": "#44ddaa",
-    "cyclonic": "#ff3333",
-    "anticyclonic": "#4488ff",
-    "border": "#3399cc",
-    "grid": "#33506a",
-    "marker_gray": "#b8bcc2",
-    "marker_orange": "#ff8800",
-    "marker_yellow": "#ffcc00",
-    "corfidi": "#00bfff",
-    "mpl": "#00d7ff",
-    "hodo_0500": "#ff00ff",
-    "tornado_ef1": "#006600",
-    "tornado_ef2": "#ffcc33",
-    "tornado_ef3": "#ff0000",
-    "tornado_ef4": "#ff00ff",
-    "conditional_grid": "#0080ff",
-}
 
 
 def semantic_palette(bg_color: str, fg_color: str) -> dict[str, str]:
@@ -661,36 +606,6 @@ def ecape_color(value) -> str:
     return common_gradient_color(value, 1000.0, 2500.0, 4000.0)
 
 
-# Dispatcher: parameter name -> recompute function.
-_TIER_DISPATCH = {
-    "cape": lambda value, **ctx: cape_color(
-        value, has_positive_cape=ctx.get("has_positive_cape", True)
-    ),
-    "cinh": lambda value, **ctx: cinh_color(value, cape=ctx.get("cape")),
-    "lcl": lambda value, **ctx: lcl_color(value, cape=ctx.get("cape")),
-    "li": lambda value, **ctx: li_color(value, cape=ctx.get("cape")),
-    "lapse_rate": lambda value, **ctx: lapse_rate_color(value),
-    "stp_fixed": lambda value, **ctx: stp_fixed_color(value),
-    "stp_effective": lambda value, **ctx: stp_effective_color(value),
-    "stp_cin": lambda value, **ctx: stp_effective_color(value),
-    "scp": lambda value, **ctx: scp_color(value),
-    "ship": lambda value, **ctx: ship_color(value),
-    "lrghail": lambda value, **ctx: lrghail_color(value),
-    "sweat": lambda value, **ctx: sweat_color(value),
-    "dcp": lambda value, **ctx: dcp_color(value),
-    "ehi": lambda value, **ctx: ehi_color(value),
-    "lscp": lambda value, **ctx: lscp_color(value),
-    "nstp": lambda value, **ctx: nstp_color(value),
-    "modified_sherbe": lambda value, **ctx: modified_sherbe_color(value),
-    "mcs": lambda value, **ctx: mcs_color(value),
-    "mcs_index": lambda value, **ctx: mcs_color(value),
-    "peskov": lambda value, **ctx: peskov_color(value),
-    "hgz_cape": lambda value, **ctx: hgz_cape_color(value),
-    "ncape": lambda value, **ctx: ncape_color(value),
-    "ecape": lambda value, **ctx: ecape_color(value),
-}
-
-
 def tier_color(param: str, value, **context) -> str:
     """Recompute the tier color for ``param`` from ``value`` at draw time.
 
@@ -745,8 +660,7 @@ def scheme_preferences(config=None) -> dict:
         "pw_units": "in",
     }
     if config is not None:
-        for key in ("bg_color", "fg_color", "alert_l1_color", "alert_l2_color",
-                    "temp_units", "wind_units", "pw_units"):
+        for key in prefs:
             value = _read_pref(config, key)
             if value:
                 prefs[key] = value
@@ -761,7 +675,6 @@ def _read_pref(config, key):
     """Best-effort read of ``config['preferences', key]``; None on any failure."""
     for accessor in (
         lambda: config["preferences", key],
-        lambda: config[("preferences", key)],
         lambda: config.get(("preferences", key)),
         lambda: config.get("preferences", key),
     ):

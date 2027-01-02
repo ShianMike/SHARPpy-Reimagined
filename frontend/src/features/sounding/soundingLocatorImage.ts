@@ -30,7 +30,7 @@ export async function composeSoundingLocator(view: SoundingView, snapshot: Sound
     ctx.drawImage(map, x, y, width, height);
 
     // Keep the outline around the captured pixels and visible at fit-to-window scale.
-    const thickness = Math.max(1, 4 * scale), half = thickness / 2;
+    const thickness = Math.max(1, (view.beta ? 1 : 4) * scale), half = thickness / 2;
     const left = Math.max(half, x - half), top = Math.max(half, y - half);
     const right = Math.min(view.width - half, x + width + half);
     const bottom = Math.min(view.height - half, y + height + half);
@@ -45,7 +45,10 @@ export async function composeSoundingLocator(view: SoundingView, snapshot: Sound
     ctx.beginPath(); ctx.arc(px, py, 6 * scale, 0, Math.PI * 2); ctx.stroke();
     ctx.fillStyle = selected; ctx.fill();
 
-    if (location !== "" && y > 6 * scale) {
+    if (view.beta) {
+      const { labelMap } = await import("./beta/locator");
+      labelMap(ctx, snapshot, view.beta, contrastingColor);
+    } else if (location !== "" && y > 6 * scale) {
       ctx.fillStyle = contrastingColor;
       ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
       ctx.font = `${String(Math.min(42 * scale, y * 0.67))}px Arial, sans-serif`;

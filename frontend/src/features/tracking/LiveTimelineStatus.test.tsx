@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import radar from "@contracts/public/map/radar.shrf?url&inline";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createTransport } from "../../lib/backend/fixtureTransport";
@@ -66,7 +67,7 @@ it("tracks pending and failed live-following radar queries on the timeline", asy
   };
   renderWithBackend(<><LiveRadarObserver /><LiveTimeline /></>, errTransport);
   await waitFor(() => {
-    expect(screen.getByRole("status", { name: "Live data status" }).textContent).toBe("1 layers unavailable · see Layers");
+    expect(screen.getByRole("status", { name: "Live data status" }).textContent).toBe("1 layer unavailable · see Layers");
   });
 });
 
@@ -88,7 +89,7 @@ it("ignores disabled radar observers and returns to LIVE when stepping forward t
   const rendered = renderWithBackend(<Harness />, errTransport);
   try {
     await waitFor(() => {
-      expect(screen.getByRole("status", { name: "Live data status" }).textContent).toBe("1 layers unavailable · see Layers");
+      expect(screen.getByRole("status", { name: "Live data status" }).textContent).toBe("1 layer unavailable · see Layers");
     });
     fireEvent.click(screen.getByRole("button", { name: "Disable radar observer" }));
     await waitFor(() => {
@@ -104,4 +105,39 @@ it("ignores disabled radar observers and returns to LIVE when stepping forward t
     rendered.view.unmount();
     rendered.queryClient.clear();
   }
+});
+
+it("keeps Go live available while choosing live playback settings", async () => {
+  const { view, queryClient } = renderWithBackend(<LiveTimeline />, createTransport());
+  try {
+    fireEvent.change(screen.getByRole("slider", { name: "Live history" }), { target: { value: "-15" } });
+    await userEvent.click(screen.getByRole("button", { name: /Playback settings,/ }));
+    const panel = within(screen.getByRole("dialog", { name: "Playback settings" }));
+    expect(panel.getByRole("switch", { name: "Loop animation" })).toBeTruthy();
+    expect(panel.queryByRole("switch", { name: "Smooth playback" })).toBeNull();
+    expect(panel.getAllByRole("radio")).toHaveLength(8);
+    await userEvent.click(screen.getByRole("button", { name: "Live" }));
+    expect(screen.queryByRole("dialog", { name: "Playback settings" })).toBeNull();
+    expect(useLiveTrackingStore.getState().selectedTime).toBeNull();
+  } finally { view.unmount(); queryClient.clear(); }
+});
+
+it("shows exact UTC minutes across midnight and distinguishes a pinned minute from following live", () => {
+  const { view, queryClient } = renderWithBackend(<LiveTimeline />, createTransport());
+  const midnight = Date.parse("2026-10-18T00:00:00Z");
+  act(() => { useLiveTrackingStore.getState().tick(midnight); });
+  const slider = screen.getByRole("slider", { name: "Live history" });
+  const live = screen.getByRole("button", { name: "Live" });
+  expect(slider.getAttribute("aria-valuetext")).toBe("Live · 10-18 00:00Z");
+  act(() => { useLiveTrackingStore.getState().selectTime(midnight); });
+  expect(slider.getAttribute("aria-valuetext")).toBe("Current minute · 10-18 00:00Z");
+  expect(live.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.change(slider, { target: { value: "-1" } });
+  expect(slider.getAttribute("aria-valuetext")).toBe("1 minute ago · 10-17 23:59Z");
+  fireEvent.change(slider, { target: { value: "-60" } });
+  expect(slider.getAttribute("aria-valuetext")).toBe("60 minutes ago · 10-17 23:00Z");
+  fireEvent.click(live);
+  expect(live.getAttribute("aria-pressed")).toBe("true");
+  expect((slider as HTMLInputElement).value).toBe("0");
+  view.unmount(); queryClient.clear();
 });

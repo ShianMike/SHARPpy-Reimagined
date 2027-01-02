@@ -5,6 +5,7 @@ behavior so callers share one transport contract."""
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Callable
 from typing import Iterable
@@ -87,7 +88,6 @@ def download_indexed_subset(
     )
     total = sum(item.size for item in ranges)
     worker_count = _api.range_worker_count(workers)
-    session_factory = None
     owned_session = session is None
     if owned_session:
         from sharpmod_rs import model_range_session
@@ -98,23 +98,15 @@ def download_indexed_subset(
     attempt_metrics = []
     used_fallback = False
     try:
+        download = partial(
+            _api.download_ranges, session, source, ranges, output,
+            cancelled=cancelled, progress=progress, on_bytes=on_bytes,
+            retries=retries, decode_point=decode_point,
+        )
         try:
             parallel_metrics = _api.RangeTransferMetrics()
             attempt_metrics.append(parallel_metrics)
-            result = _api.download_ranges(
-                session,
-                source,
-                ranges,
-                output,
-                cancelled=cancelled,
-                progress=progress,
-                on_bytes=on_bytes,
-                workers=worker_count,
-                session_factory=session_factory,
-                retries=retries,
-                metrics=parallel_metrics,
-                decode_point=decode_point,
-            )
+            result = download(workers=worker_count, metrics=parallel_metrics)
         except _api.OptimizedTransportUnavailable as parallel_error:
             if worker_count <= 1:
                 raise
@@ -129,19 +121,7 @@ def download_indexed_subset(
             # fallback.  DownloadCancelled intentionally bypasses this branch.
             sequential_metrics = _api.RangeTransferMetrics()
             attempt_metrics.append(sequential_metrics)
-            result = _api.download_ranges(
-                session,
-                source,
-                ranges,
-                output,
-                cancelled=cancelled,
-                progress=progress,
-                on_bytes=on_bytes,
-                workers=1,
-                retries=retries,
-                metrics=sequential_metrics,
-                decode_point=decode_point,
-            )
+            result = download(workers=1, metrics=sequential_metrics)
         return result, total
     finally:
         if metrics is not None and attempt_metrics:

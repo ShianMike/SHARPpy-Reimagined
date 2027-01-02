@@ -64,20 +64,14 @@ fn arg_min(values: impl IndexedParallelIterator<Item = f64>) -> Option<usize> {
 }
 
 #[inline(always)]
-fn haversine_distance_km(lat1: f64, lon1: f64, cos_lat1: f64, la: f64, lo: f64) -> f64 {
+pub(crate) fn haversine_distance_km(lat1: f64, lon1: f64, cos_lat1: f64, la: f64, lo: f64) -> f64 {
     let lat2r = la.to_radians();
     let dlat = (la - lat1).to_radians();
     let dlon = (lo - lon1).to_radians();
     let s_lat = (dlat / 2.0).sin();
     let s_lon = (dlon / 2.0).sin();
     let a = s_lat * s_lat + cos_lat1 * lat2r.cos() * s_lon * s_lon;
-    if a.is_nan() {
-        // ``np.clip`` keeps NaN, and NumPy's downstream reductions
-        // propagate it here in the reference implementation.
-        f64::NAN
-    } else {
-        2.0 * EARTH_RADIUS_KM * a.clamp(0.0, 1.0).sqrt().asin()
-    }
+    2.0 * EARTH_RADIUS_KM * a.clamp(0.0, 1.0).sqrt().asin()
 }
 
 // ---------------------------------------------------------------------------
@@ -279,12 +273,8 @@ pub(crate) fn select_nearest_grid_point_2d_core(
     let cos_lat0 = lat0.to_radians().cos();
     // Exact unpruned fallback for non-geographic query coordinates (NaN, Inf, |lat0| > 90).
     if !lat0.is_finite() || !lon0.is_finite() || lat0.abs() > 90.0 || cos_lat0 < 0.0 {
-        let (flat, _) = lats
-            .par_iter()
-            .zip(lons.par_iter())
+        let (flat, _) = distances(lat0, lon0, lats, lons)
             .enumerate()
-            .with_min_len(4096)
-            .map(|(i, (&la, &lo))| (i, haversine_distance_km(lat0, lon0, cos_lat0, la, lo)))
             .reduce_with(better_candidate)?;
         return Some(((flat / cols, flat % cols), lats[flat], lons[flat]));
     }
@@ -538,8 +528,11 @@ pub(crate) fn surface_relative_vorticity_core(
                 continue;
             }
         }
+        if raw == missing {
+            continue;
+        }
         let value = if absolute { raw - coriolis } else { raw };
-        if !value.is_finite() || value == missing {
+        if !value.is_finite() {
             continue;
         }
         if best.is_none_or(|(best_level, _)| {
@@ -887,6 +880,20 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn absolute_vorticity_skips_missing_values_before_conversion() {
+        let value = surface_relative_vorticity_core(
+            &[-9999., 0.0001],
+            &[1000., 850.],
+            Some(30.),
+            true,
+            None,
+            -9999.,
+        )
+        .unwrap();
+        assert!((value - (0.0001 - EARTH_ROTATION_RATE)).abs() < 1e-14);
     }
 
     #[test]

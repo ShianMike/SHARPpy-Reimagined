@@ -3,6 +3,8 @@
 //! written to the webview in camelCase, like `overlays::Place` (one struct per
 //! direction pair).
 
+use crate::dto::checks::check_lat_lon;
+use crate::dto::stations::check_text_fast;
 use serde::{Deserialize, Serialize};
 pub use sharpmod_weather::surface::MAX_LATEST_PLOTS;
 use sharpmod_weather::surface::{SurfacePlotsSnapshot, MAX_LATEST_OFFSET_MIN};
@@ -126,24 +128,6 @@ impl From<SurfacePlotsSnapshot> for SurfacePlots {
     }
 }
 
-fn text_ok(field: &str, value: &str, low: usize, high: usize) -> Result<(), String> {
-    let bytes = value.len();
-    let ok = if bytes < low {
-        false
-    } else if bytes <= high && value.is_ascii() {
-        true
-    } else if bytes > high.saturating_mul(4) {
-        false
-    } else {
-        (low..=high).contains(&value.chars().count())
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err(format!("{field} must be {low} to {high} characters"))
-    }
-}
-
 fn time_ok(value: Option<&str>) -> Result<(), String> {
     match value {
         None => Ok(()),
@@ -171,21 +155,16 @@ impl SurfacePlot {
         {
             return Err("surface temperatures must be finite or null".into());
         }
-        text_ok("id", &self.id, 1, 16)?;
-        if !(-90.0..=90.0).contains(&self.latitude) {
-            return Err("latitude must be within [-90, 90]".into());
-        }
-        if !(-180.0..=180.0).contains(&self.longitude) {
-            return Err("longitude must be within [-180, 180]".into());
-        }
+        check_text_fast("id", &self.id, 1, 16)?;
+        check_lat_lon(Some(self.latitude), Some(self.longitude))?;
         time_ok(self.valid.as_deref())?;
-        text_ok("label", &self.label, 1, 120)?;
-        text_ok("description", &self.description, 1, 600)?;
+        check_text_fast("label", &self.label, 1, 120)?;
+        check_text_fast("description", &self.description, 1, 600)?;
         if let Some(raw) = &self.raw_metar {
-            text_ok("rawMetar", raw, 1, 2048)?;
+            check_text_fast("rawMetar", raw, 1, 2048)?;
         }
-        text_ok("upperText", &self.upper_text, 1, 4)?;
-        text_ok("lowerText", &self.lower_text, 1, 4)?;
+        check_text_fast("upperText", &self.upper_text, 1, 4)?;
+        check_text_fast("lowerText", &self.lower_text, 1, 4)?;
         if !matches!(
             self.availability.as_str(),
             "available" | "unavailable" | "unknown"
@@ -228,7 +207,7 @@ impl SurfacePlots {
     }
 
     fn validate_with(&self, max_plots: usize, offset_ok: fn(f64) -> bool) -> Result<(), String> {
-        text_ok("validTime", &self.valid_time, 10, 40)?;
+        check_text_fast("validTime", &self.valid_time, 10, 40)?;
         if self.plots.len() > max_plots {
             return Err("too many station plots".into());
         }

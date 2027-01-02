@@ -1107,7 +1107,6 @@ mod tests {
             format_description_core("Outlooks", "15%", "Band.", true, 0, ""),
             Some("Outlooks \u{2014} 15%\nBand.\nAlso significant: Significant severe".to_string())
         );
-        // A graded qualifier without a label has no note.
         assert_eq!(
             format_description_core("Outlooks", "15%", "Band.", true, 3, ""),
             Some("Outlooks \u{2014} 15%\nBand.\nAlso conditional intensity group 3".to_string())

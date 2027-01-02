@@ -66,14 +66,14 @@ export function ForecastDrawingPngControl({ disabled, className, unavailableReas
       <header className={styles.header} data-popover-drag>
         <IconAction icon={DotsSixIcon} size="sm" label="Move outlook details" data-popover-move
           aria-description="Drag the header or use the arrow keys to move the popup." />
-        <h2 id={`${DIALOG_ID}-title`}>Outlook details</h2>
+        <h2 id={`${DIALOG_ID}-title`}>Outlook Details</h2>
         <IconAction icon={XIcon} size="sm" label="Close outlook details" onClick={() => { close(true); }} />
       </header>
       <form className={styles.form} onSubmit={download}>
         <ForecastDrawingDetailsFields value={details} disabled={pending} onChange={(value) => { setDetails(value); setDownloaded(false); setError(null); }} />
-        {error === null ? null : <p className={styles.error} role="alert">{error}</p>}
+        {error === null ? null : <p className={styles.error} role="alert" data-feedback="danger">{error}</p>}
         <footer className={styles.footer}>
-          <span className={styles.status} role="status">{pending ? "Preparing PNG…" : downloaded ? "PNG download started." : ""}</span>
+          <span className={styles.status} role="status" data-feedback={pending ? "loading" : undefined}>{pending ? "Preparing PNG…" : downloaded ? "PNG download started." : ""}</span>
           <Action type="submit" tone="accent" disabled={pending || disabled}>
             <DownloadSimpleIcon className="icon-sm" aria-hidden="true" />Download PNG
           </Action>

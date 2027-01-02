@@ -127,11 +127,10 @@ pub(super) fn fetch_observed<'py>(
         if attempts.is_empty() {
             return Ok(result);
         }
-        let metadata = PyDict::new(py);
-        let reported = py
+        let metadata = py
             .get_type::<PyDict>()
-            .call1((result.getattr("metadata")?,))?;
-        metadata.update(reported.cast::<PyDict>()?.as_mapping())?;
+            .call1((result.getattr("metadata")?,))?
+            .cast_into::<PyDict>()?;
         metadata.set_item("fallback_attempts", PyTuple::new(py, attempts.iter())?)?;
         api.call_method1(
             "_set_profile_metadata",

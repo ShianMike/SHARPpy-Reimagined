@@ -168,3 +168,33 @@
   color: color-mix(in srgb, var(--text-primary) 88%, var(--text-secondary));
   max-inline-size: 72ch;
 }
+
+@container mobile-overview (width > 0px) {
+  .overviewDiscussion {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+    padding-block-start: var(--space-1);
+  }
+  .overviewDiscussion .header { flex-wrap: nowrap; }
+  .overviewDiscussion .label { padding-block: var(--space-2); }
+  .overviewDiscussion .toggle {
+    min-height: var(--phone-touch);
+    min-width: var(--phone-touch);
+    padding-inline: var(--space-1);
+    justify-content: center;
+    gap: var(--space-1);
+    flex: none;
+  }
+  /* Keep the synopsis visible and reveal the agency headline with the detailed sections. */
+  .overviewDiscussion:has(.toggle[aria-expanded="false"]) .headline:has(+ .summary) { display: none; }
+  .overviewDiscussion .summary { color: var(--text-primary); }
+  .overviewDiscussion .expanded, .overviewDiscussion .sections, .overviewDiscussion .section {
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+  .overviewDiscussion .expanded { margin-top: var(--space-3); }
+  .overviewDiscussion .section p { max-inline-size: 72ch; }
+  @container (max-width: 30rem) {
+    .overviewDiscussion .detailLabel { display: none; }
+  }
+}

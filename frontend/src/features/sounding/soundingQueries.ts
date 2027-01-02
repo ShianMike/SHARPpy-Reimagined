@@ -12,6 +12,7 @@ import { BASE_QUERY_OPTIONS, QUERY_KEYS, soundingKeys } from "../../lib/backend/
 import { useAppStore } from "../../stores/appStore";
 import { useSoundingStore } from "../../stores/soundingStore";
 import { useUiStore } from "../../stores/uiStore";
+import { isEnsembleModel, MODEL_LABELS } from "./modelDisplay";
 import { isNsslMpas } from "./soundingTime";
 import type {
   ModelCatalog,
@@ -32,35 +33,9 @@ const NAM_ARCHIVE_LAST_RUN = "2026-11-03T06:00:00Z";
 export const NAM_ARCHIVE_NOTICE = "NOAA ended NAM production on 3 Nov 2026. The last archived run is 06Z that day. Coverage varies by date and forecast hour.";
 export const isNamArchive = (modelKey: string): boolean => modelKey === "nam" || modelKey === "nam-3km-conus";
 
-// The choices offered for new forecasts and soundings. Saved soundings can
-// still resolve their underlying model through the complete backend catalog.
-const MODEL_LABELS: Readonly<Record<string, string>> = {
-  hrrr: "HRRR",
-  rap: "RAP",
-  nam: "NAM",
-  "nam-3km-conus": "NAM 3km CONUS",
-  rdps: "RDPS",
-  hrdps: "HRDPS",
-  "nssl-mpas-htpo": "NSSL MPAS-HTPO",
-  "nssl-mpas-rn": "NSSL MPAS-RN",
-  "rrfs-a": "RRFS",
-  "refs-m1": "REFSm1",
-  "refs-m2": "REFSm2",
-  "refs-m3": "REFSm3",
-  "refs-m4": "REFSm4",
-  "refs-m5": "REFSm5",
-  "refs": "REFS Mean",
-  gfs: "GFS",
-  gdps: "GDPS",
-  aigfs: "AIGFS",
-  "openmeteo-icon-global": "ICON",
-  "openmeteo-ecmwf-ifs025": "ECMWF",
-  "ecmwf-ifs-9km": "ECMWF 9km",
-};
-
-export const MODEL_REGIONS = ["CONUS", "Global", "Regional"] as const;
-export const modelRegion = (model: Pick<ForecastModel, "key" | "domain">): (typeof MODEL_REGIONS)[number] =>
-  isNamArchive(model.key) ? "CONUS" : model.key === "rap" ? "Regional"
+export const MODEL_CATEGORIES = ["CONUS", "Global", "Regional", "Ensemble"] as const;
+export const modelCategory = (model: Pick<ForecastModel, "key" | "domain">): (typeof MODEL_CATEGORIES)[number] =>
+  isEnsembleModel(model.key) ? "Ensemble" : isNamArchive(model.key) ? "CONUS" : model.key === "rap" ? "Regional"
     : model.domain === "CONUS" ? "CONUS" : model.domain === "Global" ? "Global" : "Regional";
 
 const requestedModels = (catalog: ModelCatalog): ModelCatalog => ({
@@ -74,7 +49,12 @@ const requestedModels = (catalog: ModelCatalog): ModelCatalog => ({
         ? { ...model, label, suggestedRun: NAM_ARCHIVE_LAST_RUN, recentRuns: [NAM_ARCHIVE_LAST_RUN] }
         : { ...model, label };
     })
-    .toSorted((left, right) => MODEL_REGIONS.indexOf(modelRegion(left)) - MODEL_REGIONS.indexOf(modelRegion(right))),
+    .toSorted((left, right) => {
+      const a = modelCategory(left);
+      const b = modelCategory(right);
+      if (a === "Ensemble" && b === a) return left.label.localeCompare(right.label);
+      return MODEL_CATEGORIES.indexOf(a) - MODEL_CATEGORIES.indexOf(b);
+    }),
 });
 
 export function useModelCatalog({ includeAll = false, enabled = true }: {

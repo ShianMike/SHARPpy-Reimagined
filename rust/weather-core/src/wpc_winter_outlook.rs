@@ -484,22 +484,10 @@ impl WpcWinterOutlookClient {
     }
 
     async fn download_text(&self, url: &str) -> Result<Option<String>, String> {
-        let response = self
-            .client
-            .as_ref()
-            .map_err(Clone::clone)?
-            .get(url)
-            .send()
-            .await
-            .map_err(|error| error.to_string())?;
-        if response.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        let response = response
-            .error_for_status()
-            .map_err(|error| error.to_string())?;
-        let bytes = crate::http::body(response, MAX_PAYLOAD_BYTES).await?;
-        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+        Ok(self
+            .download_bytes(url)
+            .await?
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     async fn download_bytes(&self, url: &str) -> Result<Option<Vec<u8>>, String> {

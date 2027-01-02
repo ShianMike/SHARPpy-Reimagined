@@ -31,7 +31,9 @@ import { parseCachedHours, parseCacheClearResult, parseStorageUsage } from "../c
 import { BackendFailure, contractViolation } from "./errors";
 import { BRIDGE_STATUS_CHANGED } from "./events";
 import { callWithSignal, type CommandName, type Transport } from "./transport";
-import { recordLog } from "../../stores/logStore";
+import { recordCompletedRequest, recordLog } from "../../stores/logStore";
+import { parseSoundingPlot } from "../contracts/soundingPlot";
+import type { SoundingPlot } from "../../types/soundingPlot";
 import { parseMaximumSoundingWind, parseSoundingView } from "../contracts/soundingView";
 import { parseWebpFrame, type WebpFrame } from "../contracts/webp";
 import type { SoundingView, ViewRequest } from "../../types/soundingView";
@@ -115,11 +117,13 @@ export class BackendClient {
   renderSounding(soundingId: string, ascent: RenderChoice, imageMode: ImageMode = "hd", colorStyle: SoundingColorStyle = "standard"): Promise<Blob> {
     return this.request("render_sounding", parsePng, { soundingId, ascent, imageMode, colorStyle });
   }
-
   renderSoundingView(soundingId: string, ascent: RenderChoice, imageMode: ImageMode, view: ViewRequest, colorStyle: SoundingColorStyle = "standard", signal?: AbortSignal): Promise<SoundingView> {
     return this.request("render_sounding_view", parseSoundingView, { soundingId, ascent, imageMode, view, colorStyle }, signal);
   }
-
+  getSoundingPlot(soundingId: string, { edits, timeIndex = 0 }: ViewRequest, signal?: AbortSignal): Promise<SoundingPlot> {
+    return this.request("render_sounding_view", parseSoundingPlot,
+      { soundingId, ascent: "MU", imageMode: "hd", colorStyle: "standard", view: { edits, timeIndex, profileData: true } }, signal);
+  }
   measureSoundingViewWind(soundingId: string, ascent: RenderChoice, view: ViewRequest, colorStyle: SoundingColorStyle, signal: AbortSignal): Promise<number> {
     return this.request("render_sounding_view", parseMaximumSoundingWind,
       { soundingId, ascent, imageMode: "hd", view: { ...view, measureWind: true }, colorStyle }, signal);
@@ -150,7 +154,7 @@ export class BackendClient {
   }
 
   getWeatherAlerts(validTime: string): Promise<WeatherAlerts> {
-    return this.request("get_weather_alerts", parseWeatherAlerts, { validTime });
+    return this.request("get_weather_alerts", (data) => parseWeatherAlerts(data, "", validTime), { validTime });
   }
 
   getWeatherAlertDetail(alertId: string): Promise<WeatherAlertDetail> {
@@ -281,8 +285,7 @@ export class BackendClient {
     try {
       const result = parse(raw);
       if (command !== "get_backend_health" && command !== "get_sounding_progress") {
-        const detail = ["product", "model", "runTime", "forecastHour", "validTime"].flatMap((key) => { const value = args?.[key]; return typeof value === "string" || typeof value === "number" ? [`${key}: ${String(value)}`] : []; }).join(" · ");
-        recordLog("info", command, `Request completed in ${String(Math.round(performance.now() - started))} ms`, detail);
+        recordCompletedRequest(command, Math.round(performance.now() - started), args);
       }
       return result;
     } catch (error) {

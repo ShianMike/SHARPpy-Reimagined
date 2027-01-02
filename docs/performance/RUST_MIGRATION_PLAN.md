@@ -6,8 +6,7 @@ and experiment sequence below describe its development history. The v3.2.1
 patch is documented in the [archived checkpoints](https://github.com/ShianMike/SHARPpy-Reimagined/blob/84056a2634ae53028b931c8728a8a7e8b97bc07c/docs/performance/V3_2_1_CHECKPOINTS.md) and
 [V3_2_1_PERFORMANCE_REPORT.md](V3_2_1_PERFORMANCE_REPORT.md). v3.2.1 retains
 the scientific backend and calibrated Qt renderer; no further kernel migration
-is justified by this patch's measurements. Publication requires separate user
-authorization.
+is justified by this patch's measurements.
 
 ## Scope and preservation requirements
 

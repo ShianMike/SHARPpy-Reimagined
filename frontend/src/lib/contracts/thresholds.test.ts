@@ -55,9 +55,40 @@ describe("threshold evaluation contracts", () => {
     expect(Object.values(missing.values)).toEqual([null, null]);
   });
 
+  it("keeps agreement absent and coverage zero when cancelled before any verdict", () => {
+    const cancelled = {
+      ...threshold, cancelled: true, usableMemberCount: 0, qualifyingMemberCount: 0, nonqualifyingMemberCount: 0,
+      loadedUnusableMemberCount: 3, resolvedMemberCount: 1, notEvaluatedMemberCount: 3,
+      agreementFraction: null, agreement: "0/0", requestedCoverage: 0, coverage: "0/4 (0%)",
+      members: threshold.members.map((m) => m.loaded ? {
+        ...m, usable: false, satisfied: null, state: "not_evaluated", stateLabel: "Not evaluated",
+      } : m),
+    };
+    expect(parseThresholdEvaluation(cancelled)).toEqual(cancelled);
+    expect(() => parseThresholdEvaluation({ ...cancelled, agreementFraction: 0 })).toThrow(ContractError);
+  });
+
   it.each([
     ["counts that disagree with the member rows", (c: Record<string, unknown>) => {
       row(c, "members", 0).loaded = false;
+    }],
+    ["the same member counted twice", (c: Record<string, unknown>) => {
+      row(c, "members", 1).member = row(c, "members", 0).member;
+    }],
+    ["an extra uncounted row", (c: Record<string, unknown>) => {
+      (c.members as unknown[]).push({
+        ...row(c, "members", 3), member: "extra", state: "failed",
+      });
+    }],
+    ["swapped verdicts with unchanged totals", (c: Record<string, unknown>) => {
+      row(c, "members", 0).satisfied = false;
+      row(c, "members", 1).satisfied = true;
+    }],
+    ["in-range agreement that disagrees with the votes", (c: Record<string, unknown>) => {
+      c.agreementFraction = 0.5;
+    }],
+    ["in-range coverage that disagrees with the usable count", (c: Record<string, unknown>) => {
+      c.requestedCoverage = 0.5;
     }],
     ["a partition that does not add up", (c: Record<string, unknown>) => {
       c.nonqualifyingMemberCount = (c.nonqualifyingMemberCount as number) + 1;

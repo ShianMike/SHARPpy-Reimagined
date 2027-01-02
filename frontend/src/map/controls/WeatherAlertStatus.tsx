@@ -10,7 +10,7 @@ export function WeatherAlertStatus({ kind }: { kind: "warning" | "watch" }) {
   const label = count === 1 ? kind : kind === "watch" ? "watches" : "warnings";
   return <div className={styles.extra}>
     {alerts.isError ? <OverlayErrorNotice error={alerts.error} operation="get_weather_alerts" onRetry={() => { void alerts.refetch(); }} busy={alerts.isFetching} testId="weather-alerts-error" /> : null}
-    {alerts.data === undefined && !alerts.isError ? <p className={styles.hint}>Checking NWS {label}…</p> : null}
+    {alerts.data === undefined && !alerts.isError ? <p className={styles.hint} data-feedback="loading">Checking NWS {label}…</p> : null}
     {alerts.data === undefined ? null : <p className={styles.hint} data-testid={`${kind}-shown`}>
       {alerts.isPrevious ? `${String(count)} ${label} shown` : `${String(count)} active ${label}`} · NWS · checked {formatUtc(alerts.data.fetchedAt)}. Click an area to read the full NWS bulletin.
     </p>}

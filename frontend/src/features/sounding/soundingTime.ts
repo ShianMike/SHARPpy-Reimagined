@@ -35,6 +35,13 @@ export function releaseTime(date: string, hour: number): string | null {
 
 export const isNsslMpas = (modelKey: string): boolean => modelKey === "nssl-mpas-htpo" || modelKey === "nssl-mpas-rn";
 
+/** DWD only publishes six-hourly leads for the shorter global EPS cycles. */
+export function cycleForecastHours(model: ForecastModel, cycle: number): readonly number[] {
+  return model.key === "icon-eps" && (cycle === 6 || cycle === 18)
+    ? model.forecastHours.filter((hour) => hour % 6 === 0)
+    : model.forecastHours;
+}
+
 /** MPAS takes runs from its archive listing; other models accept scheduled historical cycles. */
 export function resolveModelRun(model: ForecastModel, requested: string | null): string {
   if (requested === null) return model.suggestedRun;

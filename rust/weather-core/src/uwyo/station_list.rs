@@ -424,7 +424,7 @@ impl<'de> Deserialize<'de> for StationsMember {
 }
 
 enum UwyoRoot {
-    Stations(Vec<StationRecord>),
+    Stations(Vec<StationRecord>, Option<String>),
     MissingOrNonArray,
 }
 
@@ -465,15 +465,18 @@ impl<'de> Deserialize<'de> for UwyoRoot {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut stations = None;
+                let mut datetime = None;
                 while let Some(key) = map.next_key::<Cow<'de, str>>()? {
                     if key.as_ref() == "stations" {
                         stations = Some(map.next_value::<StationsMember>()?);
+                    } else if key.as_ref() == "datetime" {
+                        datetime = map.next_value()?;
                     } else {
                         let _: ValidatedJsonSkip = map.next_value()?;
                     }
                 }
                 Ok(match stations {
-                    Some(StationsMember::Array(rows)) => UwyoRoot::Stations(rows),
+                    Some(StationsMember::Array(rows)) => UwyoRoot::Stations(rows, datetime),
                     _ => UwyoRoot::MissingOrNonArray,
                 })
             }
@@ -483,14 +486,24 @@ impl<'de> Deserialize<'de> for UwyoRoot {
 }
 
 pub fn parse_station_list(raw: &[u8]) -> Result<Vec<StationRecord>, String> {
+    parse_launch_list(raw, None)
+}
+
+pub(super) fn parse_launch_list(
+    raw: &[u8],
+    expected: Option<&str>,
+) -> Result<Vec<StationRecord>, String> {
     let text = String::from_utf8_lossy(raw);
     let root: UwyoRoot = serde_json::from_str(&text)
         .map_err(|e| format!("UWyo station list was not valid JSON: {e}"))?;
-    let UwyoRoot::Stations(mut out) = root else {
+    let UwyoRoot::Stations(mut out, returned) = root else {
         return Err("UWyo station list response did not contain a 'stations' array".to_owned());
     };
     if out.is_empty() {
         return Err("UWyo reported no stations for the requested time".into());
+    }
+    if expected.is_some() && returned.as_deref() != expected {
+        return Err("UWyo station list did not match the requested UTC launch".into());
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)

@@ -147,35 +147,25 @@ fn interpolate_height_grid<'py>(
                 height.append_f32(first, end, &mut height_batch);
                 value.append_f32(first, end, &mut value_batch);
             }
-            if precision.target_f32 {
+            let targets = if precision.target_f32 {
                 target_f32.clear();
                 target.append_f32(first, end, &mut target_f32);
-                let (hb, vb, tb) = (&height_batch, &value_batch, &target_f32);
-                py.detach(move || {
-                    crate::height_grid::interpolate_f32_into(
-                        hb,
-                        vb,
-                        crate::height_grid::TargetSlice::Single(tb),
-                        levels,
-                        missing,
-                        out_chunk,
-                    );
-                });
+                crate::height_grid::TargetSlice::Single(&target_f32)
             } else {
                 target_f64.clear();
                 target.append_f64(first, end, &mut target_f64);
-                let (hb, vb, tb) = (&height_batch, &value_batch, &target_f64);
-                py.detach(move || {
-                    crate::height_grid::interpolate_f32_into(
-                        hb,
-                        vb,
-                        crate::height_grid::TargetSlice::Double(tb),
-                        levels,
-                        missing,
-                        out_chunk,
-                    );
-                });
-            }
+                crate::height_grid::TargetSlice::Double(&target_f64)
+            };
+            py.detach(|| {
+                crate::height_grid::interpolate_f32_into(
+                    &height_batch,
+                    &value_batch,
+                    targets,
+                    levels,
+                    missing,
+                    out_chunk,
+                )
+            });
         }
     } else {
         let mut height_batch = try_vec_with_capacity::<f64>(batch_elems)?;

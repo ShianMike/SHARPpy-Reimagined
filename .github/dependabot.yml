@@ -5,6 +5,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      python-minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        # Keep lint rule changes independent of runtime and build updates.
+        exclude-patterns: ["ruff"]
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: github-actions
     directory: /
@@ -17,3 +24,9 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      rust-patches:
+        applies-to: version-updates
+        patterns: ["*"]
+        # A minor bump can break compatibility for a pre-1.0 crate.
+        update-types: ["patch"]

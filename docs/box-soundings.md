@@ -88,7 +88,7 @@ and show their original mean; regenerate one to include the native traces.
 | --- | --- |
 | HRRR and RAP spherical Lambert grids | Native extraction supported; verified with current pressure and surface products. |
 | GFS regular latitude/longitude | Supported; verified with a current pressure and surface product. |
-| ECMWF 9 km 0.1-degree open-data grid | Supported; verified with its existing verified-surface companion adapter. Available levels remain limited to what that feed publishes. |
+| ECMWF 0.1° open-data grid | Supported with the verified surface companion file. Available levels depend on the published feed. |
 | Archived NAM/HiresW on the supported native grids | Decoder definitions are retained. Model retirement filters remain in place; these models are not restored to normal selection. |
 | Other existing GRIB providers | Accepted when their existing adapter supplies a complete pressure ladder and verified surface on one of the supported grids. |
 | Open-Meteo and ECCC point APIs | Box mode is unavailable; these sources cannot supply native grid-cell areas and columns. |

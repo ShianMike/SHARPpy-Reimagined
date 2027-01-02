@@ -440,7 +440,6 @@ mod tests {
             });
             assert_eq!(FETCHES.load(Ordering::Relaxed), 1);
             assert!(!first.worker.as_ref().unwrap().is_finished());
-            py.detach(|| std::thread::sleep(Duration::from_millis(80)));
             let original: PathBuf = first.result(py)?.bind(py).get_item(0)?.extract()?;
             let mut next = ModelCompanionFetch::new(
                 py,

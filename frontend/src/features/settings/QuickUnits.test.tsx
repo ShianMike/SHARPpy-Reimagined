@@ -15,7 +15,7 @@ it("changes display units without leaving the workspace and returns focus after 
   const user = userEvent.setup();
   const trigger = screen.getByRole("button", { name: "Change units" });
   await user.click(trigger);
-  expect(screen.getByRole("dialog", { name: "Display units" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Display Units" })).toBeTruthy();
   await user.click(screen.getByRole("radio", { name: "°F Fahrenheit" }));
   await user.click(screen.getByRole("radio", { name: "mph Miles/h" }));
   expect(useUiStore.getState().units).toEqual({ temperature: "°F", wind: "mph" });

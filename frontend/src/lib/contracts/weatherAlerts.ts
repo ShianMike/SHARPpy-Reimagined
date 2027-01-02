@@ -1,6 +1,9 @@
 import type { WeatherAlertDetail, WeatherAlerts } from "../../types/weatherAlerts";
 import { at, ContractError, expectArray, expectExactKeys, expectFiniteNumber, expectLonLatRing, expectObject, expectOneOf, expectString, expectTimestamp } from "./guards";
 
+// Matches sharpmod_weather::alerts::MAX_ALERT_POINTS across both layers.
+const MAX_ALERT_POINTS = 1_000_000;
+
 export function parseWeatherAlertDetail(value: unknown, alertId: string): WeatherAlertDetail {
   const obj = expectObject(value, "");
   expectExactKeys(obj, "", ["id", "senderName", "areaDesc", "description", "instruction"]);
@@ -29,10 +32,13 @@ function diagnoseAlertCoordinate(value: unknown, path: string): readonly [number
 }
 
 /** Matches dto/weather_alerts.rs; never accept an incomplete alert collection. */
-export function parseWeatherAlerts(value: unknown, path = ""): WeatherAlerts {
+export function parseWeatherAlerts(value: unknown, path = "", requestedTime?: string): WeatherAlerts {
   const obj = expectObject(value, path);
   expectExactKeys(obj, path, ["validTime", "fetchedAt", "alerts"]);
   const validTime = expectTimestamp(obj.validTime, at(path, "validTime"));
+  if (requestedTime !== undefined && Date.parse(requestedTime) !== Date.parse(validTime)) {
+    throw new ContractError(at(path, "validTime"), "unexpected NWS snapshot time");
+  }
   const fetchedAt = expectTimestamp(obj.fetchedAt, at(path, "fetchedAt"));
   const fetchedMs = Date.parse(fetchedAt);
   let points = 0;
@@ -75,6 +81,9 @@ export function parseWeatherAlerts(value: unknown, path = ""): WeatherAlerts {
           throw new ContractError(at(at(polygonsPath, pi), ri), "expected an array");
         }
         const ringLen = ringRaw.length;
+        if (ringLen > MAX_ALERT_POINTS - points) {
+          throw new ContractError(at(at(polygonsPath, pi), ri), "invalid or excessive alert boundary");
+        }
         const ring = new Array<readonly [number, number]>(ringLen);
         for (let vi = 0; vi < ringLen; vi += 1) {
           const point: unknown = ringRaw[vi];
@@ -92,7 +101,7 @@ export function parseWeatherAlerts(value: unknown, path = ""): WeatherAlerts {
         points += ringLen;
         const first = ring[0];
         const last = ring[ringLen - 1];
-        if (ringLen < 4 || points > 400_000 || first?.[0] !== last?.[0] || first?.[1] !== last?.[1]) {
+        if (ringLen < 4 || first?.[0] !== last?.[0] || first?.[1] !== last?.[1]) {
           throw new ContractError(at(at(polygonsPath, pi), ri), "invalid or excessive alert boundary");
         }
         polygon[ri] = ring;

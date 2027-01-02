@@ -67,19 +67,40 @@ export function checkChangePolicy(pythonChanges, previousChangelog, currentChang
   return problems;
 }
 
-function readPythonChanges(git, base) {
-  const records = git("diff", "--name-status", "--diff-filter=AMRT", "--find-renames", "-z", base, "HEAD", "--")
+// Batch by object ID so a path with a newline cannot split a request. Git reports
+// byte lengths, so decode each blob only after locating its end in the buffer.
+export function readPolicyInputs(git, base) {
+  const records = git(["diff", "--raw", "--no-abbrev", "--diff-filter=AMRT", "--find-renames", "-z", base, "HEAD", "--"])
     .split("\0").slice(0, -1);
+  const objects = [`${base}:CHANGELOG.md`, "HEAD:CHANGELOG.md"];
   const changes = [];
   for (let index = 0; index < records.length;) {
-    const status = records[index++];
+    const [, , , oid, status] = records[index++].split(" ");
     const previousPath = records[index++];
     const path = status.startsWith("R") ? records[index++] : previousPath;
     if (!isPython(path)) continue;
     const added = status === "A" || !isPython(previousPath);
-    changes.push({ path, added, content: added ? "" : git("show", `HEAD:${path}`) });
+    if (!added && isProductionPython(path)) objects.push(oid);
+    changes.push({ path, added });
   }
-  return changes;
+  const data = git(["cat-file", "--batch", "--buffer"], {
+    input: objects.join("\n") + "\n", encoding: null, maxBuffer: 64 * 1024 * 1024,
+  });
+  let offset = 0;
+  const [previous, current, ...contents] = objects.map((object) => {
+    const end = data.indexOf(10, offset);
+    const header = data.toString("ascii", offset, end).match(/^[a-f0-9]+ blob (\d+)$/);
+    if (!header) throw new Error(`Expected a Git blob for ${object}`);
+    const start = end + 1;
+    offset = start + Number(header[1]) + 1;
+    if (data[offset - 1] !== 10) throw new Error(`Incomplete Git blob for ${object}`);
+    return data.toString("utf8", start, offset - 1);
+  });
+  let next = 0;
+  for (const change of changes) {
+    if (!change.added && isProductionPython(change.path)) change.content = contents[next++];
+  }
+  return { changes, previous, current };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -88,9 +109,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     validateReleaseNotes(json("frontend/release-notes.json"), json("frontend/package.json").version);
     if (base) {
-      const git = (...args) => execFileSync("git", args, { cwd: source, encoding: "utf8" });
-      const commit = git("rev-parse", "--verify", "--end-of-options", `${base}^{commit}`).trim();
-      const problems = checkChangePolicy(readPythonChanges(git, commit), git("show", `${commit}:CHANGELOG.md`), git("show", "HEAD:CHANGELOG.md"));
+      const git = (args, options) => execFileSync("git", args, { cwd: source, encoding: "utf8", ...options });
+      const commit = git(["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`]).trim();
+      const { changes, previous, current } = readPolicyInputs(git, commit);
+      const problems = checkChangePolicy(changes, previous, current);
       if (problems.length) throw new Error(problems.join("\n"));
     }
     console.log("Change policy passed");

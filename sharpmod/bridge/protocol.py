@@ -38,7 +38,7 @@ class Request:
     params: dict[str, Any]
 
 
-def encode_frame(obj: Any) -> bytes:
+def encode_frame(obj: Any, *, browser_command: str | None = None) -> bytes:
     """Serialize ``obj`` as one frame, including the ``\\n`` terminator.
 
     Raises ``ValueError`` for a non-finite number or a frame over the cap.
@@ -46,7 +46,7 @@ def encode_frame(obj: Any) -> bytes:
     import sharpmod_rs
 
     text = json.dumps(obj, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
-    return sharpmod_rs.bridge_encode_frame_check(text.encode("utf-8"))
+    return sharpmod_rs.bridge_encode_frame_check(text.encode("utf-8"), browser_command)
 
 
 def decode_request(line: bytes) -> Request:

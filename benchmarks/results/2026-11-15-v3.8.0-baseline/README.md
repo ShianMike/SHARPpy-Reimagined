@@ -11,9 +11,10 @@ renders: one first render and four warm renders. Every PNG decoded, dimensions
 matched, and all five decoded pixel hashes matched within each configuration.
 The JSON records include the input/native hashes and exact dependency versions.
 
-Environment: Intel Core i5-1235U, Windows Balanced power plan, SHARPpyBuilder
-WSL2 Linux Docker, 4 CPU quota and 6 GiB memory limit, offscreen Qt, Python
-3.11.18, Rust 1.90.0 release build. This is a local offscreen-render baseline,
+The host used an Intel Core i5-1235U and the Windows Balanced power plan.
+The Linux Docker container ran under WSL2 with a 4 CPU quota and a 6 GiB
+memory limit. It used offscreen Qt, Python 3.11.18 and a Rust 1.90.0
+release build. This is a local offscreen-render baseline,
 separate from installed Windows/WebView2 and network performance.
 
 | Composition | Output pixels | First render, s | Warm median, s | Peak process RSS, MiB | Raw evidence |

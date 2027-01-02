@@ -54,12 +54,18 @@
 .picker {
   display: flex;
   flex-direction: column;
-  width: min(20rem, calc(100vw - 2 * var(--chrome-gap)));
-  max-block-size: calc(100dvh - 2 * var(--chrome-gap));
+  width: min(20rem, var(--popup-width));
+  max-block-size: var(--popup-height);
   overflow: hidden;
 }
 
-.heading {
+@media (max-width: 700px), (max-width: 960px) and (max-height: 500px) {
+  .picker[data-popover] { width: min(27rem, var(--popup-width)); }
+  .picker .pickerHeader, .picker .footer { padding: var(--space-1) var(--phone-inset); }
+  .picker .body { padding-inline: var(--phone-inset); }
+}
+.heading,
+.transferHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -110,13 +116,6 @@
 
 .risks, .areas, .areaManager {
   display: grid;
-  gap: var(--space-2);
-}
-
-.transferHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: var(--space-2);
 }
 

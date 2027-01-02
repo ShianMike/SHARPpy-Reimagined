@@ -248,7 +248,6 @@ def probe(
         result["surface_contract_complete"] = contract["complete"]
         result["surface_contract_present"] = list(contract["present"])
         result["surface_contract_missing"] = list(contract["missing"])
-        result["surface_contract_version"] = SURFACE_CONTRACT_VERSION
         if config.nwp_model == "hiresw":
             source.describe_archive(result)
         if (
@@ -329,7 +328,6 @@ def probe_recent_surface_contract(
         cursor -= timedelta(hours=1)
 
     attempts = []
-    last = None
     for candidate in candidates:
         last = _api.probe(
             config.key,
@@ -345,8 +343,6 @@ def probe_recent_surface_contract(
         })
         if last.get("available"):
             break
-    if last is None:  # pragma: no cover - limit validation prevents this
-        raise RuntimeError("no provider cycles were probed")
     last["attempted_runs"] = attempts
     last["lookback_cycles"] = limit
     return last

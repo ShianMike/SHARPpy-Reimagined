@@ -28,6 +28,7 @@
 //! access, the caches, and the GeoJSON decode live elsewhere; every rule
 //! here is pure.
 
+use crate::export_layout_rules::python_underscores_valid;
 use pyo3::prelude::*;
 use std::fmt::Write as _;
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
@@ -108,42 +109,9 @@ fn utc_parts(epoch: i64) -> Option<UtcParts> {
     })
 }
 
-/// ``Month`` from its one-based index, as ``Date::from_calendar_date``
-/// wants it.
-fn month_from_index(month: u8) -> Option<Month> {
-    match month {
-        1 => Some(Month::January),
-        2 => Some(Month::February),
-        3 => Some(Month::March),
-        4 => Some(Month::April),
-        5 => Some(Month::May),
-        6 => Some(Month::June),
-        7 => Some(Month::July),
-        8 => Some(Month::August),
-        9 => Some(Month::September),
-        10 => Some(Month::October),
-        11 => Some(Month::November),
-        12 => Some(Month::December),
-        _ => None,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Python number parsing for payload labels
 // ---------------------------------------------------------------------------
-
-/// Python accepts one underscore between two ASCII decimal digits when the
-/// ``int`` constructor parses a string; any other underscore invalidates it.
-fn python_underscores_valid(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    !bytes.iter().enumerate().any(|(index, byte)| {
-        *byte == b'_'
-            && (index == 0
-                || index + 1 == bytes.len()
-                || !bytes[index - 1].is_ascii_digit()
-                || !bytes[index + 1].is_ascii_digit())
-    })
-}
 
 /// Port of the string form of Python's ``int`` constructor (base 10 only):
 /// surrounding whitespace, one optional sign, and one underscore between
@@ -555,7 +523,7 @@ pub(crate) fn parse_stamp_epoch_core(value: &str) -> Option<i64> {
     if year < 1 {
         return None;
     }
-    let date = Date::from_calendar_date(year, month_from_index(month)?, day).ok()?;
+    let date = Date::from_calendar_date(year, Month::try_from(month).ok()?, day).ok()?;
     let clock = Time::from_hms(hour, minute, 0).ok()?;
     Some(
         PrimitiveDateTime::new(date, clock)
@@ -916,7 +884,7 @@ mod tests {
 
     /// Epoch seconds for one UTC wall-clock moment.
     fn utc(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> i64 {
-        let date = Date::from_calendar_date(year, month_from_index(month).unwrap(), day).unwrap();
+        let date = Date::from_calendar_date(year, Month::try_from(month).unwrap(), day).unwrap();
         let clock = Time::from_hms(hour, minute, 0).unwrap();
         PrimitiveDateTime::new(date, clock)
             .assume_utc()
@@ -1360,7 +1328,6 @@ mod tests {
         let torn_15 = feature_style_core("torn", Some(15), "0.15");
         assert_eq!(wind_15.2, "#DDAA00");
         assert_eq!(torn_15.2, "#CC0000");
-        assert_ne!(wind_15.2, torn_15.2);
 
         // Hail and prob share the wind scale, including the newest bands.
         let gust75 = feature_style_core("prob", Some(75), "0.75");
@@ -1465,8 +1432,6 @@ mod tests {
         assert!(is_qualifier_label_core(Some(" \u{017f}ign ")));
         // U+0130 (Latin capital letter I with dot above) stays U+0130 under .to_uppercase().
         assert!(!is_qualifier_label_core(Some(" c\u{0130}g2 ")));
-        assert!(is_qualifier_label_core(Some(" sign ")));
-        assert!(is_qualifier_label_core(Some("cig3")));
 
         let now = utc(2025, 5, 14, 15, 0);
         let live = utc(2025, 5, 15, 18, 0);

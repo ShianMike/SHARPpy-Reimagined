@@ -345,30 +345,12 @@ fn fill_dense_rows_csr(
                                 dz2,
                                 cell.index,
                             );
-                        } else if col < radius {
-                            let wrap_lo = WIDTH + col - radius;
-                            let head_hi = col + radius + 1;
-                            consider_slice(
-                                &mut best_dist[wrap_lo..WIDTH],
-                                &mut best_idx[wrap_lo..WIDTH],
-                                &targets_x[wrap_lo..WIDTH],
-                                &targets_y[wrap_lo..WIDTH],
-                                [cx, cy],
-                                dz2,
-                                cell.index,
-                            );
-                            consider_slice(
-                                &mut best_dist[..head_hi],
-                                &mut best_idx[..head_hi],
-                                &targets_x[..head_hi],
-                                &targets_y[..head_hi],
-                                [cx, cy],
-                                dz2,
-                                cell.index,
-                            );
                         } else {
-                            let tail_lo = col - radius;
-                            let wrap_hi = col + radius + 1 - WIDTH;
+                            let (tail_lo, head_hi) = if col < radius {
+                                (WIDTH + col - radius, col + radius + 1)
+                            } else {
+                                (col - radius, col + radius + 1 - WIDTH)
+                            };
                             consider_slice(
                                 &mut best_dist[tail_lo..WIDTH],
                                 &mut best_idx[tail_lo..WIDTH],
@@ -379,10 +361,10 @@ fn fill_dense_rows_csr(
                                 cell.index,
                             );
                             consider_slice(
-                                &mut best_dist[..wrap_hi],
-                                &mut best_idx[..wrap_hi],
-                                &targets_x[..wrap_hi],
-                                &targets_y[..wrap_hi],
+                                &mut best_dist[..head_hi],
+                                &mut best_idx[..head_hi],
+                                &targets_x[..head_hi],
+                                &targets_y[..head_hi],
                                 [cx, cy],
                                 dz2,
                                 cell.index,
@@ -408,6 +390,49 @@ fn fill_dense_rows_csr(
 /// Equal distances select the lowest original cell index.
 pub(crate) fn nearest_indices(lats: &[f32], lons: &[f32]) -> Result<Vec<u32>, String> {
     nearest_indices_with_threshold(lats, lons, DENSE_THRESHOLD)
+}
+
+/// Limit the search radius on nested ICON grids. Outside the footprint there
+/// is no valid nearest cell, even though the parent grid covers the location.
+pub(crate) fn ensemble_indices(
+    lats: &[f32],
+    lons: &[f32],
+    (width, height): (usize, usize),
+    (west, east, south, north): (f64, f64, f64, f64),
+    max_km: f64,
+) -> Result<Vec<u32>, String> {
+    if lats.is_empty() || lats.len() != lons.len() || lats.len() > u32::MAX as usize {
+        return Err("Invalid ICON ensemble coordinates".into());
+    }
+    validate_and_poles(lats, lons)?;
+    let mut cells: Vec<_> = lats
+        .par_iter()
+        .zip(lons)
+        .enumerate()
+        .map(|(i, (&lat, &lon))| Cell::from_degrees(f64::from(lat), f64::from(lon), i as u32))
+        .collect();
+    build_tree(&mut cells);
+    let columns: Vec<_> = (0..width)
+        .map(|x| longitude_sin_cos(west + (x as f64 + 0.5) * (east - west) / width as f64))
+        .collect();
+    let mut indices = vec![u32::MAX; width * height];
+    let limit = (2.0 * (max_km / (2. * 6371.)).sin()).powi(2);
+    indices
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let lat = north - (y as f64 + 0.5) * (north - south) / height as f64;
+            let (slat, clat) = lat.to_radians().sin_cos();
+            for (index, &(slon, clon)) in row.iter_mut().zip(&columns) {
+                let mut best = Nearest {
+                    distance_squared: limit,
+                    index: u32::MAX,
+                };
+                search(&cells, &[clat * clon, clat * slon, slat], &mut best);
+                *index = best.index;
+            }
+        });
+    Ok(indices)
 }
 
 fn nearest_indices_with_threshold(

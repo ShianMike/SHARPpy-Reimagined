@@ -245,7 +245,6 @@ def download_upstream_wheel(
                 pass
             if (
                 not isinstance(exc, OSError)
-                or isinstance(exc, CompatibilityInstallError)
                 or attempt == attempts
             ):
                 raise

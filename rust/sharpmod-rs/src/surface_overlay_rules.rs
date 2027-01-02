@@ -643,12 +643,9 @@ pub(crate) fn write_csv_core(path: &Path, rows: &[Vec<String>]) -> io::Result<()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
-    if path.file_name().is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "CSV output needs a filename",
-        ));
-    }
+    let filename = path.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "CSV output needs a filename")
+    })?;
     let permissions = match fs::metadata(path) {
         Ok(metadata) => Some(metadata.permissions()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -662,9 +659,7 @@ pub(crate) fn write_csv_core(path: &Path, rows: &[Vec<String>]) -> io::Result<()
             .map_err(|_| io::Error::other("could not choose a temporary CSV filename"))?;
         let temporary = parent.join(format!(
             ".{}.{:016x}.tmp",
-            path.file_name()
-                .map(|name| name.to_string_lossy())
-                .unwrap_or_default(),
+            filename.to_string_lossy(),
             u64::from_ne_bytes(random),
         ));
         match OpenOptions::new()

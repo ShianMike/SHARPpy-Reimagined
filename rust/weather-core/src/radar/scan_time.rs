@@ -129,7 +129,6 @@ mod tests {
         let later = level3(sequence, 360, ScanKind::Mrle).unwrap();
         assert_eq!(later, first);
         assert_eq!(later, sequence);
-        assert_ne!(later, sequence + time::Duration::seconds(360));
     }
 
     #[test]

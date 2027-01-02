@@ -34,7 +34,9 @@ pub fn parcel_trajectory(
     if sfc >= height.len() {
         return Err("sfc is outside the trajectory profile".into());
     }
-    let el = state.el_height.unwrap_or(height[height.len() - 1]);
+    let el = state
+        .el_height
+        .unwrap_or_else(|| height[height.len() - 1] - height[sfc]);
     let mut position = [Some(0.), Some(0.), state.lfc_height];
     let mut positions = vec![position];
     let mut p = state.lfc_pressure;

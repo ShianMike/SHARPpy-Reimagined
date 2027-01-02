@@ -6,7 +6,7 @@
 
 import type { Layer } from "@deck.gl/core";
 import { BitmapLayer } from "@deck.gl/layers";
-import { smoothFieldProps, type FieldSamplingProps } from "../fieldImages";
+import { canSmoothField, smoothFieldProps, type FieldSamplingProps } from "../fieldImages";
 import { buildContourLayers } from "./ContourLayer";
 import { SMOOTH_FIELD } from "./fieldSamplingExtension";
 import { buildWindBarbLayers } from "./WindBarbLayer";
@@ -38,8 +38,8 @@ function rasterLayer(id: string, raster: RasterImage | null, state: LayerState):
 }
 
 function fieldBitmap(field: FieldImage | null, state: LayerState, id: string): BitmapLayer[] {
-  // Categorical occurrence flags stay nearest-neighbour; continuous and composite p-type rasters run category-aware smoothing in Smooth mode.
-  const sampling = state.smoothing && field !== null && field.palette.units !== "flag" ? smoothFieldProps(field) : null;
+  // Categorical fields stay nearest-neighbour; continuous and composite p-type rasters run category-aware smoothing in Smooth mode.
+  const sampling = state.smoothing && field !== null && canSmoothField(field.palette) ? smoothFieldProps(field) : null;
   let bitmap = rasterLayer(id,
     sampling !== null && field !== null ? { image: sampling.image, bounds: field.bounds } : field, state);
   if (sampling !== null) {
@@ -54,8 +54,11 @@ export function buildFieldLayers(ctx: LayerBuildContext, state: LayerState): Lay
   const mix = ctx.previousField == null ? 1 : ctx.fieldMix ?? 1;
   // Account for source-over compositing so the map does not brighten halfway through a blend.
   const previousOpacity = mix === 1 ? 0 : state.opacity * (1 - mix) / (1 - state.opacity * mix);
-  const previous = fieldBitmap(ctx.previousField ?? null, { ...state, opacity: previousOpacity }, `${FIELD_LAYER_ID}-previous`);
-  const current = fieldBitmap(ctx.field, { ...state, opacity: state.opacity * mix }, FIELD_LAYER_ID);
+  const alternate = `${FIELD_LAYER_ID}-alternate`;
+  const previous = fieldBitmap(ctx.previousField ?? null, { ...state, opacity: previousOpacity },
+    ctx.alternateFieldSlot ? FIELD_LAYER_ID : alternate);
+  const current = fieldBitmap(ctx.field, { ...state, opacity: state.opacity * mix },
+    ctx.alternateFieldSlot ? alternate : FIELD_LAYER_ID);
   // Wind barbs and contour lines follow the current hour once, in either mode.
   return [...previous, ...current, ...buildContourLayers(ctx, state), ...buildWindBarbLayers(ctx, state)];
 }

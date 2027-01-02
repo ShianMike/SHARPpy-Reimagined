@@ -133,3 +133,13 @@ it("cancels an active box drag and restores panning when active panel or mode ch
     expect(map.panning()).toBe(true);
   } finally { map.dispose(); }
 });
+
+it("includes the release position even when the last preview was earlier", () => {
+  const map = gestureHarness();
+  try {
+    map.pointer("pointerdown", 1, 100, 100);
+    map.pointer("pointermove", 1, 200, 200);
+    map.pointer("pointerup", 1, 250, 250);
+    expect(useBoxSoundingStore.getState().bounds).toEqual({ west: -99, east: -97.5, south: 37.5, north: 39 });
+  } finally { map.dispose(); }
+});

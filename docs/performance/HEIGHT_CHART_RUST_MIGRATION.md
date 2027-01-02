@@ -26,7 +26,7 @@ with the Python GIL released.
 
 ## Validation
 
-Validated in the Docker preview environment in `SHARPpyBuilder` on 2026-11-15:
+The following checks ran in a Docker preview under WSL on 2026-11-15.
 
 - Six Rust regression tests cover grid endpoints, surface indices, duplicates,
   masks, finite medians, zero shear and rotation signs.

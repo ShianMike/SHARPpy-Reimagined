@@ -648,95 +648,25 @@ def _record_profile_parcels(
     repeat: int,
     warmup: int,
 ) -> list[Timing]:
-    """Measure SB/MU/ML parcel workspaces at 32 and 128 levels."""
-
+    """Measure parcel, convective and DCAPE workspaces at 32 and 128 levels."""
     records = []
-    for levels in (32, 128):
-        sounding = _sounding_inputs(levels)
-        arguments = (
-            sounding.pres,
-            sounding.hght,
-            sounding.tmpc,
-            sounding.dwpc,
+    for operation in ("profile_parcels", "profile_convective_parcels", "profile_dcape"):
+        backends = (
+            ("python", getattr(python_backend, operation)),
+            ("rust", getattr(rust_backend, operation)),
         )
-        records.extend(_record_callable_scenario(
-            (
-                ("python", python_backend.profile_parcels),
-                ("rust", rust_backend.profile_parcels),
-            ),
-            arguments,
-            scenario=f"profile-parcels-{levels}",
-            operation="profile_parcels",
-            calls=calls,
-            repeat=repeat,
-            warmup=warmup,
-        ))
-    return records
-
-
-def _record_profile_convective_parcels(
-    python_backend: Any,
-    rust_backend: Any,
-    *,
-    calls: int,
-    repeat: int,
-    warmup: int,
-) -> list[Timing]:
-    """Measure traced/effective workspaces at 32 and 128 levels."""
-    records = []
-    for levels in (32, 128):
-        sounding = _sounding_inputs(levels)
-        arguments = (
-            sounding.pres,
-            sounding.hght,
-            sounding.tmpc,
-            sounding.dwpc,
-        )
-        records.extend(_record_callable_scenario(
-            (
-                ("python", python_backend.profile_convective_parcels),
-                ("rust", rust_backend.profile_convective_parcels),
-            ),
-            arguments,
-            scenario=f"profile-convective-parcels-{levels}",
-            operation="profile_convective_parcels",
-            calls=calls,
-            repeat=repeat,
-            warmup=warmup,
-        ))
-    return records
-
-
-def _record_profile_dcape(
-    python_backend: Any,
-    rust_backend: Any,
-    *,
-    calls: int,
-    repeat: int,
-    warmup: int,
-) -> list[Timing]:
-    """Measure DCAPE summaries/traces at 32 and 128 levels."""
-    records = []
-    for levels in (32, 128):
-        sounding = _sounding_inputs(levels)
-        arguments = (
-            sounding.pres,
-            sounding.hght,
-            sounding.tmpc,
-            sounding.dwpc,
-        )
-        records.extend(_record_callable_scenario(
-            (
-                ("python", python_backend.profile_dcape),
-                ("rust", rust_backend.profile_dcape),
-            ),
-            arguments,
-            scenario=f"profile-dcape-{levels}",
-            operation="profile_dcape",
-            calls=calls,
-            repeat=repeat,
-            warmup=warmup,
-        ))
+        prefix = operation.replace("_", "-")
+        for levels in (32, 128):
+            sounding = _sounding_inputs(levels)
+            records.extend(_record_callable_scenario(
+                backends,
+                (sounding.pres, sounding.hght, sounding.tmpc, sounding.dwpc),
+                scenario=f"{prefix}-{levels}",
+                operation=operation,
+                calls=calls,
+                repeat=repeat,
+                warmup=warmup,
+            ))
     return records
 
 
@@ -916,26 +846,15 @@ def _record_scenario(
     )
     for operation in selected_operations:
         arguments = operation_args[operation]
-        measured = _measure_backends(
-            tuple(
-                (backend_name, getattr(backend, operation))
-                for backend_name, backend in backends
-            ),
+        records.extend(_record_callable_scenario(
+            tuple((name, getattr(backend, operation)) for name, backend in backends),
             arguments,
+            scenario=scenario,
+            operation=operation,
             calls=calls,
             repeat=repeat,
             warmup=warmup,
-        )
-        for backend_name, _ in backends:
-            records.append(
-                Timing(
-                    backend=backend_name,
-                    scenario=scenario,
-                    operation=operation,
-                    calls=calls,
-                    samples=measured[backend_name],
-                )
-            )
+        ))
     return records
 
 
@@ -1454,24 +1373,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     records.extend(
         _record_profile_parcels(
-            python_backend,
-            rust_backend,
-            calls=max(1, arguments.repeated_calls // 100),
-            repeat=arguments.repeat,
-            warmup=arguments.warmup,
-        )
-    )
-    records.extend(
-        _record_profile_convective_parcels(
-            python_backend,
-            rust_backend,
-            calls=max(1, arguments.repeated_calls // 100),
-            repeat=arguments.repeat,
-            warmup=arguments.warmup,
-        )
-    )
-    records.extend(
-        _record_profile_dcape(
             python_backend,
             rust_backend,
             calls=max(1, arguments.repeated_calls // 100),

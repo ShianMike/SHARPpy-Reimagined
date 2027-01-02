@@ -1,0 +1,42 @@
+/* Glass map controls share one surface. The track moves only the small
+   selection marker, leaving each icon's hit area in place. */
+.tools {
+  --tool-hover: color-mix(in srgb, var(--control-fill) 80%, transparent);
+  border-radius: var(--radius-md);
+}
+.tools [data-selection-track] {
+  --selection-fill: linear-gradient(var(--accent-bright), var(--accent-bright)) center calc(100% - var(--space-0-5)) / var(--icon-size-sm) var(--space-0-5) no-repeat;
+  --selection-shadow: none;
+  --selection-radius: 0;
+}
+.tools button {
+  position: relative;
+  border-radius: var(--space-2);
+  color: var(--text-secondary);
+}
+.tools button:is([aria-current="page"], [aria-expanded="true"], [aria-pressed="true"]) {
+  color: var(--accent-bright);
+  background: transparent;
+  box-shadow: none;
+}
+.tools button:not([data-selection-track] > button):is([aria-expanded="true"], [aria-pressed="true"])::after {
+  content: "";
+  position: absolute;
+  bottom: var(--space-0-5);
+  left: 50%;
+  translate: -50% 0;
+  width: var(--icon-size-sm);
+  height: var(--space-0-5);
+  background: currentColor;
+  pointer-events: none;
+}
+.tools button:disabled { color: var(--text-disabled); }
+.tools button:focus-visible { outline-offset: calc(-1 * var(--focus-ring-width)); }
+@media (hover: hover) {
+  .tools button:hover:not(:disabled) { background: var(--tool-hover); }
+  .tools button:hover:not(:disabled, [aria-current="page"], [aria-expanded="true"], [aria-pressed="true"]) { color: var(--text-primary); }
+}
+.tools button:active:not(:disabled) { background: var(--control-selected); }
+@media (forced-colors: active) {
+  .tools button:is([aria-current="page"], [aria-expanded="true"], [aria-pressed="true"]) { outline: var(--hairline) solid Highlight; }
+}

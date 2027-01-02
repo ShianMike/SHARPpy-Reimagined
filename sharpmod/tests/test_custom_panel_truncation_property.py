@@ -105,7 +105,6 @@ def test_property_24_truncates_over_twelve(qt_app, names):
     # limit.
     visible = panel.visible_items()
     assert len(visible) == expected_visible
-    assert len(visible) <= CustomPanel.MAX_ITEMS
     assert visible == items[: CustomPanel.MAX_ITEMS]
     assert panel.has_overflow() is over_limit
 

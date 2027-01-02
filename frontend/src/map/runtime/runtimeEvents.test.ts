@@ -9,6 +9,8 @@ import { createPanelOverlay, wireOverlayEvents, type RuntimeEventTarget } from "
 import { NO_WATCH } from "./runtimeWiring";
 import type { CanvasTokens } from "../canvasTokens";
 
+type MapPointer = { point: Pick<MapMouseEvent["point"], "x" | "y">; lngLat: Pick<MapMouseEvent["lngLat"], "lng" | "lat"> };
+
 const overlayCallbacks = vi.hoisted(() => ({
   click: undefined as ((info: import("@deck.gl/core").PickingInfo) => void) | undefined,
   hover: undefined as ((info: import("@deck.gl/core").PickingInfo) => void) | undefined,
@@ -31,26 +33,59 @@ it.each(["interleaved", "separate"] as const)("passes the clicked panel through 
     createPanelOverlay({ lengths: { pickingRadius: 6 } } as CanvasTokens, 1, target);
     overlayCallbacks.click?.(picked as import("@deck.gl/core").PickingInfo);
   } else {
-    const handlers = new Map<string, (event: MapMouseEvent) => void>();
-    const map = { on: (name: string, fn: (event: MapMouseEvent) => void) => { handlers.set(name, fn); }, off: () => undefined };
+    const handlers = new Map<string, (event: MapPointer) => void>();
+    const map = { on: (name: string, fn: (event: MapPointer) => void) => { handlers.set(name, fn); }, off: () => undefined };
     const overlay = { pickObject: () => picked };
     const unsubscribe = wireOverlayEvents(map as unknown as MapLibreMap, overlay as unknown as MapLibreOverlay, target, 6);
-    handlers.get("click")?.({ point: { x: 1, y: 2 }, lngLat: { lng: -97, lat: 35 } } as MapMouseEvent);
+    handlers.get("click")?.({ point: { x: 1, y: 2 }, lngLat: { lng: -97, lat: 35 } });
     unsubscribe();
   }
   expect(useMapStore.getState().activePanel).toBe(1);
   expect(panelWeather(useMapStore.getState(), 1)).toMatchObject({ radarScope: "site", radarSite: "KTLX" });
 });
 
+it("limits live hover to station hits, clears the previous hit and keeps clicks on all overlays", () => {
+  useMapStore.setState({ view: "live" });
+  const events = new Map<string, (event: MapPointer) => void>();
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  const map = {
+    on: (name: string, fn: (event: MapPointer) => void) => events.set(name, fn),
+    off: () => undefined, isMoving: () => false,
+  };
+  const pickObject = vi.fn().mockReturnValueOnce({ layer: { id: "stations" }, object: { id: "72357" } })
+    .mockReturnValue({ layer: { id: "warnings" }, object: { alert: { id: "test" } } });
+  const target: RuntimeEventTarget = {
+    panel: 0, container: document.createElement("div"), primary: true, watch: NO_WATCH,
+    errors: [], dragging: false, overlayReady: true, live: (fn) => fn, styleLoaded: vi.fn(), runtimeError: vi.fn(),
+    scene: { needsGpuHoverPick: (_map, x) => x < 20, matchesField: () => false, readyForCapture: () => false },
+  };
+  const event = (x: number) => ({ point: { x, y: 40 }, lngLat: { lng: -97, lat: 36 } });
+  const dispose = wireOverlayEvents(map as unknown as MapLibreMap, { pickObject } as unknown as MapLibreOverlay, target, 6);
+  try {
+    events.get("mousemove")?.(event(10));
+    frames.shift()?.(0);
+    expect(useHoverStore.getState().hovered?.stationId).toBe("72357");
+    expect(pickObject).toHaveBeenCalledExactlyOnceWith({ x: 10, y: 40, radius: 6, layerIds: ["stations", "station-labels"] });
+    events.get("mousemove")?.(event(41));
+    frames.shift()?.(16);
+    expect(pickObject).toHaveBeenCalledTimes(1);
+    expect(useHoverStore.getState()).toMatchObject({ hovered: null, pointer: { panel: 0, x: 41, y: 40 } });
+    events.get("click")?.(event(41));
+    expect(pickObject).toHaveBeenLastCalledWith({ x: 41, y: 40, radius: 6 });
+    expect(useHoverStore.getState().pinned).toMatchObject({ kind: "alert", id: "test" });
+  } finally { dispose(); }
+});
+
 it("coalesces map movement into one atomic pick, selects points without a pick, and cancels on leaving, moving and disposal", () => {
   const saved = useAppStore.getState();
-  const handlers = new Map<string, (event: MapMouseEvent) => void>();
+  const handlers = new Map<string, (event: MapPointer) => void>();
   const frames = new Map<number, FrameRequestCallback>();
   let next = 0;
   vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { frames.set(++next, fn); return next; });
   vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
   const map = {
-    on: (name: string, fn: (event: MapMouseEvent) => void) => { handlers.set(name, fn); },
+    on: (name: string, fn: (event: MapPointer) => void) => { handlers.set(name, fn); },
     off: (name: string) => { handlers.delete(name); },
     isMoving: vi.fn(() => false),
   };
@@ -63,7 +98,7 @@ it("coalesces map movement into one atomic pick, selects points without a pick, 
     panel: 2, container: document.createElement("div"), primary: false, watch: NO_WATCH,
     errors: [], dragging: false, overlayReady: false, live: (fn) => fn, styleLoaded: vi.fn(), runtimeError: vi.fn(),
   };
-  const event = (x: number): MapMouseEvent => ({ point: { x, y: 30 }, lngLat: { lng: -97, lat: 35 } }) as MapMouseEvent;
+  const event = (x: number): MapPointer => ({ point: { x, y: 30 }, lngLat: { lng: -97, lat: 35 } });
   const emit = (name: string, x = 50): void => { handlers.get(name)?.(event(x)); };
   const flush = (): void => { const pending = [...frames.values()]; frames.clear(); pending.forEach((fn) => { fn(0); }); };
   const unsubscribe = wireOverlayEvents(map as unknown as MapLibreMap, overlay as unknown as MapLibreOverlay, target, 6);
@@ -140,9 +175,12 @@ it("wraps separate-overlay coordinates, clears hover off-canvas, and strips off-
     overlayCallbacks.hover?.({ x: -1, y: 24, coordinate: [-97, 35] } as import("@deck.gl/core").PickingInfo);
     expect(useHoverStore.getState().pointer).toBeNull();
     useMapStore.setState({ view: "map", projection: "globe" });
-    overlayCallbacks.hover?.({ x: 12, y: 24, coordinate: [-97, 35] } as import("@deck.gl/core").PickingInfo);
+    const sky = { x: 12, y: 24, coordinate: [-97, 35], layer: { id: "stations" }, object: { id: "72357" } } as unknown as import("@deck.gl/core").PickingInfo;
+    overlayCallbacks.hover?.(sky);
     expect(useHoverStore.getState().pointer).toBeNull();
-    overlayCallbacks.click?.({ x: 12, y: 24, coordinate: [-97, 35] } as import("@deck.gl/core").PickingInfo);
+    expect(useHoverStore.getState().hovered).toBeNull();
+    overlayCallbacks.click?.(sky);
+    expect(useAppStore.getState().selectedStationId).toBe(saved.selectedStationId);
     expect(useAppStore.getState().selectedPoint).toBeNull();
   } finally {
     useAppStore.setState(saved, true);

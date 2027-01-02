@@ -193,7 +193,8 @@ The Severe table compares **SFC**, **ML**, **FCST** and **MU**. Its default
 columns include ECAPE, 3CAPE and 6CAPE alongside CAPE. In **Controls →
 Chart panels → Parcel table columns**, switch to **LFC / EL / MPL** to
 compare heights. The parcel trace and the table columns are separate
-choices. The renderer accepts these six parcel keys.
+choices. The sounding controls offer five parcel choices. The CLI also
+accepts `USER`, giving the renderer six parcel keys.
 
 | Key | Parcel | Implementation |
 | --- | --- | --- |
@@ -739,7 +740,7 @@ Negative dewpoint and Total-Totals terms are set to zero. The directional term i
 
 This calculation requires an omega profile.
 
-### Nontornadic Supercell Tornado Parameter (NSTP)
+### Non-Supercell Tornado Parameter (NSTP)
 
 ```math
 \mathrm{NSTP}=\frac{\Gamma_{0-1\,km}}{9}

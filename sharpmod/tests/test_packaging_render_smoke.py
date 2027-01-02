@@ -156,7 +156,6 @@ def test_top_level_package_and_subpackages_importable():
         "sharpmod.resources",
     ):
         module = importlib.import_module(sub)
-        assert module is not None
 
     # The render entry point imports without a display / manual configuration.
     from sharpmod import render as render_mod
@@ -540,10 +539,7 @@ def test_release_pins_satisfy_the_declared_requirements():
     declared = list(project.get("dependencies", ()))
     for extra in project.get("optional-dependencies", {}).values():
         declared.extend(extra)
-    # Build-system requirements count too. The release job exports
-    # PIP_CONSTRAINT before installing the project, so an isolated build has to
-    # reconcile the setuptools and wheel pins against these floors, and a
-    # mismatch there fails the install exactly as a runtime one does.
+    # PIP_BUILD_CONSTRAINT applies the same pins to isolated builds.
     declared.extend(manifest.get("build-system", {}).get("requires", ()))
 
     conflicts = []

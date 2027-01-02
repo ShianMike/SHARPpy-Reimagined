@@ -213,7 +213,6 @@ it("retries only the failed hour's wind data, deduplicates clicks, and clears th
     act(() => { hook.result.current.toggle(); });
     await waitFor(() => { expect(hook.result.current.running).toBe(false); });
     const hour = hook.result.current.failedHours[0];
-    expect(hour).toBeDefined();
     if (hour === undefined) throw new Error("Expected a failed hour");
     fields.mockClear(); winds.mockClear();
     let finish!: () => void;

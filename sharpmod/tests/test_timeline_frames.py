@@ -95,7 +95,6 @@ def test_a_frame_explains_itself_with_its_reason():
     frame = TimelineFrame(9, "failed", reason="HTTP 404 from the source")
 
     assert frame.describe() == "F009: failed \u2014 HTTP 404 from the source"
-    # And without one it still names the state.
     assert TimelineFrame(9, "canceled").describe() == "F009: canceled"
 
 

@@ -179,8 +179,7 @@ def _field_card_lines(snapshot: dict) -> list[str]:
     units = str(snapshot.get("units") or "")
     if value is None:
         reason = str(snapshot.get("reason") or "")
-        if str(snapshot.get("imagery_only") or "") == "True" or snapshot.get(
-                "imagery_only") is True:
+        if str(snapshot.get("imagery_only") or "") == "True":
             lines.append("Imagery only — no numeric value.")
             lines.append("Values cannot be read from colour.")
         elif reason == "outside-domain":

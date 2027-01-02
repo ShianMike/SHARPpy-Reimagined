@@ -11,7 +11,7 @@
   position: absolute;
   inset: 0;
   display: grid;
-  gap: var(--chrome-gap);
+  gap: var(--hairline);
 }
 
 .grid[data-layout="2"] {

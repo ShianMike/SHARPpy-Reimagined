@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { Popover } from "./Popover";
 
 afterEach(cleanup);
@@ -10,6 +10,16 @@ function content(open: boolean) {
     <input aria-label="Choice" defaultValue="Kept while closing" />
   </Popover>;
 }
+
+it("builds expensive picker children only when the surface is present", () => {
+  const items = vi.fn(() => <button>Radar site</button>);
+  const picker = (open: boolean) => <Popover open={open} anchor={null} role="dialog" label="Sites" initialFocus="first" onClose={() => undefined}>{items}</Popover>;
+  const view = render(picker(false));
+  view.rerender(picker(false));
+  expect(items).not.toHaveBeenCalled();
+  view.rerender(picker(true));
+  expect(screen.getByRole("button", { name: "Radar site" })).toBeTruthy();
+});
 
 function pendingExit(element: HTMLElement) {
   let finish = (): void => undefined;
@@ -67,4 +77,23 @@ it("cleans up a cancelled exit and safely ignores completion after unmount", asy
   view.unmount();
   await act(async () => { next.finish(); await Promise.resolve(); });
   expect(screen.queryByTestId("moving-popover")).toBeNull();
+});
+
+it("keeps the drag with the owning touch", () => {
+  render(<Popover open movable anchor={null} role="dialog" label="Drag" initialFocus="first" onClose={() => undefined}>
+    <header data-popover-drag><button type="button" data-popover-move>Move popup</button></header>
+  </Popover>);
+  const dialog = screen.getByRole("dialog");
+  const handle = screen.getByRole("button", { name: "Move popup" });
+  const capture = vi.fn();
+  dialog.setPointerCapture = capture;
+  dialog.hasPointerCapture = () => false;
+  fireEvent.pointerDown(handle, { pointerId: 7, button: 0 });
+  fireEvent.pointerDown(handle, { pointerId: 8, button: 0 });
+  fireEvent.pointerUp(dialog, { pointerId: 8 });
+  fireEvent.lostPointerCapture(dialog, { pointerId: 8 });
+  expect(capture).toHaveBeenCalledExactlyOnceWith(7);
+  expect(dialog.dataset.dragging).toBe("true");
+  fireEvent.pointerUp(dialog, { pointerId: 7 });
+  expect(dialog.dataset.dragging).toBeUndefined();
 });

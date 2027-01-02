@@ -120,7 +120,6 @@ def _planned_model_search(source, config):
 
 def main(argv=None):  # pragma: no cover - CLI wrapper
     import argparse
-    import sys
 
     parser = argparse.ArgumentParser(
         prog="model-extract",

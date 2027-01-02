@@ -66,7 +66,6 @@ def drawBarb(qp, origin_x, origin_y, wdir, wspd, color="#FFFFFF", shemis=False):
     """Draw a wind barb colored by ``wspd`` (custom speed color table)."""
     color = barb_color(wspd)
     pen = QtGui.QPen(QtGui.QColor(color), 1, QtCore.Qt.SolidLine)
-    pen.setWidthF(1.)
     qp.setPen(pen)
     qp.setBrush(QtCore.Qt.NoBrush)
 

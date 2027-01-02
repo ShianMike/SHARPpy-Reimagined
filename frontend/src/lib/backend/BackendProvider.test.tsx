@@ -22,7 +22,6 @@ function controlledTransport(healthReplies: unknown[]) {
   let resolveListen: (unlisten: () => void) => void = () => undefined;
   let rejectListen: (reason: unknown) => void = () => undefined;
   const unlisten = vi.fn();
-  const listening = { registered: false };
   let healthCalls = 0;
   const transport: Transport = {
     call: (command) => {
@@ -37,7 +36,6 @@ function controlledTransport(healthReplies: unknown[]) {
       new Promise((resolve, reject) => {
         resolveListen = (fn) => {
           handler = next;
-          listening.registered = true;
           resolve(fn);
         };
         rejectListen = reject;
@@ -55,9 +53,7 @@ function controlledTransport(healthReplies: unknown[]) {
     },
     /** Delivers an event only once the handler is registered, as Tauri does. */
     emit: (payload: unknown) => {
-      if (listening.registered) {
-        handler?.(payload);
-      }
+      handler?.(payload);
     },
   };
 }

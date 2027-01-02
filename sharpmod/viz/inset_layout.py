@@ -136,8 +136,7 @@ def apply() -> bool:
         # it sit higher and farther left than the adjacent Theta-E title at
         # (35, 15, 50, 50). Use the Theta-E title box and TextDontClip so the
         # normal label font keeps the same visual placement without clipping.
-        title_font = QtGui.QFont(self.label_font)
-        qp.setFont(title_font)
+        qp.setFont(self.label_font)
         qp.drawText(int(self.tlx) + 35, int(self.tly) + 15, 50, 50,
                     DONT_CLIP | Align.AlignVCenter | Align.AlignHCenter,
                     'SR Wind\nv.\nHeight')

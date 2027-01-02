@@ -320,7 +320,9 @@ pub fn aggregate(
         let [height, temperature, humidity, u, v] = sum.map(|value| value / weight);
         let dewpoint = dewpoint_from_specific_humidity(humidity, pressure);
         if !dewpoint.is_finite() || dewpoint > temperature + 1.0e-6 {
-            return Err(Error::Data("The area mean is supersaturated; reduce the box to avoid combining incompatible air masses".into()));
+            return Err(Error::Data(format!(
+                "The area mean is supersaturated at {pressure:.1} hPa (temperature {temperature:.3} °C, dew point {dewpoint:.3} °C). Try a smaller area or another forecast hour."
+            )));
         }
         if rows.last().is_some_and(|row| height <= row[1]) {
             return Err(Error::Data(

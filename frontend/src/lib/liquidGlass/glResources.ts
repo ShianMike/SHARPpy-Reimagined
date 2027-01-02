@@ -16,7 +16,6 @@ const GLASS_UNIFORM_NAMES = [
   "uBackdrop",
   "uResolution",
   "uDpr",
-  "uBackdropScale",
   "uDarkMode",
   "uQuality",
   "uKeyFillDir",
@@ -58,9 +57,9 @@ function createProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string)
   return prog;
 }
 
-export function configureLinearTexture(gl: WebGL2RenderingContext, tex: WebGLTexture, mipmap: boolean): void {
+export function configureLinearTexture(gl: WebGL2RenderingContext, tex: WebGLTexture): void {
   gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmap ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -71,7 +70,7 @@ export function createGlResources(gl: WebGL2RenderingContext): GlResources {
   const glassProg = createProgram(gl, PANEL_QUAD_VS, LIQUID_GLASS_FS);
   const vao = gl.createVertexArray();
   const backdropTex = gl.createTexture();
-  configureLinearTexture(gl, backdropTex, true);
+  configureLinearTexture(gl, backdropTex);
   const glassU: Record<string, WebGLUniformLocation | null> = {};
   for (const name of GLASS_UNIFORM_NAMES) {
     glassU[name] = gl.getUniformLocation(glassProg, name);

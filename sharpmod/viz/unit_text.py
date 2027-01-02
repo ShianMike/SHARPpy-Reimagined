@@ -91,28 +91,6 @@ def apply_render_font_quality(font, scaled=None):
     return font
 
 
-_UNIT_SUFFIXES = tuple(sorted((
-    " degrees C/km",
-    " degrees C",
-    " J kg⁻¹ m⁻¹",
-    " J kg⁻¹",
-    " m\u00b3/s\u00b3",
-    " m²/s²",
-    " J/kg/m",
-    " m AGL",
-    " m2/s2",
-    " C/km",
-    " g/kg",
-    " J/kg",
-    " m/s",
-    " kt",
-    " cm",
-    " in",
-    " m",
-), key=len, reverse=True))
-_DEGREE_SUFFIXES = (" \u00b0F", "\u00b0F", "\u00b0C")
-
-
 def split_value_unit(text: str) -> tuple[str, str] | None:
     """Split a sounding value from a recognized trailing unit suffix."""
     if not isinstance(text, str) or not text:
@@ -169,7 +147,6 @@ def draw_text_with_smaller_unit(qp: QtGui.QPainter, rect, text: str,
 
     flags = int(QtCore.Qt.TextSingleLine | QtCore.Qt.AlignLeft
                 | QtCore.Qt.AlignVCenter)
-    qp.setFont(value_font)
     qp.drawText(QtCore.QRect(left, rect.y(), value_width, rect.height()),
                 flags, value)
     qp.setFont(unit_font)

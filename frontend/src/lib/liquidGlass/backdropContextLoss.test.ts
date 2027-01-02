@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import type { MapLibreOverlay } from "@deck.gl/maplibre";
 import type { Map as MapLibreMap } from "maplibre-gl";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { linkCamera } from "../../map/runtime/cameraLink";
 import {
   clearBackdropRegistryForTest,
   registerLiquidGlassBackdrop,
@@ -9,7 +10,54 @@ import {
   type BackdropFrameEvent,
 } from "./backdropRegistry";
 
-afterEach(() => { clearBackdropRegistryForTest(); });
+afterEach(() => { clearBackdropRegistryForTest(); vi.restoreAllMocks(); });
+
+it("keeps the glass capture budget through copied movement and captures the settled view", () => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(100);
+  const frames: number[] = [];
+  const unsub = subscribeBackdropFrames(({ panel }) => { frames.push(panel); });
+  let moving = true;
+  const maps = [0, 1].map((panel) => {
+    const listeners = new Map<string, Set<() => void>>();
+    const canvas = document.createElement("canvas");
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
+    const emit = (name: string) => { listeners.get(name)?.forEach((f) => { f(); }); };
+    const map = {
+      getCenter: () => ({ lng: -97, lat: 35 }), getZoom: () => 4, getCanvas: () => canvas,
+      isMoving: () => moving && panel === 0,
+      dragPan: { isActive: () => false }, boxZoom: { isActive: () => false }, touchZoomRotate: { isActive: () => false },
+      triggerRepaint: vi.fn(),
+      on(event: string, f: () => void) {
+        const callbacks = listeners.get(event) ?? new Set();
+        callbacks.add(f); listeners.set(event, callbacks);
+      },
+      off: (event: string, f: () => void) => { listeners.get(event)?.delete(f); },
+    };
+    const instance = map as unknown as MapLibreMap;
+    registerLiquidGlassBackdrop(panel, instance, { getCanvas: () => canvas } as unknown as MapLibreOverlay,
+      () => () => undefined);
+    return { emit, map, unlink: linkCamera(instance, vi.fn()) };
+  });
+  try {
+    const render = () => { maps.forEach(({ emit }) => { emit("render"); }); };
+    render();
+    now.mockReturnValue(136);
+    maps[1]?.emit("moveend");
+    render();
+    expect(frames).toEqual([0, 1]);
+    expect(maps[1]?.map.triggerRepaint).not.toHaveBeenCalled();
+    now.mockReturnValue(166);
+    render();
+    expect(frames).toEqual([0, 1, 0, 1]);
+    moving = false;
+    maps[0]?.emit("moveend");
+    render();
+    expect(frames).toEqual([0, 1, 0, 1, 0, 1]);
+  } finally {
+    unsub();
+    maps.forEach(({ unlink }) => { unlink(); });
+  }
+});
 
 it("skips backdrop capture during webglcontextlost and resumes after webglcontextrestored", () => {
   const mapListeners = new Map<string, Set<() => void>>();

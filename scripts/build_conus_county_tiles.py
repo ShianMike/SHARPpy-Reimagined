@@ -297,7 +297,6 @@ def _encode_lines(lines: tuple[tuple[Point, ...], ...]) -> bytes:
 def _write_entry(
         archive: zipfile.ZipFile, name: str, payload: bytes) -> None:
     info = zipfile.ZipInfo(name, date_time=_ZIP_TIMESTAMP)
-    info.compress_type = zipfile.ZIP_DEFLATED
     info.external_attr = 0o644 << 16
     archive.writestr(
         info,

@@ -381,14 +381,7 @@ pub fn decode_level3(payload: &[u8]) -> Result<DecodedLevel3, String> {
         });
     }
 
-    if !(max_range_km.is_finite()
-        && 0.0 < max_range_km
-        && max_range_km <= 500.0
-        && lat.is_finite()
-        && (-90.0..=90.0).contains(&lat)
-        && lon.is_finite()
-        && (-180.0..=180.0).contains(&lon))
-    {
+    if !((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)) {
         return Err("unsupported NEXRAD geometry or units".into());
     }
 
@@ -618,12 +611,9 @@ impl Level3Client {
         } else {
             now - time::Duration::minutes(70)
         };
-        let recent: Vec<(OffsetDateTime, String)> = entries
+        let (modified, name) = entries
             .into_iter()
             .filter(|(date, _)| *date >= earliest && *date <= target.min(now))
-            .collect();
-        let (modified, name) = recent
-            .into_iter()
             .max_by_key(|(date, _)| *date)
             .ok_or(Error::ScanMissing)?;
         let pixels = if requested.is_some() { 4096 } else { 2048 };
@@ -661,9 +651,7 @@ impl Level3Client {
                 .map_err(str::to_owned)?;
             if decoded.site_id != site_tail
                 || decoded.code != expected_code
-                || (!echo_tops
-                    && (!decoded.el_angle.is_finite()
-                        || !(min_el..=max_el).contains(&decoded.el_angle)))
+                || (!echo_tops && !(min_el..=max_el).contains(&decoded.el_angle))
             {
                 return Err("radar identity, product or actual scan time does not match".into());
             }

@@ -46,7 +46,6 @@ fn formerly_dense_field_recovers_complete_lines_without_raising_the_hard_cap() {
     for limit in [100_000, usize::MAX] {
         let segments = extract_display_levels(&values, height, width, 1., limit).unwrap();
         assert_eq!(segments.len(), 81_204);
-        assert!(segments.len() < 100_000);
         assert!(segments
             .iter()
             .all(|(level, _)| *level == 1. || *level == 2.));
@@ -71,10 +70,6 @@ fn formerly_dense_field_recovers_complete_lines_without_raising_the_hard_cap() {
             assert!(pieces.windows(2).all(|pair| pair[0].1 == pair[1].0));
         }
     }
-    assert!(values
-        .iter()
-        .enumerate()
-        .all(|(index, value)| { *value == if (index % width) % 4 < 2 { 0. } else { 2. } }));
 }
 
 #[test]

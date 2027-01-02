@@ -1,3 +1,4 @@
+import { ensembleMemberKey, withoutEnsembleMember } from "../lib/ensembleSoundings";
 import type { FieldProduct } from "../types/map";
 import display from "./mapParameterDisplay.json";
 
@@ -16,8 +17,35 @@ interface ParameterName {
 
 const standardNames = new Map<string, ParameterName>(Object.entries(display.names));
 
+export { ensembleMemberKey };
+
+// Keep the full catalog for search, saved selections, comparisons and downloads.
+const coreFields = new Map(Object.entries(display.coreProducts).map(([model, keys]) => [model, new Set<string>(keys)]));
+export function coreMapParameters(model: string, products: readonly FieldProduct[]): readonly FieldProduct[] {
+  const group = model === "hgefs" ? "aigefs" : /^refs-m[1-5]$/u.test(model) ? "refs-member" : model;
+  const keys = coreFields.get(group);
+  if (!keys) return products;
+  const core = products.filter(({ key }) => keys.has(key));
+  return core.length > 0 && core.length < products.length ? core : products;
+}
+
+/** A model change can keep the parameter even when that realization is absent. */
+export function matchesProduct(product: FieldProduct, key: string | null): boolean {
+  return key !== null && (product.key === key || product.key === withoutEnsembleMember(key)
+    || product.variants?.some((variant) => variant.key === key) === true);
+}
+
+export function parameterChoice(product: FieldProduct, selected: string | null): string {
+  const next = ensembleMemberKey(product.key, selected);
+  return product.variants?.find(({ key }) => key === selected || (key === next && next !== product.key))?.key ?? product.key;
+}
+
 /** Keep the source's field key, overlays, availability, and variant metadata. */
 export function nameMapParameter(product: FieldProduct, model: string): FieldProduct {
+  if (product.variants !== undefined && (product.key === "prate" || /^prate-(?:snow|frzr|sleet|rain)$/u.test(product.key))) return product;
+  if (product.key === "snow-1h" && (model === "mogreps-g" || model === "mogreps-uk")) return product;
+  if (model === "gefs" && product.key === "gust") return product;
+  if (model === "pearp" && ["gust", "prate", "prate-snow", "prate-frzr", "prate-sleet"].includes(product.key)) return product;
   const mean = model === "refs" ? " (Ensemble Mean)" : "";
   const shortMean = model === "refs" ? " Mean" : "";
   switch (product.key) {
@@ -65,6 +93,10 @@ export function nameMapParameter(product: FieldProduct, model: string): FieldPro
         label += mean;
         shortLabel += shortMean;
       }
+      if (model === "mogreps-g" || model === "mogreps-uk") {
+        label = label.replace("2 m ", "1.5 m ");
+        shortLabel = shortLabel.replace("2 m ", "1.5 m ");
+      }
       return { ...product, label, shortLabel };
     }
   }
@@ -73,6 +105,12 @@ export function nameMapParameter(product: FieldProduct, model: string): FieldPro
 interface ParameterGroup {
   category: string;
   products: readonly FieldProduct[];
+}
+
+// The same physical field can carry different provider labels. Use the
+// stable key so switching models preserves the order of shared parameters.
+function productRank(key: string): number {
+  return productRanks.get(key.startsWith("hgt-wind-") ? "hgt-wind" : key) ?? display.productOrder.length;
 }
 
 /** Order presentation independently of the catalogue order used for panel defaults. */
@@ -86,8 +124,7 @@ export function groupMapParameters(products: readonly FieldProduct[]): readonly 
   return Array.from(groups, ([category, entries]) => ({
     category,
     products: entries.sort((left, right) =>
-      (productRanks.get(left.key) ?? display.productOrder.length) - (productRanks.get(right.key) ?? display.productOrder.length)
-      || collator.compare(left.label, right.label)
+      productRank(left.key) - productRank(right.key)
       || collator.compare(left.key, right.key)),
   })).sort((left, right) =>
     (categoryRanks.get(left.category) ?? display.categoryOrder.length) - (categoryRanks.get(right.category) ?? display.categoryOrder.length)

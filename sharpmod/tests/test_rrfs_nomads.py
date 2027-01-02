@@ -144,7 +144,7 @@ def test_build_url_matches_the_published_file_names(domain, expected):
     )
 
     assert url == (
-        "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/para/"
+        f"{rrfs_nomads.NOMADS_ROOT}/para/"
         "rrfs.20260901/00/" + expected
     )
 
@@ -163,7 +163,7 @@ def test_build_url_zero_pads_the_forecast_hour():
 def test_refs_member_urls_keep_the_pressure_and_ground_on_the_same_member(member, product):
     url = rrfs_nomads.build_url("para", RUN, 60, product, "conus", member=member)
     assert url == (
-        "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/para/"
+        f"{rrfs_nomads.NOMADS_ROOT}/para/"
         f"rrfsens.20260901/00/m{member:03d}/"
         f"rrfs.t00z.m{member:03d}.{product}nomads.3km.f060.conus.grib2"
     )

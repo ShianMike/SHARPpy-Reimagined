@@ -60,7 +60,7 @@ pub(super) fn lookup_hourly_value(
     Ok(parsed.filter(|v| v.is_finite()))
 }
 
-pub(super) fn surface_height_at(
+pub(crate) fn surface_height_at(
     len: usize,
     pair_at: impl Fn(usize) -> (f64, f64),
     pressure: f64,

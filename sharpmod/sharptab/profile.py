@@ -261,13 +261,6 @@ class Profile:
         # fill values collapse to 0.0 during viewer promotion/export.
         self.missing = SHARPPY_MISSING
 
-        # Preserve any explicitly requested masks from the source arrays.
-        for name, src in (("pres", pres), ("hght", hght), ("tmpc", tmpc),
-                          ("dwpc", dwpc), ("wdir", wdir), ("wspd", wspd)):
-            src_mask = ma.getmask(src)
-            if src_mask is not ma.nomask:
-                cur = getattr(self, name)
-                cur.mask = ma.mask_or(ma.getmaskarray(cur), src_mask)
 
         # Surface is the first (highest-pressure) level.
         self.sfc = 0

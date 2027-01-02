@@ -2,7 +2,13 @@ import type { TextureSource } from "@deck.gl/core";
 import type { FieldFrame, Palette } from "../types/map";
 import { parseColour } from "./canvasTokens";
 import { buildLut, cellColours, LUT_SIZE, paletteRange, ptypeGroupStride } from "./field/colourize";
+import { PEARP_TYPE } from "./field/pearpTypes";
 import type { FieldImage } from "./layers/registry";
+
+// A smooth ramp can invent a precipitation type between two observed codes.
+export function canSmoothField(palette: Palette): boolean {
+  return palette.units !== "flag" && palette.units !== PEARP_TYPE;
+}
 
 interface ColouredField { palette: Palette; image: FieldImage; pixels?: ImageData }
 const images = new WeakMap<FieldFrame, ColouredField>();
@@ -109,7 +115,7 @@ export function smoothFieldProps({ frame, palette }: FieldImage): FieldSamplingP
 /** Prepare just this frame and sampling mode; publish no partial image after cancellation. */
 export async function prepareFieldImage(frame: FieldFrame, palette: Palette, smoothing: boolean, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
-  const smooth = smoothing && palette.units !== "flag";
+  const smooth = smoothing && canSmoothField(palette);
   const entry = fieldEntry(frame, palette);
   const chunks = fieldPixels(frame, smooth ? null : palette);
   while ((smooth ? grids.get(frame) : entry.pixels) === undefined) {

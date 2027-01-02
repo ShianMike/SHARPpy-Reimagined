@@ -78,15 +78,7 @@ impl<'de> Visitor<'de> for ValidatedSkipSeed {
         }
     }
 
-    fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<(), E> {
-        Ok(())
-    }
-
     fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_string<E: de::Error>(self, _: String) -> Result<(), E> {
         Ok(())
     }
 
@@ -103,17 +95,11 @@ impl<'de> Visitor<'de> for ValidatedSkipSeed {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        let child = Self::new(enter_depth(self.remaining_depth)?);
-        while seq.next_element_seed(child)?.is_some() {}
-        Ok(())
+        drain_seq(&mut seq, enter_depth(self.remaining_depth)?)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let child = Self::new(enter_depth(self.remaining_depth)?);
-        while map.next_key_seed(Self::ROOT)?.is_some() {
-            map.next_value_seed(child)?;
-        }
-        Ok(())
+        drain_map(&mut map, enter_depth(self.remaining_depth)?)
     }
 }
 
@@ -179,15 +165,7 @@ impl<'de> Visitor<'de> for IsObjectSkipSeed {
         }
     }
 
-    fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<bool, E> {
-        Ok(false)
-    }
-
     fn visit_str<E: de::Error>(self, _: &str) -> Result<bool, E> {
-        Ok(false)
-    }
-
-    fn visit_string<E: de::Error>(self, _: String) -> Result<bool, E> {
         Ok(false)
     }
 

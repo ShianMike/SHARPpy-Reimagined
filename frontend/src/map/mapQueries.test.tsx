@@ -10,11 +10,9 @@ import catalog from "@contracts/public/map/catalog.json";
 import modelCatalogs from "@contracts/public/map/catalog.models.json";
 import contours from "@contracts/public/map/contours.json";
 import models from "@contracts/public/soundings/models.catalog.json";
-import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BackendProvider } from "../lib/backend/BackendProvider";
+import { backendWrapper } from "../test/backendHarness";
 import { BackendClient } from "../lib/backend/client";
 import { createQueryClient, mapKeys, QUERY_KEYS } from "../lib/backend/queryOptions";
 import { parseFieldFrame } from "../lib/contracts/frames";
@@ -88,9 +86,7 @@ it.each([2, 4] as const)("keeps %i panels on the loaded hour until the next fram
   for (let panel = 0; panel < panelLayout; panel++) {
     queryClient.setQueryData(mapKeys.field(panel === 0 ? "hgt-wind-500" : defaultProductFor(mapCatalog, panel)?.key ?? "", runTime, 0), frame);
   }
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const hook = renderHook(usePlayback, { wrapper });
   try {
     await act(async () => { await vi.advanceTimersByTimeAsync(FRAME_INTERVAL_MS); });
@@ -125,9 +121,7 @@ it.each(Object.keys(payloads) as Kind[])("clears %s data when its selection chan
   };
   const client = new BackendClient(transport);
   const queryClient = createQueryClient();
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const hook = renderHook(({ changed }) => useLayerQuery(kind, changed), { initialProps: { changed: false }, wrapper });
   try {
     await waitFor(() => { expect(hook.result.current?.isSuccess).toBe(true); });
@@ -146,9 +140,7 @@ it("shares the latest station snapshot across panels and workspaces through came
   const call = vi.fn<Transport["call"]>(() => Promise.resolve(surface));
   const client = new BackendClient({ call, listen: () => Promise.resolve(() => undefined) });
   const queryClient = createQueryClient();
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const hook = renderHook(({ visible }) => [
     useSurfaceLayer(visible),
     useSurfaceLayer(visible),
@@ -187,9 +179,7 @@ it.each(["pinned", "nearest"])("falls back from US velocity to Australian reflec
   queryClient.setQueryData(mapKeys.radarSites, { sites });
   const call = vi.fn<Transport["call"]>(() => new Promise<unknown>(() => undefined));
   const client = new BackendClient({ call, listen: () => Promise.resolve(() => undefined) });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const hook = renderHook(() => {
     const selection = usePanelRadar(1);
     useRadarSiteFrame(selection.product, selection.site, true, null, selection.tilt);
@@ -224,9 +214,7 @@ it.each(["rrfs-a", "nam", "nam-3km-conus", "refs-m1", "refs-m2", "refs-m3", "ref
         : new Promise<unknown>(() => undefined));
     const client = new BackendClient({ call, listen: () => Promise.resolve(() => undefined) });
     const queryClient = createQueryClient();
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-    );
+    const wrapper = backendWrapper(queryClient, client);
     const runTime = "2026-10-04T18:00:00Z";
     const hook = renderHook(({ selected }) => ({
       field: useFieldFrame({ model: selected, product: "hgt-wind-500", runTime, forecastHour: 1 }),
@@ -243,7 +231,10 @@ it.each(["rrfs-a", "nam", "nam-3km-conus", "refs-m1", "refs-m2", "refs-m3", "ref
       }
       const catalogue = parseMapCatalog((modelCatalogs as Readonly<Record<string, unknown>>)[model]);
       expect(catalogue.fieldModel).toBe(model);
-      expect(catalogue.products).toHaveLength(model.startsWith("refs-") ? 39 : model === "nam" ? 39 : model === "nam-3km-conus" ? 44 : 47);
+      expect(catalogue.products).toHaveLength(model.startsWith("refs-") ? 148 : model === "nam" ? 39 : model === "nam-3km-conus" ? 44 : 47);
+      if (model.startsWith("refs-")) {
+        expect(catalogue.products.map(({ key }) => key)).toContain("hgt-wind-975");
+      }
       expect(catalogue.products.some(({ key }) => key === "ltng")).toBe(!["nam", "nam-3km-conus"].includes(model));
       const secondaryProduct = defaultProductFor(parseMapCatalog(catalog), 1)?.key;
       expect(catalogue.products.some(({ key }) => key === secondaryProduct)).toBe(!model.startsWith("refs-"));
@@ -272,9 +263,7 @@ it.each([2, 4] as const)("prefetches %i panels and the configured future hours c
   queryClient.setQueryData(QUERY_KEYS.models, parseModelCatalog(models));
   queryClient.setQueryData(mapKeys.catalog("hrrr", runTime, 0), mapCatalog);
   products.forEach((product) => { queryClient.setQueryData(mapKeys.field(product, runTime, 0), frame); });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const hook = renderHook(usePlayback, { wrapper });
   try {
     await waitFor(() => { expect(pending.map(({ product, hour }) => [product, hour])).toEqual([1, 2].flatMap((hour) => products.map((product) => [product, hour]))); });

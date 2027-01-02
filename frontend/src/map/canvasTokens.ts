@@ -101,6 +101,7 @@ export interface CanvasTokens {
   readonly stationLabelFont: string;
   /** --motion-camera in milliseconds. */
   readonly cameraDurationMs: number;
+  readonly labelFadeMs: number;
 }
 
 const HEX = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
@@ -202,9 +203,15 @@ export function readCanvasTokens(read: TokenReader): CanvasTokens {
   return {
     colours: readGroup(read, COLOUR_TOKENS, parseColour),
     lengths: readGroup(read, LENGTH_TOKENS, parseLength),
-    layout: readGroup(read, LAYOUT_TOKENS, parseLength),
+    layout: readGroup(read, LAYOUT_TOKENS, (value, token) => {
+      if (!value.endsWith("rem")) return parseLength(value, token);
+      const amount = value.slice(0, -3);
+      if (!NUMBER.test(amount)) throw new TokenError(token, `is not a rem length: "${value}"`);
+      return Number(amount) * parseLength(readRaw(read, "font-size"), "font-size");
+    }),
     stationLabelFont: readRaw(read, "--font-ui"),
     cameraDurationMs: readCameraDurationMs(read),
+    labelFadeMs: parseDurationMs(readRaw(read, "--motion-fast"), "--motion-fast"),
   };
 }
 

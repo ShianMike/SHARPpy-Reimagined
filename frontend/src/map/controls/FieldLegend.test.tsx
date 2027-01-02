@@ -196,7 +196,8 @@ it.each([2, 4] as const)("gives all %i panels independent scales, compact titles
   expect(within(scale).queryByText("dBZ")).toBeNull();
   expect(scale.getAttribute("aria-description")).toContain("dBZ");
   expect(scale.getAttribute("aria-description")).toContain("Panel 1");
-  await waitFor(() => { expect(screen.getByTestId("panel-chip-1").textContent).toBe("1 • Composite Reflectivity"); });
+  const title = screen.getByTestId("panel-chip-1");
+  await waitFor(() => { expect(within(title).getByText("Composite Reflectivity")).toBeTruthy(); });
   expect(screen.getByTestId("map-panel-1").contains(scale)).toBe(true);
   const product = parseMapCatalog(catalog).products.find((item) => item.key === "tmp-2m");
   expect(product).toBeDefined();
@@ -212,7 +213,7 @@ it.each([2, 4] as const)("gives all %i panels independent scales, compact titles
   await waitFor(() => { expect(within(second).getByRole("slider").getAttribute("aria-valuemin")).toBe("-1050"); });
   expect(within(second).getByRole("slider").getAttribute("aria-valuemax")).toBe("0");
   expect(within(scale).getByRole("slider").getAttribute("aria-valuemin")).toBe("-61");
-  await waitFor(() => { expect(screen.getByTestId("panel-chip-2").textContent).not.toContain("Loading"); });
+  await waitFor(() => { expect(screen.getByTestId("panel-chip-2").getAttribute("aria-busy")).toBeNull(); });
   const sceneCalls = setScene.mock.calls.length;
   act(() => { useHoverStore.getState().setPointer({ panel: 1, longitude: -97.5, latitude: 35.5, x: 110, y: 130 }); });
   const value = screen.getByTestId("pointer-value");

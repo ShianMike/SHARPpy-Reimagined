@@ -14,6 +14,7 @@ import soundingAnalysis from "@contracts/public/soundings/analysis.example.json"
 import modelCatalog from "@contracts/public/soundings/models.catalog.json";
 import modelStatus from "@contracts/public/soundings/models.status.json";
 import renderExampleUrl from "@contracts/public/soundings/render.example.png?url";
+import plotExample from "@contracts/public/soundings/plot.example.json";
 import viewExample from "@contracts/public/soundings/view.example.json";
 import soundingSummary from "@contracts/public/soundings/summary.example.json";
 import multiTimeSummary from "@contracts/public/soundings/summary.multi-time.json";
@@ -218,12 +219,13 @@ export function createTransport(scenarioParam: string | null = scenarioFromLocat
     render_sounding: () => fetch(renderExampleUrl).then((response) => response.arrayBuffer()),
     render_sounding_view: async (args) => {
       if (scenario === "render-disconnected" && renderAttempts++ === 0) throw new Error("Simulated connection loss");
-      if ((args?.view as { measureWind?: boolean } | undefined)?.measureWind === true) {
+      const request = args?.view as { profileData?: boolean; measureWind?: boolean } | undefined;
+      if (request?.profileData === true) return copy(plotExample);
+      if (request?.measureWind === true) {
         return { maximumWindKt: Math.max(0, ...viewExample.inspection.levels.map((level) => level.windSpeed)) };
       }
       const response = await fetch(renderExampleUrl);
-      const buffer = await response.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
+      const bytes = new Uint8Array(await response.arrayBuffer());
       const dimensions = new DataView(bytes.buffer);
       let binary = "";
       for (const byte of bytes) binary += String.fromCharCode(byte);

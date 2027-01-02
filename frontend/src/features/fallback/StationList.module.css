@@ -4,7 +4,7 @@
   overflow-y: auto;
   border: var(--hairline) solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-sunken);
+  background: var(--glass-inset-fill);
 }
 
 .list:focus-visible {

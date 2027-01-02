@@ -76,7 +76,6 @@ def test_decode_encode_roundtrip_preserves_every_level(levels):
     encoded = decoder.to_intermediate(prof)
     prof_rt = decoder.from_intermediate(encoded)
 
-    # Same number of levels as rendered, and identical after the round-trip.
     assert prof_rt.pres.size == levels["pres"].size
     _fields_equal(prof, prof_rt)
 

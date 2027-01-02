@@ -24,16 +24,24 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it("keeps the mean-only HGEFS profile out of box requests", async () => {
+  useForecastStore.getState().setModel("hgefs");
+  useBoxSoundingStore.getState().commit({ west: -98, east: -97, south: 35, north: 36 });
+  renderWithBackend(<BoxInspector />, createTransport());
+  expect(await screen.findByText(/Point profiles only/)).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Generate Sounding" }).disabled).toBe(true);
+});
+
 it("generates a model request from geographic bounds and clears the selection", async () => {
   const base = createTransport();
   const call = vi.fn((...args: Parameters<typeof base.call>) => base.call(...args));
   useBoxSoundingStore.getState().commit({ west: -98, east: -97, south: 35, north: 36 });
   renderWithBackend(<BoxInspector />, { ...base, call });
-  const generate = await screen.findByRole("button", { name: "Generate sounding" });
-  expect(screen.getByRole("heading", { name: "Box sounding" })).toBeTruthy();
+  const generate = await screen.findByRole("button", { name: "Generate Sounding" });
+  expect(screen.getByRole("heading", { name: "Box Sounding" })).toBeTruthy();
   expect(screen.getByText("90.5 × 111.2 km")).toBeTruthy();
   expect(screen.getByText("3 km grid")).toBeTruthy();
-  const help = screen.getByText("How it works");
+  const help = screen.getByText("How It Works");
   expect(help.closest("details")?.open).toBe(false);
   await userEvent.click(help);
   expect(screen.getByText(/Hold Space to pan/).closest("details")?.open).toBe(true);
@@ -44,7 +52,7 @@ it("generates a model request from geographic bounds and clears the selection", 
     box: { west: -98, east: -97, south: 35, north: 36 } });
   await userEvent.click(screen.getByRole("button", { name: "Clear box" }));
   expect(useBoxSoundingStore.getState().bounds).toBeNull();
-  expect(screen.queryByRole("button", { name: "Generate sounding" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Generate Sounding" })).toBeNull();
 });
 
 it.each(["edit", "model", "cancel", "navigation"] as const)("ignores a result completed after a newer %s action", async (change) => {
@@ -54,7 +62,7 @@ it.each(["edit", "model", "cancel", "navigation"] as const)("ignores a result co
     ? new Promise<unknown>((resolve) => { finish = resolve; }) : base.call(command, args));
   useBoxSoundingStore.getState().commit({ west: -98, east: -97, south: 35, north: 36 });
   const harness = renderWithBackend(<BoxInspector />, { ...base, call });
-  await userEvent.click(await screen.findByRole("button", { name: "Generate sounding" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Generate Sounding" }));
   await screen.findByRole("button", { name: "Cancel" });
   expect(screen.queryByRole("button", { name: /Generat/ })).toBeNull();
   if (change === "edit") act(() => { useBoxSoundingStore.getState().begin(); });
@@ -79,12 +87,12 @@ it.each([
     : base.call(command, args));
   useBoxSoundingStore.getState().commit({ west: -100, east: -96, south: 31, north: 35 });
   renderWithBackend(<BoxInspector />, { ...base, call });
-  await userEvent.click(await screen.findByRole("button", { name: "Generate sounding" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Generate Sounding" }));
   const issue = await screen.findByRole("alert");
   expect(issue.textContent).toContain("Box is too large");
   expect(issue.textContent).toContain(limit);
   expect(screen.queryByText("Python backend")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Generate sounding" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Generate Sounding" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Draw a smaller box" }));
   expect(useBoxSoundingStore.getState()).toMatchObject({ bounds: null, mode: "box" });
@@ -104,7 +112,7 @@ it("retries a download failure with one action and keeps the same bounds", async
   const bounds = { west: -98, east: -97, south: 35, north: 36 };
   useBoxSoundingStore.getState().commit(bounds);
   renderWithBackend(<BoxInspector />, { ...base, call });
-  await userEvent.click(await screen.findByRole("button", { name: "Generate sounding" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Generate Sounding" }));
   expect((await screen.findByRole("alert")).textContent).toContain("Sounding download failed");
   expect(screen.queryByRole("button", { name: "Draw a smaller box" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -123,8 +131,8 @@ it("shows loading first and then explains why an older comparison panel cannot g
   const { queryClient } = renderWithBackend(<BoxInspector />, createTransport());
   expect(screen.getByRole("status").textContent).toBe("Loading models…");
   await screen.findByText(/choose another panel or forecast hour/i);
-  expect(screen.queryByRole("button", { name: "Generate sounding" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Generate Sounding" })).toBeNull();
   act(() => { map.setActivePanel(0); });
-  await screen.findByRole("button", { name: "Generate sounding" });
+  await screen.findByRole("button", { name: "Generate Sounding" });
   queryClient.clear();
 });

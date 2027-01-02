@@ -195,10 +195,7 @@ impl SnapshotState<'_> {
                     return Err("NWS supplied an unclosed alert boundary".into());
                 }
                 if ring.iter().any(|[lon, lat]| {
-                    !lon.is_finite()
-                        || !lat.is_finite()
-                        || !(-180.0..=180.0).contains(lon)
-                        || !(-90.0..=90.0).contains(lat)
+                    !(-180.0..=180.0).contains(lon) || !(-90.0..=90.0).contains(lat)
                 }) {
                     return Err("NWS supplied an invalid alert coordinate".into());
                 }

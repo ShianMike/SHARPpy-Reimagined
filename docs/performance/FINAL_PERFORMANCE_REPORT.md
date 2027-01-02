@@ -159,17 +159,8 @@ cannot remove external rate limits or make a missing dataset valid.
 
 [RUST_MIGRATION_PLAN.md](RUST_MIGRATION_PLAN.md) lists task dependencies and
 current statuses. The [archived task checkpoints](https://github.com/ShianMike/SHARPpy-Reimagined/blob/84056a2634ae53028b931c8728a8a7e8b97bc07c/docs/performance/TASK_CHECKPOINTS.md) record tested
-checkpoints, changed files, exact continuation paths and unresolved work.
-Raw evidence and source snapshots are retained outside the checkout under
-`C:\Users\shian\Documents\CodexReports\v3.2.0`.
+checkpoints, changed files and unresolved work. Raw evidence and source
+snapshots for v3.2.0 were archived separately.
 
-The primary checkout receives the Unreleased changelog only. Candidate code
-remains in its detached validation worktree. No release, push, version bump,
-tag, updater publication or installer packaging is included. Hosted release
-gates and the user's explicit authorization remain required for publication.
-
-Automatic approval review rejected deletion of a byte-identical 223,970,241-byte
-temporary benchmark copy outside the repository, returning only `blocked by
-policy`. After the user requested a manual PowerShell command, a read-only check
-confirmed that directory is absent and canonical evidence remains. Its initial
-block/hash/size and final resolution are retained in the external audit record.
+This validation covered the candidate build. Installer packaging, updater
+publication and the hosted release checks were outside its scope.

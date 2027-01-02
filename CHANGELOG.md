@@ -7,6 +7,211 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v3.13.0] - 2027-01-02
+
+### Security
+
+- Require Pillow 13.1.0 or newer to include the fix for
+  [CVE-2026-137940](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9).
+- Update Vite, ESLint and their development dependencies to address
+  development server, process and parser advisories.
+
+### Added
+
+- Choose Beta in Soundings → Controls to follow rising and descending parcels,
+  inspect wet-bulb and virtual temperatures and match wind barbs to the
+  hodograph by height. The chart marks the effective inflow layer, storm
+  motion, growth zones and parcel levels. Inspect cloud, icing and warm
+  layers in Winter, compare snow growth and boundary-layer winds, and
+  export the matching Model Viewer field in the PNG. Choose °C or °F for
+  temperature and dewpoint readings on Beta charts, images and animations.
+  Severe adds HGZ CAPE on the Skew-T, a SHIP comparison and a compact
+  table of 18 indices including NSTP, DCP, SigSvr and TEI. The four
+  height profiles beside the table keep their scales during playback.
+  The Light palette uses off-white plots and darker trace colors.
+  The Skew-T axis stays in °C and lapse rates in °C/km.
+  Classic remains the default.
+- Keep your sounding controls on this device across restarts. New profiles
+  use your last mode, parcel, tool, chart panels, hodograph, zoom and export
+  resolution. Profile edits and undo history stay with their sounding.
+- Choose GOES-East or GOES-West imagery by area in Live Tracking. Fit the
+  map to any of 13 areas and select up to 16 bands per panel.
+- Run the Linux x64 desktop app from a portable AppImage or install the DEB.
+  Both include Python, the Rust science backend and the sounding renderer.
+- Choose GEFS in Model Viewer and Soundings. View the 0.5° mean, temperature
+  spread, control or any of 30 perturbed members through F384. Open a point
+  sounding for the mean, control or selected member. Member profiles extend
+  to 1 hPa and include vertical velocity at all available pressure levels.
+- Show AIGEFS, ICON-EPS, MOGREPS-G, ARPEGE/PEARP, REPS, ICON-EU-EPS,
+  ICON-D2-EPS, MOGREPS-UK, HGEFS and NAEFS in Model Viewer's Ensemble tab.
+  Compare means and members using the same parameter names and color scales
+  as the forecast models. Available fields include surface weather, upper-air
+  winds, precipitation, instability and near-surface temperature spread.
+- Map 139 PEARP parameters for the control and each of 34 perturbed
+  members from Météo-France GLOB025 without an API key. Compare means,
+  2 m temperature spread and the most likely precipitation type. Open a
+  member sounding from the surface to 200 hPa.
+- Browse additional pressure levels, surface fields, cloud, precipitation
+  and radiation maps by ensemble member. Keep the selected member when
+  changing fields. Show only the cycles, hours and contributors that supply
+  each product. HGEFS links all 62 forecasts to their GEFS or AIGEFS runs.
+- Open Parameters on a short list for each ensemble. Search the full
+  catalog or choose Show All. Preview the units, color scale and member
+  details in the same window before selecting a field.
+- Explore Canadian REPS probabilities, percentiles and other published
+  statistics separately from member forecasts. Select 14 pressure levels
+  on individual REFS maps and additional fields on the REFS mean.
+- Switch ensemble members by number. Search sounding models by name,
+  region or grid spacing and choose a launch, cycle or analysis hour in UTC.
+- Open a point sounding for a REPS, MOGREPS-G, MOGREPS-UK or ICON-D2-EPS
+  member. REPS also offers the 21-member mean. Keep the selected member
+  when moving from a forecast panel to Soundings or animating a profile.
+- Open raw NAEFS profiles from 30 GEFS and 20 Canadian GEPS members, or
+  compare their weighted mean. NAEFS maps retain NOAA's bias correction.
+- Open combined AIGEFS and HGEFS profiles with a GEFS surface. Select
+  ICON-EPS and ICON-EU-EPS members with missing fields supplied by the
+  matching deterministic ICON run via Open-Meteo or DWD. The form, chart title
+  and saved metadata identify the sources. Global ICON-EPS members vary
+  only at the surface.
+- Select NOAA's new NOMADS host with `SHARPMOD_NOMADS_HOST` once NOAA
+  opens its cloud service. Keep the operational host as the default.
+- Let the optional NSSL MPAS field test fetch a chosen NOAA cycle through
+  the app's archive reader or run offline with local samples.
+
+### Fixed
+
+- Reuse unchanged soundings when redrawing on Windows with Python 3.12 or
+  3.13. The renderer still checks for changes to the source and its metadata.
+- Apply the release pins to isolated Python builds on all desktop platforms.
+  Windows builds also accept checkout paths that contain spaces.
+- Stop reporting bundled compatibility modules as missing during desktop builds.
+- Keep the last GOES scan and its time visible during refreshes for up to
+  20 minutes from the scan time. Allow rendered GOES frames up to 16 MiB
+  so detailed views of the Atlantic and Americas can load in full.
+- Trace the curved coverage limits of ICON-D2-EPS, ICON-EU-EPS, REPS,
+  MOGREPS-UK and HiResW maps. Preserve the outline when a field has gaps.
+- Use consistent title capitalization in Overview, forecast and sounding
+  pickers, map controls and Logs.
+- Keep station markers round at the globe horizon. Ignore clicks in the sky
+  and update wind barbs as the globe turns or crosses the date line.
+- Load UWyo station lists from its station map and fall back to the archive
+  service on a timeout or temporary error. Verify the UTC launch before sharing
+  results for ten minutes. A failed check still allows an immediate manual retry.
+- Show NSSL MPAS check times in whole UTC seconds so available runs pass
+  validation. Refresh the model list along with provider statuses and retain
+  the previous list if the catalogue request fails.
+- Keep sounding progress inside its chart so a hidden or resized viewer
+  cannot leave a second loading message over the active chart.
+- Keep linked globe panels responsive when selecting the same map region
+  again after zooming in.
+- Retry only the failed map layer and show the UTC time of any image or
+  warnings still on the map after a failed update.
+- Start Live Tracking playback with the same nearest radar shown on the map
+  when no camera position has been saved.
+- Keep missing sounding data masked during interpolation and prevent known
+  NumPy warnings from triggering fallback parcel and storm-index calculations.
+- Keep nearby NWS surface observation requests within the selected time window
+  and page size when following a station's next page. This avoids downloading
+  days of unrelated reports.
+- Refresh the map and legend when an NWS response arrives after the minute
+  changes or the user clears alert history. Reject snapshots for the wrong
+  time. Reuse unchanged boundaries and count them once in the live cache.
+- Check the full byte range returned by a forecast mirror before choosing it.
+  Reject partial responses to whole-file requests. If the newest NSSL MPAS
+  archive is gone, check the previous listed cycle.
+- Keep NWS warnings and watches available on busy days when the national map
+  exceeds 12 MiB or 400,000 boundary points. Request compressed downloads and
+  allow up to 45 seconds per request. Preserve the original polygons through
+  desktop and browser refreshes.
+- Read MRRL radar volumes with the new .bz2 suffix and load OPERA
+  reflectivity from EUMETSAT, including stations with a single scan listing.
+- Show the pressure, temperature and dew point when a box sounding fails the
+  supersaturation check.
+- Resolve missing ERA5 vorticity and mixed GRIB height fields per level. Use
+  terrain-relative parcel ceilings, wrap box selections across the date line,
+  and handle repeated pressures and the satellite horizon correctly.
+- Keep mirror results separate when the reference URL changes. Reject mismatched
+  byte ranges, conflicting RRFS or REFS members and WRF records without a valid time.
+- Use the release position for sounding and region edits, preserve popup drag
+  ownership, and offer GIF copying only when the platform can write GIFs.
+- Validate timestamps, frame metadata, byte arrays and sounding edits at the
+  input boundary. Preserve negative temperatures when converting display units.
+- Avoid closing a reused file descriptor after a failed export. Reject oversized
+  desktop messages even when the newline arrives in the same read.
+- Reject duplicate ensemble members and threshold results whose verdicts or
+  fractions disagree with the member rows. Handle invalid counts on cancelled
+  runs without overflowing.
+
+### Changed
+
+- Use an icon-only navigation bar on phones. Give map controls, the timeline
+  and popups more room in both portrait and landscape.
+- Adjust UI scale in Settings → Appearance from 70% to 125% in 5% steps.
+  The default is 80%. The app remembers the scale on this device without
+  changing map zoom or station symbols.
+- Match menus, dialogs and controls to the clear glass title bar. Keep
+  text from the underlying workspace out of open menus and status panels.
+- Choose from 19 map regions in Model Viewer and Live Tracking. Select CONUS
+  to return to the original view. Use Map layout to switch between one, two
+  and four maps or compare forecast runs.
+- Hide country names when zooming in past each map's default view. Zoom
+  back out to see them again. City labels and borders keep their own settings.
+- Keep linked maps in sync while panning and zooming. Reuse forecast images
+  during playback. Thin dividers and single-line parameter names leave more
+  room for the map, and loading a new hour keeps each title in place.
+- Preview workspace themes and sounding colors side by side in Settings.
+  Switch sections from the header on narrow screens and compare rendering
+  profiles with the active profile highlighted. Open individual highlights
+  in What’s new to read the details of a change.
+- Share the GEFS inventory during paired downloads and construct each forecast
+  field's search text once. High-precision radar scans validate display pixels
+  without retaining a second grid alongside the native measurements.
+- Skip Windows browser builds for pull requests limited to backend dependencies,
+  the science crate, release tooling or changelog edits. Keep the full checks
+  on main and preserve the dependency audits.
+- Reuse compatible Rust test dependencies for pull requests and save new test
+  caches on successful pushes to main. Linux desktop builds can reuse compatible
+  Rust dependencies from the same workflow ref or the default branch.
+  Separate release tags cannot share tag-specific caches.
+- Group weekly Python minor and patch updates and Rust patches. Keep Ruff and
+  security updates separate. Update the release action, Tokio, ecCodes,
+  maturin, netCDF4 and Ruff.
+- Read change-policy inputs in one Git batch and scan each frontend file once
+  for boundary violations. Repeated local lint runs can reuse unchanged
+  results while CI continues to run the full checks.
+- Show ECMWF 0.1° and ECMWF 0.25° throughout the model picker, soundings
+  and map controls. Saved model keys and forecast grids stay the same.
+- Compare model runs and provider results in Overview. Review recent events,
+  request durations and the latest error without opening the full log.
+- Identify the sounding being drawn in a compact glass indicator.
+- Compare request times in Logs and search by source name, operation or
+  UTC time. Expand an event to see its original details. Narrow windows
+  stack the event under its source and time.
+- Use the sounding viewer's glass treatment for loading and error messages
+  across the app. Notices inside panels share the panel's blur.
+- Preview the current map before exporting, choose forecast hours by valid
+  date and time in UTC, and see the loop duration before creating a GIF or
+  WebP. Review finished images and repeat an export from the preview.
+- Compare grid spacing and availability in the forecast model picker. See
+  pending cycles and forecast ranges by run date, and pick hours by valid
+  date in UTC. Keep the forecast controls separate in narrow browser windows.
+- Browse miniature month calendars and step between years in the date picker.
+  Tell active map tools apart from hovered tools and see valid times above a
+  wider forecast slider.
+- Review the last hour in Live Tracking on the same timeline as forecasts.
+  See the actual radar scan time and age, then return to live updates in one
+  click. Radar readouts show the site, tilt when available and measured value.
+- Keep Live Tracking responsive with multiple overlays. The map skips distant
+  alert regions on flat maps, reuses unchanged boundaries and checks alerts
+  and reports for clicks only.
+- Share weather text and display formatting, desktop input checks and map test
+  setup. Remove unused renderer data, redundant work and duplicate test helpers.
+- Share alert validation, radar rendering, satellite read planning and forecast
+  point caching. Consolidate satellite test fixtures and correct HDF5 attribute
+  name lengths in the generated test data.
+- Consolidate map diagnostics, contour rendering and pressure smoothing across
+  grid precisions. Share layer sampling for weighted and unweighted wind means.
+
 ## [v3.12.0] - 2026-12-26
 
 ### Changed

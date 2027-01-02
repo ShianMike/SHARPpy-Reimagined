@@ -63,7 +63,6 @@ afterEach(() => { cleanup(); useMapStore.setState(initial, true); useAppStore.se
 
 it("decodes every PNG filter without losing native codes or values beyond the colour scale", async () => {
   const samples = await decodeRadarValues(new Blob([scan()]));
-  expect(samples).not.toBeNull();
   if (samples === null) throw new Error("missing samples");
   codes.forEach((row, r) => { row.forEach((code, c) => {
     expect(radarCodeAt(samples, bounds, -99.5 + c, 34.5 - r)).toBe(code);
@@ -75,16 +74,16 @@ it("decodes every PNG filter without losing native codes or values beyond the co
   expect(radarCodeAt(samples, bounds, NaN, 32)).toBe(0);
 });
 
-function wideScan(codes: readonly number[]): Uint8Array<ArrayBuffer> {
+function wideScan(codes: readonly number[], rows = [0, 0, 200, 0, 2, 1], side = 2): Uint8Array<ArrayBuffer> {
   const header = Buffer.alloc(13);
-  header.writeUInt32BE(2); header.writeUInt32BE(2, 4); header[8] = 8; header[9] = 3;
+  header.writeUInt32BE(side); header.writeUInt32BE(side, 4); header[8] = 8; header[9] = 3;
   const grid = Buffer.alloc(codes.length * 2);
   for (const [index, code] of codes.entries()) grid.writeUInt16LE(code, index * 2);
   const values = [null, null, ...Array.from({ length: 300 }, (_, index) => -30 + index * 0.25)];
   const metadata = deflateSync(Buffer.from(JSON.stringify({
     values, folded: 1, lowerBounds: [300], codes: grid.toString("base64"),
   })));
-  const pixels = deflateSync(Uint8Array.from([0, 0, 200, 0, 2, 1]));
+  const pixels = deflateSync(Uint8Array.from(rows));
   return Uint8Array.from(Buffer.concat([
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
     chunk("IHDR", header),
@@ -97,13 +96,35 @@ function wideScan(codes: readonly number[]): Uint8Array<ArrayBuffer> {
 
 it("decodes compressed 16-bit radar gate codes for high-precision sweeps", async () => {
   const samples = await decodeRadarValues(new Blob([wideScan([0, 300, 2, 1])]));
+  expect(samples?.rows.buffer.byteLength).toBe(0);
+  expect(samples?.cells).toEqual(Uint16Array.of(0, 300, 2, 1));
   expect(samples?.values[radarCodeAt(samples, bounds, -97, 34)]).toBe(44.5);
   expect(samples?.lowerBounds.has(300)).toBe(true);
+});
+
+it("validates the display pixels even when native codes supply the samples", async () => {
+  const decode = (rows: number[]) => decodeRadarValues(new Blob([wideScan([0, 300, 2, 1], rows)]));
+  await expect(decode([0, 0, 0, 5, 0, 0])).rejects.toThrow("Unsupported radar PNG filter");
+  await expect(decode([0, 0, 0, 0, 0])).rejects.toThrow("Truncated radar pixels");
+  await expect(decode([0, 0, 0, 0, 0, 0, 0])).rejects.toThrow("exceed their dimensions");
 });
 
 it("rejects truncated and out-of-range 16-bit radar gate codes", async () => {
   await expect(decodeRadarValues(new Blob([wideScan([0, 300, 2])]))).rejects.toThrow("dimensions");
   await expect(decodeRadarValues(new Blob([wideScan([0, 302, 2, 1])]))).rejects.toThrow("out of range");
+});
+
+it("checks wide scan filters across decompression chunks without mistaking pixels for filters", async () => {
+  const side = 300;
+  const rows = new Array<number>((side + 1) * side).fill(255);
+  for (let i = 0; i < rows.length; i += side + 1) rows[i] = 2;
+  const codes = new Array<number>(side * side).fill(300);
+  const read = () => decodeRadarValues(new Blob([wideScan(codes, rows, side)]));
+  const samples = await read();
+  expect(samples?.cells?.at(-1)).toBe(300);
+  expect(samples?.rows.byteLength).toBe(0);
+  rows[(side - 1) * (side + 1)] = 5;
+  await expect(read()).rejects.toThrow("Unsupported radar PNG filter");
 });
 
 it("ignores images without native values and rejects malformed calibration or oversized decompression", async () => {
@@ -128,12 +149,15 @@ it.each([
   const source = parseShrf(Uint8Array.from(atob(radar.split(",")[1] ?? ""), (char) => char.charCodeAt(0)).buffer);
   const transport = createTransport(), call = transport.call.bind(transport);
   const request = vi.fn<typeof transport.call>((command, args) => command === "get_radar_site_frame"
-    ? Promise.resolve(encodeShrf({ ...source.header, ...(product === "velocity" ? { palette: velocityPalette } : {}), kind: "radar-site", siteId: "KTLX", product, label, units, bounds, validTime: new Date(now - delay * 60_000).toISOString().replace(".000Z", "Z") }, png)) : call(command, args));
+    ? Promise.resolve(encodeShrf({ ...source.header, ...(product === "velocity" ? { palette: velocityPalette } : {}), kind: "radar-site", siteId: "KTLX", product, label, units, elevationAngle: product === "echo-tops" ? null : 0.5, bounds, validTime: new Date(now - delay * 60_000).toISOString().replace(".000Z", "Z") }, png)) : call(command, args));
   transport.call = request;
   const { queryClient, view } = renderWithBackend(<><RadarTooltip panel={0} /><RadarScale panel={0} /></>, transport);
   act(() => { useHoverStore.getState().setPointer(hover); });
   await waitFor(() => { expect(screen.getByTestId("pointer-value").textContent).toContain(text); });
-  expect(screen.getByTestId("pointer-value").textContent).toContain(`KTLX · ${label}`);
+  const readout = screen.getByTestId("pointer-value");
+  expect(readout.getAttribute("aria-description")).toBe(label);
+  expect(readout.querySelector("span")?.textContent).toBe(product === "echo-tops" ? "KTLX" : "KTLX · 0.5°");
+  expect(readout.textContent).not.toContain(label);
   expect(screen.getByTestId("radar-scale").getAttribute("aria-description")).toContain("Scan 2026-10-17");
   if (product === "velocity") {
     const count = request.mock.calls.length;
@@ -152,9 +176,9 @@ it.each([
   act(() => { useHoverStore.getState().setOutlook(null); });
   const calls = request.mock.calls.length;
   act(() => { useHoverStore.getState().setPointer({ ...hover, longitude: -98.5, x: 120 }); });
-  expect(screen.getByTestId("pointer-value").textContent).toContain(product === "echo-tops" || product === "correlation-coefficient" ? "No data here" : "Range folded");
+  expect(screen.getByTestId("pointer-value").textContent).toContain(product === "echo-tops" || product === "correlation-coefficient" ? "No data" : "Range folded");
   act(() => { useHoverStore.getState().setPointer({ ...hover, longitude: -99.5 }); });
-  expect(screen.getByTestId("pointer-value").textContent).toContain("No data here");
+  expect(screen.getByTestId("pointer-value").textContent).toContain("No data");
   if (product === "echo-tops") {
     act(() => { useHoverStore.getState().setPointer({ ...hover, latitude: 32.5 }); });
     expect(screen.getByTestId("pointer-value").textContent).toContain("≥ 50.0 kft");

@@ -172,22 +172,13 @@ fn push_escaped_cased(out: &mut String, input: &str, uppercase: bool) {
 }
 
 fn noaa_field_bit(raw: &str) -> u16 {
-    if !raw.is_ascii() {
-        return match raw.to_uppercase().as_str() {
-            "HGT" => NOAA_HGT,
-            "TMP" => NOAA_TMP,
-            "UGRD" => NOAA_UGRD,
-            "VGRD" => NOAA_VGRD,
-            "RH" => NOAA_RH,
-            "SPFH" => NOAA_SPFH,
-            "VVEL" => NOAA_VVEL,
-            "DZDT" => NOAA_DZDT,
-            "ABSV" => NOAA_ABSV,
-            "PRES" => NOAA_PRES,
-            "DPT" => NOAA_DPT,
-            _ => 0,
-        };
-    }
+    let normalized;
+    let raw = if raw.is_ascii() {
+        raw
+    } else {
+        normalized = raw.to_uppercase();
+        normalized.as_str()
+    };
     match raw.len() {
         2 if raw.eq_ignore_ascii_case("RH") => NOAA_RH,
         3 => {
@@ -225,25 +216,13 @@ fn noaa_field_bit(raw: &str) -> u16 {
 }
 
 fn ifs_field_bit(raw: &str) -> u16 {
-    if !raw.is_ascii() {
-        return match raw.to_lowercase().as_str() {
-            "gh" => IFS_GH,
-            "t" => IFS_T,
-            "u" => IFS_U,
-            "v" => IFS_V,
-            "r" => IFS_R,
-            "q" => IFS_Q,
-            "w" => IFS_W,
-            "vo" => IFS_VO,
-            "z" => IFS_Z,
-            "sp" => IFS_SP,
-            "2t" => IFS_2T,
-            "2d" => IFS_2D,
-            "10u" => IFS_10U,
-            "10v" => IFS_10V,
-            _ => 0,
-        };
-    }
+    let normalized;
+    let raw = if raw.is_ascii() {
+        raw
+    } else {
+        normalized = raw.to_lowercase();
+        normalized.as_str()
+    };
     match raw.len() {
         1 => match raw.as_bytes()[0].to_ascii_lowercase() {
             b't' => IFS_T,
@@ -283,17 +262,13 @@ fn ifs_field_bit(raw: &str) -> u16 {
     }
 }
 
-pub(crate) fn choose_noaa_fields_from_names<I, S>(names: I) -> Result<Vec<String>, String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let mut available = 0u16;
-    for item in names {
-        available |= noaa_field_bit(item.as_ref());
-    }
-    if (available & NOAA_REQ_MASK) != NOAA_REQ_MASK {
-        let missing: Vec<&str> = NOAA_REQUIRED_FIELDS
+fn required_pressure_fields(
+    available: u16,
+    required_mask: u16,
+    required: &[(&str, u16)],
+) -> Result<Vec<String>, String> {
+    if (available & required_mask) != required_mask {
+        let missing: Vec<&str> = required
             .iter()
             .filter_map(|&(name, bit)| ((available & bit) == 0).then_some(name))
             .collect();
@@ -303,9 +278,22 @@ where
         ));
     }
     let mut fields = Vec::with_capacity(7);
-    for &(name, _) in &NOAA_REQUIRED_FIELDS {
+    for &(name, _) in required {
         fields.push(name.to_string());
     }
+    Ok(fields)
+}
+
+pub(crate) fn choose_noaa_fields_from_names<I, S>(names: I) -> Result<Vec<String>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut available = 0u16;
+    for item in names {
+        available |= noaa_field_bit(item.as_ref());
+    }
+    let mut fields = required_pressure_fields(available, NOAA_REQ_MASK, &NOAA_REQUIRED_FIELDS)?;
     if (available & NOAA_RH) != 0 {
         fields.push("RH".to_string());
     } else if (available & NOAA_SPFH) != 0 {
@@ -334,20 +322,7 @@ where
     for item in names {
         available |= ifs_field_bit(item.as_ref());
     }
-    if (available & IFS_REQ_MASK) != IFS_REQ_MASK {
-        let missing: Vec<&str> = IFS_REQUIRED_FIELDS
-            .iter()
-            .filter_map(|&(name, bit)| ((available & bit) == 0).then_some(name))
-            .collect();
-        return Err(format!(
-            "missing required pressure fields: {}",
-            missing.join(", ")
-        ));
-    }
-    let mut fields = Vec::with_capacity(7);
-    for &(name, _) in &IFS_REQUIRED_FIELDS {
-        fields.push(name.to_string());
-    }
+    let mut fields = required_pressure_fields(available, IFS_REQ_MASK, &IFS_REQUIRED_FIELDS)?;
     if (available & IFS_R) != 0 {
         fields.push("r".to_string());
     } else if (available & IFS_Q) != 0 {
@@ -527,11 +502,7 @@ fn collapse_and_plan(
         0.0
     };
     let overhead_limit_f = (exact_bytes as f64) * ratio;
-    let overhead_limit = if overhead_limit_f <= 0.0 || overhead_limit_f.is_nan() {
-        0u128
-    } else {
-        overhead_limit_f as u128
-    };
+    let overhead_limit = overhead_limit_f as u128;
     if overhead_limit == 0 {
         return Ok(exact);
     }
@@ -675,6 +646,17 @@ fn supports_ifs_surface_merge(fields: &Bound<'_, PyAny>) -> PyResult<bool> {
     Ok(supports_ifs_surface_merge_names(names))
 }
 
+fn range_pair<'py>(entry: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let invalid = || transport_error(entry.py(), TransportPlanError::InvalidRange);
+    let mut iter = entry.try_iter().map_err(|_| invalid())?;
+    let first = iter.next().ok_or_else(invalid)?.map_err(|_| invalid())?;
+    let second = iter.next().ok_or_else(invalid)?.map_err(|_| invalid())?;
+    if iter.next().is_some() {
+        return Err(invalid());
+    }
+    Ok((first, second))
+}
+
 #[pyfunction]
 #[pyo3(signature = (rows, max_gap = None, max_overhead_ratio = 0.25))]
 fn plan_model_ranges(
@@ -685,7 +667,6 @@ fn plan_model_ranges(
 ) -> PyResult<Vec<(u64, u64)>> {
     let max_gap_val = match max_gap {
         None => 2 * 1024 * 1024,
-        Some(obj) if obj.is_none() => 2 * 1024 * 1024,
         Some(obj) => {
             if obj.is_instance_of::<PyBool>() {
                 return Err(PyValueError::new_err("max_gap must be an integer"));
@@ -696,22 +677,7 @@ fn plan_model_ranges(
     let mut parsed_rows = Vec::new();
     for entry in rows.try_iter()? {
         let entry = entry?;
-        let mut iter = entry
-            .try_iter()
-            .map_err(|_| transport_error(py, TransportPlanError::InvalidRange))?;
-        let first = iter
-            .next()
-            .transpose()
-            .map_err(|_| transport_error(py, TransportPlanError::InvalidRange))?
-            .ok_or_else(|| transport_error(py, TransportPlanError::InvalidRange))?;
-        let second = iter
-            .next()
-            .transpose()
-            .map_err(|_| transport_error(py, TransportPlanError::InvalidRange))?
-            .ok_or_else(|| transport_error(py, TransportPlanError::InvalidRange))?;
-        if iter.next().is_some() {
-            return Err(transport_error(py, TransportPlanError::InvalidRange));
-        }
+        let (first, second) = range_pair(&entry)?;
         let end = parse_py_i64(&second, true).map_err(|err| transport_error(py, err))?;
         let start = parse_py_i64(&first, false).map_err(|err| transport_error(py, err))?;
         parsed_rows.push((start, end));
@@ -732,7 +698,6 @@ fn parallelize_model_range_plan(
 ) -> PyResult<Vec<(u64, u64)>> {
     let worker_count = match workers {
         None => 1usize,
-        Some(obj) if obj.is_none() => 1usize,
         Some(obj) => {
             if obj.is_instance_of::<PyBool>() {
                 return Err(PyValueError::new_err(
@@ -744,7 +709,6 @@ fn parallelize_model_range_plan(
     };
     let minimum = match min_part_bytes {
         None => (2 * 1024 * 1024) as u64,
-        Some(obj) if obj.is_none() => (2 * 1024 * 1024) as u64,
         Some(obj) => {
             if obj.is_instance_of::<PyBool>() {
                 return Err(PyValueError::new_err(
@@ -763,23 +727,7 @@ fn parallelize_model_range_plan(
         {
             (start_attr, end_attr)
         } else {
-            let mut iter = entry
-                .try_iter()
-                .map_err(|_| transport_error(py, TransportPlanError::InvalidRange))?;
-            let first = iter
-                .next()
-                .transpose()
-                .map_err(|_| transport_error(py, TransportPlanError::InvalidRange))?
-                .ok_or_else(|| transport_error(py, TransportPlanError::InvalidRange))?;
-            let second = iter
-                .next()
-                .transpose()
-                .map_err(|_| transport_error(py, TransportPlanError::InvalidRange))?
-                .ok_or_else(|| transport_error(py, TransportPlanError::InvalidRange))?;
-            if iter.next().is_some() {
-                return Err(transport_error(py, TransportPlanError::InvalidRange));
-            }
-            (first, second)
+            range_pair(&entry)?
         };
         let end = parse_py_i64(&second, true).map_err(|err| transport_error(py, err))?;
         let start = parse_py_i64(&first, false).map_err(|err| transport_error(py, err))?;

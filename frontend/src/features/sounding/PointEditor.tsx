@@ -42,7 +42,7 @@ export function PointEditor({ point, busy, onApply }: {
       <input type="number" aria-label={`${field.label} ${field.displayUnit}`} aria-invalid={invalid.has(field.key)} aria-describedby={invalid.has(field.key) ? `${id}-${field.key}-error` : undefined} step="any" min={field.displayMin} max={field.displayMax} value={values[field.key] ?? ""} disabled={busy}
         onChange={(event) => { setValues({ ...values, [field.key]: event.target.value }); useUpdateStore.getState().noteSoundingWork(); }} /><span aria-hidden="true">{field.displayUnit}</span>
     </span></div>
-      {invalid.has(field.key) ? <span id={`${id}-${field.key}-error`} className={styles.invalid} role="alert">{values[field.key]?.trim() === "" ? "Enter a value." : `Range: ${String(field.displayMin)} to ${String(field.displayMax)} ${field.displayUnit}.`}</span> : null}
+      {invalid.has(field.key) ? <span id={`${id}-${field.key}-error`} className={styles.invalid} role="alert" data-feedback="danger">{values[field.key]?.trim() === "" ? "Enter a value." : `Range: ${String(field.displayMin)} to ${String(field.displayMax)} ${field.displayUnit}.`}</span> : null}
     </label>)}</div>
     <Action type="submit" tone="accent" disabled={invalid.size > 0 || busy} aria-label="Apply changes" aria-description="Recalculates the profile. Use Undo to revert.">{busy ? <CircleNotchIcon className="icon-sm" data-loading="true" aria-hidden="true" /> : null}{busy ? "Applying…" : "Apply"}</Action>
   </form>;

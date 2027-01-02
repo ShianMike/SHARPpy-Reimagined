@@ -21,7 +21,6 @@ const response = () => ({
 beforeEach(() => {
   useSoundingStore.setState(useSoundingStore.getInitialState(), true);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-  vi.stubGlobal("PointerEvent", MouseEvent);
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:fixture-url") });
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
 });
@@ -34,7 +33,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("cancels an in-flight point drag on Escape so releasing pointer does not commit an edit", async () => {
+async function beginPointDrag() {
   const base = createTransport();
   const requests: unknown[] = [];
   const next = response();
@@ -60,6 +59,32 @@ it("cancels an in-flight point drag on Escape so releasing pointer does not comm
   if (targetPoint === undefined) throw new Error("Fixture needs editable point");
   fireEvent.pointerDown(frame, { button: 0, clientX: targetPoint.x * bounds.width, clientY: targetPoint.y * bounds.height });
   fireEvent.pointerMove(frame, { buttons: 1, clientX: targetPoint.x * bounds.width + 40, clientY: targetPoint.y * bounds.height + 20 });
+  return { frame, targetPoint, bounds, requests };
+}
+
+it("commits the release coordinates even when the preview stops short", async () => {
+  const { frame, targetPoint, requests } = await beginPointDrag();
+  fireEvent.pointerUp(frame, { clientX: 800, clientY: 300 });
+  await waitFor(() => {
+    expect(requests.at(-1)).toMatchObject({ drag: { target: targetPoint.id, x: 0.8, y: 0.5 } });
+  });
+});
+
+it("keeps the drag with the original pointer through another pointer's release or cancellation", async () => {
+  const { frame, targetPoint, requests } = await beginPointDrag();
+  fireEvent.pointerDown(frame, { pointerId: 9, button: 0, clientX: targetPoint.x * 1000, clientY: targetPoint.y * 600 });
+  fireEvent.pointerUp(frame, { pointerId: 9, clientX: 450, clientY: 420 });
+  fireEvent.pointerCancel(frame, { pointerId: 9 });
+  fireEvent.lostPointerCapture(frame, { pointerId: 9 });
+  fireEvent.pointerUp(frame, { clientX: 800, clientY: 300 });
+  await waitFor(() => {
+    expect(requests.at(-1)).toMatchObject({ drag: { target: targetPoint.id, x: 0.8, y: 0.5 } });
+  });
+  expect(requests).toHaveLength(2);
+});
+
+it("cancels an in-flight point drag on Escape so releasing pointer does not commit an edit", async () => {
+  const { frame, targetPoint, bounds, requests } = await beginPointDrag();
   fireEvent.keyDown(frame, { key: "Escape" });
   fireEvent.pointerUp(frame, { clientX: targetPoint.x * bounds.width + 40, clientY: targetPoint.y * bounds.height + 20 });
   await Promise.resolve();

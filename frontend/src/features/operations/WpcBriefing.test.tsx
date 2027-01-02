@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { wpcOutlookFor } from "../../lib/backend/fixtureFrames";
@@ -37,15 +37,17 @@ function transportWith(reply: unknown = current) {
 it("shows Day 1 ERO risk, affected states, times, and expandable discussion summary", async () => {
   const { queryClient } = renderWithBackend(<WpcBriefing />, transportWith());
   await screen.findByRole("heading", { name: "Slight (At Least 15%)" });
+  expect(screen.getByRole("heading", { name: "Excessive Rainfall Outlook" })).toBeTruthy();
   expect(screen.getByText("Weather Prediction Center")).toBeTruthy();
   expect(screen.getByText("Current", { exact: true })).toBeTruthy();
   expect(screen.getByText("Oklahoma, Texas")).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "Forecast discussion" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Forecast Discussion" })).toBeTruthy();
   expect(screen.getByText(/there is a slight risk of excessive rainfall/i)).toBeTruthy();
-  const toggle = screen.getByRole("button", { name: "Read full discussion", expanded: false });
+  const toggle = screen.getByRole("button", { name: "Read Full Discussion", expanded: false });
   const body = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
   expect(body).toMatchObject({ hidden: true });
   await userEvent.click(toggle);
+  expect(screen.getByRole("button", { name: "Hide Full Discussion", expanded: true })).toBe(toggle);
   expect(screen.getByRole("heading", { name: "Southern Plains" })).toBeTruthy();
   expect(screen.getByText(/Persistent low-level moisture transport/)).toBeTruthy();
   await userEvent.click(toggle);
@@ -68,7 +70,7 @@ it("handles valid quiet <5% days without inventing a risk category", async () =>
     sourceUrl: "https://www.wpc.ncep.noaa.gov/qpf/ero.php?opt=curr&day=1",
   };
   const { queryClient } = renderWithBackend(<WpcBriefing />, transportWith(quiet));
-  await screen.findByRole("heading", { name: "No areas outlined" });
+  await screen.findByRole("heading", { name: "No Areas Outlined" });
   expect(screen.getByText("None", { exact: true })).toBeTruthy();
   expect(screen.getByText("Brief showers stay light across the Plains today.")).toBeTruthy();
   queryClient.clear();
@@ -90,13 +92,33 @@ it("switches between Day 1, Day 2, and Day 3 and updates the WPC link", async ()
   queryClient.clear();
 });
 
+it("keeps the full discussion available by keyboard after switching to winter guidance", async () => {
+  const user = userEvent.setup();
+  const { queryClient } = renderWithBackend(<WpcBriefing />, createTransport());
+  const winter = screen.getByRole("button", { name: "Winter Weather" });
+  winter.focus();
+  await user.keyboard("{Enter}");
+  const briefing = within(await screen.findByRole("region", { name: "Winter Weather Outlook" }));
+  expect(winter.getAttribute("aria-pressed")).toBe("true");
+  expect(await briefing.findByText(/Steady snowfall rates/)).toBeTruthy();
+  const toggle = briefing.getByRole("button", { name: "Read Full Discussion", expanded: false });
+  toggle.focus();
+  await user.keyboard(" ");
+  expect(briefing.getByRole("heading", { name: "Middle Mississippi Valley (Day 1)" })).toBeTruthy();
+  expect(briefing.getByRole("button", { name: "Hide Full Discussion", expanded: true })).toBe(document.activeElement);
+  await user.keyboard("{Enter}");
+  expect(briefing.queryByRole("heading", { name: "Middle Mississippi Valley (Day 1)" })).toBeNull();
+  expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")?.hidden).toBe(true);
+  queryClient.clear();
+});
+
 it.each([
   { ...(current as Record<string, unknown>), outlook: null },
   { ...(current as Record<string, unknown>), outlook: { ...((current as Record<string, unknown>).outlook as Record<string, unknown>), validTo: "2026-10-04T12:00:00Z" } },
   { ...(current as Record<string, unknown>), outlook: { ...((current as Record<string, unknown>).outlook as Record<string, unknown>), validTo: null } },
 ])("withholds missing, expired and invalid WPC issuances", async (reply) => {
   const { queryClient } = renderWithBackend(<WpcBriefing />, transportWith(reply));
-  await screen.findByRole("heading", { name: "Outlook unavailable" });
+  await screen.findByRole("heading", { name: "Outlook Unavailable" });
   expect(screen.queryByText("Current", { exact: true })).toBeNull();
   queryClient.clear();
 });

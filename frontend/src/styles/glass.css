@@ -4,19 +4,52 @@
  * component that applies these classes; values come from tokens.css.
  */
 
-:where(.glass, [data-material="glass"]) {
-  --glass-elevation: var(--shadow-floating);
+:where(.glass, [data-material="glass"], [data-feedback]) {
   background: var(--glass-sheen), var(--glass-fill);
-  /* Prefixed first: Lightning CSS keeps both only in this order (it drops the
-     standard declaration when the prefixed one follows it). */
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
   border: var(--hairline) solid var(--glass-border);
-  box-shadow: var(--glass-highlight), var(--glass-elevation);
+  box-shadow: var(--glass-highlight), var(--glass-shadow);
   color: var(--text-primary);
   text-shadow: var(--glass-text-shadow);
   border-radius: var(--radius-lg);
 }
+
+/* Menus and chart readouts can sit over text. The live lens samples only the map,
+   while the CSS fallback needs enough tint to conceal the layer below. */
+:where(
+  [data-sounding-level],
+  [data-popover][data-over-workspace],
+  [data-popover][data-nested="true"],
+  [data-popover-backdrop] + [data-popover]
+) {
+  --glass-fill: var(--glass-stacked-fill, var(--surface-2));
+  --glass-lens-fill: var(--glass-fill);
+}
+
+/* The live lens already supplies the map color and curved rim. */
+:where([data-material="glass"][data-liquid-glass="webgl"]) {
+  background-color: var(--glass-lens-fill, var(--glass-fill));
+}
+
+:where([data-feedback]) {
+  border-radius: var(--radius-md);
+}
+:where([data-feedback]:not([data-material="glass"])) {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+/* Feedback within a sheet inherits its backdrop. */
+:where([data-material="glass"] [data-feedback]:not([data-chart-overlay], [data-retained="true"] > *)) {
+  background: var(--glass-inset-fill);
+  box-shadow: var(--glass-highlight);
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+:where([data-feedback="warning"]) { border-color: color-mix(in srgb, var(--warning) 26%, var(--glass-border)); }
+:where([data-feedback="danger"]) { border-color: color-mix(in srgb, var(--danger) 26%, var(--glass-border)); }
+[data-feedback] button[data-tone] { border-radius: var(--radius-sm); }
 
 /* Translucent glass uses luminous/ink alpha foregrounds and specular hairlines; low and reduced-transparency stay on opaque tokens. */
 :root:not([data-graphics-profile="low"]) :where(.glass, [data-material="glass"]) {
@@ -54,63 +87,10 @@
   }
 }
 
-.glass--chrome {
-  --glass-elevation: var(--shadow-chrome);
-}
-
-.glass--floating {
-  --glass-elevation: var(--shadow-floating);
-}
-
-.glass--popover {
-  --glass-elevation: var(--shadow-popover);
-}
-
-/* The WebGL liquid pass draws the material; the transparent border keeps the box's size. */
-:where(.glass, [data-material="glass"])[data-liquid-glass="webgl"] {
-  background: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  border-color: transparent;
-  box-shadow: none;
-}
-
-/* Optical tinted Liquid Glass lens on accented controls over WebGL glass sheets. */
-:where([data-material="glass"][data-liquid-glass="webgl"]) :where(
-  button[data-tone="accent"],
-  button[aria-haspopup]:is(:hover, :focus-visible, [aria-expanded="true"]),
-  button[aria-pressed="true"]
-):not(:disabled),
-:where([data-material="glass"][data-liquid-glass="webgl"]) :where([data-selection-track])::before {
-  -webkit-backdrop-filter: var(--accent-glass-filter);
-  backdrop-filter: var(--accent-glass-filter);
-}
-
-/* Selection tracks draw the active pill on ::before; keep backdrop-filter off their buttons so HoverHints keep the track's containing block and stacking order. */
-:where([data-material="glass"][data-liquid-glass="webgl"]) [data-selection-track] > button {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-/* No backdrop support: opaque surfaces. The condition holds no length (rule 2). */
-@supports not ((backdrop-filter: none) or (-webkit-backdrop-filter: none)) {
-  :root[data-graphics-profile] {
-    --glass-fill: var(--surface-1);
-    --glass-inset-fill: var(--surface-1);
-    --tooltip-glass-fill: var(--surface-1);
-    --glass-filter: none;
-    --accent-glass-filter: none;
-    --glass-text-shadow: none; --glass-icon-shadow: none; --glass-icon-opacity: 1; --glass-icon-active-opacity: 1;
-    --glass-ramp-opacity: 1; --glass-ramp-sheen: none; --glass-ramp-highlight: none;
-  }
-}
-
 [data-glass-ramp] {
   position: relative;
   border: var(--hairline) solid var(--glass-border);
-  box-shadow: var(--shadow-chrome);
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
+  box-shadow: var(--glass-shadow);
 }
 [data-glass-ramp] > :is(canvas, span, img) {
   opacity: var(--glass-ramp-opacity);
@@ -127,21 +107,11 @@
 
 [data-material="panel"] { --glass-text-shadow: none; --glass-icon-shadow: none; }
 
-[data-material="glass"][data-elevation="popover"] { --glass-elevation: var(--shadow-popover); }
-
-/* A sheet is one glass surface; its contents do not blur each other. */
+/* Nested content shares its parent glass. */
 [data-material="glass"] [data-material="glass"] {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
   background: transparent;
   box-shadow: none;
   border: 0;
-}
-
-/* CSS glass panels already blur their host; avoid nesting a second backdrop-filter on internal ramps. */
-:where(.glass, [data-material="glass"]):not([data-liquid-glass="webgl"]) [data-glass-ramp] {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 
 dialog[data-material="glass"]::backdrop { background: var(--scrim); }
@@ -151,9 +121,7 @@ dialog[data-material="glass"]::backdrop { background: var(--scrim); }
   inset: 0;
   z-index: var(--z-popover-backdrop);
   pointer-events: none;
-  background: color-mix(in srgb, var(--scrim) 45%, transparent);
-  -webkit-backdrop-filter: var(--popover-focus-filter);
-  backdrop-filter: var(--popover-focus-filter);
+  background: var(--scrim);
 }
 
 [data-popover-backdrop] + [data-popover] { z-index: var(--z-popover-focused); }

@@ -2,6 +2,7 @@
 //! Read from the bridge in snake_case, written to the webview in camelCase,
 //! like `overlays::Place` (one struct per direction pair).
 
+use crate::dto::map::colour_ok;
 use serde::{Deserialize, Serialize};
 
 use crate::dto::checks::check_lat_lon;
@@ -83,18 +84,6 @@ pub struct ReportWindow {
 pub struct ReportFilter {
     pub key: String,
     pub label: String,
-}
-
-fn colour_ok(text: &str) -> bool {
-    let [b'#', r1, r2, g1, g2, b1, b2] = *text.as_bytes() else {
-        return false;
-    };
-    r1.is_ascii_hexdigit()
-        && r2.is_ascii_hexdigit()
-        && g1.is_ascii_hexdigit()
-        && g2.is_ascii_hexdigit()
-        && b1.is_ascii_hexdigit()
-        && b2.is_ascii_hexdigit()
 }
 
 fn time_ok(value: &Option<String>) -> Result<(), String> {

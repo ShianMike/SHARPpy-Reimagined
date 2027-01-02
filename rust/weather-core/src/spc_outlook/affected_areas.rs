@@ -83,9 +83,6 @@ fn contains_strict_even_odd(contours: &[Vec<[f64; 2]>], [px, py]: [f64; 2]) -> b
             let dx = bx - ax;
             let dy = by - ay;
             let len_sq = dx * dx + dy * dy;
-            if !len_sq.is_finite() {
-                return false;
-            }
             let t = if len_sq == 0.0 {
                 0.0
             } else {

@@ -37,65 +37,62 @@ def _install_skewt_title_shrink():
     ``initUI`` re-applies ``TITLE_FONT_SCALE`` / ``TITLE_STRETCH`` every time,
     so the title stays small. ``plotSkewT`` inherits ``initUI``. Idempotent.
     """
-    try:
-        import sharppy.viz.skew as _skew_mod
-        _cls = _skew_mod.backgroundSkewT
-        if getattr(_cls, "_sharpmod_title", False):
-            return
-        _orig = _cls.initUI
+    import sharppy.viz.skew as _skew_mod
+    _cls = _skew_mod.backgroundSkewT
+    if getattr(_cls, "_sharpmod_title", False):
+        return
+    _orig = _cls.initUI
 
-        def initUI(self):
-            _orig(self)
-            try:
-                f = self.title_font
-                ps = f.pointSizeF()
-                if ps > 0 and _render_api.TITLE_FONT_SCALE != 1.0:
-                    f.setPointSizeF(ps * _render_api.TITLE_FONT_SCALE)
-                if _render_api.TITLE_STRETCH and _render_api.TITLE_STRETCH != 100:
-                    f.setStretch(_render_api.TITLE_STRETCH)
-                self.title_font = f
-                self.title_metrics = QtGui.QFontMetrics(f)
-            except Exception:
-                pass
-            # Widen the left pad so the 4-digit "1000" mb pressure label isn't
-            # clipped at the widget's left edge (its label rect is lpad-4 wide).
-            try:
-                if _render_api.SKEWT_LPAD and self.lpad < _render_api.SKEWT_LPAD:
-                    self.lpad = _render_api.SKEWT_LPAD
-                    self.clip = _skew_mod.QRect(
-                        _skew_mod.QPoint(self.lpad, self.tly),
-                        _skew_mod.QPoint(self.brx + self.rpad, self.bry))
-            except Exception:
-                pass
-            # Keep the pressure labels condensed so "1000" fits its label box (a
-            # plain resize rebuilds label_font at full width, undoing the
-            # one-time tighten_pressure_labels pass).
-            try:
-                lf = self.label_font
-                if _render_api.PLABEL_STRETCH and _render_api.PLABEL_STRETCH != 100:
-                    lf.setStretch(_render_api.PLABEL_STRETCH)
-                    self.label_font = lf
-                    self.label_metrics = QtGui.QFontMetrics(lf)
-            except Exception:
-                pass
-            # ``_orig`` already painted the background using the vendored
-            # ``lpad`` (30) and full-width label font, so the "1000" mb label
-            # was drawn clipped in its narrow box. Now that ``lpad``/``clip``
-            # are widened and the label font condensed, repaint the background
-            # so the persisted bitmap shows the full label. Without this, every
-            # resize (incl. the final window grow) re-clips "1000".
-            try:
-                if hasattr(self, "plotBitMap"):
-                    self.plotBitMap.fill(self.bg_color)
-                if hasattr(self, "plotBackground"):
-                    self.plotBackground()
-            except Exception:
-                pass
+    def initUI(self):
+        _orig(self)
+        try:
+            f = self.title_font
+            ps = f.pointSizeF()
+            if ps > 0 and _render_api.TITLE_FONT_SCALE != 1.0:
+                f.setPointSizeF(ps * _render_api.TITLE_FONT_SCALE)
+            if _render_api.TITLE_STRETCH and _render_api.TITLE_STRETCH != 100:
+                f.setStretch(_render_api.TITLE_STRETCH)
+            self.title_font = f
+            self.title_metrics = QtGui.QFontMetrics(f)
+        except Exception:
+            pass
+        # Widen the left pad so the 4-digit "1000" mb pressure label isn't
+        # clipped at the widget's left edge (its label rect is lpad-4 wide).
+        try:
+            if _render_api.SKEWT_LPAD and self.lpad < _render_api.SKEWT_LPAD:
+                self.lpad = _render_api.SKEWT_LPAD
+                self.clip = _skew_mod.QRect(
+                    _skew_mod.QPoint(self.lpad, self.tly),
+                    _skew_mod.QPoint(self.brx + self.rpad, self.bry))
+        except Exception:
+            pass
+        # Keep the pressure labels condensed so "1000" fits its label box (a
+        # plain resize rebuilds label_font at full width, undoing the
+        # one-time tighten_pressure_labels pass).
+        try:
+            lf = self.label_font
+            if _render_api.PLABEL_STRETCH and _render_api.PLABEL_STRETCH != 100:
+                lf.setStretch(_render_api.PLABEL_STRETCH)
+                self.label_font = lf
+                self.label_metrics = QtGui.QFontMetrics(lf)
+        except Exception:
+            pass
+        # ``_orig`` already painted the background using the vendored
+        # ``lpad`` (30) and full-width label font, so the "1000" mb label
+        # was drawn clipped in its narrow box. Now that ``lpad``/``clip``
+        # are widened and the label font condensed, repaint the background
+        # so the persisted bitmap shows the full label. Without this, every
+        # resize (incl. the final window grow) re-clips "1000".
+        try:
+            if hasattr(self, "plotBitMap"):
+                self.plotBitMap.fill(self.bg_color)
+            if hasattr(self, "plotBackground"):
+                self.plotBackground()
+        except Exception:
+            pass
 
-        _cls.initUI = initUI
-        _cls._sharpmod_title = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    _cls.initUI = initUI
+    _cls._sharpmod_title = True
 
 
 
@@ -213,117 +210,114 @@ def _install_skewt_level_labels_fit():
     labels that already fit keep their upstream placement. Marker tick lines
     are unchanged. Falls back to the vendored method on any error. Idempotent.
     """
-    try:
-        import sharppy.viz.skew as _skew_mod
-        import sharppy.sharptab as _tab
-        from sharpmod.viz.skew import parcel_level_markers
-        _cls = _skew_mod.plotSkewT
-        if getattr(_cls, "_sharpmod_level_fit", False):
-            return
-        _QtGui = _skew_mod.QtGui
-        _QtCore = _skew_mod.QtCore
-        _pad = 3
+    import sharppy.viz.skew as _skew_mod
+    import sharppy.sharptab as _tab
+    from sharpmod.viz.skew import parcel_level_markers
+    _cls = _skew_mod.plotSkewT
+    if getattr(_cls, "_sharpmod_level_fit", False):
+        return
+    _QtGui = _skew_mod.QtGui
+    _QtCore = _skew_mod.QtCore
+    _pad = 3
 
-        _orig_parcel = _cls.draw_parcel_levels
-        _orig_temp = _cls.draw_temp_levels
+    _orig_parcel = _cls.draw_parcel_levels
+    _orig_temp = _cls.draw_temp_levels
 
-        def _fit_left(self, left, w):
-            """Clamp a label's left x so [left, left+w] stays within the frame."""
-            right_limit = self.brx - _pad
-            if left + w > right_limit:
-                left = right_limit - w
-            if left < self.tlx + _pad:
-                left = self.tlx + _pad
-            return left
+    def _fit_left(self, left, w):
+        """Clamp a label's left x so [left, left+w] stays within the frame."""
+        right_limit = self.brx - _pad
+        if left + w > right_limit:
+            left = right_limit - w
+        if left < self.tlx + _pad:
+            left = self.tlx + _pad
+        return left
 
-        def draw_parcel_levels(self, qp):
-            try:
-                qp.setClipping(True)
-                x = self.tmpc_to_pix([37, 41], [1000., 1000.])
-                qp.setFont(self.hght_font)
-                fm = _QtGui.QFontMetrics(self.hght_font)
-                cx = (float(x[0]) + float(x[1])) / 2.0
-                flags = int(_QtCore.Qt.TextDontClip | _QtCore.Qt.AlignLeft)
+    def draw_parcel_levels(self, qp):
+        try:
+            qp.setClipping(True)
+            x = self.tmpc_to_pix([37, 41], [1000., 1000.])
+            qp.setFont(self.hght_font)
+            fm = _QtGui.QFontMetrics(self.hght_font)
+            cx = (float(x[0]) + float(x[1])) / 2.0
+            flags = int(_QtCore.Qt.TextDontClip | _QtCore.Qt.AlignLeft)
 
-                fh = fm.height()
+            fh = fm.height()
 
-                def _marker(p, color, above, text):
+            def _marker(p, color, above, text):
+                y = self.originy + self.pres_to_pix(p) / self.scale
+                qp.setPen(_QtGui.QPen(color, 2, _QtCore.Qt.SolidLine))
+                qp.drawLine(x[0], y, x[1], y)
+                w = fm.horizontalAdvance(text)
+                left = _fit_left(self, cx - w / 2.0, w)
+                # Place the label fully clear of the marker line: its bottom
+                # edge sits just above the line (above=True) or its top edge
+                # just below it (above=False), using the real font height so
+                # the (taller bundled) glyphs never straddle the tick.
+                if above:
+                    top = y - _pad - fh
+                else:
+                    top = y + _pad
+                qp.drawText(_QtCore.QRectF(left, top, w, fh), flags, text)
+
+            colors = {
+                "LCL": self.lcl_mkr_color,
+                "LFC": self.lfc_mkr_color,
+                "EL": self.el_mkr_color,
+                "MPL": _semantic_qcolor(self, "mpl"),
+            }
+            for label, pressure in parcel_level_markers(self.pcl):
+                if not _tab.utils.QC(pressure):
+                    continue
+                if label == "EL" and pressure == self.pcl.lclpres:
+                    continue
+                _marker(
+                    pressure,
+                    colors[label],
+                    label != "LCL",
+                    label,
+                )
+        except Exception:
+            _orig_parcel(self, qp)
+
+    def draw_temp_levels(self, qp):
+        try:
+            if self.pcl is None:
+                return
+            x = self.tmpc_to_pix([37, 41], [1000., 1000.])
+            lvls = [[self.pcl.p0c, self.pcl.hght0c, '0 C'],
+                    [self.pcl.pm20c, self.pcl.hghtm20c, '-20 C'],
+                    [self.pcl.pm30c, self.pcl.hghtm30c, '-30 C']]
+            qp.setClipping(True)
+            qp.setFont(self.hght_font)
+            fm = _QtGui.QFontMetrics(self.hght_font)
+            flags = int(_QtCore.Qt.TextDontClip | _QtCore.Qt.AlignLeft)
+            fh = fm.height()
+            for p, h, t in lvls:
+                try:
+                    if not _tab.utils.QC(p):
+                        continue
                     y = self.originy + self.pres_to_pix(p) / self.scale
-                    qp.setPen(_QtGui.QPen(color, 2, _QtCore.Qt.SolidLine))
+                    qp.setPen(_QtGui.QPen(self.sig_temp_level_color, 2,
+                                          _QtCore.Qt.SolidLine))
                     qp.drawLine(x[0], y, x[1], y)
+                    text = t + '=' + _tab.utils.INT2STR(
+                        _tab.utils.M2FT(h)) + '\''
                     w = fm.horizontalAdvance(text)
-                    left = _fit_left(self, cx - w / 2.0, w)
-                    # Place the label fully clear of the marker line: its bottom
-                    # edge sits just above the line (above=True) or its top edge
-                    # just below it (above=False), using the real font height so
-                    # the (taller bundled) glyphs never straddle the tick.
-                    if above:
-                        top = y - _pad - fh
-                    else:
-                        top = y + _pad
-                    qp.drawText(_QtCore.QRectF(left, top, w, fh), flags, text)
+                    left = _fit_left(self, float(x[0]), w)
+                    # Seat the label fully above the marker line using the
+                    # real font height so the (taller bundled) glyphs never
+                    # straddle / get clipped into the tick.
+                    top = y - _pad - fh
+                    qp.drawText(_QtCore.QRectF(left, top, w, fh),
+                                flags, text)
+                except Exception:
+                    continue
+        except Exception:
+            _orig_temp(self, qp)
 
-                colors = {
-                    "LCL": self.lcl_mkr_color,
-                    "LFC": self.lfc_mkr_color,
-                    "EL": self.el_mkr_color,
-                    "MPL": _semantic_qcolor(self, "mpl"),
-                }
-                for label, pressure in parcel_level_markers(self.pcl):
-                    if not _tab.utils.QC(pressure):
-                        continue
-                    if label == "EL" and pressure == self.pcl.lclpres:
-                        continue
-                    _marker(
-                        pressure,
-                        colors[label],
-                        label != "LCL",
-                        label,
-                    )
-            except Exception:
-                _orig_parcel(self, qp)
-
-        def draw_temp_levels(self, qp):
-            try:
-                if self.pcl is None:
-                    return
-                x = self.tmpc_to_pix([37, 41], [1000., 1000.])
-                lvls = [[self.pcl.p0c, self.pcl.hght0c, '0 C'],
-                        [self.pcl.pm20c, self.pcl.hghtm20c, '-20 C'],
-                        [self.pcl.pm30c, self.pcl.hghtm30c, '-30 C']]
-                qp.setClipping(True)
-                qp.setFont(self.hght_font)
-                fm = _QtGui.QFontMetrics(self.hght_font)
-                flags = int(_QtCore.Qt.TextDontClip | _QtCore.Qt.AlignLeft)
-                fh = fm.height()
-                for p, h, t in lvls:
-                    try:
-                        if not _tab.utils.QC(p):
-                            continue
-                        y = self.originy + self.pres_to_pix(p) / self.scale
-                        qp.setPen(_QtGui.QPen(self.sig_temp_level_color, 2,
-                                              _QtCore.Qt.SolidLine))
-                        qp.drawLine(x[0], y, x[1], y)
-                        text = t + '=' + _tab.utils.INT2STR(
-                            _tab.utils.M2FT(h)) + '\''
-                        w = fm.horizontalAdvance(text)
-                        left = _fit_left(self, float(x[0]), w)
-                        # Seat the label fully above the marker line using the
-                        # real font height so the (taller bundled) glyphs never
-                        # straddle / get clipped into the tick.
-                        top = y - _pad - fh
-                        qp.drawText(_QtCore.QRectF(left, top, w, fh),
-                                    flags, text)
-                    except Exception:
-                        continue
-            except Exception:
-                _orig_temp(self, qp)
-
-        _cls.draw_parcel_levels = draw_parcel_levels
-        _cls.draw_temp_levels = draw_temp_levels
-        _cls._sharpmod_level_fit = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    _cls.draw_parcel_levels = draw_parcel_levels
+    _cls.draw_temp_levels = draw_temp_levels
+    _cls._sharpmod_level_fit = True
 
 
 def _install_custom_barbs():
@@ -334,14 +328,11 @@ def _install_custom_barbs():
     ``skew.drawBarb`` (and the ``barbs`` module's) to the SHARPpy Reimagined custom
     version colors every wind barb by speed. Guarded + idempotent.
     """
+    from sharpmod.viz import custom_barbs as _cb
+    import sharppy.viz.skew as _skew_mod
+    _skew_mod.drawBarb = _cb.drawBarb
     try:
-        from sharpmod.viz import custom_barbs as _cb
-        import sharppy.viz.skew as _skew_mod
-        _skew_mod.drawBarb = _cb.drawBarb
-        try:
-            import sharppy.viz.barbs as _barbs_mod
-            _barbs_mod.drawBarb = _cb.drawBarb
-        except Exception:
-            pass
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+        import sharppy.viz.barbs as _barbs_mod
+        _barbs_mod.drawBarb = _cb.drawBarb
+    except Exception:
+        pass

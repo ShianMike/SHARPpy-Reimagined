@@ -175,7 +175,6 @@ impl SlantGateTable {
             && gate_spacing_m > 0.0
             && gate_spacing_m.is_finite()
             && first_gate_m.is_finite()
-            && elevation_deg.is_finite()
             && (-15.0..85.0).contains(&elevation_deg)
         {
             let (sin_e, cos_e) = elevation_rad.sin_cos();
@@ -292,6 +291,18 @@ impl RadialMeta {
     const NO_SLANT: usize = usize::MAX;
 
     #[inline]
+    fn lookup_gate(&self, slant: Option<&SlantGateTable>, distance: f64) -> Option<usize> {
+        if let Some(table) = slant {
+            return table.lookup_gate(distance);
+        }
+        if !(self.min_range_m..=self.max_range_m).contains(&distance) {
+            return None;
+        }
+        let gate = ((distance - self.first_gate_m) / self.gate_spacing_m + 0.5).floor();
+        (gate >= 0.0 && (gate as usize) < self.len).then_some(gate as usize)
+    }
+
+    #[inline]
     fn range_bounds(first_gate_m: f64, gate_spacing_m: f64, len: usize) -> (f64, f64) {
         if len == 0 {
             (f64::INFINITY, f64::NEG_INFINITY)
@@ -304,6 +315,37 @@ impl RadialMeta {
             (f64::NEG_INFINITY, f64::INFINITY)
         }
     }
+}
+
+fn radar_dimensions(bounds: Bounds, pixels: usize) -> Result<(usize, usize), String> {
+    if !bounds.west.is_finite()
+        || !bounds.east.is_finite()
+        || !bounds.south.is_finite()
+        || !bounds.north.is_finite()
+        || bounds.west >= bounds.east
+        || bounds.south >= bounds.north
+        || bounds.west < -180.0
+        || bounds.east > 180.0
+        || bounds.south < -90.0
+        || bounds.north > 90.0
+    {
+        return Err("Radar bounds are out of range.".into());
+    }
+    let lon_span = (bounds.east - bounds.west).max(1e-6);
+    let lat_span = (bounds.north - bounds.south).max(1e-6);
+    let min_edge = pixels.min(256);
+    let (width, height) = if lon_span >= lat_span {
+        (
+            pixels,
+            ((pixels as f64 * lat_span / lon_span).round() as usize).max(min_edge),
+        )
+    } else {
+        (
+            ((pixels as f64 * lon_span / lat_span).round() as usize).max(min_edge),
+            pixels,
+        )
+    };
+    Ok((width, height))
 }
 
 const MAX_PIXELS: usize = 4096;
@@ -764,33 +806,7 @@ pub(crate) fn render_with_options(
         });
     }
     let (bounds, width, height) = if let Some(bounds) = options.bounds {
-        if !bounds.west.is_finite()
-            || !bounds.east.is_finite()
-            || !bounds.south.is_finite()
-            || !bounds.north.is_finite()
-            || bounds.west >= bounds.east
-            || bounds.south >= bounds.north
-            || bounds.west < -180.0
-            || bounds.east > 180.0
-            || bounds.south < -90.0
-            || bounds.north > 90.0
-        {
-            return Err("Radar bounds are out of range.".into());
-        }
-        let lon_span = (bounds.east - bounds.west).max(1e-6);
-        let lat_span = (bounds.north - bounds.south).max(1e-6);
-        let min_edge = options.pixels.min(256);
-        let (width, height) = if lon_span >= lat_span {
-            (
-                options.pixels,
-                ((options.pixels as f64 * lat_span / lon_span).round() as usize).max(min_edge),
-            )
-        } else {
-            (
-                ((options.pixels as f64 * lon_span / lat_span).round() as usize).max(min_edge),
-                options.pixels,
-            )
-        };
+        let (width, height) = radar_dimensions(bounds, options.pixels)?;
         (bounds, width, height)
     } else {
         let radius = sweep
@@ -868,17 +884,8 @@ pub(crate) fn render_with_options(
                                 off
                             };
                             if offset < cur.width {
-                                let distance = f64::from(distance);
-                                if distance >= cur.min_range_m && distance <= cur.max_range_m {
-                                    let gate = ((distance - cur.first_gate_m) / cur.gate_spacing_m
-                                        + 0.5)
-                                        .floor();
-                                    if gate >= 0.0 {
-                                        let gi = gate as usize;
-                                        if gi < cur.len {
-                                            *output = flat_visual_ref[cur.base + gi];
-                                        }
-                                    }
+                                if let Some(gi) = cur.lookup_gate(None, f64::from(distance)) {
+                                    *output = flat_visual_ref[cur.base + gi];
                                 }
                             }
                         }
@@ -899,23 +906,7 @@ pub(crate) fn render_with_options(
                                 off
                             };
                             if offset < cur.width {
-                                let distance = f64::from(distance);
-                                let gi = if let Some(table) = cur_slant {
-                                    table.lookup_gate(distance)
-                                } else if distance >= cur.min_range_m && distance <= cur.max_range_m
-                                {
-                                    let gate = ((distance - cur.first_gate_m) / cur.gate_spacing_m
-                                        + 0.5)
-                                        .floor();
-                                    if gate >= 0.0 && (gate as usize) < cur.len {
-                                        Some(gate as usize)
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                };
-                                if let Some(gi) = gi {
+                                if let Some(gi) = cur.lookup_gate(cur_slant, f64::from(distance)) {
                                     *output = flat_visual_ref[cur.base + gi];
                                 }
                             }
@@ -941,23 +932,7 @@ pub(crate) fn render_with_options(
                                 off
                             };
                             if offset < cur.width {
-                                let distance = f64::from(distance);
-                                let gi = if let Some(table) = cur_slant {
-                                    table.lookup_gate(distance)
-                                } else if distance >= cur.min_range_m && distance <= cur.max_range_m
-                                {
-                                    let gate = ((distance - cur.first_gate_m) / cur.gate_spacing_m
-                                        + 0.5)
-                                        .floor();
-                                    if gate >= 0.0 && (gate as usize) < cur.len {
-                                        Some(gate as usize)
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                };
-                                if let Some(gi) = gi {
+                                if let Some(gi) = cur.lookup_gate(cur_slant, f64::from(distance)) {
                                     let flat_idx = cur.base + gi;
                                     *output = flat_visual_ref[flat_idx];
                                     g_slice[idx] = flat_code_ref[flat_idx].to_le_bytes();
@@ -1029,33 +1004,7 @@ pub(crate) fn render_indexed_256(
     if pixels == 0 || pixels > MAX_PIXELS {
         return Err("Unsupported radar output resolution.".into());
     }
-    if !bounds.west.is_finite()
-        || !bounds.east.is_finite()
-        || !bounds.south.is_finite()
-        || !bounds.north.is_finite()
-        || bounds.west >= bounds.east
-        || bounds.south >= bounds.north
-        || bounds.west < -180.0
-        || bounds.east > 180.0
-        || bounds.south < -90.0
-        || bounds.north > 90.0
-    {
-        return Err("Radar bounds are out of range.".into());
-    }
-    let lon_span = (bounds.east - bounds.west).max(1e-6);
-    let lat_span = (bounds.north - bounds.south).max(1e-6);
-    let min_edge = pixels.min(256);
-    let (width, height) = if lon_span >= lat_span {
-        (
-            pixels,
-            ((pixels as f64 * lat_span / lon_span).round() as usize).max(min_edge),
-        )
-    } else {
-        (
-            ((pixels as f64 * lon_span / lat_span).round() as usize).max(min_edge),
-            pixels,
-        )
-    };
+    let (width, height) = radar_dimensions(bounds, pixels)?;
     let azimuths = AzimuthIndex::new(radials.iter().map(|r| (r.azimuth, r.width)));
     let num_radials = azimuths.starts.len();
     struct IndexedMeta<'a> {
@@ -1709,7 +1658,6 @@ mod azimuth_tests {
         assert!(code > 255, "expected wide code > 255, got {code}");
         assert_eq!(values[usize::from(code)].as_f64(), Some(expected_value));
 
-        let mut hidden_count = 0;
         for (i, &visual) in pixels.iter().enumerate() {
             let code = u16::from_le_bytes([decoded[i * 2], decoded[i * 2 + 1]]);
             if visual == 0 {
@@ -1718,10 +1666,8 @@ mod azimuth_tests {
                 assert_eq!(visual, 2);
                 assert!(code >= 2);
                 assert!(values[usize::from(code)].as_f64().unwrap() < 0.0);
-                hidden_count += 1;
             }
         }
-        assert!(hidden_count > 0);
     }
 
     #[test]

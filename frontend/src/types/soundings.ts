@@ -35,9 +35,8 @@ export interface ForecastModel {
   /** The newest run likely to be published. */
   suggestedRun: string;
   /**
-   * The ensemble member labels this model accepts, control member first;
-   * empty for a deterministic model. sharpmod's own names: the frontend
-   * requests members by position in this list.
+   * Empty for deterministic models. Native point soundings use the two-digit
+   * IDs in map variant keys. Analysis ensembles retain their provider labels.
    */
   members: readonly string[];
 }

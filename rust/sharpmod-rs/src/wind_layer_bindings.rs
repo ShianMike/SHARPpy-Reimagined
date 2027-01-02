@@ -1,7 +1,7 @@
 //! Display wind work is shared while the reference SRH and motion formulas stay intact.
 
 use crate::{
-    profile_input::{column, masked_number},
+    profile_input::{column, masked_number, SharppyNumerics},
     wind_layers::{maximum_bulk_shear, Vector, WindProfile},
 };
 use pyo3::{
@@ -55,6 +55,7 @@ pub(crate) fn profile_wind_layers<'py>(
     let el = masked_number(&parcel.getattr("elpres")?, &masked)?;
     let result = PyDict::new(py);
     let mut effective_bounds = None;
+    let numerics = SharppyNumerics::enter(py)?;
     let motion = if effective {
         let keywords = PyDict::new(py);
         keywords.set_item("mupcl", &parcel)?;
@@ -76,6 +77,7 @@ pub(crate) fn profile_wind_layers<'py>(
         result.set_item("ebotm", &missing)?;
         winds.call_method1("non_parcel_bunkers_motion", (prof,))?
     };
+    drop(numerics);
     result.set_item("bunkers", &motion)?;
     let user = prof.getattr("user_srwind")?;
     let storm = if user.is_none() { motion } else { user };
@@ -156,6 +158,13 @@ pub(crate) fn profile_wind_layers<'py>(
     }
     for (side, offset) in [("right", 0), ("left", 2)] {
         let motion = [storm_values[offset], storm_values[offset + 1]];
+        let relative_mean = |index: usize| {
+            [0, 1].map(|i| {
+                layers[index].mean[i]
+                    .zip(motion[i])
+                    .map(|(mean, motion)| mean - motion)
+            })
+        };
         for (index, suffix, polar) in [
             (0, "1km", true),
             (1, "3km", true),
@@ -167,11 +176,7 @@ pub(crate) fn profile_wind_layers<'py>(
             (8, "4_6km", false),
             (9, "9_11km", false),
         ] {
-            let values = [0, 1].map(|i| {
-                layers[index].mean[i]
-                    .zip(motion[i])
-                    .map(|(mean, motion)| mean - motion)
-            });
+            let values = relative_mean(index);
             let values = vector(py, values, &missing)?;
             result.set_item(
                 format!("{side}_srw_{suffix}"),
@@ -189,15 +194,7 @@ pub(crate) fn profile_wind_layers<'py>(
             if effective {
                 result.set_item(
                     format!("{side}_srw_{suffix}"),
-                    vector(
-                        py,
-                        [0, 1].map(|i| {
-                            layers[index].mean[i]
-                                .zip(motion[i])
-                                .map(|(mean, motion)| mean - motion)
-                        }),
-                        &missing,
-                    )?,
+                    vector(py, relative_mean(index), &missing)?,
                 )?;
             } else {
                 result.set_item(
@@ -206,6 +203,7 @@ pub(crate) fn profile_wind_layers<'py>(
                 )?;
             }
         }
+        let _numerics = SharppyNumerics::enter(py)?;
         if effective {
             result.set_item(
                 format!("{side}_esrh"),
@@ -274,6 +272,7 @@ pub(crate) fn profile_wind_layers<'py>(
     ] {
         result.set_item(name, result.get_item(format!("right_{name}"))?.unwrap())?;
     }
+    let _numerics = SharppyNumerics::enter(py)?;
     result.set_item(
         "upshear_downshear",
         winds.call_method1("mbe_vectors", (prof,))?,

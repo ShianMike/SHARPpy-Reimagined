@@ -84,8 +84,10 @@ pub(super) fn validate_ring(points: &[[f64; 2]]) -> Result<IntContour, &'static 
         }
     }
 
-    if let Some((err_i, err_msg)) = consec_err {
-        for i in 0..err_i {
+    if consec_err.is_some() || n <= VALIDATE_SWEEP_THRESHOLD {
+        // Intersections on earlier edges take precedence over a consecutive-edge error.
+        let limit = consec_err.map_or(n, |(index, _)| index);
+        for i in 0..limit {
             let a = ring[i];
             let b = ring[if i + 1 < n { i + 1 } else { 0 }];
             for j in (i + 2)..n {
@@ -99,23 +101,8 @@ pub(super) fn validate_ring(points: &[[f64; 2]]) -> Result<IntContour, &'static 
                 }
             }
         }
-        return Err(err_msg);
-    }
-
-    if n <= VALIDATE_SWEEP_THRESHOLD {
-        for i in 0..n {
-            let a = ring[i];
-            let b = ring[if i + 1 < n { i + 1 } else { 0 }];
-            for j in (i + 2)..n {
-                if i == 0 && j == n - 1 {
-                    continue;
-                }
-                let c = ring[j];
-                let d = ring[if j + 1 < n { j + 1 } else { 0 }];
-                if segments_intersect(a, b, c, d) {
-                    return Err("a ring must have no self-intersections");
-                }
-            }
+        if let Some((_, message)) = consec_err {
+            return Err(message);
         }
     } else {
         let mut edge_boxes = [EdgeBox {

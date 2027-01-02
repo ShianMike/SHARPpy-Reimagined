@@ -1,22 +1,20 @@
 //! UWyo station availability, catalogue filtering, and fixed-width sounding decoding.
 
 use crate::format_rfc3339_utc;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::OnceLock;
-use std::time::Duration;
-use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
+mod availability;
 mod levels;
 mod station_list;
 
+pub use availability::{client, AvailabilityClient};
 pub use station_list::parse_station_list;
 
-const STATION_LIST_URL: &str = "https://weather.uwyo.edu/wsgi/sounding_json";
 const UWYO_STATIONS_JSON: &str = include_str!("../../../sharpmod/resources/uwyo_stations.json");
-const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ID_CHARS: usize = 16;
 const MAX_NAME_CHARS: usize = 200;
 const MAX_SOURCE_CHARS: usize = 16;
@@ -135,35 +133,27 @@ pub(super) fn contains_ignore_ascii_case(haystack: &str, needle_lower: &[u8]) ->
     find_ignore_ascii_case(haystack, needle_lower).is_some()
 }
 
+impl StationRecord {
+    fn is_valid(&self) -> bool {
+        (1..=MAX_ID_CHARS).contains(&self.id.trim().chars().count())
+            && (-90.0..=90.0).contains(&self.lat)
+            && (-180.0..=180.0).contains(&self.lon)
+            && self.name.chars().count() <= MAX_NAME_CHARS
+            && (1..=MAX_SOURCE_CHARS).contains(&self.src.chars().count())
+    }
+}
+
 pub fn filter_records(records: Vec<StationRecord>) -> (Vec<StationRecord>, u32) {
     let mut kept = Vec::with_capacity(records.len());
     let mut seen = HashSet::new();
     let mut dropped: u32 = 0;
     for record in records {
         let sid = record.id.trim().to_owned();
-        let sid_len = sid.chars().count();
-        let name_len = record.name.chars().count();
-        let src_len = record.src.chars().count();
-        let valid = (1..=MAX_ID_CHARS).contains(&sid_len)
-            && record.lat.is_finite()
-            && (-90.0..=90.0).contains(&record.lat)
-            && record.lon.is_finite()
-            && (-180.0..=180.0).contains(&record.lon)
-            && name_len <= MAX_NAME_CHARS
-            && (1..=MAX_SOURCE_CHARS).contains(&src_len)
-            && !seen.contains(&sid);
-        if !valid {
+        if !record.is_valid() || !seen.insert(sid.clone()) {
             dropped = dropped.saturating_add(1);
             continue;
         }
-        seen.insert(sid.clone());
-        kept.push(StationRecord {
-            id: sid,
-            name: record.name,
-            lat: record.lat,
-            lon: record.lon,
-            src: record.src,
-        });
+        kept.push(StationRecord { id: sid, ..record });
     }
     (kept, dropped)
 }
@@ -188,81 +178,6 @@ pub fn split_availability(
         listed_ids,
         extra_stations,
         dropped_count,
-    }
-}
-
-pub struct AvailabilityClient {
-    client: Result<Client, String>,
-}
-
-pub fn client() -> &'static AvailabilityClient {
-    static CLIENT: OnceLock<AvailabilityClient> = OnceLock::new();
-    CLIENT.get_or_init(AvailabilityClient::default)
-}
-
-impl Default for AvailabilityClient {
-    fn default() -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        Self {
-            client: Client::builder()
-                .user_agent("SHARPpy-Reimagined")
-                .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs(30))
-                .build()
-                .map_err(|error| error.to_string()),
-        }
-    }
-}
-
-impl AvailabilityClient {
-    pub async fn fetch(
-        &self,
-        observation_time: OffsetDateTime,
-        now: OffsetDateTime,
-    ) -> Result<AvailabilityPayload, AvailabilityError> {
-        let utc = observation_time.to_offset(UtcOffset::UTC);
-        if utc.minute() != 0 || utc.second() != 0 {
-            return Err(AvailabilityError::Invalid(
-                "observation_time must be on a whole hour".into(),
-            ));
-        }
-        if utc > now + time::Duration::hours(1) {
-            return Err(AvailabilityError::Invalid(
-                "observation_time is in the future".into(),
-            ));
-        }
-        let mut url = reqwest::Url::parse(STATION_LIST_URL).expect("static UWyo URL");
-        let stamp = format!(
-            "{:04}-{:02}-{:02} {:02}:00:00",
-            utc.year(),
-            u8::from(utc.month()),
-            utc.day(),
-            utc.hour()
-        );
-        url.query_pairs_mut().append_pair("datetime", &stamp);
-        let response = self
-            .client
-            .as_ref()
-            .map_err(|e| AvailabilityError::Unavailable(e.clone()))?
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| {
-                AvailabilityError::Unavailable(format!(
-                    "UWyo station list could not be reached ({e})"
-                ))
-            })?
-            .error_for_status()
-            .map_err(|e| {
-                AvailabilityError::Unavailable(format!(
-                    "UWyo station list could not be reached ({e})"
-                ))
-            })?;
-        let body = crate::http::body(response, MAX_LIST_BYTES)
-            .await
-            .map_err(AvailabilityError::Unavailable)?;
-        let records = parse_station_list(&body).map_err(AvailabilityError::Unavailable)?;
-        Ok(split_availability(utc, records))
     }
 }
 
@@ -589,10 +504,9 @@ fn parse_metadata(lines: &[&str]) -> (Option<String>, String, f64, f64) {
             continue;
         }
         if valid.is_none() && s.starts_with("<H1>") && s.contains(" UTC ") {
-            if let Some(frag) = s[4..].split("</H1>").next() {
-                if let Some((_, when)) = frag.split_once(" at ") {
-                    valid = parse_h1_stamp(when.trim());
-                }
+            let frag = s[4..].split("</H1>").next().unwrap();
+            if let Some((_, when)) = frag.split_once(" at ") {
+                valid = parse_h1_stamp(when.trim());
             }
             continue;
         }

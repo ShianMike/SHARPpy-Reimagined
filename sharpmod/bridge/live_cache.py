@@ -9,26 +9,13 @@ from sharpmod.bridge.sounding_cache import cache
 
 MAX_ENTRIES = 128
 MAX_BYTES = 128 * 1024 * 1024
-MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 METHODS = {"radar.mosaic": "radar", "radar.site": "radar", "satellite.goes": "satellite",
            "surface.plots": "observations", "alerts.weather": "alerts"}
 log = logging.getLogger(__name__)
 _ORIGINAL_PATH_UNLINK = Path.unlink
 
 
-def _ttl(method: str, params: dict) -> float:
-    import sharpmod_rs
-
-    return sharpmod_rs.live_cache_ttl(method, params)
-
-
-def _read(path: Path, ttl: float) -> dict | None:
-    import sharpmod_rs
-
-    return sharpmod_rs.live_cache_read(path, float(ttl), max_bytes=MAX_RESPONSE_BYTES)
-
-
-def _write(path: Path, result: dict) -> None:
+def _write(path: Path, result: dict, limit: int) -> None:
     import sharpmod_rs
 
     unlink_cb = Path.unlink if Path.unlink is not _ORIGINAL_PATH_UNLINK else None
@@ -37,7 +24,7 @@ def _write(path: Path, result: dict) -> None:
         result,
         max_entries=MAX_ENTRIES,
         max_bytes=MAX_BYTES,
-        max_response_bytes=MAX_RESPONSE_BYTES,
+        max_response_bytes=limit,
         unlink_cb=unlink_cb,
     )
 
@@ -54,9 +41,11 @@ def call(method: str, params: dict, handler):
     except OSError:
         log.debug("live session cache is unavailable", exc_info=True)
         return handler(params)
-    result = _read(path, _ttl(method, params))
+    limit = sharpmod_rs.bridge_response_limit(method)
+    ttl = sharpmod_rs.live_cache_ttl(method, params)
+    result = sharpmod_rs.live_cache_read(path, float(ttl), max_bytes=limit)
     if result is not None:
         return result
     result = handler(params)
-    _write(path, result)
+    _write(path, result, limit)
     return result

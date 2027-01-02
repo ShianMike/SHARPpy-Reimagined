@@ -315,7 +315,6 @@ class IEMObservedProvider:
 
         intermediate = sharpmod_rs.iem_sounding_columns(rows, MISSING)
 
-        valid = self._parse_valid(selected.get("valid"))
         lat = station_meta.get("latitude", float("nan"))
         lon = station_meta.get("longitude", float("nan"))
         station_name = str(

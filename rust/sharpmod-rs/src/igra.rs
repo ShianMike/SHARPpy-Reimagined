@@ -66,23 +66,16 @@ fn fast_ascii_i64(trimmed: &[u8]) -> Option<i64> {
 
 #[inline]
 fn integer_with_ascii(line: &str, ascii: bool, start: usize, end: usize, default: i64) -> i64 {
+    let field = field_with_ascii(line, ascii, start, end);
+    let token = field.trim();
+    if token.is_empty() {
+        return default;
+    }
     if ascii {
-        let token = line.get(start..end.min(line.len())).unwrap_or("").trim();
-        if token.is_empty() {
-            return default;
-        }
         if let Some(val) = fast_ascii_i64(token.as_bytes()) {
             return val;
         }
-        return token.parse().unwrap_or_else(|_| {
-            crate::parsing::python_float_literal(token)
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(default)
-        });
     }
-    let field = field_with_ascii(line, false, start, end);
-    let token = field.trim();
     token.parse().unwrap_or_else(|_| {
         crate::parsing::python_float_literal(token)
             .ok()
@@ -137,9 +130,6 @@ pub(crate) fn headers(text: &str) -> Vec<Header> {
     // Published ASCII LF/CRLF archives can jump straight between newline boundaries via SIMD memchr.
     if is_standard_ascii_lines(bytes) {
         let mut out = Vec::new();
-        if bytes.is_empty() {
-            return out;
-        }
         let mut line_idx = 0usize;
         let mut start = 0usize;
         for nl_pos in memchr::memchr_iter(b'\n', bytes) {
@@ -289,47 +279,32 @@ pub(crate) fn sounding_rows(text: &str, index: usize, count: i64) -> Result<Soun
     let take_count = count.max(0) as usize;
     let cap = take_count.min(512);
     if let Some(window) = try_ascii_window(text, index, take_count) {
-        let lines = window?;
-        let mut result = SoundingRows {
-            columns: std::array::from_fn(|_| Vec::with_capacity(cap)),
-            reconstructed: 0,
-            dropped: 0,
-        };
-        let mut last_pressure = f64::INFINITY;
-        for line in lines {
-            if line.as_bytes().first() == Some(&b'#') {
-                break;
-            }
-            if let Some(lvl) =
-                level_with_ascii(line, true)?.filter(|lvl| lvl.values[0] < last_pressure)
-            {
-                last_pressure = lvl.values[0];
-                for (column, value) in result.columns.iter_mut().zip(lvl.values) {
-                    column.push(value);
-                }
-                result.reconstructed += usize::from(lvl.reconstructed);
-            } else {
-                result.dropped += 1;
-            }
-        }
-        return Ok(result);
+        return collect_rows(window?, cap, |line| level_with_ascii(line, true));
     }
 
     let mut lines = crate::parsing::python_splitlines(text).into_iter();
     if lines.nth(index).is_none() {
         return Err(Error::PastEnd);
     }
+    collect_rows(lines.take(take_count), cap, level)
+}
+
+fn collect_rows<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    cap: usize,
+    parse: impl Fn(&str) -> Result<Option<Level>, Error>,
+) -> Result<SoundingRows, Error> {
     let mut result = SoundingRows {
         columns: std::array::from_fn(|_| Vec::with_capacity(cap)),
         reconstructed: 0,
         dropped: 0,
     };
     let mut last_pressure = f64::INFINITY;
-    for line in lines.take(take_count) {
+    for line in lines {
         if line.starts_with('#') {
             break;
         }
-        if let Some(lvl) = level(line)?.filter(|lvl| lvl.values[0] < last_pressure) {
+        if let Some(lvl) = parse(line)?.filter(|lvl| lvl.values[0] < last_pressure) {
             last_pressure = lvl.values[0];
             for (column, value) in result.columns.iter_mut().zip(lvl.values) {
                 column.push(value);

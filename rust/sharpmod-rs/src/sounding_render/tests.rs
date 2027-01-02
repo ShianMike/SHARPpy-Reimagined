@@ -54,6 +54,15 @@ impl<'py> Fixture<'py> {
                 let view = kwargs.unwrap().get_item("view")?;
                 if view
                     .as_ref()
+                    .is_some_and(|view| view.contains("profileData").unwrap())
+                {
+                    assert!(!path.exists());
+                    let metadata = PyDict::new(py);
+                    metadata.set_item("profile", view.unwrap().get_item("timeIndex")?)?;
+                    return Ok(metadata.unbind());
+                }
+                if view
+                    .as_ref()
                     .is_some_and(|view| view.contains("measureWind").unwrap())
                 {
                     assert_eq!(args.get_item(3)?.extract::<String>()?, "hd");
@@ -207,14 +216,21 @@ fn wind_measurement_has_only_the_visible_maximum_and_preserves_image_cache() {
                 .extract::<f64>()?,
             72.5
         );
-        assert!(renders.eq(previous)?);
+        assert!(renders.eq(&previous)?);
         assert_eq!(fs::read(&output)?, PNG);
         assert_eq!(fs::read_dir(fixture.root.join("renders"))?.count(), 1);
         fixture.assert_source_and_lock();
 
         view.set_item("measureWind", false)?;
+        view.set_item("profileData", true)?;
+        let profile = fixture.render(true, 0)?;
+        assert_eq!(profile.len(), 1);
+        assert_eq!(profile.get_item("profile")?.unwrap().extract::<usize>()?, 0);
+        assert!(renders.eq(previous)?);
+        assert_eq!(fs::read(&output)?, PNG);
+        view.set_item("profileData", false)?;
         assert!(fixture.render(true, 100)?.eq(original)?);
-        assert_eq!(fixture.calls.load(Ordering::Relaxed), 2);
+        assert_eq!(fixture.calls.load(Ordering::Relaxed), 3);
         Ok(())
     })
     .unwrap();

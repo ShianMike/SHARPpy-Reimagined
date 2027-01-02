@@ -8,6 +8,12 @@ import time
 from pathlib import Path
 from urllib.parse import quote, unquote, urlencode, urlparse
 
+try:
+    from sharpmod_rs import NOMADS_ORIGIN
+except ImportError:
+    # Portable URL planning and older extensions use NOAA's operational host.
+    NOMADS_ORIGIN = "https://nomads.ncep.noaa.gov"
+
 
 class SourceRoutingUnavailable(RuntimeError):
     """An optional provider/subregion route failed and should be bypassed."""
@@ -126,7 +132,7 @@ def build_nomads_subset_url(
     for field in dict.fromkeys(str(value).upper() for value in fields):
         query.append((f"var_{field}", "on"))
     return (
-        "https://nomads.ncep.noaa.gov/cgi-bin/"
+        f"{NOMADS_ORIGIN}/cgi-bin/"
         + quote(endpoint, safe="._-")
         + "?"
         + urlencode(query)

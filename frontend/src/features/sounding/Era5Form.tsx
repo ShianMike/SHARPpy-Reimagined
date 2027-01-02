@@ -8,8 +8,9 @@ import { parseCoordinate } from "./ModelForm";
 import { SoundingErrorNotice } from "./SoundingErrorNotice";
 import { useOpenSounding } from "./soundingQueries";
 import { formatUtc, releaseTime, utcDate } from "./soundingTime";
-import { SourceDate, SourceSelect, StationDetails } from "./SourceFields";
+import { CoordinateField, SourceDate, SourceSelect, StationDetails } from "./SourceFields";
 import panel from "./SourcePanel.module.css";
+import { LoadingStatus } from "../../ui/LoadingStatus";
 import styles from "./Sounding.module.css";
 
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
@@ -71,20 +72,14 @@ export function Era5Form(): ReactNode {
         </div>
       ) : (
         <div className={styles.pair}>
-          <label className={styles.field} htmlFor={ids.lat}>
-            Latitude
-            <input id={ids.lat} className={styles.input} inputMode="decimal" aria-label="Latitude, degrees north"
-              aria-invalid={latInvalid} aria-describedby={latInvalid ? `${ids.lat}-error` : undefined}
-              placeholder="−90 to 90" value={inputs.latitude} onChange={(event) => { edit({ latitude: event.target.value }); }}
-              onBlur={() => { setTouched((state) => ({ ...state, lat: true })); }} />
-          </label>
-          <label className={styles.field} htmlFor={ids.lon}>
-            Longitude
-            <input id={ids.lon} className={styles.input} inputMode="decimal" aria-label="Longitude, degrees east"
-              aria-invalid={lonInvalid} aria-describedby={lonInvalid ? `${ids.lon}-error` : undefined}
-              placeholder="−180 to 180" value={inputs.longitude} onChange={(event) => { edit({ longitude: event.target.value }); }}
-              onBlur={() => { setTouched((state) => ({ ...state, lon: true })); }} />
-          </label>
+          <CoordinateField id={ids.lat} name="Latitude, degrees north" invalid={latInvalid}
+            label="Latitude"
+            placeholder="−90 to 90" value={inputs.latitude} onChange={(value) => { edit({ latitude: value }); }}
+            onBlur={() => { setTouched((state) => ({ ...state, lat: true })); }} />
+          <CoordinateField id={ids.lon} name="Longitude, degrees east" invalid={lonInvalid}
+            label="Longitude"
+            placeholder="−180 to 180" value={inputs.longitude} onChange={(value) => { edit({ longitude: value }); }}
+            onBlur={() => { setTouched((state) => ({ ...state, lon: true })); }} />
         </div>
       )}
       {!latInvalid && !lonInvalid ? null : <Notice tone="danger" title="Check coordinates" detail="Enter decimal degrees." role="alert">
@@ -96,7 +91,7 @@ export function Era5Form(): ReactNode {
       {atStation ? null : <p className={styles.hint}>Use negative values for south and west.</p>}
       <div className={styles.settings}>
         <SourceDate value={inputs.date} min="1940-01-01" max={maxDate} onChange={(date) => { edit({ date }); }} />
-        <SourceSelect label="Analysis hour (UTC)" inlineLabel="Analysis hour (UTC)" value={hour} popup="grid"
+        <SourceSelect label="Analysis hour (UTC)" inlineLabel="Analysis hour (UTC)" value={hour} popup="clock"
           options={availableHours.map((item) => ({ value: item, label: `${String(item).padStart(2, "0")}Z` }))}
           onChange={(nextHour) => { edit({ hour: nextHour }); }} />
       </div>
@@ -104,7 +99,7 @@ export function Era5Form(): ReactNode {
       <p className={styles.hint}>Uses your backend’s Copernicus CDS profile. <a href="https://cds.climate.copernicus.eu/how-to-api" target="_blank" rel="noreferrer">CDS setup</a></p>
       <div className={styles.actions}>
         <Action tone="accent" disabled={!valid || open.isPending} onClick={() => { submit(); }} data-testid="open-era5">Open sounding</Action>
-        {pendingRequest === null ? null : <span className={styles.busy} role="status">{`Retrieving ERA5 ${formatUtc(pendingRequest.time)}`}</span>}
+        {pendingRequest === null ? null : <LoadingStatus>{`Retrieving ERA5 ${formatUtc(pendingRequest.time)}`}</LoadingStatus>}
       </div>
       {open.isPending ? <p className={styles.hint}>Copernicus queues requests. A download can take several minutes.</p> : null}
       {open.isError ? <SoundingErrorNotice error={open.error} operation="open_sounding" onRetry={() => { submit(); }} busy={open.isPending} testId="era5-error" /> : null}

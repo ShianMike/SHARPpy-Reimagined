@@ -74,8 +74,8 @@ fn ref_eval(e: &ThresholdEvaluation) -> Result<(), String> {
         if m.usable != verdict {
             return Err("only a qualifying or nonqualifying member is usable".into());
         }
-        if m.satisfied.is_some() != m.usable {
-            return Err("a member reports a verdict exactly when it is usable".into());
+        if m.satisfied != m.usable.then_some(m.state == "qualifying") {
+            return Err("the verdict must match the member state".into());
         }
         if m.state == "not_loaded" && (m.loaded || m.usable) {
             return Err("a member that never loaded reports neither".into());
@@ -116,24 +116,13 @@ fn ref_eval(e: &ThresholdEvaluation) -> Result<(), String> {
     if q + nq + lu + nl != e.requested_member_count {
         return Err("the four terminal groups must partition the request".into());
     }
-    if e.resolved_member_count + ne != e.requested_member_count {
+    if e.resolved_member_count.checked_add(ne) != Some(e.requested_member_count) {
         return Err("resolved and not-evaluated must partition the request".into());
     }
-    if e.agreement_fraction.is_some() != (usable > 0) {
-        return Err("an agreement fraction exists exactly when usable members do".into());
-    }
-    if e.agreement_fraction
-        .is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
-    {
-        return Err("an agreement fraction must lie within [0, 1]".into());
-    }
-    if e.requested_coverage.is_some() != (e.requested_member_count > 0) {
-        return Err("a coverage exists exactly when members were requested".into());
-    }
-    if e.requested_coverage
-        .is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
-    {
-        return Err("a coverage must lie within [0, 1]".into());
+    let agreement = (usable > 0).then(|| q as f64 / usable as f64);
+    let coverage = usable as f64 / e.requested_member_count as f64;
+    if e.agreement_fraction != agreement || e.requested_coverage != Some(coverage) {
+        return Err("the fraction must match the member counts".into());
     }
     let wanted: std::collections::BTreeSet<&str> = e
         .definition
@@ -223,6 +212,46 @@ fn sample_eval(members_count: usize) -> ThresholdEvaluation {
 }
 
 #[test]
+fn threshold_verdicts_must_match_each_row_even_when_totals_are_unchanged() {
+    let mut e = sample_eval(2);
+    e.members[0].satisfied = Some(false);
+    e.members[1].satisfied = Some(true);
+    assert!(e.validate().is_err());
+}
+
+#[test]
+fn threshold_fractions_must_match_the_member_counts() {
+    let mut e = sample_eval(3);
+    e.agreement_fraction = Some(0.5);
+    assert!(e.validate().is_err());
+    e.agreement_fraction = Some(2.0 / 3.0);
+    e.requested_coverage = Some(0.5);
+    assert!(e.validate().is_err());
+}
+
+#[test]
+fn cancelled_thresholds_do_not_overflow_on_an_invalid_resolved_count() {
+    let mut e = sample_eval(2);
+    for member in &mut e.members {
+        member.state = "not_evaluated".into();
+        member.usable = false;
+        member.satisfied = None;
+    }
+    e.cancelled = true;
+    e.not_evaluated_member_count = 2;
+    e.loaded_unusable_member_count = 2;
+    e.usable_member_count = 0;
+    e.qualifying_member_count = 0;
+    e.nonqualifying_member_count = 0;
+    e.agreement_fraction = None;
+    e.requested_coverage = Some(0.0);
+    e.resolved_member_count = 0;
+    e.validate().unwrap();
+    e.resolved_member_count = u32::MAX;
+    assert!(e.validate().is_err());
+}
+
+#[test]
 fn parity_threshold_validation_errors_and_precedence() {
     let mut e = sample_eval(4);
     assert_eq!(e.validate(), ref_eval(&e));
@@ -233,7 +262,6 @@ fn parity_threshold_validation_errors_and_precedence() {
     dup.members[1].state = "bogus".into();
     assert_eq!(dup.validate(), ref_eval(&dup));
 
-    // Duplicate definition metric.
     let mut dup_m = e.clone();
     dup_m.definition.conditions[2].metric = dup_m.definition.conditions[0].metric.clone();
     assert_eq!(dup_m.validate(), ref_eval(&dup_m));

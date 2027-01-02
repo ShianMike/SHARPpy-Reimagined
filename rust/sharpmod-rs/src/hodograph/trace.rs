@@ -86,26 +86,19 @@ fn band_paths(levels: &[WindLevel]) -> Vec<(usize, Vec<[f64; 2]>)> {
         };
         let mut stops = [(0.0_f64, [0.0_f64; 2]); 5];
         let mut stop_count = 0usize;
+        let add_crossing = |height| {
+            if lo < height && height < hi {
+                stops[stop_count] = (
+                    height,
+                    interpolate(a.wind, b.wind, (height - a.height) / (b.height - a.height)),
+                );
+                stop_count += 1;
+            }
+        };
         if a.height <= b.height {
-            for &height in &BAND_HEIGHTS {
-                if lo < height && height < hi {
-                    stops[stop_count] = (
-                        height,
-                        interpolate(a.wind, b.wind, (height - a.height) / (b.height - a.height)),
-                    );
-                    stop_count += 1;
-                }
-            }
+            BAND_HEIGHTS.into_iter().for_each(add_crossing);
         } else {
-            for &height in BAND_HEIGHTS.iter().rev() {
-                if lo < height && height < hi {
-                    stops[stop_count] = (
-                        height,
-                        interpolate(a.wind, b.wind, (height - a.height) / (b.height - a.height)),
-                    );
-                    stop_count += 1;
-                }
-            }
+            BAND_HEIGHTS.into_iter().rev().for_each(add_crossing);
         }
         stops[stop_count] = (b.height, b.wind);
         stop_count += 1;

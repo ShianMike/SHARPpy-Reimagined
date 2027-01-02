@@ -7,6 +7,8 @@ pub(crate) struct WinterDiagnostics {
     pub ptype: &'static str,
     pub clouds: Vec<Layer>,
     pub pbl: Option<Level>,
+    pub pbl_lapse: f64,
+    pub chill: Option<f64>,
     pub wind10: Option<Level>,
     pub pbl_wind: [f64; 2],
     pub dgz_wind: [f64; 2],
@@ -57,31 +59,13 @@ impl WinterProfile {
     // Include exact endpoints and reject missing/nonmonotonic coordinates;
     // never silently bridge a gap or extrapolate a short profile.
     pub fn section(&self, bottom: f64, top: f64) -> Option<Vec<Level>> {
-        if top <= bottom
-            || self
-                .levels
-                .iter()
-                .any(|l| !l.z.is_finite() || !l.p.is_finite())
-        {
-            return None;
-        }
-        let mut result = vec![self.at_height(bottom)?];
-        for pair in self.levels.windows(2) {
-            if pair[0].z < top && pair[1].z > bottom && !valid_pair(pair[0], pair[1]) {
-                return None;
+        self.fold_section_pairs(bottom, top, Vec::new(), |mut levels, lower, upper| {
+            if levels.is_empty() {
+                levels.push(lower);
             }
-        }
-        result.extend(
-            self.levels
-                .iter()
-                .filter(|l| l.z > bottom && l.z < top)
-                .copied(),
-        );
-        result.push(self.at_height(top)?);
-        result
-            .windows(2)
-            .all(|w| valid_pair(w[0], w[1]))
-            .then_some(result)
+            levels.push(upper);
+            levels
+        })
     }
 
     // Validate the section contract once and fold adjacent valid level pairs
@@ -364,6 +348,8 @@ impl WinterProfile {
             thermal,
             ptype,
             pbl,
+            pbl_lapse: pbl.map_or(f64::NAN, |l| (surface.t - l.t) / l.z * 1000.),
+            chill: wind10.and_then(|l| wind_chill(surface.t, l.speed())),
             wind10,
             pbl_wind,
             dgz_wind,

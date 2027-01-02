@@ -77,6 +77,28 @@ fn nudge_wind_conversion_and_terrain_reference_are_preserved() {
 }
 
 #[test]
+fn missing_el_uses_the_profile_top_above_ground() {
+    let p = [1000., 100.];
+    let t = [20., 20.];
+    let calm = [0., 0.];
+    let trajectory = parcel_trajectory(
+        [&p, &[2300., 12300.], &t, &calm, &calm],
+        [&p, &t],
+        TrajectoryState {
+            el_height: None,
+            storm_motion: [Some(0.); 2],
+            ..state()
+        },
+        0,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(trajectory.positions.last().unwrap()[2], Some(10000.));
+    assert_eq!(trajectory.tilt, Some(90.));
+}
+
+#[test]
 fn missing_columns_motion_and_lfc_remain_masked() {
     let pressure = [1000., 100.];
     let height = [0., 10000.];

@@ -101,7 +101,9 @@ export const useHoverStore = create<HoverState>()(
       set({ pointer });
     },
     clear: (keepPinned = false) => {
-      set({ hovered: null, outlook: null, pointer: null, pinned: keepPinned ? get().pinned : null });
+      const { hovered, outlook, pointer, pinned } = get();
+      if (hovered === null && outlook === null && pointer === null && (keepPinned || pinned === null)) return;
+      set({ hovered: null, outlook: null, pointer: null, pinned: keepPinned ? pinned : null });
     },
   })),
 );

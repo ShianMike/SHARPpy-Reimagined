@@ -13,7 +13,10 @@ interface SurfaceDetail {
 const surfacePriorities = new WeakMap<readonly SurfacePlot[], { ordered: SurfacePlot[]; longestId: number }>();
 
 /** Project a point and verify on Globe projection that it is on the visible hemisphere. */
-export function projectMapPoint(map: MapLibreMap, longitude: number, latitude: number, globe: boolean): ScreenPoint | null {
+export function projectMapPoint(
+  map: Pick<MapLibreMap, "project"> & Partial<Pick<MapLibreMap, "unproject">>,
+  longitude: number, latitude: number, globe: boolean,
+): ScreenPoint | null {
   const point = map.project([longitude, latitude]);
   if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
   if (globe && typeof map.unproject === "function") {

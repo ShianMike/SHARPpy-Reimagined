@@ -59,9 +59,6 @@ function compareSortable(a: SortableSnapshot, b: SortableSnapshot): number {
 }
 
 function parseOpacity(raw: string): number {
-  if (raw === "") {
-    return 1;
-  }
   const value = Number.parseFloat(raw);
   return Number.isFinite(value) ? value : 1;
 }
@@ -120,22 +117,11 @@ function isCssOnlySurface(
   if (el.hasAttribute("data-sounding-level") || el.getAttribute("role") === "tooltip") {
     return true;
   }
-  if (el.closest("[data-sounding-render-status], [data-overlay-kind='sounding']") !== null) {
-    return true;
-  }
-  if (popoverEl !== null) {
-    if (
-      popoverEl.dataset.nested === "true" ||
-      popoverEl.previousElementSibling?.hasAttribute("data-popover-backdrop") === true ||
-      !isMapWorkspace
-    ) {
-      return true;
-    }
-  }
-  if (!isMapWorkspace && elevation === "popover") {
-    return true;
-  }
-  return false;
+  if (popoverEl === null) return !isMapWorkspace && elevation === "popover";
+  // The overlay canvas sits above workspace text but below dialogs and child menus.
+  return popoverEl.dataset.nested === "true" ||
+    popoverEl.previousElementSibling?.hasAttribute("data-popover-backdrop") === true ||
+    (!isMapWorkspace && !popoverEl.hasAttribute("data-over-workspace"));
 }
 
 function splitCappedLayer(sorted: SortableSnapshot[], cssOnly: HTMLElement[]): LiquidPanelSnapshot[] {
@@ -210,7 +196,7 @@ export function collectLiquidPanels(
       continue;
     }
 
-    const isOverlay = isMapWorkspace && (popoverEl !== null || elevation === "popover");
+    const isOverlay = popoverEl !== null || elevation === "popover";
     const layer = isOverlay ? "overlay" : "base";
     const halfW = rect.width * 0.5 * dpr;
     const halfH = rect.height * 0.5 * dpr;

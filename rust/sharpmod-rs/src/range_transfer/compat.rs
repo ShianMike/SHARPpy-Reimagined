@@ -114,6 +114,20 @@ pub(crate) fn download(
                             response.status
                         )));
                     }
+                    if let (206, Some(r), Some(header)) = (
+                        response.status,
+                        range,
+                        response.headers.get("content-range"),
+                    ) {
+                        if !matches!(super::requests::content_range(Some(header)),
+                        Some((start, end, _)) if (start, end) == (r.start, r.end))
+                        {
+                            response.body.close();
+                            return Err(Error::Unavailable(
+                                "compatibility subset returned a mismatched Content-Range".into(),
+                            ));
+                        }
+                    }
                     if response.status == 200 && completed != 0 {
                         file.seek(SeekFrom::Start(0)).map_err(disk::io_error)?;
                         file.set_len(0).map_err(disk::io_error)?;

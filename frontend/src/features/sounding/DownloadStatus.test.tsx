@@ -82,9 +82,12 @@ it("keeps stalled downloads honest and hides speed during processing", () => {
 
 it("distinguishes a zero-byte download from waiting without inventing a percentage", () => {
   const { rerender } = render(<DownloadStatus label="HRRR F018" progress={undefined} />);
-  expect(screen.getByRole("status").textContent).toBe("Waiting for data · HRRR F018");
+  const waiting = screen.getByRole("status");
+  expect(waiting.getAttribute("data-feedback")).toBe("loading");
+  expect(waiting.textContent).toBe("Waiting for data · HRRR F018");
   rerender(<DownloadStatus label="HRRR F018" progress={{ stage: "downloading", downloadedBytes: 0, bytesPerSecond: 0 }} />);
-  expect(screen.getByRole("status").textContent).toBe("Downloading model data · HRRR F018");
+  expect(screen.getByRole("status")).toBe(waiting);
+  expect(waiting.textContent).toBe("Downloading model data · HRRR F018");
   expect(screen.queryByRole("progressbar")).toBeNull();
 });
 

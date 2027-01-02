@@ -3,8 +3,8 @@
 use super::*;
 use crate::icon_fields::{File, Run};
 
-const CELLS: usize = 2_949_120;
-const GRID_UUID: &str = "a27b8de618c411e4820ab5b098c6a5c0";
+pub(super) const CELLS: usize = 2_949_120;
+pub(super) const GRID_UUID: &str = "a27b8de618c411e4820ab5b098c6a5c0";
 
 type GetDoubleArray =
     unsafe extern "C" fn(*const c_void, *const c_char, *mut f64, *mut usize) -> c_int;
@@ -72,6 +72,15 @@ pub(crate) fn decode(
             return Err(wrong_record(key));
         }
     }
+    values(api, pointer, CELLS, file.scale())
+}
+
+pub(super) fn values(
+    api: &EccodesApi,
+    pointer: *const c_void,
+    cells: usize,
+    scale: f64,
+) -> Result<Vec<f32>, GribError> {
     let missing = if api.get_long_value(pointer, b"bitmapPresent\0")? != 0 {
         Some(api.get_double_value(pointer, MISSING_VALUE_KEY)?)
     } else {
@@ -80,7 +89,7 @@ pub(crate) fn decode(
     // SAFETY: ecCodes exports this stable ABI, and `length` is the destination capacity.
     let get_array: GetDoubleArray =
         unsafe { load_symbol(&api._library, b"codes_get_double_array\0")? };
-    let mut values = vec![0.0; CELLS];
+    let mut values = vec![0.0; cells];
     let mut length = values.len();
     let code = unsafe {
         get_array(
@@ -90,13 +99,10 @@ pub(crate) fn decode(
             &mut length,
         )
     };
-    api.check(code, "decode ICON Global field values")?;
-    if length != CELLS {
-        return Err(GribError::new(
-            "ICON Global grid value count does not match its mesh",
-        ));
+    api.check(code, "decode GRIB field values")?;
+    if length != cells {
+        return Err(GribError::new("GRIB value count does not match its grid"));
     }
-    let scale = file.scale();
     Ok(values
         .into_iter()
         .map(|value| {

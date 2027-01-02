@@ -104,13 +104,15 @@ def _from_decoded(model, product, run, hour, decoded):
     from sharpmod.providers import hrrr_field
     import sharpmod_rs
 
+    target = frame_cache.path("contours", model, product.key, run, hour, bridge_fields.FRAME)
+    if model in hrrr_field.ENSEMBLE_MODELS:
+        return frame_cache.write(target, decoded)
     bounds = hrrr_field.field_bounds(model)
     native = hrrr_field.field_grid(model)
     # Oversampling a coarse native grid adds staircase segments, not contour detail.
     width, height = (min(bridge_fields.FRAME[0], native.shape[1]),
                      min(bridge_fields.FRAME[1], native.shape[0]))
 
-    target = frame_cache.path("contours", model, product.key, run, hour, bridge_fields.FRAME)
     spec = product.contour
     convert = spec.convert if spec is not None and spec.convert is not None else (lambda values: values)
     thickness = None

@@ -40,7 +40,6 @@ import os
 import shutil
 import sys
 import tempfile
-import uuid
 from datetime import datetime, timezone
 
 import numpy as np
@@ -49,7 +48,6 @@ from sharpmod import backends as _backends
 from sharpmod.export_paths import export_file_path
 from sharpmod.models.model_surface import SURFACE_CONTRACT_VERSION, merge_surface_level
 from sharpmod.io.portable_sounding import fatal_issues, validate_portable_sounding_pair
-from sharpmod.upstream.upstream_warnings import xarray_new_combine_defaults
 
 __all__ = [
     "extract",
@@ -878,8 +876,7 @@ def extract(lat, lon, valid_time, out_path, dataset=None, loc="ERA5pt",
         arrays["surface_relative_vorticity"] = cols["surface_relative_vorticity"]
 
     requested_valid_str = valid_dt.strftime("%Y-%m-%d %H:%M")
-    selected_valid_str = _as_datetime(selected_time).strftime(
-        "%Y-%m-%d %H:%M")
+    selected_valid_str = valid_str
 
     meta = {
         "model": "ERA5",
@@ -930,7 +927,6 @@ def _parse_cli_time(value):
 def main(argv=None):  # pragma: no cover - thin CLI wrapper
     """CLI: ``era5_extract "YYYY-MM-DD HH:MM" LAT LON [out.npz] [--render [PNG]]``."""
     import argparse
-    import sys
 
     parser = argparse.ArgumentParser(
         prog="era5_extract",

@@ -142,7 +142,6 @@ it("distinguishes a lost graphics context from a profile reduction and clears th
   expect(screen.getByTestId("effective-profile").textContent).toBe("High");
   expect(screen.getByRole("status").textContent).toContain("Map interrupted");
   expect(screen.getByRole("button", { name: "Reload map" })).toBeTruthy();
-  expect(screen.getByTestId("effective-profile").textContent).toBe("High");
   act(() => { useGraphicsStore.getState().setContextLost(false); });
   expect(screen.getByRole("status").textContent).toContain("Automatic");
   expect(screen.getByRole("status").textContent).toContain("Dedicated GPU");

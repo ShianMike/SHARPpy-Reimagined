@@ -148,11 +148,25 @@ export function expectOneOf<const T extends string | number>(value: unknown, pat
   return value as T;
 }
 
+export function assertArray(value: unknown, path: string): asserts value is unknown[] {
+  if (!Array.isArray(value)) fail(path, "an array", value);
+}
+
 export function expectArray<T>(value: unknown, path: string, parseItem: (item: unknown, path: string) => T): T[] {
-  if (!Array.isArray(value)) {
-    fail(path, "an array", value);
+  assertArray(value, path);
+  return Array.from(value, (item: unknown, index) => parseItem(item, at(path, index)));
+}
+
+export function parseByteArray(input: readonly unknown[], path: string): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    const byte = input[i];
+    if (typeof byte !== "number" || !Number.isInteger(byte) || byte < 0 || byte > 255) {
+      fail(at(path, i), "a byte", byte);
+    }
+    bytes[i] = byte;
   }
-  return value.map((item: unknown, index) => parseItem(item, at(path, index)));
+  return bytes;
 }
 
 /** Copy valid vertices directly. Only malformed points need indexed paths and contract-specific diagnostics. */
@@ -186,7 +200,8 @@ const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
 
 /** RFC 3339 UTC with whole seconds, the form dto::rfc3339_utc_now() writes (C3). */
 export function expectTimestamp(value: unknown, path: string): string {
-  if (typeof value !== "string" || !TIMESTAMP.test(value) || Number.isNaN(Date.parse(value))) {
+  const instant = typeof value === "string" && TIMESTAMP.test(value) ? Date.parse(value) : NaN;
+  if (typeof value !== "string" || !Number.isFinite(instant) || new Date(instant).toISOString() !== value.slice(0, -1) + ".000Z") {
     fail(path, "an RFC 3339 UTC timestamp with whole seconds", value);
   }
   return value;

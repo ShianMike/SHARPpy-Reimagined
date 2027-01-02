@@ -7,8 +7,8 @@ use crate::outlook_discussion::{
     parse_wpc_ero_page, parse_wpc_qpferd, OutlookDiscussion, ParsedWpcDayDiscussion,
 };
 use crate::spc_outlook::{
-    bounds_of, format_window_subtitle, OutlookArea, OutlookLayer, MAX_POINTS_PER_LAYER,
-    MAX_SHAPES_PER_LAYER,
+    bounds_of, format_window_subtitle, outlook_bounds, OutlookArea, OutlookLayer,
+    MAX_POINTS_PER_LAYER, MAX_SHAPES_PER_LAYER,
 };
 use reqwest::{Client, StatusCode};
 use serde::de::MapAccess;
@@ -237,21 +237,7 @@ pub fn parse_wpc_geojson(
     }
 
     areas.sort_by_key(|area| area.rank);
-    let layer_bounds = if areas.is_empty() {
-        None
-    } else {
-        let mut min_lon = f64::INFINITY;
-        let mut max_lon = f64::NEG_INFINITY;
-        let mut min_lat = f64::INFINITY;
-        let mut max_lat = f64::NEG_INFINITY;
-        for area in &areas {
-            min_lon = min_lon.min(area.bounds[0]);
-            max_lon = max_lon.max(area.bounds[1]);
-            min_lat = min_lat.min(area.bounds[2]);
-            max_lat = max_lat.max(area.bounds[3]);
-        }
-        Some([min_lon, max_lon, min_lat, max_lat])
-    };
+    let layer_bounds = outlook_bounds(&areas);
 
     let mut layer = OutlookLayer::new(
         "wpc_ero".into(),
@@ -358,30 +344,10 @@ impl WpcOutlookClient {
     }
 
     async fn download_text(&self, url: &str) -> Result<Option<String>, String> {
-        #[cfg(test)]
-        if let Some(ref map) = self.responses {
-            return Ok(map
-                .get(url)
-                .cloned()
-                .flatten()
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()));
-        }
-        let response = self
-            .client
-            .as_ref()
-            .map_err(Clone::clone)?
-            .get(url)
-            .send()
-            .await
-            .map_err(|error| error.to_string())?;
-        if response.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        let response = response
-            .error_for_status()
-            .map_err(|error| error.to_string())?;
-        let bytes = crate::http::body(response, MAX_PAYLOAD_BYTES).await?;
-        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+        Ok(self
+            .download_bytes(url)
+            .await?
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     async fn download_bytes(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
@@ -521,9 +487,7 @@ impl WpcOutlookClient {
         }
         if day == 1 {
             if let Some(prev) = self.fetch_prev_day1().await {
-                if (prev.valid_from == Some(l_from) && prev.valid_to == Some(l_to))
-                    || prev.valid_to == Some(l_to)
-                {
+                if prev.valid_to == Some(l_to) {
                     return Some(prev.discussion);
                 }
             }

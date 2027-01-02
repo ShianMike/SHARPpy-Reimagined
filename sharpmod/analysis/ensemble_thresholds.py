@@ -573,12 +573,8 @@ def evaluate_threshold(
         for condition in definition.conditions
     ]
     for member in requested:
-        prior = previous.get(member)
-        if prior is not None and prior.state not in (
-            MEMBER_FAILED,
-            MEMBER_NOT_EVALUATED,
-        ):
-            members.append(prior)
+        if member not in retry_members:
+            members.append(previous[member])
             processed += 1
             report()
             continue
@@ -761,16 +757,18 @@ def _atomic_json(path: Path, payload: object) -> Path:
     temporary = Path(name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            descriptor = None  # The stream now owns the file descriptor.
             json.dump(payload, stream, indent=2, sort_keys=True, allow_nan=False)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
     except BaseException:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
         temporary.unlink(missing_ok=True)
         raise
     return path
@@ -847,24 +845,26 @@ def format_threshold_csv(results: Iterable[ThresholdResult]) -> str:
 
 def export_threshold_csv(path, results: Iterable[ThresholdResult]) -> Path:
     """Export summary plus member classifications with explicit denominators."""
+    csv_text = format_threshold_csv(results)
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(
         prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
     )
     temporary = Path(name)
-    csv_text = format_threshold_csv(results)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
+            descriptor = None
             stream.write(csv_text)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, destination)
     except BaseException:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
         temporary.unlink(missing_ok=True)
         raise
     return destination

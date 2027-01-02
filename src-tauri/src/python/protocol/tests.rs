@@ -263,6 +263,18 @@ async fn line_reader_splits_and_caps() {
         LineRead::Line(b"{\"b\":2}\n".to_vec())
     );
     assert_eq!(read_line(&mut reader).await.unwrap(), LineRead::Eof);
+    let mut terminated = vec![b'x'; MAX_FRAME_BYTES + 1];
+    terminated.push(b'\n');
+    assert_eq!(
+        read_line(&mut &terminated[..]).await.unwrap(),
+        LineRead::Oversized
+    );
+    terminated[MAX_FRAME_BYTES] = b'\r';
+    let mut split = tokio::io::BufReader::with_capacity(MAX_FRAME_BYTES + 1, &terminated[..]);
+    assert_eq!(
+        read_line(&mut split).await.unwrap(),
+        LineRead::Line(terminated)
+    );
     let big = vec![b'x'; MAX_FRAME_BYTES + 8];
     let mut reader = tokio::io::BufReader::new(&big[..]);
     assert_eq!(read_line(&mut reader).await.unwrap(), LineRead::Oversized);

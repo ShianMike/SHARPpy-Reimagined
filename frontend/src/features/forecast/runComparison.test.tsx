@@ -7,7 +7,7 @@ import { createQueryClient, mapKeys } from "../../lib/backend/queryOptions";
 import { parseModelCatalog } from "../../lib/contracts/soundings";
 import { useForecastStore } from "../../stores/forecastStore";
 import { useMapStore } from "../../stores/mapStore";
-import { useComparisonFrameLoading } from "./runComparison";
+import { comparisonTargets, useComparisonFrameLoading } from "./runComparison";
 import { resolveForecast } from "./useForecast";
 
 afterEach(() => {
@@ -17,6 +17,20 @@ afterEach(() => {
 });
 
 const time = "2026-10-04T18:00:00Z";
+
+it("uses the ICON-EPS hour schedule for each panel's own run", () => {
+  const template = parseModelCatalog(models).models.find((model) => model.key === "gfs");
+  if (template === undefined) throw new Error("GFS fixture missing");
+  const model = { ...template, key: "icon-eps", cycles: [0, 6, 12, 18],
+    forecastHours: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 120, 123],
+    maxForecastHours: Array.from({ length: 24 }, (_, cycle) => cycle % 12 === 0 ? 180 : 120),
+    suggestedRun: time, recentRuns: [time] };
+  const context = resolveForecast([model], undefined, { modelKey: model.key, runTime: time, forecastHour: 7 });
+  expect(context?.hours).toEqual([0, 6, 12, 120]);
+  expect(context?.hour).toBe(6);
+  const targets = comparisonTargets(model, time, "2026-10-04T21:00:00Z", 2);
+  expect(targets.map((target) => target.scheduled)).toEqual([false, true]);
+});
 
 it.each([
   [mapKeys.reports(time, 21600, "all")],

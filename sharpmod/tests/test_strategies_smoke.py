@@ -25,7 +25,6 @@ def test_core_invariants_hold(snd):
     assert np.all(np.diff(pres) < 0), "pressure must strictly decrease"
     assert np.all(np.diff(hght) > 0), "height must strictly increase"
 
-    # T >= Td at every level where both are present.
     both = ~ma.getmaskarray(snd.tmpc) & ~ma.getmaskarray(snd.dwpc)
     assert np.all(np.asarray(snd.tmpc)[both] >= np.asarray(snd.dwpc)[both])
 

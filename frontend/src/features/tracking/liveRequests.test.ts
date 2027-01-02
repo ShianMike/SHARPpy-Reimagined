@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import radarSite from "@contracts/public/map/radar-site.shrf?url&inline";
+import alerts from "@contracts/public/map/alerts.json";
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BackendClient } from "../../lib/backend/client";
@@ -91,6 +92,34 @@ it.each([
   client.setQueryData(queryKey, "earlier scan", { updatedAt: Date.now() - 1_000 });
   await expect(fetchLiveRequest(client, { queryKey, queryFn })).resolves.toBe("latest scan");
   expect(queryFn).toHaveBeenCalledOnce();
+  client.clear();
+});
+
+it("counts nested alert boundaries against the same budget as radar and keeps the prepared frame", () => {
+  const client = createQueryClient();
+  const older = mapKeys.alerts("2026-10-04T21:00:00Z");
+  const prepared = mapKeys.alerts("2026-10-04T21:01:00Z");
+  const radar = mapKeys.radar(null, "2026-10-04T21:02:00Z");
+  client.setQueryData(older, alerts, { updatedAt: 1 });
+  client.setQueryData(prepared, structuredClone(alerts), { updatedAt: 2 });
+  client.setQueryData(radar, { png: new Blob(["radar"]) }, { updatedAt: 3 });
+  trimLiveCache(client, 64, [prepared]);
+  expect(client.getQueryData(prepared)).toBeDefined();
+  expect(client.getQueryData(older)).toBeUndefined();
+  expect(client.getQueryData(radar)).toBeUndefined();
+  client.clear();
+});
+
+it("charges identical shared boundaries only once across history frames", () => {
+  const client = createQueryClient();
+  const points = alerts.alerts.flatMap((item) => item.polygons.flat()).reduce((n, ring) => n + ring.length, 0);
+  const first = mapKeys.alerts("2026-10-04T21:00:00Z");
+  const second = mapKeys.alerts("2026-10-04T21:01:00Z");
+  client.setQueryData(first, alerts, { updatedAt: 1 });
+  client.setQueryData(second, { ...alerts, validTime: second[1] }, { updatedAt: 2 });
+  trimLiveCache(client, points * 72);
+  expect(client.getQueryData(first)).toBeDefined();
+  expect(client.getQueryData(second)).toBeDefined();
   client.clear();
 });
 

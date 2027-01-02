@@ -36,12 +36,6 @@ def _field_error(code: str, what: str, exc: Exception, retryable: bool) -> Bridg
     return BridgeError(code, f"{what}: {text.splitlines()[0][:200] if text else type(exc).__name__}.", retryable)
 
 
-def _quantize(values: Any) -> tuple[bytes, float, float, float]:
-    """uint16 little-endian cells (value = cell * scale + low), scale, low, high."""
-    import sharpmod_rs
-    return sharpmod_rs.quantize_map_field(values)
-
-
 def _resolve_request(params: dict[str, Any], *, require_interval: bool = True):
     """Validate the same model/product/run selection for fields and contours."""
     p.keys(params, ("product", "run_time", "forecast_hour"), ("model",))
@@ -62,6 +56,11 @@ def _resolve_request(params: dict[str, Any], *, require_interval: bool = True):
     hour = p.integer(params, "forecast_hour", 0, 384)
     if require_interval and hour < product.max_hours:
         raise BridgeError("FIELD_UNAVAILABLE", f"{product.label} starts at F{product.max_hours:03d}.", False)
+    if model in hrrr_products.ENSEMBLE_MODELS:
+        from sharpmod_rs import ensemble_request
+        if (product := ensemble_request(model, product, key, run.hour, hour, require_interval)) is None:
+            raise BridgeError("FIELD_UNAVAILABLE", "This ensemble does not publish this cycle or hour.", False)
+        return model, product, key, run, hour
     if model in hrrr_products.NSSL_MPAS_MODELS:
         from sharpmod_rs import nssl_mpas_cycle_limits
         limit = nssl_mpas_cycle_limits(model)[run.hour]
@@ -186,12 +185,13 @@ def _produce(model, product, grid_key, run, hour, target, stopped):
     what = f"{model_label} {product.label}, {run:%Y-%m-%d %H}Z run, F{hour:03d}"
     cache_key = f"{model}:{grid_key}"
     guidance = product.category == "Guidance"
+    ensemble = model in hrrr_field.ENSEMBLE_MODELS
     refs_zarr = model == "refs" and product.key in {
         "qpf-1h-ptype", "qpf-3h", "qpf-6h", "qpf-24h", "qpf-48h", "snow-1h",
         "sbcape", "mucape", "srh-0-1km", "ehi-0-1km", "ehi-0-3km", "scp", "stp",
         "refc-4h", "refc-24h", "wind-10m-4h", "wind-10m-24h",
     }
-    values = None if guidance else hrrr_field.cached_derived(cache_key, run, hour, FRAME)
+    values = None if guidance or ensemble else hrrr_field.cached_derived(cache_key, run, hour, FRAME)
     source_url = None
     decoded = None
     needs_auxiliary = product.contour is not None or product.wind
@@ -199,7 +199,10 @@ def _produce(model, product, grid_key, run, hour, target, stopped):
     if values is None or needs_auxiliary:
         timeout, _limit = hrrr_field._remote_limits()
         try:
-            if guidance:
+            if ensemble:
+                values, source_url, attribution, decoded = sharpmod_rs.ensemble_map_field(
+                    model, grid_key, run, hour, FRAME, timeout, stopped)
+            elif guidance:
                 values, source_url = sharpmod_rs.grefs_map_field(product.key, run, hour, bounds, timeout, stopped)
             else:
                 if refs_zarr:
@@ -243,9 +246,9 @@ def _produce(model, product, grid_key, run, hour, target, stopped):
             raise _field_error("FIELD_FETCH_FAILED", f"{what} could not be downloaded", exc, True) from None
         except hrrr_field.HrrrFieldError as exc:
             raise _field_error("FIELD_FETCH_FAILED", f"{what} could not be read", exc, False) from None
-        if not guidance:
+        if not guidance and not ensemble:
             hrrr_field.remember_derived(cache_key, run, hour, FRAME, values)
-    data, scale, low, high = _quantize(np.asarray(values, dtype=np.float32))
+    data, scale, low, high = sharpmod_rs.quantize_map_field(np.asarray(values, dtype=np.float32))
     if stopped():
         raise cancellation.Cancelled()
     height, width = values.shape
@@ -266,7 +269,8 @@ def _produce(model, product, grid_key, run, hour, target, stopped):
         "value_min": low,
         "value_max": high,
         "source_url": source_url or hrrr_field.grib_url(run, hour, product.sources[0], model),
-        "attribution": ("NOAA Storm Prediction Center GREFS via NOMADS" if guidance
+        "attribution": (attribution if ensemble
+                        else "NOAA Storm Prediction Center GREFS via NOMADS" if guidance
                         else "NOAA Storm Prediction Center REFS" if refs_zarr
                         else "ECMWF IFS via ECMWF Open Data (CC BY 4.0)" if model in hrrr_field.ECMWF_MODELS
                         else "Deutscher Wetterdienst (DWD) ICON Global" if model == hrrr_field.ICON_MODEL

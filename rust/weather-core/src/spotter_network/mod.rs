@@ -69,21 +69,7 @@ fn is_fresh(updated_at: OffsetDateTime, now: OffsetDateTime) -> bool {
 
 fn sort_and_cap(positions: &mut Vec<Position>) {
     // Preserve feed order on exact matches so the general position stays first.
-    positions.sort_by(|left, right| {
-        right
-            .updated_at
-            .cmp(&left.updated_at)
-            .then_with(|| {
-                left.latitude
-                    .partial_cmp(&right.latitude)
-                    .expect("finite latitude")
-            })
-            .then_with(|| {
-                left.longitude
-                    .partial_cmp(&right.longitude)
-                    .expect("finite longitude")
-            })
-    });
+    positions.sort_by(cmp_positions);
     positions.dedup_by(|duplicate, retained| {
         let same = duplicate.updated_at == retained.updated_at
             && duplicate.latitude == retained.latitude

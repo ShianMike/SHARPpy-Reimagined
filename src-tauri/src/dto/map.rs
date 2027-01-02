@@ -17,7 +17,8 @@ pub use crate::dto::radar::{
     RadarSiteResult,
 };
 
-pub const MAX_PRODUCTS: usize = 128;
+// PEARP publishes over 128 products when upper-air levels are selectable.
+pub const MAX_PRODUCTS: usize = 768;
 pub const MAX_STOPS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,7 +166,7 @@ impl MapCatalog {
             return Err("field bounds or the 24 cycle limits are out of range".into());
         }
         if self.products.is_empty() || self.products.len() > MAX_PRODUCTS {
-            return Err("expected 1 to 128 field products".into());
+            return Err(format!("expected 1 to {MAX_PRODUCTS} field products"));
         }
         for (i, product) in self.products.iter().enumerate() {
             check_text("key", &product.key, 1, 40)?;
@@ -218,7 +219,6 @@ impl MapCatalog {
                 if !colour_ok(&contour.colour)
                     || !contour.interval.is_finite()
                     || contour.interval <= 0.0
-                    || !contour.width.is_finite()
                     || !(0.0..=8.0).contains(&contour.width)
                 {
                     return Err(format!("products[{i}]: contour spec is out of range"));

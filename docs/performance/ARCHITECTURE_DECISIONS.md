@@ -51,9 +51,7 @@ SHRF frames, cancellation, bounded work and failure semantics. No new service is
 justified by the present audit. Software rendering is a fallback and must be
 reported separately from actual integrated-GPU measurement.
 
-The Unreleased changelog may be updated in the primary checkout. Candidate code
-stays isolated; stable main and published v3.1.0 remain unchanged. Publication of
-v3.2.0 requires the user's explicit word after validation.
+The v3.2.0 candidate was validated separately from the published v3.1.0 build.
 
 ## D05 — tune installed PNG encoding before adding a renderer dependency
 

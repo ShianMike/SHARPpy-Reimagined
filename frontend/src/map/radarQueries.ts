@@ -4,8 +4,7 @@ import { BASE_QUERY_OPTIONS, mapKeys, RADAR_HISTORY_STALE_MS } from "../lib/back
 import { useLiveTrackingStore } from "../stores/liveTrackingStore";
 import { panelWeather, useMapStore } from "../stores/mapStore";
 import type { RadarFrame, RadarSiteCatalog, RadarSiteFrame, RadarTilt } from "../types/map";
-import { DEFAULT_CAMERA_CENTER } from "./runtime/camera";
-import { nearestRadarSite } from "./nearestSite";
+import { nearestCameraSite } from "./nearestSite";
 import { panelRadar } from "./panelRadar";
 
 /** Used until the first radar frame states its own update interval. */
@@ -56,8 +55,7 @@ export function usePanelRadar(panel?: number) {
   const sites = useRadarSites(live).data?.sites;
   const nearest = useMapStore((state) => {
     if (!live || (weather.radarScope === "site" && weather.radarSite !== null) || sites === undefined || sites.length === 0) return null;
-    const [lng, lat] = state.cameraSnapshot?.center ?? DEFAULT_CAMERA_CENTER;
-    return nearestRadarSite(sites, lat, lng);
+    return nearestCameraSite(sites, state.cameraSnapshot?.center);
   });
   return panelRadar(weather, nearest, sites);
 }

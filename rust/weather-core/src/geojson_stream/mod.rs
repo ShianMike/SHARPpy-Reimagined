@@ -5,6 +5,50 @@
 //! finite float checks, 128-container recursion limits, `Value`-map last-member-wins
 //! semantics, ring deduplication, coordinate bounds, and post-truncation timestamp scanning.
 
+// A visitor can ignore the wrong JSON shape, but it must still validate every number.
+// Delegate scalars to visit_unit so stateful visitors can mark an invalid collection.
+macro_rules! scalar_fallback {
+    ($value:expr, drain_map: $depth:tt) => {
+        scalar_fallback!($value);
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let child = enter_depth(self.$depth)?;
+            drain_map(&mut map, child)?;
+            self.visit_unit()
+        }
+    };
+    ($value:expr) => {
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+        scalar_fallback!();
+    };
+    () => {
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            self.visit_unit()
+        }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+            self.visit_unit()
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+            self.visit_unit()
+        }
+        fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+            if v.is_finite() {
+                self.visit_unit()
+            } else {
+                Err(E::custom("number out of range"))
+            }
+        }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+            self.visit_unit()
+        }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            self.visit_unit()
+        }
+    };
+}
+pub(crate) use scalar_fallback;
+
 pub(crate) mod geometry;
 pub(crate) mod skip;
 
@@ -109,31 +153,7 @@ impl<'de, P: FeatureProperties<'de>> DeserializeSeed<'de> for OptObjectSeed<P> {
                 let child = enter_depth(self.0)?;
                 P::deserialize_from_map(map, child).map(Some)
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if v.is_finite() {
-                    Ok(None)
-                } else {
-                    Err(E::custom("number out of range"))
-                }
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
+            scalar_fallback!(None);
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let child = enter_depth(self.0)?;
                 drain_seq(&mut seq, child)?;
@@ -235,31 +255,7 @@ where
                 }
                 Ok(())
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(())
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(())
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(())
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if v.is_finite() {
-                    Ok(())
-                } else {
-                    Err(E::custom("number out of range"))
-                }
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(())
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(())
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(())
-            }
+            scalar_fallback!(());
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let child = enter_depth(self.remaining_depth)?;
                 drain_seq(&mut seq, child)
@@ -341,36 +337,7 @@ where
                     geometry_truncated: geometry_truncated || geometry_excluded,
                 }))
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if v.is_finite() {
-                    Ok(None)
-                } else {
-                    Err(E::custom("number out of range"))
-                }
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let child = enter_depth(self.remaining_depth)?;
-                drain_map(&mut map, child)?;
-                Ok(None)
-            }
+            scalar_fallback!(None, drain_map: remaining_depth);
         }
         deserializer.deserialize_any(V {
             remaining_depth: self.remaining_depth,
@@ -447,31 +414,7 @@ where
                 drain_seq(&mut seq, child)?;
                 Ok(CollectionStatus::NotObject)
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(CollectionStatus::NotObject)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(CollectionStatus::NotObject)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(CollectionStatus::NotObject)
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if v.is_finite() {
-                    Ok(CollectionStatus::NotObject)
-                } else {
-                    Err(E::custom("number out of range"))
-                }
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(CollectionStatus::NotObject)
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(CollectionStatus::NotObject)
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(CollectionStatus::NotObject)
-            }
+            scalar_fallback!(CollectionStatus::NotObject);
         }
         deserializer.deserialize_any(V {
             max_shapes: self.max_shapes,

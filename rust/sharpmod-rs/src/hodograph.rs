@@ -1,6 +1,6 @@
 //! Hodograph framing and background styling, shared by both sounding views.
 mod framing;
-mod motion;
+pub(crate) mod motion;
 mod trace;
 
 use pyo3::{

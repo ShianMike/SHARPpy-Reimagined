@@ -75,8 +75,8 @@ describe("SoundingWorkspace", () => {
     await waitFor(() => { expect(transport.calls.some((call) => call.command === "render_sounding_view" && (call.args as { view?: ViewRequest }).view?.timeIndex === 48)).toBe(true); });
     expect(screen.getByTestId("sounding-viewer").getAttribute("aria-description")).toContain("time 49 of 49");
     await userEvent.click(screen.getByRole("tab", { name: "Sources" }));
-    const list = within(screen.getByTestId("open-soundings"));
-    expect(list.getByText("06-27 06Z").getAttribute("datetime")).toBe("2026-06-27T06:00:00Z");
+    const list = within(screen.getByRole("region", { name: "Open Soundings" })).getByTestId("open-soundings");
+    expect(within(list).getByText("06-27 06Z").getAttribute("datetime")).toBe("2026-06-27T06:00:00Z");
   });
 
   it("edits a level, undoes and redoes it, and retains it across navigation", async () => {
@@ -165,7 +165,7 @@ describe("SoundingWorkspace", () => {
   it("opens an observed sounding from the form and shows sharpmod's image", async () => {
     const transport = recordingTransport();
     renderWithBackend(<SoundingWorkspace />, transport);
-    expect(screen.getByText("No sounding open")).toBeTruthy();
+    expect(screen.getByText("No Sounding Open")).toBeTruthy();
     const station = screen.getByRole("textbox", { name: "Station" });
     await userEvent.type(station, "72357");
     await userEvent.click(screen.getByRole("button", { name: "Open sounding" }));
@@ -233,7 +233,7 @@ describe("SoundingWorkspace", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Station" }), "72357");
     await userEvent.click(screen.getByRole("button", { name: "Hide sources" }));
     expect(screen.queryByRole("textbox", { name: "Station" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Show sources" }));
+    await userEvent.click(screen.getByRole("button", { name: "Show Sources" }));
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Station" }).value).toBe("72357");
     const date = screen.getByRole("button", { name: "Date (UTC)" });
     await userEvent.click(date);

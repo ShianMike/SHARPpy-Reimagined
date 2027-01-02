@@ -1,9 +1,12 @@
+import { hasSoundingHour, withoutEnsembleMember } from "../../lib/ensembleSoundings";
 import type { BackendClient } from "../../lib/backend/client";
+import type { UnitPreferences } from "../../lib/displayUnits";
 import type { ForecastModel, ImageMode, RenderChoice, SoundingColorStyle, SoundingSummary } from "../../types/soundings";
+import type { SoundingLayout, SoundingPlot } from "../../types/soundingPlot";
 import type { ViewRequest } from "../../types/soundingView";
 import type { AnimationFrame } from "../animation/encodeAnimation";
 import { useSoundingStore } from "../../stores/soundingStore";
-import { compactUtc, forecastLabel, releaseTime } from "./soundingTime";
+import { compactUtc, cycleForecastHours, forecastLabel, releaseTime } from "./soundingTime";
 import { INITIAL_VIEW } from "./viewHistory";
 
 export const SOUNDING_ANIMATION_FRAME_LIMIT = 12;
@@ -13,7 +16,8 @@ export interface SoundingAnimationProgress { phase: "loading" | "scaling" | "ren
 export interface PreparedSoundings { frames: AnimationFrame[]; width: number; height: number }
 export interface SoundingAnimationOptions {
   summary: SoundingSummary; model: ForecastModel | undefined; selected: readonly SoundingFrameChoice[];
-  choice: RenderChoice; quality: ImageMode; colorStyle: SoundingColorStyle; view: ViewRequest;
+  choice: RenderChoice; quality: ImageMode; colorStyle: SoundingColorStyle; view: ViewRequest; layout?: SoundingLayout;
+  temperature: UnitPreferences["temperature"];
 }
 
 /** Resolve against the unfiltered backend catalog, whose keys identify native model summaries. */
@@ -21,7 +25,8 @@ export function resolveSoundingAnimationModel(summary: SoundingSummary, models: 
   if (summary.kind !== "model") return undefined;
   const provider = summary.provider?.toLowerCase();
   const legacyModel = summary.model?.toLowerCase();
-  return models.find((model) => model.key.toLowerCase() === provider)
+  const base = provider === undefined ? undefined : withoutEnsembleMember(provider);
+  return models.find((model) => model.key.toLowerCase() === base)
     ?? models.find((model) => model.key.toLowerCase() === legacyModel)
     ?? models.find((model) => model.label.toLowerCase() === legacyModel);
 }
@@ -35,8 +40,10 @@ function animationSource(summary: SoundingSummary, model: ForecastModel | undefi
     const limit = model.maxForecastHours[cycle];
     // An opened sounding may be from an archive outside the catalog's recent runs.
     if (limit === undefined || !model.cycles.includes(cycle) || releaseTime(runTime.slice(0, 10), cycle) !== runTime) return undefined;
-    const choices = model.forecastHours.filter((hour) => hour <= limit).map((value) => ({ value, label: forecastLabel(value) }));
-    return { choices, point: { model, runTime, latitude, longitude } };
+    const choices = cycleForecastHours(model, cycle).filter((hour) => hour <= limit && hasSoundingHour(model.key, hour))
+      .map((value) => ({ value, label: forecastLabel(value) }));
+    const key = summary.provider !== null && withoutEnsembleMember(summary.provider) === model.key ? summary.provider : model.key;
+    return { choices, point: { model, key, runTime, latitude, longitude } };
   }
   const choices = summary.timeCount < 2 ? [] : Array.from({ length: summary.timeCount }, (_, value) => {
     const time = summary.times?.[value];
@@ -74,7 +81,7 @@ export async function prepareSoundingAnimation(options: SoundingAnimationOptions
   }
   const { point } = animation;
   const frameView = viewForSoundingAnimation(options.view);
-  const loaded: { summary: SoundingSummary; view: ViewRequest; label: string }[] = [];
+  const loaded: { summary: SoundingSummary; view: ViewRequest; label: string; plot?: SoundingPlot }[] = [];
   const report = (phase: SoundingAnimationProgress["phase"], done: number): void => { progress({ phase, done, total: options.selected.length }); };
   report("loading", 0);
   const open = useSoundingStore.getState().open;
@@ -88,13 +95,13 @@ export async function prepareSoundingAnimation(options: SoundingAnimationOptions
     signal.throwIfAborted();
     let source = summary;
     if (point !== undefined && item.value !== summary.forecastHour) {
-      const { model, runTime, latitude, longitude } = point;
+      const { model, key, runTime, latitude, longitude } = point;
       const sameFrame = open.filter((entry) => entry.kind === "model" && entry.box === undefined && entry.runTime === runTime
         && entry.forecastHour === item.value && entry.latitude === latitude && entry.longitude === longitude);
-      source = sameFrame.find((entry) => entry.provider?.toLowerCase() === model.key.toLowerCase())
+      source = sameFrame.find((entry) => entry.provider?.toLowerCase() === key.toLowerCase())
         // A saved label can identify a legacy profile only when it lacks a canonical provider key.
-        ?? sameFrame.find((entry) => entry.provider === null && resolveSoundingAnimationModel(entry, [model]) !== undefined)
-        ?? await client.openSounding({ kind: "model", model: model.key, runTime, forecastHour: item.value,
+        ?? sameFrame.find((entry) => key === model.key && entry.provider === null && resolveSoundingAnimationModel(entry, [model]) !== undefined)
+        ?? await client.openSounding({ kind: "model", model: key, runTime, forecastHour: item.value,
           latitude, longitude, location: summary.location }, crypto.randomUUID().replaceAll("-", ""), signal);
     }
     signal.throwIfAborted();
@@ -106,11 +113,20 @@ export async function prepareSoundingAnimation(options: SoundingAnimationOptions
     report("loading", index + 1);
   }
   // Inspect the complete selection before choosing the common display range.
+  const beta = options.layout === "beta" ? await import("./beta/render") : null;
   let largest = 0;
+  let reserveOmega = false;
   report("scaling", 0);
   for (const [index, item] of loaded.entries()) {
     signal.throwIfAborted();
-    const wind = await client.measureSoundingViewWind(item.summary.soundingId, options.choice, item.view, options.colorStyle, signal);
+    let wind: number;
+    if (beta) {
+      item.plot = await client.getSoundingPlot(item.summary.soundingId, item.view, signal);
+      reserveOmega ||= beta.hasOmega(item.plot);
+      wind = beta.windGeometry(item.plot, { ...item.view.hodograph, frame: "origin" }, item.view.mode === "winter").extent;
+    } else {
+      wind = await client.measureSoundingViewWind(item.summary.soundingId, options.choice, item.view, options.colorStyle, signal);
+    }
     signal.throwIfAborted();
     largest = Math.max(largest, wind);
     report("scaling", index + 1);
@@ -119,11 +135,17 @@ export async function prepareSoundingAnimation(options: SoundingAnimationOptions
   const radius = Math.max(40, Math.min(500, Math.ceil((largest + 15) / 20) * 20));
   const frames: AnimationFrame[] = [];
   let bytes = 0, width = 0, height = 0;
+  const axes = beta && frameView.mode !== "winter"
+    ? beta.profileAxes(loaded.flatMap(item => item.plot ?? []), frameView.hodograph?.vectors === "left" ? 2 : 1)
+    : undefined;
   report("rendering", 0);
   for (const [index, item] of loaded.entries()) {
     signal.throwIfAborted();
-    const view = await client.renderSoundingView(item.summary.soundingId, options.choice, options.quality,
-      { ...item.view, animationRange: radius }, options.colorStyle, signal);
+    const request = { ...item.view, animationRange: radius };
+    const view = beta && item.plot
+      ? await beta.renderBeta(item.plot, { summary: item.summary, view: request, style: options.colorStyle,
+        choice: options.choice, quality: options.quality, temperature: options.temperature, reserveOmega, ...(axes && { axes }) }, signal)
+      : await client.renderSoundingView(item.summary.soundingId, options.choice, options.quality, request, options.colorStyle, signal);
     signal.throwIfAborted();
     if (index > 0 && (view.width !== width || view.height !== height)) throw new Error("Sounding frame dimensions changed. Try one image quality for the entire selection.");
     width = view.width; height = view.height; bytes += view.image.size;

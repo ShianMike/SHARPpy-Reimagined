@@ -1,16 +1,19 @@
 // Forecast-model sounding: a model, a recent or archived run, a forecast hour,
 // and a point given by latitude and signed longitude.
 import { useId, useState, type ReactNode, type SyntheticEvent } from "react";
+import { ensembleProfileNote, hasSoundingHour, memberOptions, withoutEnsembleMember } from "../../lib/ensembleSoundings";
 import { Action } from "../../ui/Controls";
 import { Notice } from "../../components/Notice";
 import { useSoundingStore } from "../../stores/soundingStore";
 import type { ForecastModel } from "../../types/soundings";
 import { SoundingErrorNotice } from "./SoundingErrorNotice";
-import { isNamArchive, modelRegion, NAM_ARCHIVE_NOTICE, useModelCatalog, useOpenSounding } from "./soundingQueries";
-import { addHours, forecastLabel, resolveModelRun } from "./soundingTime";
-import { SourceSelect } from "./SourceFields";
+import { modelDisplay } from "./modelDisplay";
+import { isNamArchive, modelCategory, NAM_ARCHIVE_NOTICE, useModelCatalog, useOpenSounding } from "./soundingQueries";
+import { addHours, cycleForecastHours, forecastLabel, resolveModelRun } from "./soundingTime";
+import { CoordinateField, SourceSelect } from "./SourceFields";
 import { ModelRunFields } from "./ModelRunFields";
 import { DownloadStatus } from "./DownloadStatus";
+import { LoadingStatus } from "../../ui/LoadingStatus";
 import styles from "./Sounding.module.css";
 
 export function parseCoordinate(text: string, limit: number): number | null {
@@ -33,16 +36,24 @@ function ModelFields({ models }: { models: readonly ForecastModel[] }): ReactNod
     setModel(patch);
   };
 
-  const model = models.find((item) => item.key === inputs.modelKey) ?? models[0];
+  const baseKey = inputs.modelKey === null ? null : withoutEnsembleMember(inputs.modelKey);
+  const model = models.find((item) => item.key === baseKey) ?? models[0];
   if (model === undefined) {
     return <p className={styles.empty}>The backend lists no forecast models.</p>;
   }
-  const run = resolveModelRun(model, inputs.modelKey === null || inputs.modelKey === model.key ? inputs.runTime : null);
-  const hours = model.forecastHours.filter((item) => item <= (model.maxForecastHours[new Date(run).getUTCHours()] ?? Infinity));
+  const members = memberOptions(model);
+  const sourceKey = inputs.modelKey === "gefs" ? "gefs-member-00" : inputs.modelKey;
+  const selected = members.find((option) => option.value === sourceKey);
+  const pending = request === null ? undefined : models.find((item) => item.key === withoutEnsembleMember(request.model));
+  const pendingMember = pending === undefined ? undefined : memberOptions(pending).find((item) => item.value === request?.model);
+  const run = resolveModelRun(model, baseKey === null || baseKey === model.key ? inputs.runTime : null);
+  const cycle = new Date(run).getUTCHours();
+  const hours = cycleForecastHours(model, cycle).filter((item) => item <= (model.maxForecastHours[cycle] ?? Infinity));
   const hour =
     inputs.forecastHour !== null && hours.includes(inputs.forecastHour)
       ? inputs.forecastHour
       : hours.includes(model.defaultForecastHour) ? model.defaultForecastHour : hours[0] ?? 0;
+  const profileNote = ensembleProfileNote(model.key, cycle, hour);
   const latitude = parseCoordinate(inputs.latitude, 90);
   const longitude = parseCoordinate(inputs.longitude, 180);
   const latInvalid = latitude === null && (touched.lat || inputs.latitude.trim() !== "");
@@ -52,13 +63,14 @@ function ModelFields({ models }: { models: readonly ForecastModel[] }): ReactNod
   const longitudeWest = longitude === null ? inputs.longitude.trimStart().startsWith("-") : longitude < 0;
   const outside = latitude !== null && longitude !== null && (latitude < bounds.south || latitude > bounds.north ||
     (bounds.west <= bounds.east ? longitude < bounds.west || longitude > bounds.east : longitude < bounds.west && longitude > bounds.east));
-  const valid = latitude !== null && longitude !== null && !outside && hours.includes(hour);
+  const valid = latitude !== null && longitude !== null && !outside && hours.includes(hour)
+    && hasSoundingHour(model.key, hour) && (members.length === 0 || selected !== undefined);
   const submit = (event?: SyntheticEvent): void => {
     event?.preventDefault();
     if (valid && !open.isPending) {
       open.mutate({
         kind: "model",
-        model: model.key,
+        model: selected?.value ?? model.key,
         runTime: run,
         forecastHour: hour,
         latitude,
@@ -71,54 +83,34 @@ function ModelFields({ models }: { models: readonly ForecastModel[] }): ReactNod
   return (
     <form className={styles.form} onSubmit={submit} aria-label="Model sounding">
       <div className={styles.settings}>
-        <SourceSelect label="Model" inlineLabel="Model" value={model.key} popup="list" searchLabel="Search models"
-          options={models.map((item) => ({
-            value: item.key,
-            label: item.label,
-            group: modelRegion(item),
-            detail: `${isNamArchive(item.key) ? "Archive · " : ""}${item.domain}${item.gridSpacingKm === null ? "" : ` · ${String(item.gridSpacingKm)} km`}`,
-          }))} onChange={(modelKey) => { edit({ modelKey, runTime: null, forecastHour: null }); }} />
+        <SourceSelect label="Model" inlineLabel="Model" value={model.key} popup="models" searchLabel="Search models"
+          options={models.map((item) => {
+            const display = modelDisplay(item);
+            const archived = isNamArchive(item.key);
+            return {
+              value: item.key, label: item.label, shortLabel: display.name,
+              group: modelCategory(item), region: item.domain, grid: display.grid, archived,
+              detail: `${archived ? "Archive · " : ""}${display.detail}`,
+            };
+          })} onChange={(modelKey) => { edit({ modelKey, runTime: null, forecastHour: null }); }} />
         {isNamArchive(model.key) ? <p className={styles.hint}>{NAM_ARCHIVE_NOTICE}</p> : null}
-        <ModelRunFields model={model} run={run} onChange={(runTime) => { edit({ modelKey: model.key, runTime }); }} />
-        <SourceSelect label="Forecast" inlineLabel="Forecast" value={hour} popup="grid" options={hours.map((item) => ({ value: item, label: forecastLabel(item), group: `Valid ${addHours(run, item).slice(0, 10)} · UTC`, detail: `${addHours(run, item).slice(11, 13)}Z` }))} onChange={(forecastHour) => { edit({ forecastHour }); }} />
+        {members.length > 0 ? <SourceSelect label="Ensemble member" inlineLabel="Member" popup="members"
+          value={selected?.value ?? ""} placeholder="Choose member" options={members}
+          onChange={(modelKey) => { edit({ modelKey }); }} /> : null}
+        {profileNote !== null ? <p className={styles.hint}>{profileNote}</p> : null}
+        <ModelRunFields model={model} run={run} onChange={(runTime) => { edit({ modelKey: selected?.value ?? model.key, runTime }); }} />
+        <SourceSelect label="Forecast" inlineLabel="Forecast" value={hour} popup="forecast" options={hours.map((item) => ({ value: item, label: forecastLabel(item), group: `Valid ${addHours(run, item).slice(0, 10)} · UTC`, detail: `${addHours(run, item).slice(11, 13)}Z` }))} onChange={(forecastHour) => { edit({ forecastHour }); }} />
+        {!hasSoundingHour(model.key, hour) ? <p className={styles.hint} role="status">Pressure levels start at F001. Choose a later hour.</p> : null}
       </div>
       <div className={styles.pair}>
-        <label className={styles.field} htmlFor={ids.lat}>
-          <span className={styles.coordinateLabel}>Latitude<small>{latitudeSouth ? "°S" : "°N"}</small></span>
-          <input
-            id={ids.lat}
-            className={styles.input}
-            inputMode="decimal"
-            aria-label="Latitude"
-            aria-required="true"
-            aria-invalid={latInvalid}
-            aria-describedby={latInvalid ? `${ids.lat}-error` : undefined}
-            placeholder="35.2"
-            value={inputs.latitude}
-            onChange={(event) => {
-              edit({ latitude: event.target.value });
-            }}
-            onBlur={() => { setTouched((state) => ({ ...state, lat: true })); }}
-          />
-        </label>
-        <label className={styles.field} htmlFor={ids.lon}>
-          <span className={styles.coordinateLabel}>Longitude<small>{longitudeWest ? "°W" : "°E"}</small></span>
-          <input
-            id={ids.lon}
-            className={styles.input}
-            inputMode="decimal"
-            aria-label="Longitude"
-            aria-required="true"
-            aria-invalid={lonInvalid}
-            aria-describedby={lonInvalid ? `${ids.lon}-error` : undefined}
-            placeholder="-97.4"
-            value={inputs.longitude}
-            onChange={(event) => {
-              edit({ longitude: event.target.value });
-            }}
-            onBlur={() => { setTouched((state) => ({ ...state, lon: true })); }}
-          />
-        </label>
+        <CoordinateField id={ids.lat} name="Latitude" required invalid={latInvalid}
+          label={<span className={styles.coordinateLabel}>Latitude<small>{latitudeSouth ? "°S" : "°N"}</small></span>}
+          placeholder="35.2" value={inputs.latitude} onChange={(value) => { edit({ latitude: value }); }}
+          onBlur={() => { setTouched((state) => ({ ...state, lat: true })); }} />
+        <CoordinateField id={ids.lon} name="Longitude" required invalid={lonInvalid}
+          label={<span className={styles.coordinateLabel}>Longitude<small>{longitudeWest ? "°W" : "°E"}</small></span>}
+          placeholder="-97.4" value={inputs.longitude} onChange={(value) => { edit({ longitude: value }); }}
+          onBlur={() => { setTouched((state) => ({ ...state, lon: true })); }} />
       </div>
       {!latInvalid && !lonInvalid ? null : <Notice tone="danger" title="Check coordinates" detail="Enter decimal degrees." role="alert">
         <dl className={styles.coordinateRanges}>
@@ -141,7 +133,7 @@ function ModelFields({ models }: { models: readonly ForecastModel[] }): ReactNod
         </Action>
         {open.isPending ? <Action onClick={open.cancel}>Cancel request</Action> : null}
         {request !== null ? <DownloadStatus
-          label={`${models.find((item) => item.key === request.model)?.label ?? model.label} ${forecastLabel(request.forecastHour)}`}
+          label={[pending?.label ?? model.label, pendingMember?.label, forecastLabel(request.forecastHour)].filter(Boolean).join(" ")}
           progress={open.progress}
         /> : null}
       </div>
@@ -177,7 +169,7 @@ export function ModelForm(): ReactNode {
     );
   }
   if (catalog.data === undefined) {
-    return <p className={styles.empty}>Loading the forecast models</p>;
+    return <LoadingStatus>Loading the forecast models</LoadingStatus>;
   }
   return <ModelFields models={catalog.data.models.filter((model) => model.soundingsAvailable)} />;
 }

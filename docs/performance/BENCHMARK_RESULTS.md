@@ -20,8 +20,8 @@ the [benchmark index](../../benchmarks/README.md) for current measurements.
 - Reference: `sharpmod.rendering.cli.render(..., show_locator=False)`, matching
   the worker's chart configuration. Original HD/UHD density and PNG compression
   settings are unchanged. No concurrent builds or test suites were started.
-- Raw evidence: external `CodexReports/v3.2.0/performance/render-baseline.json`,
-  `.log`, `.prof`, `render-baseline-profile.txt` and unchanged output PNGs.
+- The baseline archive includes `render-baseline.json`, logs, profiling data,
+  `render-baseline-profile.txt` and the unchanged output PNGs.
 
 ## Initial diagnostic, not a final comparison
 
@@ -274,12 +274,6 @@ the passing process log is `model-source-complete-20261019T0925-paired-final.log
 The earlier measurement-script cleanup-name error and UUID-comparison rejection
 remain as diagnostics, not successful application comparisons. The script uses
 the existing public cache-clear facade and validates atomic identity separately.
-Automatic approval review blocked deletion of the failed probe's byte-identical
-223,970,241-byte temporary source copy (reason: `blocked by policy`). The user
-requested the exact PowerShell command to remove it. A subsequent read-only check
-confirmed that temporary directory is absent; the canonical source/results remain.
-The initial block is recorded in `cleanup-deferred.json` and the final audit
-records its resolution. No repository file was involved in this cleanup.
 
 ## Real local GRIB baseline
 

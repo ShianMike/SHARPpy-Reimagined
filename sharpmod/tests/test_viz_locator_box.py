@@ -242,27 +242,20 @@ def test_unusable_bounds_do_not_break_the_locator(qt_app):
 
 def _marker_calls(widget):
     """Count the crosshair primitives ``draw_hodo_locator`` asks for."""
-    from qtpy.QtGui import QPainter
 
-    seen = {"ellipse": 0, "line": 0}
+    seen = {"ellipse": 0}
     real_ellipse = QPainter.drawEllipse
-    real_line = QPainter.drawLine
 
     def count_ellipse(self, *args, **kwargs):
         seen["ellipse"] += 1
         return real_ellipse(self, *args, **kwargs)
 
-    def count_line(self, *args, **kwargs):
-        seen["line"] += 1
-        return real_line(self, *args, **kwargs)
 
     QPainter.drawEllipse = count_ellipse
-    QPainter.drawLine = count_line
     try:
         assert hodo_locator.draw_hodo_locator(widget) is True
     finally:
         QPainter.drawEllipse = real_ellipse
-        QPainter.drawLine = real_line
     return seen
 
 

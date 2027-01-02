@@ -15,47 +15,44 @@ def _install_skewt_mixratio_mask():
     Size the text rectangles from the active font so each label stays centered
     at the end of its mixing-ratio line.
     """
-    try:
-        import sharppy.viz.skew as _skew
-        _cls = _skew.backgroundSkewT
-        if getattr(_cls, "_sharpmod_mixr_mask", False):
-            return
-        _tab = _skew.tab
-        _QtGui = _skew.QtGui
-        _QtCore = _skew.QtCore
-        _orig = _cls.draw_mixing_ratios
+    import sharppy.viz.skew as _skew
+    _cls = _skew.backgroundSkewT
+    if getattr(_cls, "_sharpmod_mixr_mask", False):
+        return
+    _tab = _skew.tab
+    _QtGui = _skew.QtGui
+    _QtCore = _skew.QtCore
+    _orig = _cls.draw_mixing_ratios
 
-        def draw_mixing_ratios(self, w, pmin, qp):
-            try:
-                qp.setClipping(True)
-                t = _tab.thermo.temp_at_mixrat(w, self.pmax)
-                x1 = self.originx + self.tmpc_to_pix(t, self.pmax) / self.scale
-                y1 = self.originy + self.pres_to_pix(self.pmax) / self.scale
-                t = _tab.thermo.temp_at_mixrat(w, pmin)
-                x2 = self.originx + self.tmpc_to_pix(t, pmin) / self.scale
-                y2 = self.originy + self.pres_to_pix(pmin) / self.scale
-                label = _tab.utils.INT2STR(w)
-                qp.setFont(self.in_plot_font)
-                fm = _QtGui.QFontMetrics(self.in_plot_font)
-                tw = fm.horizontalAdvance(label)
-                th = fm.height()
-                pad = 1
-                rectF = _QtCore.QRectF(
-                    x2 - tw / 2.0 - pad, y2 - th - pad,
-                    tw + 2 * pad, th + 2 * pad)
-                pen = _QtGui.QPen(self.mixr_color, 1, _QtCore.Qt.SolidLine)
-                qp.setPen(pen)
-                qp.drawLine(int(x1), int(y1), int(x2), int(y2))
-                qp.drawText(rectF,
-                            _QtCore.Qt.AlignBottom | _QtCore.Qt.AlignCenter,
-                            label)
-            except Exception:
-                _orig(self, w, pmin, _render_api._RectSuppressingPainter(qp))
+    def draw_mixing_ratios(self, w, pmin, qp):
+        try:
+            qp.setClipping(True)
+            t = _tab.thermo.temp_at_mixrat(w, self.pmax)
+            x1 = self.originx + self.tmpc_to_pix(t, self.pmax) / self.scale
+            y1 = self.originy + self.pres_to_pix(self.pmax) / self.scale
+            t = _tab.thermo.temp_at_mixrat(w, pmin)
+            x2 = self.originx + self.tmpc_to_pix(t, pmin) / self.scale
+            y2 = self.originy + self.pres_to_pix(pmin) / self.scale
+            label = _tab.utils.INT2STR(w)
+            qp.setFont(self.in_plot_font)
+            fm = _QtGui.QFontMetrics(self.in_plot_font)
+            tw = fm.horizontalAdvance(label)
+            th = fm.height()
+            pad = 1
+            rectF = _QtCore.QRectF(
+                x2 - tw / 2.0 - pad, y2 - th - pad,
+                tw + 2 * pad, th + 2 * pad)
+            pen = _QtGui.QPen(self.mixr_color, 1, _QtCore.Qt.SolidLine)
+            qp.setPen(pen)
+            qp.drawLine(int(x1), int(y1), int(x2), int(y2))
+            qp.drawText(rectF,
+                        _QtCore.Qt.AlignBottom | _QtCore.Qt.AlignCenter,
+                        label)
+        except Exception:
+            _orig(self, w, pmin, _render_api._RectSuppressingPainter(qp))
 
-        _cls.draw_mixing_ratios = draw_mixing_ratios
-        _cls._sharpmod_mixr_mask = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    _cls.draw_mixing_ratios = draw_mixing_ratios
+    _cls._sharpmod_mixr_mask = True
 
 
 def _install_skewt_sfc_label_mask():
@@ -73,203 +70,200 @@ def _install_skewt_sfc_label_mask():
     Idempotent + guarded (per-call fallback).
     """
     cap = _render_api.SFC_LABEL_MAX_PT
-    try:
-        import sharppy.viz.skew as _skew
-        _cls = _skew.plotSkewT
-        if getattr(_cls, "_sharpmod_sfc_mask", False):
-            return
-        from sharpmod_rs import set_skewt_trace_opacity
+    import sharppy.viz.skew as _skew
+    _cls = _skew.plotSkewT
+    if getattr(_cls, "_sharpmod_sfc_mask", False):
+        return
+    from sharpmod_rs import set_skewt_trace_opacity
 
-        _tab = _skew.tab
-        _QtGui = _skew.QtGui
-        _QtCore = _skew.QtCore
-        _np = _skew.np
-        _QPainterPath = _skew.QPainterPath
-        _orig = _cls.drawTrace
-        _orig_plot_data = _cls.plotData
+    _tab = _skew.tab
+    _QtGui = _skew.QtGui
+    _QtCore = _skew.QtCore
+    _np = _skew.np
+    _QPainterPath = _skew.QPainterPath
+    _orig = _cls.drawTrace
+    _orig_plot_data = _cls.plotData
 
-        def _paint_surface_label(qp, entry, rect):
-            qp.setFont(entry["font"])
-            qp.setPen(_QtGui.QPen(
-                entry["background"], 0, _QtCore.Qt.SolidLine))
-            qp.setBrush(_QtGui.QBrush(
-                entry["background"], _QtCore.Qt.SolidPattern))
-            qp.drawRect(rect)
-            qp.setPen(_QtGui.QPen(
-                entry["color"], 3, _QtCore.Qt.SolidLine))
-            qp.drawText(rect, _QtCore.Qt.AlignCenter, entry["text"])
+    def _paint_surface_label(qp, entry, rect):
+        qp.setFont(entry["font"])
+        qp.setPen(_QtGui.QPen(
+            entry["background"], 0, _QtCore.Qt.SolidLine))
+        qp.setBrush(_QtGui.QBrush(
+            entry["background"], _QtCore.Qt.SolidPattern))
+        qp.drawRect(rect)
+        qp.setPen(_QtGui.QPen(
+            entry["color"], 3, _QtCore.Qt.SolidLine))
+        qp.drawText(rect, _QtCore.Qt.AlignCenter, entry["text"])
 
-        def drawTrace(self, data, color, qp, width=3,
-                      style=_QtCore.Qt.SolidLine, p=None, stdev=None,
-                      label=True):
-            try:
-                source_data = data
-                qp.setClipping(True)
-                pen = _QtGui.QPen(_QtGui.QColor(color), width, style)
-                qp.setPen(pen)
-                qp.setBrush(_QtGui.QBrush(_QtCore.Qt.NoBrush))
+    def drawTrace(self, data, color, qp, width=3,
+                  style=_QtCore.Qt.SolidLine, p=None, stdev=None,
+                  label=True):
+        try:
+            source_data = data
+            qp.setClipping(True)
+            pen = _QtGui.QPen(_QtGui.QColor(color), width, style)
+            qp.setPen(pen)
+            qp.setBrush(_QtGui.QBrush(_QtCore.Qt.NoBrush))
 
-                mask1 = data.mask
-                if p is not None:
-                    mask2 = p.mask
-                    pres = p
-                else:
-                    mask2 = self.pres.mask
-                    pres = self.pres
-                mask = _np.maximum(mask1, mask2)
-                data = data[~mask]
-                pres = pres[~mask]
+            mask1 = data.mask
+            if p is not None:
+                mask2 = p.mask
+                pres = p
+            else:
+                mask2 = self.pres.mask
+                pres = self.pres
+            mask = _np.maximum(mask1, mask2)
+            data = data[~mask]
+            pres = pres[~mask]
+            if stdev is not None:
+                stdev = stdev[~mask]
+
+            path = _QPainterPath()
+            x = self.originx + self.tmpc_to_pix(data, pres) / self.scale
+            y = self.originy + self.pres_to_pix(pres) / self.scale
+            path.moveTo(x[0], y[0])
+            for i in range(1, x.shape[0]):
+                path.lineTo(x[i], y[i])
                 if stdev is not None:
-                    stdev = stdev[~mask]
+                    self.drawSTDEV(pres[i], data[i], stdev[i], color, qp)
+            set_skewt_trace_opacity(self, source_data, p, qp)
+            qp.drawPath(path)
 
-                path = _QPainterPath()
-                x = self.originx + self.tmpc_to_pix(data, pres) / self.scale
-                y = self.originy + self.pres_to_pix(pres) / self.scale
-                path.moveTo(x[0], y[0])
-                for i in range(1, x.shape[0]):
-                    path.lineTo(x[i], y[i])
-                    if stdev is not None:
-                        self.drawSTDEV(pres[i], data[i], stdev[i], color, qp)
-                set_skewt_trace_opacity(self, source_data, p, qp)
-                qp.drawPath(path)
-
-                if label is True:
-                    qp.setClipping(False)
-                    if self.sfc_units == 'Celsius':
-                        lbl_val = data[0]
-                    else:
-                        lbl_val = _tab.thermo.ctof(data[0])
-                    lbl_str = _tab.utils.INT2STR(lbl_val)
-                    # The three surface values (temp / dewpoint / wet-bulb) sit
-                    # close together; at the tall bundled font (~15 pt) their
-                    # masks overlap and a later label erases its neighbor. Cap
-                    # the point size so all three fit side-by-side.
-                    tf = _QtGui.QFont(self.environment_trace_font)
-                    if cap > 0 and tf.pointSize() > cap:
-                        tf.setPointSize(cap)
-                    qp.setFont(tf)
-                    fm = _QtGui.QFontMetrics(tf)
-                    tw = fm.horizontalAdvance(lbl_str)
-                    th = fm.height()
-                    pad_x = 1
-                    pad_y = 1
-                    rect = _skewt_surface_label_rect(
-                        self, _QtCore, x[0], y[0],
-                        tw + 2 * pad_x, th + 2 * pad_y)
-                    entry = {
-                        "center_x": float(x[0]),
-                        "line_y": float(y[0]),
-                        "width": float(rect.width()),
-                        "height": float(rect.height()),
-                        "text": lbl_str,
-                        "font": _QtGui.QFont(tf),
-                        "color": _QtGui.QColor(color),
-                        "background": _QtGui.QColor(self.bg_color),
-                    }
-                    primary_sources = (
-                        ("wetbulb", getattr(self, "wetbulb", None)),
-                        ("temperature", getattr(self, "tmpc", None)),
-                        ("dewpoint", getattr(self, "dwpc", None)),
+            if label is True:
+                qp.setClipping(False)
+                if self.sfc_units == 'Celsius':
+                    lbl_val = data[0]
+                else:
+                    lbl_val = _tab.thermo.ctof(data[0])
+                lbl_str = _tab.utils.INT2STR(lbl_val)
+                # The three surface values (temp / dewpoint / wet-bulb) sit
+                # close together; at the tall bundled font (~15 pt) their
+                # masks overlap and a later label erases its neighbor. Cap
+                # the point size so all three fit side-by-side.
+                tf = _QtGui.QFont(self.environment_trace_font)
+                if cap > 0 and tf.pointSize() > cap:
+                    tf.setPointSize(cap)
+                qp.setFont(tf)
+                fm = _QtGui.QFontMetrics(tf)
+                tw = fm.horizontalAdvance(lbl_str)
+                th = fm.height()
+                pad_x = 1
+                pad_y = 1
+                rect = _skewt_surface_label_rect(
+                    self, _QtCore, x[0], y[0],
+                    tw + 2 * pad_x, th + 2 * pad_y)
+                entry = {
+                    "center_x": float(x[0]),
+                    "line_y": float(y[0]),
+                    "width": float(rect.width()),
+                    "height": float(rect.height()),
+                    "text": lbl_str,
+                    "font": _QtGui.QFont(tf),
+                    "color": _QtGui.QColor(color),
+                    "background": _QtGui.QColor(self.bg_color),
+                }
+                primary_sources = (
+                    ("wetbulb", getattr(self, "wetbulb", None)),
+                    ("temperature", getattr(self, "tmpc", None)),
+                    ("dewpoint", getattr(self, "dwpc", None)),
+                )
+                collect = bool(getattr(
+                    self, "_sharpmod_collect_sfc_labels", False))
+                primary_key = next((
+                    key for key, candidate in primary_sources
+                    if candidate is not None
+                    and source_data is candidate
+                ), None)
+                if collect:
+                    if primary_key is not None:
+                        entry["primary_key"] = primary_key
+                    # The focused profile is also present in SHARPpy's
+                    # ensemble/background pass, and other highlighted
+                    # collections are repeated by SHARPpy too. Deduplicate
+                    # by the source array identity while keeping the last
+                    # occurrence, whose color/width reflects the final
+                    # primary or highlighted-profile draw pass.
+                    _upsert_skewt_surface_label(
+                        self._sharpmod_sfc_label_queue,
+                        ("source", id(source_data)),
+                        entry,
                     )
-                    collect = bool(getattr(
-                        self, "_sharpmod_collect_sfc_labels", False))
-                    primary_key = next((
-                        key for key, candidate in primary_sources
-                        if candidate is not None
-                        and source_data is candidate
-                    ), None)
-                    if collect:
-                        if primary_key is not None:
-                            entry["primary_key"] = primary_key
-                        # The focused profile is also present in SHARPpy's
-                        # ensemble/background pass, and other highlighted
-                        # collections are repeated by SHARPpy too. Deduplicate
-                        # by the source array identity while keeping the last
-                        # occurrence, whose color/width reflects the final
-                        # primary or highlighted-profile draw pass.
-                        _upsert_skewt_surface_label(
-                            self._sharpmod_sfc_label_queue,
-                            ("source", id(source_data)),
-                            entry,
-                        )
-                    else:
-                        _paint_surface_label(qp, entry, rect)
-                    qp.setClipping(True)
-            except Exception:
-                _orig(self, data, color, qp, width=width, style=style, p=p,
-                      stdev=stdev, label=label)
-
-        _missing = object()
-
-        def plotData(self):
-            previous_collect = getattr(
-                self, "_sharpmod_collect_sfc_labels", _missing)
-            previous_queue = getattr(
-                self, "_sharpmod_sfc_label_queue", _missing)
-            self._sharpmod_collect_sfc_labels = True
-            self._sharpmod_sfc_label_queue = []
-            try:
-                result = _orig_plot_data(self)
-                queued = list(self._sharpmod_sfc_label_queue)
-            finally:
-                if previous_collect is _missing:
-                    try:
-                        del self._sharpmod_collect_sfc_labels
-                    except AttributeError:
-                        pass
                 else:
-                    self._sharpmod_collect_sfc_labels = previous_collect
-                if previous_queue is _missing:
-                    try:
-                        del self._sharpmod_sfc_label_queue
-                    except AttributeError:
-                        pass
-                else:
-                    self._sharpmod_sfc_label_queue = previous_queue
+                    _paint_surface_label(qp, entry, rect)
+                qp.setClipping(True)
+        except Exception:
+            _orig(self, data, color, qp, width=width, style=style, p=p,
+                  stdev=stdev, label=label)
 
-            if not queued:
-                return result
+    _missing = object()
 
-            rects = _layout_skewt_surface_labels(
-                self, _QtCore, queued, gap=4)
-            painter = _QtGui.QPainter()
-            try:
-                if not painter.begin(self.plotBitMap):
-                    return result
-                painter.setClipping(False)
-                painter.setRenderHint(
-                    _QtGui.QPainter.Antialiasing, True)
-                painter.setRenderHint(
-                    _QtGui.QPainter.TextAntialiasing, True)
+    def plotData(self):
+        previous_collect = getattr(
+            self, "_sharpmod_collect_sfc_labels", _missing)
+        previous_queue = getattr(
+            self, "_sharpmod_sfc_label_queue", _missing)
+        self._sharpmod_collect_sfc_labels = True
+        self._sharpmod_sfc_label_queue = []
+        try:
+            result = _orig_plot_data(self)
+            queued = list(self._sharpmod_sfc_label_queue)
+        finally:
+            if previous_collect is _missing:
+                try:
+                    del self._sharpmod_collect_sfc_labels
+                except AttributeError:
+                    pass
+            else:
+                self._sharpmod_collect_sfc_labels = previous_collect
+            if previous_queue is _missing:
+                try:
+                    del self._sharpmod_sfc_label_queue
+                except AttributeError:
+                    pass
+            else:
+                self._sharpmod_sfc_label_queue = previous_queue
 
-                # Paint every opaque mask first. Drawing mask/text pairs in
-                # sequence lets a later mask erase a neighboring earlier
-                # glyph even after their rectangles have been separated.
-                for entry, rect in zip(queued, rects):
-                    painter.setPen(_QtGui.QPen(
-                        entry["background"], 0,
-                        _QtCore.Qt.SolidLine))
-                    painter.setBrush(_QtGui.QBrush(
-                        entry["background"], _QtCore.Qt.SolidPattern))
-                    painter.drawRect(rect)
-                for entry, rect in zip(queued, rects):
-                    painter.setFont(entry["font"])
-                    painter.setPen(_QtGui.QPen(
-                        entry["color"], 3, _QtCore.Qt.SolidLine))
-                    painter.drawText(
-                        rect, _QtCore.Qt.AlignCenter, entry["text"])
-            except Exception:
-                _render_api._LOGGER.exception("skewt.surface_labels.draw_failed")
-            finally:
-                if painter.isActive():
-                    painter.end()
+        if not queued:
             return result
 
-        _cls.drawTrace = drawTrace
-        _cls.plotData = plotData
-        _cls._sharpmod_sfc_mask = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+        rects = _layout_skewt_surface_labels(
+            self, _QtCore, queued, gap=4)
+        painter = _QtGui.QPainter()
+        try:
+            if not painter.begin(self.plotBitMap):
+                return result
+            painter.setClipping(False)
+            painter.setRenderHint(
+                _QtGui.QPainter.Antialiasing, True)
+            painter.setRenderHint(
+                _QtGui.QPainter.TextAntialiasing, True)
+
+            # Paint every opaque mask first. Drawing mask/text pairs in
+            # sequence lets a later mask erase a neighboring earlier
+            # glyph even after their rectangles have been separated.
+            for entry, rect in zip(queued, rects):
+                painter.setPen(_QtGui.QPen(
+                    entry["background"], 0,
+                    _QtCore.Qt.SolidLine))
+                painter.setBrush(_QtGui.QBrush(
+                    entry["background"], _QtCore.Qt.SolidPattern))
+                painter.drawRect(rect)
+            for entry, rect in zip(queued, rects):
+                painter.setFont(entry["font"])
+                painter.setPen(_QtGui.QPen(
+                    entry["color"], 3, _QtCore.Qt.SolidLine))
+                painter.drawText(
+                    rect, _QtCore.Qt.AlignCenter, entry["text"])
+        except Exception:
+            _render_api._LOGGER.exception("skewt.surface_labels.draw_failed")
+        finally:
+            if painter.isActive():
+                painter.end()
+        return result
+
+    _cls.drawTrace = drawTrace
+    _cls.plotData = plotData
+    _cls._sharpmod_sfc_mask = True
 
 
 #: Clear space kept between two left-hand skew-T annotations, in pixels.

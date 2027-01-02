@@ -172,9 +172,7 @@ impl Body for NativeBody {
                         bytes = Some(chunk);
                     }
                     Some(buf) => {
-                        if buf.capacity() < self.chunk_size {
-                            buf.reserve(self.chunk_size.saturating_sub(buf.len()));
-                        }
+                        buf.reserve(self.chunk_size.saturating_sub(buf.len()));
                         buf.extend_from_slice(&chunk);
                     }
                 },

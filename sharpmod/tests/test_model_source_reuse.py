@@ -48,7 +48,6 @@ def sources(tmp_path, monkeypatch):
 def test_grid_source_is_reused_for_same_and_nearby_rrfs_points_without_changing_science(
         tmp_path, sources):
     cache, loads, closed = sources
-    outputs = []
     for index, (lat, lon) in enumerate(((35.0, -99.0), (35.0, -99.0), (34.0, -100.0))):
         output = tmp_path / f"{index}.npz"
         mx.extract("rrfs", lat, lon, run_time=RUN, out_path=output,
@@ -66,9 +65,7 @@ def test_grid_source_is_reused_for_same_and_nearby_rrfs_points_without_changing_
         assert metadata["run"] == "2026-07-08 00:00" and metadata["fxx"] == 0
         assert metadata["transport"] == "test-source"
         assert metadata["source_grib"] == "memory://rrfs-a/2026-07-08T00:00:00+00:00/0"
-        outputs.append(output)
     assert len(loads) == 1 and not closed
-    assert len(set(outputs)) == 3
     cache.clear()
     assert closed == [loads[0][-1]] and not Path(loads[0][-1]).exists()
 
@@ -81,6 +78,12 @@ def test_source_identity_does_not_cross_model_cycle_hour_or_member(tmp_path, sou
     cache, loads, closed = sources
     params = {"model": "rrfs-a", "lat": 35.0, "lon": -99.0, "run_time": RUN}
     mx.extract(**params, out_path=tmp_path / "first.npz", source_cache=cache)
+    if "member" in changed:
+        with pytest.raises(mx.RetrievalError, match="overriding its member"):
+            mx.extract(**(params | changed), out_path=tmp_path / "second.npz", source_cache=cache)
+        assert len(loads) == 1 and not closed and len(cache) == 1
+        assert not (tmp_path / "second.npz").exists()
+        return
     mx.extract(**(params | changed), out_path=tmp_path / "second.npz", source_cache=cache)
     assert len(loads) == 2 and len(closed) == 1
     assert len(cache) == 1

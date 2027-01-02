@@ -17,7 +17,7 @@ const RENDER_TIMEOUT: Duration = Duration::from_secs(200);
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 impl Router {
-    /// The edited PNG and hit targets, or a wind measurement for animation.
+    /// The edited PNG, plot data for a client-side chart, or an animation wind measurement.
     pub async fn render_sounding_view(
         &self,
         sounding_id: &str,
@@ -38,7 +38,9 @@ impl Router {
                 "A sounding id and view object are required",
             ));
         }
-        let measure_wind = view.get("measureWind").and_then(Value::as_bool) == Some(true);
+        let data_only = ["measureWind", "profileData"]
+            .iter()
+            .any(|key| view.get(*key).and_then(Value::as_bool) == Some(true));
         let mut params = json!({
             "sounding_id": sounding_id, "parcel": parcel.as_str(),
             "image_mode": image_mode.as_str(), "view": view, "color_style": color_style,
@@ -55,7 +57,7 @@ impl Router {
             )
             .await?
             .0;
-        if measure_wind {
+        if data_only {
             return Ok(result);
         }
         let image = result.get("image").and_then(Value::as_str).unwrap_or("");

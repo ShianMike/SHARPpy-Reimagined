@@ -1,4 +1,4 @@
-import { DownloadSimpleIcon, HardDriveIcon, MemoryIcon, ArrowClockwiseIcon, SquareIcon } from "@phosphor-icons/react";
+import { DownloadSimpleIcon, HardDriveIcon, ArrowClockwiseIcon, SquareIcon } from "@phosphor-icons/react";
 import type { useFrameDownload } from "../../map/useFrameDownload";
 import { Notice } from "../../components/Notice";
 import { Action, IconAction } from "../../ui/Controls";
@@ -10,10 +10,10 @@ export function ForecastDownloads({ download }: { download: ReturnType<typeof us
   const failed = download.failed || failedHours;
   const Icon = download.running ? SquareIcon : failed ? ArrowClockwiseIcon : DownloadSimpleIcon;
   return <div className={styles.downloads}>
-    <div className={styles.row}>
+    <div className={styles.row} data-feedback={download.running ? "loading" : undefined}>
       <p className={styles.counts} aria-label="Forecast cache summary" aria-description={download.message}>
-        <HardDriveIcon className="icon-sm" aria-hidden="true" /><span><strong>{download.cacheError ? "—" : download.cached}</strong> saved</span>
-        <MemoryIcon className="icon-sm" aria-hidden="true" /><span><strong>{download.ready}</strong> ready</span>
+        <span title="Saved on disk"><strong>{download.cacheError ? "—" : download.cached}</strong> saved</span>
+        <span title="Ready in memory"><strong>{download.ready}</strong> ready</span>
       </p>
       <div className={styles.actions}>
         <IconAction icon={ArrowClockwiseIcon} size="sm" label="Check Cache" hintSide="top" disabled={download.disabled} onClick={download.refresh} />

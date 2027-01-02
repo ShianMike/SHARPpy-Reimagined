@@ -109,11 +109,7 @@ pub fn resolve(request: &Request) -> Result<Option<&'static RadarSite>, Error> {
     let (Some(lat), Some(lon)) = (request.latitude, request.longitude) else {
         return Ok(None);
     };
-    if !lat.is_finite()
-        || !lon.is_finite()
-        || !(-90.0..=90.0).contains(&lat)
-        || !(-180.0..=180.0).contains(&lon)
-    {
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
         return Err(Error::Invalid("Radar coordinates must be in range.".into()));
     }
 
@@ -234,6 +230,21 @@ fn merge_sites(bundled: &[RadarSite], opera: Vec<RadarSite>) -> Vec<RadarSite> {
 }
 
 pub async fn fetch(request: Request, now: OffsetDateTime) -> Result<Option<Arc<Frame>>, Error> {
+    fetch_resolved(request, now, true).await
+}
+
+pub async fn fetch_international(
+    request: Request,
+    now: OffsetDateTime,
+) -> Result<Option<Arc<Frame>>, Error> {
+    fetch_resolved(request, now, false).await
+}
+
+async fn fetch_resolved(
+    request: Request,
+    now: OffsetDateTime,
+    include_us: bool,
+) -> Result<Option<Arc<Frame>>, Error> {
     if request
         .site_id
         .as_deref()
@@ -254,7 +265,7 @@ pub async fn fetch(request: Request, now: OffsetDateTime) -> Result<Option<Arc<F
             .fetch_site(request, now, site)
             .await;
     }
-    if site.country.is_none() {
+    if include_us && site.country.is_none() {
         return match request.product.as_deref() {
             None | Some("reflectivity" | "correlation-coefficient") => {
                 crate::nexrad_level2::client()
@@ -277,35 +288,6 @@ pub async fn fetch(request: Request, now: OffsetDateTime) -> Result<Option<Arc<F
         };
     }
     Ok(None)
-}
-
-pub async fn fetch_international(
-    request: Request,
-    now: OffsetDateTime,
-) -> Result<Option<Arc<Frame>>, Error> {
-    if request
-        .site_id
-        .as_deref()
-        .is_some_and(crate::opera_radar::is_opera_id)
-    {
-        return crate::opera_radar::client().fetch(request, now).await;
-    }
-    let Some(site) = resolve(&request)? else {
-        return Ok(None);
-    };
-    if site.country.as_deref() == Some("AU") || site.provider.as_deref() == Some("MRRL") {
-        return crate::australian_radar::client()
-            .fetch_site(request, now, site)
-            .await;
-    }
-    match site.country.as_deref() {
-        Some("DE") => {
-            crate::dwd_radar::client()
-                .fetch_site(request, now, site)
-                .await
-        }
-        _ => Ok(None),
-    }
 }
 
 pub fn clear() {

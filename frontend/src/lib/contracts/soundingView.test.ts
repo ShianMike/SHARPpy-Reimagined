@@ -1,7 +1,7 @@
 import viewExample from "@contracts/public/soundings/view.example.json";
 import { expect, it } from "vitest";
-import { ContractError } from "./guards";
-import { parseSoundingView } from "./soundingView";
+import { ContractError, expectTimestamp, expectArray, expectString } from "./guards";
+import { parseSoundingView, parseViewEdits } from "./soundingView";
 
 const fixture = () => ({ ...structuredClone(viewExample), width: 3260, height: 2198,
   image: btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13)) });
@@ -74,4 +74,13 @@ it("accepts normalized native locator bounds and rejects malformed rectangles", 
   expect(() => parseSoundingView({ ...source, locatorBounds: { ...bounds, location: 123 } })).toThrow(ContractError);
   expect(() => parseSoundingView({ ...source, locatorBounds: { ...bounds, right: 0.5 } })).toThrow(ContractError);
   expect(() => parseSoundingView({ ...source, locatorBounds: { ...bounds, bottom: 1.1 } })).toThrow(ContractError);
+});
+
+it("validates the calendar, sparse array slots and full edit error paths", () => {
+  for (const invalid of ["2026-02-30T00:00:00Z", "2026-01-01T24:00:00Z"]) {
+    expect(() => expectTimestamp(invalid, "valid")).toThrow(ContractError);
+  }
+  expect(expectTimestamp("2024-02-29T00:00:00Z", "valid")).toBe("2024-02-29T00:00:00Z");
+  expect(() => expectArray(new Array<unknown>(1), "values", expectString)).toThrow(ContractError);
+  expect(() => parseViewEdits([{ index: 1, values: { tmpc: "bad" } }], "edits")).toThrow("edits[0].values.tmpc");
 });

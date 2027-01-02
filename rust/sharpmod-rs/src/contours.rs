@@ -327,8 +327,7 @@ fn extract_strict<T: Copy + Send>(
     {
         let num_bands = (rayon::current_num_threads() * 2)
             .min(cell_rows / PARALLEL_MIN_ROWS_PER_BAND)
-            .min(max_bands_by_mem)
-            .max(1);
+            .min(max_bands_by_mem);
         let rows_per_band = cell_rows.div_ceil(num_bands);
         let ranges: Vec<(usize, usize)> = (0..num_bands)
             .filter_map(|band| {
@@ -625,9 +624,7 @@ fn extract_display_at_stride(
     let exceeded = AtomicBool::new(false);
 
     if total_strided_cells >= PARALLEL_MIN_CELLS && strided_rows >= 16 {
-        let num_bands = (rayon::current_num_threads() * 2)
-            .min(strided_rows / 8)
-            .max(1);
+        let num_bands = (rayon::current_num_threads() * 2).min(strided_rows / 8);
         let chunk_len = strided_rows.div_ceil(num_bands);
         let parts: Result<Vec<Vec<(f64, Segment)>>, ()> = (0..num_bands)
             .into_par_iter()

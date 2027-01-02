@@ -929,7 +929,6 @@ def test_coverage_area_uses_the_sample_cell_size(analysis):
 
 
 def test_cell_area_scales_with_the_box(analysis):
-    from sharpmod.box_sounding import BoxRegion, plan_box_samples
 
     big = plan_box_samples(
         "hrrr", BoxRegion.from_corners(34.0, -99.0, 38.0, -94.0),
@@ -965,11 +964,7 @@ def test_screens_offers_only_evaluable_sets(analysis):
 
 
 def test_screens_is_empty_when_nothing_was_analyzed():
-    from sharpmod.box_sounding import BoxRegion, plan_box_samples
-
-    plan = plan_box_samples(
-        "hrrr", BoxRegion.from_corners(36.0, -96.5, 37.4, -94.8),
-        target_points=16)
+    plan = _plan()
     empty = ba.analyze_box(plan, {}, tiers=(ba.FAST_TIER,))
     assert empty.screens() == ()
 
@@ -1097,11 +1092,7 @@ def test_envelope_percentile_band_can_be_widened(fanned):
 
 
 def test_envelope_of_an_unextracted_box_is_empty():
-    from sharpmod.box_sounding import BoxRegion, plan_box_samples
-
-    plan = plan_box_samples(
-        "hrrr", BoxRegion.from_corners(36.0, -96.5, 37.4, -94.8),
-        target_points=16)
+    plan = _plan()
     empty = ba.analyze_box(plan, {}, tiers=(ba.FAST_TIER,))
     envelope = empty.envelope(field="tmpc")
     assert envelope.soundings == 0

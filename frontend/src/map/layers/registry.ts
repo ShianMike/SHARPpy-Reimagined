@@ -153,6 +153,8 @@ export const NO_SCENE_DATA: SceneData = {
 };
 
 export interface LayerBuildContext extends SceneData {
+  /** Alternate the two bitmap layer IDs so the outgoing frame keeps its GPU texture. */
+  alternateFieldSlot?: boolean;
   windBarbs?: readonly WindBarb[];
   /** The camera-dependent detail subset and whether to draw every surface station center. */
   surfacePresentation?: { details: readonly SurfacePlot[]; markers: boolean };

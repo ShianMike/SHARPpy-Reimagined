@@ -3,13 +3,15 @@ import type { ReactNode } from "react";
 import { useSoundingStore } from "../../stores/soundingStore";
 import type { SoundingMode } from "../../types/soundingView";
 import { SourceSelect } from "./SourceFields";
+import { useSoundingSection } from "./useSoundingSection";
 import styles from "./SoundingControls.module.css";
 
-export function HodographControls({ mode, open }: { mode: SoundingMode; open: boolean }): ReactNode {
+export function HodographControls({ mode }: { mode: SoundingMode }): ReactNode {
+  const section = useSoundingSection("hodograph");
   const hodograph = useSoundingStore((state) => state.hodograph);
   const setHodograph = useSoundingStore((state) => state.setHodograph);
 
-  return <details className={styles.panelPicker} open={open} data-motion="details" aria-label="Hodograph">
+  return <details className={styles.panelPicker} {...section} data-motion="details" aria-label="Hodograph">
     <summary><h2>Hodograph</h2><CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
     <div>
       <SourceSelect label="Trace top" inlineLabel="Trace top" value={hodograph?.topPressure ?? 150}

@@ -99,7 +99,6 @@ struct ChildSlot {
     events: mpsc::UnboundedSender<ChildEvent>,
     kill: Arc<Notify>,
     exit: watch::Receiver<Option<Option<i32>>>,
-    up_since: Option<Instant>,
     ping_in_flight: bool,
 }
 

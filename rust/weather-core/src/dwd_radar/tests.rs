@@ -43,12 +43,17 @@ fn official_dx_scan_preserves_angles_calibration_and_masks() {
     assert!(sweep.radials.iter().all(|ray| ray.values.len() == 128));
 }
 
-fn build_dx_with_body(body: &[u8]) -> Vec<u8> {
+fn essen_offsets() -> (usize, usize) {
     let header_end = ESSEN.iter().position(|byte| *byte == 3).unwrap();
     let mut start = header_end + 1;
     while ESSEN[start] == 3 {
         start += 1;
     }
+    (header_end, start)
+}
+
+fn build_dx_with_body(body: &[u8]) -> Vec<u8> {
+    let (header_end, start) = essen_offsets();
     let prefix_str = std::str::from_utf8(&ESSEN[..header_end]).unwrap();
     let (before_by, rest_after_by) = prefix_str.split_once("BY").unwrap();
     let (_, after_vs) = rest_after_by.split_once("VS").unwrap();
@@ -82,11 +87,7 @@ fn rejects_wrong_station_truncated_files_and_oversized_runs() {
     assert!(decode::decode(ESSEN, other).is_err());
     assert!(decode::decode(&ESSEN[..ESSEN.len() / 2], site()).is_err());
     let mut bad = ESSEN.to_vec();
-    let header = bad.iter().position(|byte| *byte == 3).unwrap();
-    let mut start = header + 1;
-    while bad[start] == 3 {
-        start += 1;
-    }
+    let (_, start) = essen_offsets();
     // First ray, after marker, azimuth, elevation and its first gate.
     bad[start + 8..start + 10].copy_from_slice(&0x1081_u16.to_le_bytes());
     assert!(decode::decode(&bad, site()).is_err());
@@ -170,11 +171,7 @@ fn accepts_720_rays_and_sorts_dedups_wrapped_azimuths() {
 #[test]
 fn clutter_flag_is_not_presented_as_a_measurement() {
     let mut data = ESSEN.to_vec();
-    let header = data.iter().position(|byte| *byte == 3).unwrap();
-    let mut start = header + 1;
-    while data[start] == 3 {
-        start += 1;
-    }
+    let (_, start) = essen_offsets();
     data[start + 6..start + 8].copy_from_slice(&0x8043_u16.to_le_bytes());
     let sweep = decode::decode(&data, site()).unwrap();
     assert!(sweep.radials[0].values[0].is_nan());

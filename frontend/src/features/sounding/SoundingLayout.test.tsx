@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTransport } from "../../lib/backend/fixtureTransport";
 import { parseSoundingSummary } from "../../lib/contracts/soundings";
 import { useSoundingStore } from "../../stores/soundingStore";
+import { applyPreferences, createPreferencesRepository, startPreferenceSync } from "../../stores/preferences";
 import { renderWithBackend } from "../../test/backendHarness";
 import type { ViewRequest } from "../../types/soundingView";
 import { Surface } from "../../ui/Surface";
@@ -40,17 +41,17 @@ it("switches sidebar views by keyboard and restores focus when reopening the qui
   await user.keyboard("{End}");
   await user.click(screen.getByRole("button", { name: "Hide controls" }));
   expect(screen.queryByRole("tablist", { name: "Sidebar view" })).toBeNull();
-  const show = screen.getByRole("button", { name: "Show controls" });
+  const show = screen.getByRole("button", { name: "Show Controls" });
   await waitFor(() => { expect(document.activeElement).toBe(show); });
   await user.click(show);
   const panel = screen.getByRole("tabpanel", { name: "Controls" });
   await waitFor(() => { expect(document.activeElement).toBe(panel); });
   const guide = screen.getByRole("region", { name: "Sounding quick start" });
-  expect(within(guide).getByRole("heading", { name: "Start with a sounding" })).toBeTruthy();
+  expect(within(guide).getByRole("heading", { name: "Start with a Sounding" })).toBeTruthy();
   expect(within(guide).getAllByRole("listitem")).toHaveLength(3);
   expect(guide.textContent).toContain("Undo history");
   expect(guide.textContent).toContain("all four height charts");
-  await user.click(within(guide).getByRole("button", { name: "Choose a source" }));
+  await user.click(within(guide).getByRole("button", { name: "Choose a Source" }));
   const source = screen.getByRole("tab", { name: "File", selected: true });
   await waitFor(() => { expect(document.activeElement).toBe(source); });
   expect(screen.getByRole("button", { name: "Browse files" })).toBeTruthy();
@@ -76,7 +77,7 @@ it("swaps sources and controls without losing a file or draft, with no Info pane
   expect(sidebar?.contains(screen.getByRole("toolbar", { name: "Sounding image controls" }))).toBe(true);
   expect(screen.queryByRole("combobox", { name: "Undo history" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Undo edit" })).toBeNull();
-  const charts = screen.getByRole("region", { name: "Chart panels" }).querySelector("details");
+  const charts = screen.getByRole("region", { name: "Chart Panels" }).querySelector("details");
   const hodograph = screen.getByRole<HTMLDetailsElement>("group", { name: "Hodograph" });
   expect(charts?.open).toBe(true);
   expect(hodograph.open).toBe(true);
@@ -107,7 +108,7 @@ it("swaps sources and controls without losing a file or draft, with no Info pane
   expect(screen.getByRole("spinbutton", { name: "Temperature °C" })).toBe(input);
   expect(input.value).toBe("32");
   await userEvent.click(screen.getByRole("button", { name: "Hide controls" }));
-  const show = screen.getByRole("button", { name: "Show controls" });
+  const show = screen.getByRole("button", { name: "Show Controls" });
   await waitFor(() => { expect(document.activeElement).toBe(show); });
   await userEvent.click(show);
   expect(input.value).toBe("32");
@@ -121,7 +122,7 @@ it("swaps sources and controls without losing a file or draft, with no Info pane
   expect(screen.getByRole("group", { name: "View controls" }).hasAttribute("open")).toBe(true);
 });
 
-it("sends explicit hodograph choices from Controls and retains them across mode, time, and profile changes", async () => {
+async function openMultiTimeControls() {
   const user = userEvent.setup();
   const store = useSoundingStore.getState();
   const other = parseSoundingSummary(summaryExample);
@@ -129,15 +130,64 @@ it("sends explicit hodograph choices from Controls and retains them across mode,
   store.add(other);
   store.add(multi);
   const base = createTransport();
-  const requests: (Readonly<Record<string, unknown>> | undefined)[] = [];
-  const lastRender = () => requests.at(-1) as { soundingId: string; view: ViewRequest } | undefined;
+  const requests: { soundingId: string; view: ViewRequest }[] = [];
   renderWithBackend(<SoundingWorkspace />, { ...base, call: (command, args) => {
     if (command !== "render_sounding_view") return base.call(command, args);
-    requests.push(args);
+    requests.push(args as { soundingId: string; view: ViewRequest });
     return Promise.resolve(renderedSounding);
   } });
   await screen.findByTestId("sounding-image");
   await user.click(screen.getByRole("tab", { name: "Controls" }));
+  return { user, other, multi, requests };
+}
+
+it("reopens the controls on a new profile using the saved workspace and the first render", async () => {
+  const repository = createPreferencesRepository(() => localStorage);
+  const stop = startPreferenceSync(repository);
+  const { user, other } = await openMultiTimeControls();
+  await user.click(screen.getByRole("button", { name: "ML" }));
+  await user.click(screen.getByRole("button", { name: "Fit sounding to view" }));
+  const select = async (name: string, option: string) => {
+    const menu = screen.getByRole<HTMLButtonElement>("combobox", { name });
+    await waitFor(() => { expect(menu.disabled).toBe(false); });
+    await user.click(menu);
+    await user.click(screen.getByRole("option", { name: option }));
+  };
+  await select("Image resolution", "HD · lossless");
+  await select("Trace top", "100 mb");
+  await select("Height chart", "Storm-Relative Wind");
+  await select("Diagnostic panel", "Sig-Hail Stats");
+  await user.click(screen.getByRole("heading", { name: "Hodograph" }));
+  await user.click(screen.getByRole("button", { name: "Edit profile" }));
+  await user.click(screen.getByText("View", { selector: "summary" }));
+  await waitFor(() => { expect(useSoundingStore.getState().editSections.view).toBe(true); });
+  stop();
+  cleanup();
+  useSoundingStore.setState(useSoundingStore.getInitialState(), true);
+  applyPreferences(repository.load());
+  useSoundingStore.getState().add({ ...other, soundingId: "another" });
+  const base = createTransport(), calls: unknown[] = [];
+  renderWithBackend(<SoundingWorkspace />, { ...base, call: (command, args) => {
+    if (command !== "render_sounding_view") return base.call(command, args);
+    calls.push(args);
+    return Promise.resolve(renderedSounding);
+  } });
+  await screen.findByTestId("sounding-image");
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({ soundingId: "another", ascent: "ML", imageMode: "hd",
+    view: { edits: [], hodograph: { topPressure: 100 }, chart: "srw", panel: "SHIP" } });
+  expect(screen.getByRole("tab", { name: "Controls", selected: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Edit profile", pressed: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Fit sounding to view", pressed: true })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Finish editing" }));
+  expect(screen.getByRole<HTMLDetailsElement>("group", { name: "Hodograph" }).open).toBe(false);
+  expect(screen.getByRole("combobox", { name: "Diagnostic panel" }).textContent).toBe("Sig-Hail Stats");
+  expect(useSoundingStore.getState().views).toEqual({});
+});
+
+it("sends explicit hodograph choices from Controls and retains them across mode, time, and profile changes", async () => {
+  const { user, other, multi, requests } = await openMultiTimeControls();
+  const lastRender = () => requests.at(-1);
 
   const getControl = (name: string) => {
     const panel = within(screen.getByRole("tabpanel", { name: "Controls" }));
@@ -202,25 +252,11 @@ it("sends explicit hodograph choices from Controls and retains them across mode,
 });
 
 it("keeps the parcel table column choice across severe soundings and times", async () => {
-  const user = userEvent.setup();
-  const store = useSoundingStore.getState();
-  const other = parseSoundingSummary(summaryExample);
-  const multi = { ...other, soundingId: "multi-time", title: "Two-time profile", timeCount: 2, times: [other.validTime, "2026-06-26T01:00:00Z"] };
-  store.add(other);
-  store.add(multi);
-  const base = createTransport();
-  const requests: { soundingId: string; view: ViewRequest }[] = [];
-  renderWithBackend(<SoundingWorkspace />, { ...base, call: (command, args) => {
-    if (command !== "render_sounding_view") return base.call(command, args);
-    requests.push(args as { soundingId: string; view: ViewRequest });
-    return Promise.resolve(renderedSounding);
-  } });
-  await screen.findByTestId("sounding-image");
-  await user.click(screen.getByRole("tab", { name: "Controls" }));
+  const { user, other, requests } = await openMultiTimeControls();
 
   const cape = "ECAPE / 3CAPE / 6CAPE";
   const levels = "LFC / EL / MPL";
-  const getColumns = () => within(screen.getByRole("region", { name: "Chart panels" }))
+  const getColumns = () => within(screen.getByRole("region", { name: "Chart Panels" }))
     .getByRole("combobox", { name: "Parcel table columns" });
   const columns = getColumns();
   expect(columns.textContent).toBe(cape);

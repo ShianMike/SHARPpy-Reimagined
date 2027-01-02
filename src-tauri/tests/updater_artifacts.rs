@@ -20,11 +20,9 @@ fn staged_updater_verifies_bytes_and_binds_the_announced_version() {
         env!("CARGO_PKG_VERSION")
     );
     let url = platform["url"].as_str().unwrap();
-    assert!(
-        url.starts_with(&prefix),
-        "unexpected updater destination: {url}"
-    );
-    let name = url.strip_prefix(&prefix).unwrap();
+    let name = url
+        .strip_prefix(&prefix)
+        .unwrap_or_else(|| panic!("unexpected updater destination: {url}"));
     assert_eq!(
         name,
         format!(

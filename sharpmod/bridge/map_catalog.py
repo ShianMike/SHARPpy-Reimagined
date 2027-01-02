@@ -54,8 +54,8 @@ def catalog(params: dict[str, Any]) -> dict[str, Any]:
     is_ecmwf = model in hrrr_products.ECMWF_MODELS
     is_global = model in hrrr_products.GLOBAL_MODELS
     is_hrw = model in hrrr_products.HRW_MODELS
-    model_label = ("ICON" if model == hrrr_products.ICON_MODEL else "ECMWF 9km" if model == "ecmwf-ifs-9km"
-                   else "ECMWF" if is_ecmwf else model.upper())
+    model_label = ("ICON" if model == hrrr_products.ICON_MODEL else "ECMWF 0.1°" if model == "ecmwf-ifs-9km"
+                   else "ECMWF 0.25°" if is_ecmwf else model.upper())
     if not products:
         raise BridgeError("FIELD_UNAVAILABLE", f"{model_label} maps require the bundled Rust backend.", False)
     selected = "run_time" in params or "forecast_hour" in params
@@ -64,43 +64,33 @@ def catalog(params: dict[str, Any]) -> dict[str, Any]:
         run, hour = _request(
             {**params, "model": model, "product": products[0].key}, require_interval=False,
         )[-2:]
-        if model == "refs":
+        if model in hrrr_products.ENSEMBLE_MODELS:
+            from sharpmod_rs import ensemble_product_hours
+            forecast_hours_by_product = ensemble_product_hours(model, run.hour)
+        elif model == "refs":
             import sharpmod_rs
 
             forecast_hours_by_product = sharpmod_rs.grefs_forecast_hours(run)
         products = tuple(product for product in products
-                         if hour >= product.max_hours or product.key in forecast_hours_by_product)
+                         if (hour >= product.max_hours or product.key in forecast_hours_by_product)
+                         and forecast_hours_by_product.get(product.key) != [])
     if (is_global or is_hrw or model in {"rap", "rdps", "hrdps", "refs"}) and selected:
         supported, failure = products, None
         try:
-            if model == "gdps":
+            if model in {"gdps", "rdps", "hrdps", hrrr_products.ICON_MODEL, "refs"}:
                 import sharpmod_rs
 
-                products = tuple(sharpmod_rs.available_gdps_map_products(
-                    products, run, hour, hrrr_field._remote_limits()[0],
-                ))
-            elif model == "rdps":
-                import sharpmod_rs
-
-                products = tuple(sharpmod_rs.available_rdps_map_products(
-                    products, run, hour, hrrr_field._remote_limits()[0],
-                ))
-            elif model == "hrdps":
-                import sharpmod_rs
-
-                products = tuple(sharpmod_rs.available_hrdps_map_products(
-                    products, run, hour, hrrr_field._remote_limits()[0],
-                ))
-            elif model == hrrr_products.ICON_MODEL:
-                import sharpmod_rs
-
-                products = tuple(sharpmod_rs.available_icon_map_products(
-                    products, run, hour, hrrr_field._remote_limits()[0],
-                ))
-            elif model == "refs":
-                products = tuple(sharpmod_rs.available_refs_map_products(
-                    products, run, hour, hrrr_field._remote_limits()[0],
-                ))
+                if model == "gdps":
+                    available = sharpmod_rs.available_gdps_map_products
+                elif model == "rdps":
+                    available = sharpmod_rs.available_rdps_map_products
+                elif model == "hrdps":
+                    available = sharpmod_rs.available_hrdps_map_products
+                elif model == hrrr_products.ICON_MODEL:
+                    available = sharpmod_rs.available_icon_map_products
+                else:
+                    available = sharpmod_rs.available_refs_map_products
+                products = tuple(available(products, run, hour, hrrr_field._remote_limits()[0]))
             elif is_global:
                 from sharpmod.providers.ecmwf_fields import available_products
                 products = available_products(model, run, hour)
@@ -119,7 +109,13 @@ def catalog(params: dict[str, Any]) -> dict[str, Any]:
             if failure is not None:
                 raise _field_error("FIELD_FETCH_FAILED", f"{model_label} field availability could not be checked", failure, True) from None
             raise BridgeError("FIELD_UNAVAILABLE", f"No supported {model_label} fields are published for this run and hour. Choose an earlier run or retry later.", False)
-    if model in hrrr_products.NSSL_MPAS_MODELS:
+    if model in hrrr_products.ENSEMBLE_MODELS:
+        from sharpmod_rs import ensemble_cycle_limits
+        limits = ensemble_cycle_limits(model)
+        if not selected:
+            from sharpmod_rs import ensemble_product_hours
+            forecast_hours_by_product = ensemble_product_hours(model, 0)
+    elif model in hrrr_products.NSSL_MPAS_MODELS:
         from sharpmod_rs import nssl_mpas_cycle_limits
 
         limits = nssl_mpas_cycle_limits(model)
@@ -131,7 +127,7 @@ def catalog(params: dict[str, Any]) -> dict[str, Any]:
         limits = [(hrrr_field.max_forecast_hour(cycle) if model == "hrrr"
                    else (84 if model in {"rrfs-a", "nam"} else 60) if cycle % 6 == 0 else 0)
                   for cycle in range(24)]
-    default = "tmp-2m" if is_global or model in {"rdps", "hrdps"} else hrrr_products.DEFAULT_PRODUCT
+    default = "tmp-2m" if is_global or model in {"rdps", "hrdps", *hrrr_products.ENSEMBLE_MODELS} else hrrr_products.DEFAULT_PRODUCT
 
     return {
         "field_model": model,

@@ -23,6 +23,7 @@ use std::{
 mod acquire;
 #[cfg(test)]
 mod benchmark;
+pub(crate) mod ensembles;
 #[cfg(test)]
 pub(crate) mod fixtures;
 pub(crate) mod grefs;
@@ -67,6 +68,7 @@ struct Job {
 #[pyfunction]
 fn clear_model_field_cache() {
     cache().clear();
+    ensembles::clear_cache();
     inventory::clear();
     crate::model_companion::clear_cache();
 }
@@ -184,6 +186,7 @@ fn download_map_fields(
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    ensembles::register(module)?;
     grefs::register(module)?;
     nssl_mpas::register(module)?;
     refs::register(module)?;

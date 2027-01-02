@@ -12,8 +12,8 @@ export function QuickUnits({ className }: { className?: string | undefined }): R
   return <>
     <IconAction ref={setAnchor} className={className} icon={RulerIcon} label="Change units" aria-haspopup="dialog" aria-expanded={open} aria-controls={id}
       onClick={() => { setOpen(!open); }} />
-    <Popover id={id} anchor={anchor} open={open} onClose={() => { setOpen(false); }} role="dialog" label="Display units" side="right" initialFocus="first" className={styles.unitPopover}>
-      <header><h2>Display units</h2><IconAction icon={XIcon} label="Close units" size="sm" onClick={() => { setOpen(false); anchor?.focus(); }} /></header>
+    <Popover id={id} anchor={anchor} open={open} onClose={() => { setOpen(false); }} role="dialog" label="Display Units" side="right" initialFocus="first" className={styles.unitPopover}>
+      <header><h2>Display Units</h2><IconAction icon={XIcon} label="Close units" size="sm" onClick={() => { setOpen(false); anchor?.focus(); }} /></header>
       <UnitSettings />
     </Popover>
   </>;

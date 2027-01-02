@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { DotsSixIcon, StackIcon, CircleNotchIcon, MapTrifoldIcon, MapPinIcon, ArrowsOutIcon, ArrowsInIcon, XIcon } from "@phosphor-icons/react";
+import { DotsSixIcon, StackIcon, MapPinIcon, ArrowsOutIcon, ArrowsInIcon, XIcon } from "@phosphor-icons/react";
 import { Popover } from "../components/Popover";
 import { VisuallyHidden } from "../components/VisuallyHidden";
 import { useBackendClient, useBackendHealth } from "../lib/backend/BackendProvider";
@@ -17,6 +17,7 @@ import { TimelineRegion } from "../features/timeline/TimelineRegion";
 import { LiveTimeline } from "../features/tracking/LiveTimeline";
 import { useTheme, useUiStore } from "../stores/uiStore";
 import { Action, IconAction } from "../ui/Controls";
+import { WeatherTrace } from "../ui/WeatherTrace";
 import { Notice } from "../components/Notice";
 import { Surface } from "../ui/Surface";
 import { Toolbar } from "../features/toolbar/Toolbar";
@@ -95,28 +96,39 @@ export function Shell(): ReactNode {
   useEffect(() => {
     if (drawing) void useForecastDrawingStore.getState().restore(backend);
   }, [drawing, drawingProduct, backend]);
+  const shell = useRef<HTMLDivElement>(null);
+  const timelineDock = useRef<HTMLDivElement>(null);
   const mapSurfaceRef = useRef<HTMLElement>(null);
   const sidePanelRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
+    const root = shell.current;
+    const header = detailTools.current?.closest("header");
+    const timeline = timelineDock.current;
     const surface = mapSurfaceRef.current;
-    if (surface === null) return;
-    const panel = sidePanelRef.current;
-    if (!isMap || !pointDetailsOpen || panel === null) {
-      surface.style.removeProperty("--point-scale-top");
-      return;
-    }
+    const panel = pointDetailsOpen ? sidePanelRef.current : null;
+    if (!isMap || !root || !header || !timeline || !surface) return;
+
+    // The time controls wrap at different widths for live and forecast maps.
     const update = (): void => {
-      const bottom = Math.ceil(panel.offsetTop + panel.offsetHeight);
-      surface.style.setProperty("--point-scale-top", `calc(${String(bottom)}px + var(--space-3))`);
+      const top = header.offsetHeight;
+      const bottom = timeline.offsetHeight;
+      const point = panel ? panel.offsetTop + panel.offsetHeight : null;
+      root.style.setProperty("--map-controls-h", `${String(top)}px`);
+      root.style.setProperty("--map-dock-h", `${String(bottom)}px`);
+      if (point !== null) surface.style.setProperty("--point-scale-top", `calc(${String(point)}px + var(--space-3))`);
     };
     update();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
-    observer?.observe(panel);
+    observer?.observe(header);
+    observer?.observe(timeline);
+    if (panel) observer?.observe(panel);
     return () => {
       observer?.disconnect();
+      root.style.removeProperty("--map-controls-h");
+      root.style.removeProperty("--map-dock-h");
       surface.style.removeProperty("--point-scale-top");
     };
-  }, [isMap, pointDetailsOpen]);
+  }, [isMap, isLive, pointDetailsOpen]);
   const [panelWorkspace, setPanelWorkspace] = useState<WorkspaceDefinition | null>(isMap ? null : workspace);
   const workspacePanel = useRef<HTMLElement>(null);
   if (!isMap && panelWorkspace?.id !== workspace.id) setPanelWorkspace(workspace);
@@ -141,7 +153,7 @@ export function Shell(): ReactNode {
   }), []);
   return (
     <MapOverlaySlotsProvider slots={slots}>
-      <div className={styles.shell} data-live={isLive}>
+      <div ref={shell} className={styles.shell} data-live={isLive}>
         <Toolbar className={styles.toolbar} isMap={isMap} live={isLive} radarScansRef={attachRadarScans}>
           <div ref={detailTools} className={styles.detailTools} role="group" aria-label="Map detail views" hidden={!isMap}>
             <IconAction ref={setLayersAnchor} icon={StackIcon} label="Layers" hintSide="bottom-end" aria-haspopup="dialog" aria-expanded={detailsOpen && sideTab === "layers"} aria-controls="map-layers-popup"
@@ -152,7 +164,7 @@ export function Shell(): ReactNode {
               aria-pressed={fullscreen} aria-keyshortcuts="F11" disabled={fullscreenBusy} onClick={() => { void toggleFullscreen(); }} />
           </div>
         </Toolbar>
-        <div className={styles.leftDock} data-point-open={isMap && pointDetailsOpen} data-model-viewer={workspace.id === "map" || undefined}>
+        <div className={styles.leftDock} data-point-open={isMap && pointDetailsOpen} data-map-view={isMap || undefined}>
           <NavigationRail className={styles.rail} />
           <div ref={attachLeft} className={styles.mapTools} data-motion="fade" inert={!isMap} hidden={!isMap} />
         </div>
@@ -161,10 +173,9 @@ export function Shell(): ReactNode {
             {mode === "full" && renderer !== "failed"
               ? <Suspense fallback={null}><WeatherMap /></Suspense>
               : <ReducedRenderingView />}
-            {mode === "full" && renderer === "pending" ? <Surface className={styles.mapLoading} role="status" aria-label="Loading map" data-motion="enter" hidden={!isMap}>
-              <span className={styles.loadingIcon} aria-hidden="true"><MapTrifoldIcon /></span>
-              <h2>Loading map</h2>
-              <p><CircleNotchIcon className="icon icon-sm" data-loading="true" aria-hidden="true" />Preparing your weather workspace…</p>
+            {mode === "full" && renderer === "pending" ? <Surface className={styles.mapLoading} data-feedback="loading" role="status" aria-label="Loading map" data-motion="enter" hidden={!isMap}>
+              <WeatherTrace />
+              <div><h2>Loading map</h2><p>Preparing your weather workspace…</p></div>
             </Surface> : null}
           </section>
           <LiquidGlassHost />
@@ -176,7 +187,7 @@ export function Shell(): ReactNode {
               onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeDetails(); } }}>
               <div className={styles.point} data-motion="fade">
                 {boxMode && workspace.id === "map" ? <BoxInspector onClose={closeDetails} /> : hasSelection ? <Inspector onClose={closeDetails} /> : <>
-                  <InspectorHeader icon={MapPinIcon} title={isLive ? "Explore live weather" : "Explore a forecast point"} onClose={closeDetails} />
+                  <InspectorHeader icon={MapPinIcon} title={isLive ? "Explore Live Weather" : "Explore a Forecast Point"} onClose={closeDetails} />
                   <p className={styles.pointHint}>{isLive ? "Choose a station to open its sounding." : "Choose a location on the map to see its weather values and open a sounding."}</p>
                 </>}
               </div>
@@ -189,13 +200,13 @@ export function Shell(): ReactNode {
               </header>
               <div ref={attachRightEnd} className={styles.rightEnd} />
             </Popover>
-            <div className={styles.timelineDock} data-live={isLive}>
+            <div ref={timelineDock} className={styles.timelineDock}>
               <div ref={attachTimelineFeedback} className={styles.timelineFeedback} />
               {isLive ? <LiveTimeline className={styles.timeline} scanTarget={radarScanTarget} /> : <TimelineRegion className={styles.timeline} />}
             </div>
           </div>
           {panelWorkspace === null ? null : <Surface key={panelWorkspace.id} ref={workspacePanel} as="section" className={styles.workspace} data-motion="panel" data-workspace={panelWorkspace.id} data-testid="workspace-panel" aria-label={panelWorkspace.label} inert={isMap} aria-hidden={isMap} hidden={isMap}>
-            <Suspense fallback={<div className={styles.workspaceLoading} role="status"><CircleNotchIcon className="icon" data-loading="true" aria-hidden="true" /><span>Loading {panelWorkspace.label}…</span></div>}>
+            <Suspense fallback={<div className={styles.workspaceLoading} role="status"><WeatherTrace /><span>Loading {panelWorkspace.label}…</span></div>}>
               <WorkspaceView workspace={panelWorkspace} />
             </Suspense>
           </Surface>}

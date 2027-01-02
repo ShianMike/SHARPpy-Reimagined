@@ -3,6 +3,8 @@ import { isValidCamera, type CameraSnapshot } from "../map/runtime/camera";
 import { clampOpacity, LAYER_IDS, ORDERABLE_LAYER_IDS, type LayerId, type LayerState, type OrderableLayerId } from "../map/layers/registry";
 import type { GraphicsOverride } from "../types/graphics";
 import { OUTLOOK_DAYS, RADAR_TILTS, WPC_WINTER_PRODUCTS, type RadarTilt, type WpcOutlookDayMode, type WpcWinterProduct } from "../types/map";
+import { isSatelliteChannel } from "../types/satellite";
+import { parseSoundingPreferences, type SoundingPreferences } from "./soundingPreferences";
 import { MAX_PANELS, PANEL_LAYOUTS, useMapStore, type MapState, type WeatherOptions, type ReportSettings } from "./mapStore";
 
 export const PREFERENCES_KEY = "sharppy.prefs.v1";
@@ -12,6 +14,7 @@ const initialMap = useMapStore.getInitialState();
 
 export interface Preferences extends Pick<MapState, "panelLayout" | "projection" | "activePanel" | "layerOrder" | "radarProduct" | "radarScope" | "radarSite" | "radarTilt" | "satelliteChannel" | "wpcOutlookDay" | "wpcWinterDay" | "wpcWinterProduct" | "reportWindowS" | "reportFilter" | "layerPanelGroup"> {
   version: 1;
+  sounding: SoundingPreferences | null;
   graphicsOverride: GraphicsOverride;
   modelKey: string | null;
   /** The stored state of each known layer; a missing id keeps its default. */
@@ -27,6 +30,7 @@ export interface Preferences extends Pick<MapState, "panelLayout" | "projection"
 
 export const DEFAULT_PREFERENCES: Preferences = {
   version: 1,
+  sounding: null,
   graphicsOverride: "auto",
   modelKey: null,
   panelLayout: initialMap.panelLayout,
@@ -129,7 +133,7 @@ function parseLivePanels(value: unknown, reports: ReportSettings): Preferences["
       radarTilt: field(panel, "radarTilt", isRadarTilt, "0"),
       radarScope: field(panel, "radarScope", (scope): scope is "mosaic" | "site" => scope === "mosaic" || scope === "site", "mosaic"),
       radarSite: field(panel, "radarSite", isStationId, null),
-      satelliteChannel: field(panel, "satelliteChannel", (channel): channel is "infrared" | "visible" => channel === "infrared" || channel === "visible", "infrared"),
+      satelliteChannel: field(panel, "satelliteChannel", isSatelliteChannel, "infrared"),
     };
   });
 }
@@ -203,6 +207,7 @@ export function parsePreferences(raw: string | null): Preferences {
   const reports = parseReportSettings(data, DEFAULT_PREFERENCES);
   return {
     version: 1,
+    sounding: isRecord(data.sounding) ? parseSoundingPreferences(data.sounding) : null,
     graphicsOverride: field(data, "graphicsOverride", isOverride, "auto"),
     modelKey: field(data, "modelKey", isProductKey, null),
     panelLayout,
@@ -213,7 +218,7 @@ export function parsePreferences(raw: string | null): Preferences {
     radarTilt: field(data, "radarTilt", isRadarTilt, "0"),
     radarScope: field(data, "radarScope", (value): value is MapState["radarScope"] => value === "mosaic" || value === "site", "mosaic"),
     radarSite: field(data, "radarSite", isStationId, null),
-    satelliteChannel: field(data, "satelliteChannel", (value): value is MapState["satelliteChannel"] => value === "infrared" || value === "visible", "infrared"),
+    satelliteChannel: field(data, "satelliteChannel", isSatelliteChannel, "infrared"),
     wpcOutlookDay: field(data, "wpcOutlookDay", isWpcOutlookDay, "auto"),
     wpcWinterDay: field(data, "wpcWinterDay", isWpcOutlookDay, "auto"),
     wpcWinterProduct: field(data, "wpcWinterProduct", isWpcWinterProduct, "winter-overall"),

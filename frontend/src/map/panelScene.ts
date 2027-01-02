@@ -1,3 +1,4 @@
+import { ensembleMemberKey } from "./mapParameters";
 // What one map panel draws, from the queries to its runtime (REQUEST §7 to
 // §11): the stations, the coloured field, the SPC outlooks of the forecast
 // valid time, the radar mosaic, the model domain, and the place names. Shared
@@ -9,14 +10,14 @@ import { useShallow } from "zustand/react/shallow";
 import { useForecastContext } from "../features/forecast/useForecast";
 import { formatUtc } from "../features/sounding/soundingTime";
 import { useWeatherTime } from "../features/tracking/useWeatherTime";
-import { liveTimestamp, useLiveTrackingStore } from "../stores/liveTrackingStore";
+import { LIVE_MINUTE, liveTimestamp, useLiveTrackingStore } from "../stores/liveTrackingStore";
 import { useStationCatalog } from "../stations/stationQueries";
 import { panelLayers, panelWeather, panelReports, useMapStore } from "../stores/mapStore";
 import type { Station } from "../types/contracts";
 import type { WeatherAlert } from "../types/weatherAlerts";
 import { OUTLOOK_KEYS, type FieldFrame, type Outlook, type OutlookLayerKey, type Palette, type Place, type RadarFrame, type RadarSite } from "../types/map";
-import type { ForecastModel } from "../types/soundings";
 import { fieldImage } from "./fieldImages";
+import { domainPath } from "./modelDomain";
 import type { FieldImage, RasterImage } from "./layers/registry";
 import { useFieldContours } from "./contourQueries";
 import { usePanelRadar, usePlaceLabels, useRadarFrame, useRadarSiteFrame, useRadarSites, useSatelliteFrame, useStormReports, useSpcOutlooks, useWpcOutlook } from "./mapQueries";
@@ -26,35 +27,16 @@ import { fieldAuxiliaries, usePanelField, type PanelField } from "./panelField";
 import type { MapRuntime } from "./runtime/MapRuntime";
 import { useFieldTransition } from "./useFieldTransition";
 import { useWeatherAlerts } from "./weatherAlertsQuery";
-import { cachedPng, decodePng } from "./pngImages";
+import { cachedPng, decodePng, retainPng } from "./pngImages";
 import { useActiveRadarFailure, useUnavailableRadarSites } from "./radarSiteAvailability";
+import { radarSiteCode } from "./panelRadar";
 import { mapKeys } from "../lib/backend/queryOptions";
 
 const NO_STATIONS: readonly Station[] = [];
 const NO_PLACES: readonly Place[] = [];
 const NO_RADAR_SITES: readonly RadarSite[] = [];
-type Path = readonly (readonly [number, number])[];
 
-const domains = new WeakMap<ForecastModel, Path | null>();
-
-/** The model's grid perimeter, closed; its bounds when only those are known; null for a global model. */
-export function domainPath(model: ForecastModel): Path | null {
-  if (domains.has(model)) {
-    return domains.get(model) ?? null;
-  }
-  const { outline, bounds } = model;
-  const first = outline[0];
-  let path: Path | null = null;
-  if (outline.length >= 3 && first !== undefined) {
-    const last = outline.at(-1);
-    path = last?.[0] === first[0] && last[1] === first[1] ? outline : [...outline, first];
-  } else if (bounds.east - bounds.west < 359) {
-    const { west, east, south, north } = bounds;
-    path = [[west, south], [east, south], [east, north], [west, north], [west, south]];
-  }
-  domains.set(model, path);
-  return path;
-}
+export { domainPath };
 
 /** Share a frame; colour it only if Sharp uses it, then release it with the query's frame. */
 export function useFieldImage(frame: FieldFrame | undefined, palette: Palette | undefined): FieldImage | null {
@@ -62,23 +44,35 @@ export function useFieldImage(frame: FieldFrame | undefined, palette: Palette | 
 }
 
 /** Any backend frame that arrives as one PNG over lon/lat bounds. */
-type PngFrame = Pick<RadarFrame, "png" | "bounds" | "validTime">;
+type PngFrame = Pick<RadarFrame, "png" | "bounds" | "validTime"> & { requestedTime?: string };
+type SatelliteClock = { time: string; following: boolean; playing: boolean };
+const MAX_SCAN_AGE = 20 * LIVE_MINUTE;
 
-/** Decode once across panels; keep this query's last good image during refresh errors. */
-export function usePngImage(query: Pick<UseQueryResult<PngFrame>, "data" | "isError" | "refetch">, enabled: boolean, source: string, retainEarlier = true) {
-  const frame = enabled ? query.data : undefined;
-  const [decoded, setDecoded] = useState<{ frame: PngFrame; source: string; image: RasterImage } | null>(null);
+/** Only continuous GOES updates may display an earlier scan. Radar and manual selections are exact. */
+export function usePngImage(query: Pick<UseQueryResult<PngFrame>, "data" | "isError" | "refetch" | "isFetching">, enabled: boolean, source: string, clock: SatelliteClock | false = false) {
+  const target = clock ? Date.parse(clock.time) : 0;
+  const following = clock && clock.following;
+  const expired = enabled && clock && query.data !== undefined && target - Date.parse(query.data.validTime ?? "") > MAX_SCAN_AGE;
+  const frame = enabled && !expired ? query.data : undefined;
+  const [decoded, setDecoded] = useState<{ frame: PngFrame; source: string; following: boolean; image: RasterImage } | null>(null);
   const [failure, setFailure] = useState<PngFrame | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const age = target - Date.parse(decoded?.frame.validTime ?? "");
+  const retain = enabled && clock && (following || clock.playing) && decoded?.source === source
+    && decoded.following === following && age >= 0 && age <= MAX_SCAN_AGE
+    && target >= Date.parse(decoded.frame.requestedTime ?? decoded.frame.validTime ?? "");
+  // Forget a previous selection even if the user switches back before the next PNG arrives.
+  if (decoded && !retain && (decoded.frame !== frame || decoded.source !== source || decoded.following !== following)) setDecoded(null);
+  if (failure && failure !== frame) setFailure(null);
+  const retainedPng = retain && decoded.frame !== frame ? decoded.frame.png : undefined;
+  useEffect(() => retainedPng && retainPng(retainedPng), [retainedPng]);
   useEffect(() => {
-    if (frame === undefined) {
-      return;
-    }
+    if (frame === undefined) return;
     const display = new AbortController();
     decodePng(frame.png, display.signal).then(
       (image) => {
         if (!display.signal.aborted) {
-          setDecoded({ frame, source, image: { image, bounds: frame.bounds } });
+          setDecoded({ frame, source, following, image: { image, bounds: frame.bounds } });
           setFailure(null);
         }
       },
@@ -90,18 +84,25 @@ export function usePngImage(query: Pick<UseQueryResult<PngFrame>, "data" | "isEr
       },
     );
     return () => { display.abort(); };
-  }, [frame, source, attempt]);
+  }, [frame, source, following, attempt]);
   const ready = frame === undefined ? undefined : cachedPng(frame.png);
   const image = useMemo(() => {
-    if (frame === undefined) return null;
-    if (ready !== undefined) return { image: ready, bounds: frame.bounds };
-    const age = Date.parse(frame.validTime ?? "") - Date.parse(decoded?.frame.validTime ?? "");
-    return decoded?.source === source && (decoded.frame === frame || retainEarlier && age >= 0 && age <= 10 * 60_000) ? decoded.image : null;
-  }, [frame, ready, decoded, source, retainEarlier]);
-  const failed = enabled && (query.isError || frame !== undefined && failure === frame);
-  const issue = failed ? `${query.isError ? "Imagery could not be loaded" : "Imagery could not be decoded"}.${image !== null && decoded !== null ? ` Showing the earlier image from ${decoded.frame.validTime ?? "an unknown time"}.` : " No image is shown."}` : null;
+    if (decoded && decoded.frame === frame) return decoded.image;
+    if (frame && ready) return { image: ready, bounds: frame.bounds };
+    return retain ? decoded.image : null;
+  }, [frame, ready, decoded, retain]);
+  const failed = enabled && (expired || query.isError || frame !== undefined && failure === frame);
+  const shownTime = ready !== undefined ? frame?.validTime : decoded?.frame.validTime;
+  const issue = failed ? (query.isError ? "Image request failed." : expired ? "No GOES scan within 20 minutes." : "Image could not be decoded.")
+    + (image === null ? "" : shownTime ? ` Showing ${formatUtc(shownTime)}.` : " Showing the last image.") : null;
   const decodedCurrent = frame !== undefined && (ready !== undefined || decoded?.frame === frame && failure !== frame);
-  return { image, issue, decodedCurrent, retry: () => { if (enabled) { setAttempt((value) => value + 1); void query.refetch(); } } };
+  const retainedTime = image && (!decodedCurrent || failed || query.isFetching) ? shownTime ?? null : null;
+  const retry = () => {
+    if (!enabled || query.isFetching) return;
+    if (frame && failure === frame) setAttempt((value) => value + 1);
+    void query.refetch();
+  };
+  return { image, issue, decodedCurrent, retainedTime, busy: query.isFetching, retry };
 }
 
 /** The outlooks this panel has loaded, keyed by product; a stable object while they do not change. */
@@ -141,8 +142,16 @@ function useOutlooks(panel: number, validTime: string | null): { outlooks: Reado
   }, [cat, torn, wind, hail, ero, winter, ready]);
 }
 
+export interface PanelIssue {
+  layer: "radar" | "satellite" | "alerts" | "surface" | "wind" | "isobars";
+  title: string;
+  detail?: string;
+  busy: boolean;
+  retry: () => void;
+}
+
 /** Feeds a panel's runtime; returns the panel's field for its chip. */
-export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelField & { alerts: readonly WeatherAlert[] | null; issues: string[]; retry: () => void } {
+export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelField & { alerts: readonly WeatherAlert[] | null; issues: PanelIssue[]; retainedSatelliteTime: string | null } {
   const field = usePanelField(panel);
   const image = useFieldImage(field.request === null || field.frame.isError ? undefined : field.frame.data, field.product?.palette);
   const stations = useStationCatalog().data?.stations ?? NO_STATIONS;
@@ -182,7 +191,9 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
   const unavailableRadarSites = useUnavailableRadarSites(radarSites, requestedRadarProduct, historyTime, activeFailure, activeSite);
   const radarImage = scope === "site" ? siteFrame : mosaic;
   const radar = radarImage.image;
-  const satellite = usePngImage(useSatelliteFrame(channel, validTime, live && satelliteVisible), live && satelliteVisible, channel);
+  const playing = useLiveTrackingStore((state) => state.playing);
+  const satellite = usePngImage(useSatelliteFrame(channel, validTime, live && satelliteVisible), live && satelliteVisible, channel,
+    validTime !== null && { time: validTime, following: historyTime === null, playing });
   const alertsVisible = live && (warningsVisible || watchesVisible);
   const alertQuery = useWeatherAlerts(validTime, alertsVisible);
   const alerts = alertQuery.data?.alerts ?? null;
@@ -198,7 +209,7 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
   const contourSpec = live || standalonePressure ? null : field.product?.contour ?? null;
   const auxiliaryWanted = field.request !== null && field.product !== null && fieldAuxiliaries(field.product);
   const contourQuery = useFieldContours(
-    field.product?.key ?? null,
+    field.product === null ? null : ensembleMemberKey(field.product.key, field.request?.product),
     field.request?.runTime ?? null,
     field.request?.forecastHour ?? null,
     auxiliaryWanted,
@@ -215,7 +226,7 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
     && pressureTime.forecastHour >= pressureProduct.minimumForecastHour
     && (pressureProduct.forecastHours?.includes(pressureTime.forecastHour) ?? true);
   const isobarQuery = useFieldContours(
-    isobarRequest ? pressureProduct.key : null,
+    isobarRequest ? ensembleMemberKey(pressureProduct.key, field.variant?.key) : null,
     isobarRequest ? pressureTime.runTime : null,
     isobarRequest ? pressureTime.forecastHour : null,
     isobarRequest,
@@ -227,14 +238,14 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
   const outlooks = outlookState.outlooks;
   const places = usePlaceLabels(import.meta.env.MODE === "fixture" && placesVisible).data?.places ?? NO_PLACES;
   const model = live ? undefined : context?.model;
-  const domain = useMemo(() => (model === undefined ? null : domainPath(model)), [model]);
+  const domain = model === undefined ? null : domainPath(model, field.product?.key);
   const captureReady = (live || outlookState.ready)
     && (!reportsVisible || reportQuery.isSuccess && !reportQuery.isFetching)
     && (!auxiliaryWanted || contourQuery.isSuccess && !contourQuery.isFetching)
     && (!isobarRequest || isobarQuery.isSuccess && !isobarQuery.isFetching)
     && (!surfaceVisible || surfaceQuery.data !== undefined)
     && (!live || (!radarVisible || radarImage.decodedCurrent && radarImage.issue === null)
-      && (!satelliteVisible || satellite.decodedCurrent && satellite.issue === null)
+      && (!satelliteVisible || satellite.decodedCurrent && !satellite.busy && satellite.issue === null)
       && (!(warningsVisible || watchesVisible) || alertQuery.isSuccess && !alertQuery.isFetching));
 
   useEffect(() => {
@@ -245,21 +256,28 @@ export function usePanelScene(runtime: MapRuntime | null, panel: number): PanelF
     runtime?.setScene({ captureReady, captureTime: validTime, radar, satellite: satellite.image, reports, alerts, surfacePlots, spotterPositions, contourSpec, contours: contourLines, isobars, outlooks, domain, places, radarSites, selectedRadarSite, unavailableRadarSites });
   }, [runtime, captureReady, validTime, radar, satellite.image, reports, alerts, surfacePlots, spotterPositions, contourSpec, contourLines, isobars, outlooks, domain, places, radarSites, selectedRadarSite, unavailableRadarSites]);
   const missingWind = auxiliaryWanted && contourLines !== null && field.product?.wind === true && contourLines.wind === null;
-  return { ...field, alerts, issues: [
-    ...(radarImage.issue === null ? [] : [`Radar: ${radarImage.issue}`]),
-    ...(satellite.issue === null ? [] : [`Satellite: ${satellite.issue}`]),
-    ...(alertFailed ? [alertQuery.data === undefined ? "NWS warnings and watches unavailable."
-      : `NWS update failed. Showing alerts from ${formatUtc(alertQuery.data.fetchedAt)}.`] : []),
-    ...(surfaceVisible && surfaceQuery.isError && surfacePlots === null ? ["Surface observations unavailable."] : []),
-    ...(auxiliaryWanted && contourQuery.isError ? ["Wind and contour overlays unavailable."] : []),
-    ...(missingWind ? ["Wind barbs are missing from this frame."] : []),
-    ...(isobarRequest && isobarQuery.isError ? ["Isobars unavailable."] : []),
-  ], retry: () => {
-    radarImage.retry();
-    satellite.retry();
-    if (alertFailed) void alertQuery.refetch();
-    if (surfaceVisible) void surfaceQuery.refetch();
-    if (auxiliaryWanted) void contourQuery.refetch();
-    if (isobarRequest) void isobarQuery.refetch();
-  } };
+  const issues: PanelIssue[] = [];
+  if (radarImage.issue !== null) {
+    const name = scope === "mosaic" ? "Radar mosaic" : site === null ? "Radar" : `${radarSiteCode(site)} radar`;
+    issues.push({ layer: "radar", title: name, detail: radarImage.issue, busy: radarImage.busy, retry: radarImage.retry });
+  }
+  if (satellite.issue !== null) {
+    issues.push({ layer: "satellite", title: "Satellite", detail: satellite.issue, busy: satellite.busy, retry: satellite.retry });
+  }
+  if (alertFailed) {
+    issues.push({ layer: "alerts", title: "NWS update failed",
+      detail: alertQuery.data === undefined ? "Warnings and watches unavailable." : `Showing alerts from ${formatUtc(alertQuery.data.fetchedAt)}.`,
+      busy: alertQuery.isFetching, retry: () => { void alertQuery.refetch(); } });
+  }
+  if (surfaceVisible && surfaceQuery.isError && surfacePlots === null) {
+    issues.push({ layer: "surface", title: "Surface observations unavailable", busy: surfaceQuery.isFetching, retry: () => { void surfaceQuery.refetch(); } });
+  }
+  if (auxiliaryWanted && contourQuery.isError || missingWind) {
+    issues.push({ layer: "wind", title: missingWind ? "Wind barbs missing from this frame" : "Wind and contours unavailable",
+      busy: contourQuery.isFetching, retry: () => { void contourQuery.refetch(); } });
+  }
+  if (isobarRequest && isobarQuery.isError) {
+    issues.push({ layer: "isobars", title: "Isobars unavailable", busy: isobarQuery.isFetching, retry: () => { void isobarQuery.refetch(); } });
+  }
+  return { ...field, alerts, issues, retainedSatelliteTime: satellite.retainedTime };
 }

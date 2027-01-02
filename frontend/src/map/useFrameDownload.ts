@@ -1,3 +1,4 @@
+import { ensembleMemberKey } from "./mapParameters";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useForecastContext } from "../features/forecast/useForecast";
@@ -74,7 +75,7 @@ export function useFrameDownload(watchHours = true) {
 
   const loadHour = (hour: number, staleTime: number, signal: AbortSignal) => Promise.allSettled(context === null ? [] : products.flatMap(({ product, key: productKey }) => {
     const request = { model: context.model.key, product: productKey, runTime: context.run, forecastHour: hour };
-    const contourRequest = { model: context.model.key, product: product.key, runTime: context.run, forecastHour: hour };
+    const contourRequest = { model: context.model.key, product: ensembleMemberKey(product.key, productKey), runTime: context.run, forecastHour: hour };
     return [
       queryFrame(queryClient, { ...fieldQueryOptions(client, queryClient, request), staleTime }, signal),
       ...(fieldAuxiliaries(product) ? [queryFrame(queryClient, { ...contourQueryOptions(client, queryClient, contourRequest), staleTime }, signal)] : []),

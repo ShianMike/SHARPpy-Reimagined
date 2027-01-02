@@ -62,8 +62,7 @@ def _download_fields(product: HrrrProduct, run: datetime, fxx: int, *,
         return sharpmod_rs.download_icon_map_fields(
             product, run, fxx, timeout, should_cancel, _api._RANGE_WORKERS,
         )
-    native = opener is _NATIVE_OPENER
-    if native:
+    if opener is _NATIVE_OPENER:
         import sharpmod_rs
 
         return sharpmod_rs.download_map_fields(
@@ -144,14 +143,7 @@ def _download_fields(product: HrrrProduct, run: datetime, fxx: int, *,
         return opener(url, timeout, stop - start + 4096, (start, stop))
 
     payloads: list[bytes | None] = [None] * len(jobs)
-    if native:
-        import sharpmod_rs
-
-        payloads = sharpmod_rs.fetch_model_ranges(
-            [(url, stop - start + 4096, start, stop) for url, start, stop, _members, _names in jobs],
-            timeout, stopped, _api._RANGE_WORKERS,
-        )
-    elif len(jobs) == 1:
+    if len(jobs) == 1:
         payloads[0] = fetch(jobs[0])
     else:
         from concurrent.futures import ThreadPoolExecutor, as_completed

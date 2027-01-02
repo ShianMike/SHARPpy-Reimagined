@@ -161,7 +161,20 @@ fn sounding_fixtures_convert_from_bridge_to_public_form() {
         .filter(|model| !model.soundings_available)
         .map(|model| model.key.as_str())
         .collect();
-    assert_eq!(maps_only, vec!["aigfs", "refs", "hrdps"]);
+    assert_eq!(maps_only, ["aigfs", "refs", "hrdps"]);
+    let pearp = catalog.models.iter().find(|m| m.key == "pearp").unwrap();
+    assert_eq!(pearp.members.len(), 35);
+    assert_eq!(pearp.members[0], "00");
+    assert_eq!(pearp.members[34], "34");
+    let mut too_many = catalog.clone();
+    let naefs = too_many
+        .models
+        .iter_mut()
+        .find(|m| m.key == "naefs")
+        .unwrap();
+    assert_eq!(naefs.members.len(), 50);
+    naefs.members.push("51".into());
+    assert!(too_many.validate().is_err());
     let aigfs = catalog.models.iter().find(|m| m.key == "aigfs").unwrap();
     assert_eq!(aigfs.domain, "Global");
     let hrdps = catalog.models.iter().find(|m| m.key == "hrdps").unwrap();
@@ -540,10 +553,100 @@ fn map_fixtures_convert_from_bridge_to_public_form() {
     assert_eq!(refd_contour.label, "hPa");
     assert_eq!(refd_contour.interval, 2.0);
     assert!(!refd_ptype.wind);
+    let public_catalogs = value("public/map/catalog.models.json");
     for (model, data) in value("bridge/map/catalog.models.json").as_object().unwrap() {
         let catalog: MapCatalog = serde_json::from_value(data.clone()).unwrap();
         catalog.validate().unwrap();
         assert_eq!(&catalog.field_model, model);
+        let members = match model.as_str() {
+            "gefs" | "aigefs" => Some(31),
+            "icon-eps" | "icon-eu-eps" => Some(40),
+            "mogreps-g" => Some(18),
+            "pearp" => Some(35),
+            "reps" => Some(21),
+            "icon-d2-eps" => Some(20),
+            "mogreps-uk" => Some(3),
+            "hgefs" => Some(62),
+            "naefs" => Some(50),
+            _ => None,
+        };
+        if let Some(count) = members {
+            assert_eq!(catalog.default_product, "tmp-2m");
+            assert!(catalog.products.iter().any(|p| p.key == "tmp-2m"));
+            assert!(catalog.products.iter().any(|p| p.key == "wind-10m"));
+            assert!(catalog
+                .products
+                .iter()
+                .any(|p| p.key == "tmp-2m-wind" && p.wind));
+            if model != "icon-eps" {
+                assert!(catalog
+                    .products
+                    .iter()
+                    .any(|p| p.key == "hgt-wind-500" && p.wind && p.contour.is_some()));
+            }
+            if model == "pearp" {
+                let keys = catalog
+                    .products
+                    .iter()
+                    .map(|p| p.key.as_str())
+                    .collect::<BTreeSet<_>>();
+                assert!(keys.len() > 128 && keys.contains("prate-ptype"));
+                for key in [
+                    "tmp-500",
+                    "rh-700",
+                    "dpt-850",
+                    "wind-100m",
+                    "cloud-total",
+                    "ltng-total",
+                    "sw-down",
+                    "qpf-48h",
+                ] {
+                    assert!(keys.contains(key), "Missing {key}");
+                }
+            }
+            let spread = catalog
+                .products
+                .iter()
+                .find(|p| p.key == "temp-spread")
+                .unwrap();
+            assert_eq!(spread.palette.display, "temperature-difference");
+            assert_eq!(spread.palette.units, "°F");
+            for product in &catalog.products {
+                let variants = product.variants.as_ref().map_or(0, Vec::len);
+                assert_eq!(
+                    variants,
+                    if product.key == "temp-spread"
+                        || model == "reps" && product.category == "Guidance"
+                    {
+                        0
+                    } else if model == "naefs"
+                        && matches!(
+                            product.key.as_str(),
+                            "dpt-2m"
+                                | "dpt-2m-wind"
+                                | "thetae-2m"
+                                | "rh-2m"
+                                | "omega-850"
+                                | "lw-up"
+                                | "lw-up-top"
+                                | "cloud-total"
+                        )
+                    {
+                        31
+                    } else {
+                        count + 1
+                    },
+                    "{} {}",
+                    model,
+                    product.key
+                );
+            }
+            assert_eq!(
+                serde_json::to_value(catalog).unwrap(),
+                public_catalogs[model]
+            );
+            continue;
+        }
         check_wind_scales(&catalog);
         assert_eq!(
             catalog.products.len(),
@@ -726,7 +829,19 @@ fn map_fixtures_convert_from_bridge_to_public_form() {
                 assert_eq!(snow.palette.floor, Some(0.1));
                 assert_eq!(snow.minimum_forecast_hour, Some(1));
                 assert!(snow.contour.is_none() && !snow.wind);
-                33
+                for key in [
+                    "qpf-1h",
+                    "dpt-925",
+                    "hgt-wind-250",
+                    "cloud-total",
+                    "tmp-soil",
+                ] {
+                    assert!(
+                        catalog.products.iter().any(|p| p.key == key),
+                        "Missing {key}"
+                    );
+                }
+                72
             } else if model.starts_with("refs-") {
                 assert!(catalog
                     .categories
@@ -752,7 +867,19 @@ fn map_fixtures_convert_from_bridge_to_public_form() {
                         "{model} missing {key}"
                     );
                 }
-                39
+                for key in [
+                    "hgt-wind-975",
+                    "absv-750",
+                    "spfh-400",
+                    "cloud-bl",
+                    "wind-320m",
+                ] {
+                    assert!(
+                        catalog.products.iter().any(|p| p.key == key),
+                        "Missing {key}"
+                    );
+                }
+                148
             } else if model == "nam-3km-conus" {
                 44
             } else if model == "nam" {
@@ -817,20 +944,15 @@ fn map_fixtures_convert_from_bridge_to_public_form() {
                 assert_eq!(catalog.max_forecast_hours[12], 48);
                 assert_eq!(catalog.max_forecast_hours[18], 48);
                 for key in [
-                    "hgt-wind-500",
-                    "hgt-wind-700",
-                    "hgt-wind-850",
                     "tmp-2m",
                     "dpt-2m",
                     "thetae-2m",
                     "rh-2m",
                     "gust",
-                    "prate-ptype",
                     "qpf-6h",
                     "qpf-12h",
                     "qpf-24h",
                     "apcp",
-                    "snow-10-1",
                     "lapse-700-500",
                     "sbcape",
                     "lcl",
@@ -950,7 +1072,7 @@ fn map_fixtures_convert_from_bridge_to_public_form() {
         }
         assert_eq!(
             serde_json::to_value(catalog).unwrap(),
-            value("public/map/catalog.models.json")[model]
+            public_catalogs[model]
         );
     }
     assert!(!catalog
@@ -1412,10 +1534,7 @@ fn threshold_evaluation_preserves_underscored_diagnostic_keys() {
 
     let mut raw = value("bridge/soundings/threshold.result.example.json");
     raw["definition"]["conditions"][0]["metric"] = serde_json::json!("stp_cin");
-    let first_obj = raw["members"][0]["values"].as_object_mut().unwrap();
-    let val = first_obj.remove("mlcape").unwrap();
-    first_obj.insert("stp_cin".into(), val);
-    for m in raw["members"].as_array_mut().unwrap().iter_mut().skip(1) {
+    for m in raw["members"].as_array_mut().unwrap() {
         let obj = m["values"].as_object_mut().unwrap();
         let v = obj.remove("mlcape").unwrap();
         obj.insert("stp_cin".into(), v);

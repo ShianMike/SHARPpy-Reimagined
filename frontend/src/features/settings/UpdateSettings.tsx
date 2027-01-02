@@ -27,14 +27,14 @@ function ManualUpdates({ platform }: { platform: ManualPlatform }): ReactNode {
       <div className={styles.updateMessage} role="status">
         <p className={styles.updateTitle}>Manual updates</p>
         <p>{platform === "linux"
-          ? "Download the Linux x64 .deb from GitHub Releases and install it with your package manager."
+          ? "On GitHub Releases, choose the Linux x64 .deb for your package manager or the portable AppImage if available. To run the AppImage, make it executable first."
           : "Download the macOS .dmg for your Mac from GitHub Releases. Open it and move the app to Applications."}</p>
       </div>
       <a className={actionStyles.action} data-tone="accent" href={RELEASES_URL} target="_blank" rel="noopener noreferrer" onClick={openReleases}>
         GitHub Releases <ArrowSquareOutIcon className="icon-sm" aria-hidden="true" />
       </a>
     </div>
-    {openFailed ? <p role="alert" className={styles.wrap}>Couldn’t open GitHub Releases. In your browser, go to {RELEASES_URL}.</p> : null}
+    {openFailed ? <p role="alert" data-feedback="danger" className={styles.wrap}>Couldn’t open GitHub Releases. In your browser, go to {RELEASES_URL}.</p> : null}
   </>;
 }
 
@@ -66,7 +66,8 @@ function InAppUpdates({ platform }: { platform: Exclude<AppPlatform, ManualPlatf
         <Action disabled={busy} onClick={() => { void check(); }}>Check for updates</Action>
         {update === null ? null : <Action tone="accent" disabled={busy} onClick={install}>Retry update</Action>}
       </>} /> : <div className={styles.updateStatus}>
-      <div className={styles.updateMessage} role="status">
+      <div className={styles.updateMessage} role="status"
+        data-feedback={busy || platform === "detecting" ? "loading" : platform === "unknown" ? "warning" : undefined}>
         <p className={styles.updateTitle}>{title}</p>
         {hint === null ? null : <p>{hint}</p>}
       </div>
@@ -79,7 +80,7 @@ function InAppUpdates({ platform }: { platform: Exclude<AppPlatform, ManualPlatf
       <progress aria-label="Update download" value={total === undefined ? undefined : downloaded} max={total ?? 1} />
       {total === undefined ? null : <span>{Math.min(100, Math.floor(downloaded / total * 100))}%</span>}
     </div> : null}
-    {update?.body ? <section className={styles.releaseSummary} aria-label="Available update highlights"><h3>Coming in version {update.version}</h3><p className={styles.availableNotes}>{update.body}</p></section> : null}
+    {update?.body ? <section className={styles.releaseSummary} aria-label="Available update highlights"><h3>Coming in Version {update.version}</h3><p className={styles.availableNotes}>{update.body}</p></section> : null}
   </>;
 }
 
@@ -93,8 +94,8 @@ export function UpdateSettings(): ReactNode {
     </div>
     {platform === "linux" || platform === "macos" ? <ManualUpdates platform={platform} /> : <InAppUpdates platform={platform} />}
     <section className={styles.releaseSummary} aria-labelledby="installed-release-title">
-      <div className={styles.releaseHeader}><h3 id="installed-release-title">What’s new in {version}</h3><Action aria-haspopup="dialog" onClick={() => { useUiStore.getState().setWhatsNewOpen(true); }}>View highlights</Action></div>
-      <ReleaseNotes version={version} />
+      <div className={styles.releaseHeader}><h3 id="installed-release-title">What’s New in {version}</h3><Action aria-haspopup="dialog" onClick={() => { useUiStore.getState().setWhatsNewOpen(true); }}>View highlights</Action></div>
+      <ReleaseNotes version={version} summaryOnly />
     </section>
   </div>;
 }

@@ -1,4 +1,5 @@
 import type { Map as MapLibreMap } from "maplibre-gl";
+import { ensembleMemberKey } from "../../lib/ensembleSoundings";
 import type { FrameRequest } from "../mapQueries";
 import type { FieldFrame, FieldProduct } from "../../types/map";
 import type { SoundingSummary } from "../../types/soundings";
@@ -59,10 +60,12 @@ export function soundingMapRevision(context: SoundingMapContext | null): number 
 
 export function mapContextMatchesSounding(context: SoundingMapContext, summary: SoundingSummary, timeIndex: number): boolean {
   if (context.request === null || context.frame === null || summary.kind !== "model") return true;
+  // The NAEFS map is bias-corrected. Profiles are raw GEFS/GEPS contributors.
+  if (context.request.product === "temp-spread" || context.request.model === "naefs") return false;
   const time = summary.times?.[timeIndex] ?? summary.validTime;
   const valid = time === null ? timeIndex === 0 && summary.forecastHour === context.request.forecastHour
     : Date.parse(time) === Date.parse(context.frame.validTime);
-  return summary.provider === context.request.model && summary.runTime !== null
+  return summary.provider === ensembleMemberKey(context.request.model, context.request.product) && summary.runTime !== null
     && Date.parse(summary.runTime) === Date.parse(context.request.runTime) && valid;
 }
 
@@ -124,7 +127,7 @@ export async function captureSoundingMap(context: SoundingMapContext,
   if (point === null || attribution === "") return null;
   const { clientWidth, clientHeight } = map.getCanvas();
   const locator = locatorCrop(clientWidth, clientHeight, size.width / size.height, point);
-  const resolution = { ...size, crop: locator.crop };
+  const resolution = { ...size, crop: locator.crop, hideSelection: true };
   const camera = cameraKey(map);
   const interrupted = new AbortController();
   const unsubscribe = useForecastStore.subscribe((state) => { if (state.exporting) interrupted.abort(); });

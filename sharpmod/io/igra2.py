@@ -300,8 +300,6 @@ class IGRAHeader:
             if self.reltime == UNKNOWN_RELTIME or self.reltime < 0:
                 return None
             hour = self.reltime // 100
-            if hour > 23:
-                return None
         if not (0 <= hour <= 23):
             return None
         try:

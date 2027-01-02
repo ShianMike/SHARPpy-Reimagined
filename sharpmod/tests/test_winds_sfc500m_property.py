@@ -55,7 +55,6 @@ from hypothesis import given
 from sharpmod.sharptab import winds as sm_winds
 from sharpmod.sharptab import interp as sm_interp
 from sharpmod.sharptab.constants import (
-    MISSING,
     is_missing,
     PARAM_REGISTRY,
     RELATIVE_TOLERANCE,

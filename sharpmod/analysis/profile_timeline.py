@@ -72,8 +72,7 @@ def combine_collections(collections) -> ProfCollection:
         metadata["timeline_hours"] = [hours[index] for index in order]
     if source_paths:
         metadata["timeline_sources"] = source_paths
-    if len(source_metadata) == len(dates):
-        metadata["timeline_provenance"] = [source_metadata[index] for index in order]
+    metadata["timeline_provenance"] = [source_metadata[index] for index in order]
     result = ProfCollection(
         {"": sorted_profiles},
         sorted_dates,

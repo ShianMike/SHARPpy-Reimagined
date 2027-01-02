@@ -4,13 +4,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::checks::check_text;
+use crate::dto::checks::{check_text, unique};
 
 pub const MAX_MODELS: usize = 64;
 pub const MAX_OUTLINE_POINTS: usize = 4096;
 pub const MAX_HOURS: usize = 1024;
 pub const MAX_RUNS: usize = 64;
-pub const MAX_MEMBERS: usize = 32;
+// The NAEFS point selector lists 30 GEFS and 20 GEPS members.
+pub const MAX_MEMBERS: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,16 +110,13 @@ impl ForecastModel {
         check_text("domain", &self.domain, 0, 120)?;
         check_text("notes", &self.notes, 0, 2000)?;
         if self.members.len() > MAX_MEMBERS {
-            return Err("a model lists at most 32 members".into());
+            return Err(format!("a model lists at most {MAX_MEMBERS} members"));
         }
         for member in &self.members {
             check_text("member", member, 1, 16)?;
         }
-        let unique: std::collections::BTreeSet<&str> =
-            self.members.iter().map(String::as_str).collect();
-        if unique.len() != self.members.len() {
-            return Err("a model's members must be unique".into());
-        }
+        unique(&self.members, "members")
+            .map_err(|_| "a model's members must be unique".to_owned())?;
         if self.outline.len() > MAX_OUTLINE_POINTS
             || self.forecast_hours.is_empty()
             || self.forecast_hours.len() > MAX_HOURS

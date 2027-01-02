@@ -1,0 +1,21 @@
+.trace {
+  width: var(--trace-size, var(--control-h-sm));
+  flex: none;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-width: var(--focus-ring-width);
+}
+.grid { stroke: var(--text-tertiary); stroke-width: var(--hairline); opacity: 0.36; }
+.greenTrace { stroke: color-mix(in srgb, var(--success) 78%, var(--text-primary)); }
+.orangeTrace { stroke: var(--accent-bright); }
+@media (prefers-reduced-motion: no-preference) {
+  .greenTrace, .orangeTrace {
+    stroke-dasharray: 1;
+    animation: trace-profile calc(3 * var(--motion-camera)) var(--ease-standard) infinite;
+  }
+  .orangeTrace { animation-delay: var(--motion-fast); }
+}
+@keyframes trace-profile {
+  0% { stroke-dashoffset: 1; }
+  60%, 100% { stroke-dashoffset: 0; }
+}

@@ -3,13 +3,12 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
   min-width: 0;
   max-width: var(--notice-max-w);
   overflow-wrap: anywhere;
   pointer-events: auto;
 }
-
-.notice[data-material="glass"] { padding: var(--space-4); }
 
 .notice[data-tone="info"] {
   --notice-tone: var(--info);
@@ -26,12 +25,8 @@
 .contentRow {
   display: flex;
   align-items: flex-start;
-  gap: var(--space-3);
+  gap: var(--space-2);
   min-width: 0;
-}
-
-.notice:is([data-tone="warning"], [data-tone="danger"])[data-material="glass"] {
-  border-color: color-mix(in srgb, var(--notice-tone) 25%, var(--glass-border));
 }
 
 .icon {
@@ -39,7 +34,7 @@
   place-items: center;
   flex: none;
   margin-top: var(--space-0-5);
-  color: var(--notice-tone);
+  color: color-mix(in srgb, var(--notice-tone) 78%, var(--text-primary));
 }
 
 .icon svg {
@@ -83,7 +78,7 @@
   justify-content: flex-end;
 }
 
-.actions > button { min-height: var(--control-h-md); }
+.actions > button { min-height: var(--control-h-sm); white-space: normal; max-width: 100%; }
 .notice:not([data-material="glass"]) > .actions > button:only-child { flex: 1; }
 .actions > button[data-tone="accent"] { padding-inline: var(--space-4); }
 .actions:empty { display: none; }

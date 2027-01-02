@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { nearestRadarSite } from "./nearestSite";
+import { describe, expect, it, vi } from "vitest";
+import { nearestCameraSite, nearestRadarSite } from "./nearestSite";
 
 const SITES = [
   { id: "KTLX", latitude: 35.33, longitude: -97.28 },
@@ -26,4 +26,15 @@ describe("nearestRadarSite", () => {
   it("returns null for an empty catalogue", () => {
     expect(nearestRadarSite([], 35.0, -97.0)).toBeNull();
   });
+});
+
+it("shares the nearest result until either the camera or the radar catalogue changes", () => {
+  const read = vi.fn(() => 35.33);
+  const sites = [{ id: "KTLX", get latitude() { return read(); }, longitude: -97.28 }, { id: "PAPD", latitude: 65, longitude: -147.5 }];
+  expect(nearestCameraSite(sites)).toBe("KTLX");
+  expect(nearestCameraSite(sites)).toBe("KTLX");
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(nearestCameraSite(sites, [-147, 65])).toBe("PAPD");
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(nearestCameraSite([...sites, { id: "PATEST", latitude: 65, longitude: -147 }], [-147, 65])).toBe("PATEST");
 });

@@ -19,6 +19,7 @@
 .detail { margin: 0; color: var(--text-secondary); font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; }
 
 .body { flex: none; padding-inline: var(--space-5); }
+.body > [data-feedback] { margin-block-start: var(--space-2); }
 .more summary {
   display: flex;
   align-items: center;
@@ -85,13 +86,57 @@
   border: var(--hairline) solid var(--border-subtle);
   border-radius: var(--radius-sm);
 }
+[data-sounding-layout="compact"] .status {
+  max-block-size: 30%;
+  overflow-y: auto;
+  padding: var(--space-2);
+  overflow-wrap: anywhere;
+}
 .statusIcon { inline-size: var(--control-h-xs); aspect-ratio: 1; background: var(--glass-inset-fill); }
 .restoreCard .statusIcon { color: var(--accent-bright); background: var(--accent-subtle); }
 .statusText { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-0-5); min-inline-size: 0; }
 .statusText strong { font-weight: var(--font-weight-semibold); }
-.saveDetail { margin: 0; color: var(--text-secondary); font-size: var(--font-size-caption); line-height: var(--line-height-tight); }
+.saveDetail {
+  padding: var(--space-1) var(--space-2);
+  margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-2));
+  border: var(--hairline) solid transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-tight);
+}
 
-@media (max-width: 27rem) {
-  .header, .body, .footer { padding-inline: var(--space-4); }
-  .actions button { padding-inline: var(--space-2); }
+@media (max-width: 700px), (max-height: 500px) and (max-width: 960px) {
+  .prompt[data-popover] {
+    width: min(25rem, var(--popup-width));
+    max-block-size: var(--popup-height);
+    overflow: clip;
+    overflow-wrap: anywhere;
+    line-height: var(--line-height-tight);
+  }
+  .prompt h2 { font-size: var(--font-size-subhead); font-weight: var(--font-weight-semibold); }
+  .header { padding: var(--chrome-inset) var(--chrome-inset) var(--space-1); }
+  .body { flex-shrink: 1; min-height: 0; overflow-y: auto; padding-inline: var(--chrome-inset); }
+  .more summary { min-block-size: var(--phone-touch); }
+  .list { max-block-size: none; overflow-y: visible; }
+  .profile {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--space-1) var(--space-2);
+    padding-block: var(--space-2);
+  }
+  .profileTitle { min-inline-size: 0; white-space: normal; font-size: var(--font-size-body); }
+  .profileTime { font-size: var(--font-size-caption); }
+  .footer { padding: var(--space-2) var(--chrome-inset) var(--chrome-inset); gap: var(--space-2); }
+  .actions { row-gap: var(--space-1); }
+  .primaryActions { min-width: 0; flex: 1 1 12rem; }
+  .actions button {
+    min-width: 0;
+    min-height: var(--phone-touch);
+    padding: var(--space-1) var(--space-2);
+    white-space: normal;
+    font-size: var(--font-size-body);
+  }
+  .primaryActions button { flex: 1 1 5rem; }
+  .actions .discard { padding-inline: var(--space-1); font-size: var(--font-size-small); }
 }

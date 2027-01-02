@@ -9,6 +9,42 @@ async function expectRenderedImage(image: Locator): Promise<void> {
   await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
 }
 
+test("keeps settings keyboard accessible across desktop and compact layouts", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByTestId("settings-view");
+  const appearance = settings.getByRole("region", { name: "Appearance" });
+  const theme = appearance.getByRole("group", { name: "Workspace theme" });
+  const charts = appearance.getByRole("group", { name: "Sounding display" });
+  await theme.getByRole("radio", { name: /^System/u }).press("ArrowRight");
+  await expect(theme.getByRole("radio", { name: /^Light/u })).toBeChecked();
+  await page.keyboard.press("Tab");
+  await expect(charts.getByRole("radio", { name: "Sounding Dark" })).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(charts.getByRole("radio", { name: "Sounding Protanopia" })).toBeChecked();
+  await expect(theme.getByRole("radio", { name: /^Light/u })).toBeChecked();
+  expect(await appearance.evaluate((node) => node.scrollHeight <= node.clientHeight)).toBe(true);
+
+  await page.setViewportSize({ width: 360, height: 640 });
+  expect(await appearance.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
+  const sections = settings.getByRole("button", { name: "Sections" });
+  await sections.click();
+  await settings.getByRole("button", { name: "Updates", exact: true }).click();
+  await expect(sections).toBeFocused();
+  const trigger = settings.getByRole("button", { name: "View highlights" });
+  await trigger.click();
+  const notes = page.getByRole("dialog", { name: /^What’s New in/u });
+  const topics = notes.locator("summary");
+  await topics.first().press("Enter");
+  await expect(notes.locator("details[open] p")).toBeVisible();
+  await topics.last().press("Space");
+  await expect(notes.locator("details[open]")).toHaveCount(1);
+  await expect(notes.locator("details").last().locator("p")).toBeInViewport({ ratio: 1 });
+  expect(await notes.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+});
+
 test("keeps the forecast slider steady while dragging into a new day and loading its frame", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Open Model Viewer" }).click();

@@ -1,7 +1,6 @@
 // The radar, satellite, and SPC rows' own controls (Phases 5 and 6): the radar
 // scope (mosaic or one antenna), the product, the site picker in single-site
-// scope, and the frame's age and source; the satellite channel and its scan
-// provenance; and for each SPC layer, the outlook found for the forecast valid
+// scope, the frame's age and source, and the outlook for the forecast valid
 // time, honest about none and about one that does not cover it.
 
 import type { ReactNode } from "react";
@@ -12,56 +11,12 @@ import { SoundingErrorNotice } from "../../features/sounding/SoundingErrorNotice
 import { OverlayErrorNotice } from "./OverlayErrorNotice";
 import { SourceSelect } from "../../features/sounding/SourceFields";
 import { panelLayers, panelWeather, useMapStore } from "../../stores/mapStore";
-import { OUTLOOK_KEYS, SATELLITE_CHANNELS, type OutlookKey } from "../../types/map";
+import { OUTLOOK_KEYS, type OutlookKey } from "../../types/map";
 import { RadarTiltSelect } from "../../features/tracking/RadarTiltSelect";
-import { useMapCatalog, usePanelRadar, usePlaceLabels, useRadarFrame, useRadarSiteFrame, useRadarSites, useSatelliteFrame, useSpcOutlooks } from "../mapQueries";
-import { domainPath } from "../panelScene";
+import { useMapCatalog, usePanelRadar, usePlaceLabels, useRadarFrame, useRadarSiteFrame, useRadarSites, useSpcOutlooks } from "../mapQueries";
+import { modelDomain } from "../modelDomain";
 import { isFixedScanRadarSite, radarSiteCode, radarSiteOption } from "../panelRadar";
 import styles from "./LayerPanel.module.css";
-
-/** The satellite row's own controls: the channel, and the scan's own provenance. */
-export function SatelliteControls(): ReactNode {
-  const validTime = useWeatherTime();
-  const channel = useMapStore((state) => panelWeather(state).satelliteChannel);
-  const frame = useSatelliteFrame(channel, validTime, true);
-  return (
-    <div className={styles.extra}>
-      <SourceSelect label="Channel" value={channel}
-        options={SATELLITE_CHANNELS.map((key) => ({ value: key, label: key === "infrared" ? "Clean IR (10.3 µm)" : "Visible (0.64 µm)" }))}
-        onChange={useMapStore.getState().setSatelliteChannel} />
-      {validTime === null ? (
-        <p className={styles.hint}>Choose a time to view GOES imagery.</p>
-      ) : frame.isError ? (
-        <>
-          <SoundingErrorNotice
-            error={frame.error}
-            operation="get_satellite_frame"
-            onRetry={() => {
-              void frame.refetch();
-            }}
-            busy={frame.isFetching}
-            testId="satellite-error"
-          />
-          {frame.data === undefined ? null : <p className={styles.warning}>Showing the last loaded scan, {formatUtc(frame.data.validTime)}.</p>}
-        </>
-      ) : frame.data === undefined ? (
-        <p className={styles.hint}>Loading the GOES frame</p>
-      ) : (
-        <p className={styles.hint} data-testid="satellite-shown">
-          {`${frame.data.label}, scan ${formatUtc(frame.data.validTime)}${
-            frame.data.validTime === frame.data.requestedTime
-              ? ""
-              : ` (${frame.data.validTime > frame.data.requestedTime ? "+" : ""}${String(
-                  Math.round((Date.parse(frame.data.validTime) - Date.parse(frame.data.requestedTime)) / 60000),
-                )} min from requested)`
-          }, ${String(Math.round(frame.data.coverageFraction * 100))}% view coverage at ${String(
-            Math.round(frame.data.nativeResolutionKm * 10) / 10,
-          )} km. ${frame.data.attribution}.`}
-        </p>
-      )}
-    </div>
-  );
-}
 
 export function RadarControls(): ReactNode {
   const validTime = useWeatherTime();
@@ -91,7 +46,7 @@ export function RadarControls(): ReactNode {
       {scope === "site" ? (
         sites.isError ? <SoundingErrorNotice error={sites.error} operation="get_radar_sites"
           onRetry={() => { void sites.refetch(); }} busy={sites.isFetching} testId="radar-sites-error" /> : sites.data === undefined ? (
-          <p className={styles.hint}>Loading the radar sites</p>
+          <p className={styles.hint} data-feedback="loading">Loading the radar sites</p>
         ) : (
           <SourceSelect label="Site" value={pinnedSite ?? ""} popup="list" searchLabel="Find a radar by code or place name"
             options={[{ value: "", label: "Nearest to map centre" },
@@ -125,10 +80,10 @@ export function RadarControls(): ReactNode {
             busy={radar.isFetching}
             testId="radar-error"
           />
-          {radar.data === undefined ? null : <p className={styles.warning}>{`Refresh failed. Showing ${shown}.`}</p>}
+          {radar.data === undefined ? null : <p className={styles.warning} data-feedback="warning">{`Refresh failed. Showing ${shown}.`}</p>}
         </>
       ) : radar.data === undefined ? (
-        <p className={styles.hint}>Loading the radar</p>
+        <p className={styles.hint} data-feedback="loading">Loading the radar</p>
       ) : (
         <p className={styles.hint} data-testid="radar-shown">
           {`${shown}. ${
@@ -161,18 +116,19 @@ export function PlaceStatus(): ReactNode {
   );
 }
 
-/** What the domain outline is: the grid's perimeter, its bounds, or nothing for a global model. */
+/** Describe the same geometry the selected model draws on the map. */
 export function DomainStatus(): ReactNode {
   const model = useForecastContext()?.model;
   if (model === undefined) {
     return null;
   }
-  const text =
-    domainPath(model) === null
-      ? `${model.label} covers the globe, so there is no outline to draw.`
-      : model.outline.length >= 3
-        ? `The ${model.label} grid's perimeter (${model.domain}).`
-        : `The bounds of the ${model.label} grid (${model.domain}); its exact outline is not known.`;
+  const kind = modelDomain(model)?.kind;
+  const text = {
+    global: `${model.label} covers the globe, so there is no outline to draw.`,
+    coverage: `The edge of ${model.label} map coverage (${model.domain}).`,
+    perimeter: `The ${model.label} grid's perimeter (${model.domain}).`,
+    bounds: `The bounds of the ${model.label} grid (${model.domain}); its exact outline is not known.`,
+  }[kind ?? "global"];
   return <p className={styles.hint}>{text}</p>;
 }
 
@@ -206,7 +162,7 @@ export function OutlookStatus({ panel, product }: { panel: number; product: Outl
   }
   const outlook = query.data?.outlook;
   if (query.data === undefined) {
-    return <p className={styles.hint}>Loading the SPC outlook</p>;
+    return <p className={styles.hint} data-feedback="loading">Loading the SPC outlook</p>;
   }
   if (outlook === null || outlook === undefined) {
     return (

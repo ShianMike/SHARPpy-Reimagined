@@ -52,9 +52,7 @@ export interface RadarProduct {
   description: string;
 }
 
-/** The imagery channels one GOES frame can be rendered from. */
-export const SATELLITE_CHANNELS = ["infrared", "visible"] as const;
-export type SatelliteChannel = (typeof SATELLITE_CHANNELS)[number];
+export type { SatelliteChannel } from "./satellite";
 
 export {
   OUTLOOK_DAYS, OUTLOOK_KEYS, OUTLOOK_NAMES, WPC_OUTLOOK_KEY, WPC_OUTLOOK_NAME,

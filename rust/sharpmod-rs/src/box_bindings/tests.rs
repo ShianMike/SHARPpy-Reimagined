@@ -5,6 +5,7 @@ use pyo3::types::PyList;
 #[test]
 #[ignore = "requires SHARPMOD_BOX_DIAGNOSTIC_FIXTURE and the existing Python environment"]
 fn unavailable_effective_winds_remain_masked_in_the_existing_diagnostic_pipeline() {
+    let _guard = crate::lock_python_backend_test();
     let fixture = std::env::var("SHARPMOD_BOX_DIAGNOSTIC_FIXTURE").unwrap();
     Python::initialize();
     Python::attach(|py| -> PyResult<()> {
@@ -47,6 +48,24 @@ fn unavailable_effective_winds_remain_masked_in_the_existing_diagnostic_pipeline
             .getattr("is_masked")?
             .call1((result.get_item("ebwspd")?.unwrap(),))?
             .is_truthy()?);
+
+        // Concurrent SHARPpy calls used to restore each other's warning filters.
+        let wind_layers = wrap_pyfunction!(crate::wind_layer_bindings::profile_wind_layers, py)?;
+        let pool = py
+            .import("concurrent.futures")?
+            .call_method1("ThreadPoolExecutor", (2,))?;
+        let warnings = py.import("warnings")?;
+        let filters = warnings.getattr("filters")?;
+        let pending = pool.call_method1("map", (wind_layers, PyList::new(py, [&prof; 8])?));
+        pool.call_method0("shutdown")?;
+        let results = pending?.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+        assert_eq!(results.len(), 8);
+        for wind in results {
+            assert!(ma
+                .call_method1("is_masked", (wind.get_item("ebwspd")?,))?
+                .is_truthy()?);
+        }
+        assert!(warnings.getattr("filters")?.is(&filters));
         Ok(())
     })
     .unwrap();

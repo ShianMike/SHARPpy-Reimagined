@@ -286,7 +286,7 @@ CAPABILITIES: dict[str, OpenMeteoCapability] = {
     "openmeteo-ecmwf-ifs025": OpenMeteoCapability(
         model_key="openmeteo-ecmwf-ifs025",
         api_model="ecmwf_ifs025",
-        label="ECMWF",
+        label="ECMWF 0.25°",
         origin="European Centre for Medium-Range Weather Forecasts (ECMWF)",
         resolution="0.25 degree grid (approximately 28 km)",
         domain="Global",
@@ -524,12 +524,7 @@ def resolve_run_time(
     """Return the UTC run this request should name."""
     if run_time is None:
         return latest_reference_time(capability, now)
-    stamp = run_time
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
-    else:
-        stamp = stamp.astimezone(timezone.utc)
-    return _floor_cycle(stamp, capability.cycles)
+    return _floor_cycle(run_time, capability.cycles)
 
 
 def run_is_archived(

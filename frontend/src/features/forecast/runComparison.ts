@@ -4,7 +4,7 @@ import { useHasFetchingQuery } from "../../lib/backend/useHasFetchingQuery";
 import { useForecastStore, type RunComparison } from "../../stores/forecastStore";
 import { useMapStore, type PanelLayout } from "../../stores/mapStore";
 import type { ForecastModel } from "../../types/soundings";
-import { addHours, isNsslMpas } from "../sounding/soundingTime";
+import { addHours, cycleForecastHours, isNsslMpas } from "../sounding/soundingTime";
 import type { ForecastContext } from "./useForecast";
 
 export interface ComparisonTarget {
@@ -47,7 +47,7 @@ export function comparisonTargets(model: ForecastModel, run: string, validTime: 
   return comparisonRuns(model, run, count).map((runTime) => {
     const forecastHour = (valid - Date.parse(runTime)) / 3_600_000;
     const cycle = new Date(runTime).getUTCHours();
-    return { runTime, forecastHour, scheduled: model.forecastHours.includes(forecastHour)
+    return { runTime, forecastHour, scheduled: cycleForecastHours(model, cycle).includes(forecastHour)
       && forecastHour <= (model.maxForecastHours[cycle] ?? 0) };
   });
 }

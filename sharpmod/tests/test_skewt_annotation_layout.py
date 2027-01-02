@@ -33,11 +33,6 @@ class _Recorder:
         self.colors = []
         self.font = None
 
-    def setClipping(self, *_args):  # noqa: N802 - Qt API name
-        pass
-
-    def setBrush(self, *_args):  # noqa: N802 - Qt API name
-        pass
 
     def setPen(self, pen):  # noqa: N802 - Qt API name
         color = getattr(pen, "color", None)
@@ -54,8 +49,6 @@ class _Recorder:
         if len(args) >= 4:
             self.lines.append(tuple(float(value) for value in args[:4]))
 
-    def drawPath(self, *_args):  # noqa: N802 - Qt API name
-        pass
 
     def drawText(self, *args):  # noqa: N802 - Qt API name
         if args and hasattr(args[0], "x"):
@@ -480,7 +473,6 @@ class _InflowLayer:
     def __init__(self, skewt, ebottom, etop):
         self._prof = skewt.prof
         self._wanted = (ebottom, etop)
-        self._original = None
 
     def __enter__(self):
         self._original = (self._prof.ebottom, self._prof.etop)

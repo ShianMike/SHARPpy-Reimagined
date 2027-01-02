@@ -182,7 +182,6 @@ def test_the_rect_suppressing_painter_drops_only_draw_rect():
     proxy.setFont("font")
     proxy.setClipping(False)
 
-    assert "drawRect" not in calls
     assert calls == ["drawText", "setPen", "setBrush", "drawLine",
                      "setFont", "setClipping"]
 

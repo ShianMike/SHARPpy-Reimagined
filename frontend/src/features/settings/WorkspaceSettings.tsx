@@ -1,6 +1,7 @@
-import { CheckIcon, MapTrifoldIcon, ArrowCounterClockwiseIcon, SlidersHorizontalIcon } from "@phosphor-icons/react";
+import { CheckIcon, MapTrifoldIcon, ArrowCounterClockwiseIcon, PulseIcon, SlidersHorizontalIcon } from "@phosphor-icons/react";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { useMapStore } from "../../stores/mapStore";
+import { useSoundingStore } from "../../stores/soundingStore";
 import { resetAllSettings } from "../../stores/preferences";
 import { useUiStore } from "../../stores/uiStore";
 import { Action } from "../../ui/Controls";
@@ -13,26 +14,36 @@ export function WorkspaceSettings(): ReactNode {
   const confirmationId = useId();
   const panelLayout = useMapStore((state) => state.panelLayout);
   const theme = useUiStore((state) => state.theme);
+  const layout = useUiStore((state) => state.soundingLayout);
+  const mode = useSoundingStore((state) => state.mode);
+  const choice = useSoundingStore((state) => state.choice);
+  const quality = useSoundingStore((state) => state.quality);
   return <div className={styles.workspace}>
     <section className={styles.saved} aria-labelledby="workspace-saved-title">
       <header className={styles.heading}>
-        <div><h3 id="workspace-saved-title">Saved automatically</h3><p>Your workspace is remembered here.</p></div>
-        <span className={styles.badge}>On this device</span>
+        <h3 id="workspace-saved-title">Saved Automatically</h3>
+        <span className={styles.location}>On this device</span>
       </header>
       <dl className={styles.summary}>
         <div><MapTrifoldIcon className="icon" aria-hidden="true" /><dt><strong>Map setup</strong><span>Panels, layers & overlays</span></dt><dd>{String(panelLayout)} {panelLayout === 1 ? "panel" : "panels"}</dd></div>
+        <div>
+          <PulseIcon className="icon" aria-hidden="true" />
+          <dt><strong>Soundings</strong><span>Tools, charts, hodograph, zoom & export</span></dt>
+          <dd>{layout === "beta" ? "Beta" : "Classic"} · {mode === "severe" ? `Severe · ${choice}` : "Winter"} · {quality.toUpperCase()}</dd>
+        </div>
         <div><SlidersHorizontalIcon className="icon" aria-hidden="true" /><dt><strong>App preferences</strong><span>Appearance, units & playback</span></dt><dd>{theme === "system" ? "System" : theme === "dark" ? "Dark" : "Light"} theme</dd></div>
       </dl>
-      <p className={styles.note}>Reopen with your setup and the model’s latest suggested run.</p>
+      <p className={styles.note}>The app reopens with this setup and the model’s latest suggested run.</p>
     </section>
     <section className={styles.reset} aria-labelledby="workspace-reset-title">
       <header className={styles.heading}>
-        <span className={styles.icon}><ArrowCounterClockwiseIcon className="icon" aria-hidden="true" /></span>
-        <div><h3 id="workspace-reset-title">Restore default settings</h3><p>Reset preferences and setup for every panel.</p></div>
+        <div><h3 id="workspace-reset-title">Restore Default Settings</h3><p>Reset preferences and setup for every panel.</p></div>
       </header>
       <div className={styles.resetFooter}>
-        <p className={styles.kept}><strong>Your work stays</strong><span>Files, open soundings, cache and map location.</span></p>
-        <Action ref={resetButton} className={styles.resetAction} aria-expanded={confirm} aria-controls={confirm ? confirmationId : undefined} onClick={() => { setReset(false); setConfirm(true); }}>Reset all settings…</Action>
+        <p className={styles.kept}>Your files, open soundings, cache and map location are kept.</p>
+        <Action ref={resetButton} className={styles.resetAction} aria-expanded={confirm} aria-controls={confirm ? confirmationId : undefined} onClick={() => { setReset(false); setConfirm(true); }}>
+          <ArrowCounterClockwiseIcon className="icon-sm" aria-hidden="true" />Reset all settings…
+        </Action>
       </div>
       {confirm ? <div id={confirmationId} className={styles.confirm} role="group" aria-labelledby={`${confirmationId}-title`}>
         <p id={`${confirmationId}-title`}>Reset all settings to their defaults?</p>

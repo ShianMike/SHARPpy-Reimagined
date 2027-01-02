@@ -245,7 +245,7 @@ fn is_missing(value: f64, missing: Option<f64>) -> bool {
 }
 
 #[inline]
-fn theta(pressure: f64, temperature: f64, reference_pressure: f64) -> f64 {
+pub(crate) fn theta(pressure: f64, temperature: f64, reference_pressure: f64) -> f64 {
     if !pressure.is_finite()
         || pressure <= 0.0
         || !temperature.is_finite()
@@ -305,7 +305,7 @@ pub(crate) fn mix_ratio(pressure: f64, temperature: f64) -> f64 {
 }
 
 #[inline]
-fn temperature_at_mix_ratio(ratio: f64, pressure: f64) -> f64 {
+pub(crate) fn temperature_at_mix_ratio(ratio: f64, pressure: f64) -> f64 {
     if !ratio.is_finite() || ratio <= 0.0 || !pressure.is_finite() || pressure <= 0.0 {
         return f64::NAN;
     }
@@ -401,7 +401,7 @@ fn lift_from_theta(
 }
 
 #[inline]
-fn wet_lift(pressure: f64, temperature: f64, target_pressure: f64) -> f64 {
+pub(crate) fn wet_lift(pressure: f64, temperature: f64, target_pressure: f64) -> f64 {
     let potential_temperature = theta(pressure, temperature, 1_000.0);
     lift_from_theta(potential_temperature, temperature, target_pressure, || {
         (target_pressure / 1_000.0).powf(ROCP)
@@ -502,8 +502,7 @@ impl<'a> ParcelProfile<'a> {
         let top_pressure = levels[levels.len() - 1].pressure;
         let can_gate_effective = top_pressure <= 500.0
             && levels.iter().all(|lvl| {
-                lvl.height.is_finite()
-                    && lvl.height.abs() < 1.0e7
+                lvl.height.abs() < 1.0e7
                     && lvl.env_virtual_temperature.is_finite()
                     && lvl.env_virtual_temperature > -270.0
             });
@@ -821,7 +820,6 @@ fn lift_parcel<const DIAGNOSTICS: bool, const TRACED: bool, const EFFECTIVE_GATE
             if idx + 1 < profile.levels.len()
                 && current.pressure <= 500.0
                 && current.pressure < previous.pressure
-                && parcel_temperature.is_finite()
                 && parcel_temperature.abs() < 1_000.0
                 && (101.0..1.0e12).contains(&positive_energy)
                 && negative_energy > -250.0
@@ -989,7 +987,7 @@ fn effective_layer(
         return (f64::NAN, f64::NAN);
     }
 
-    let mut bottom_index = None;
+    let mut layer: Option<(f64, f64)> = None;
     for index in sfc..profile.pressure.len().saturating_sub(1) {
         let start = ParcelStart {
             pressure: profile.pressure[index],
@@ -1003,36 +1001,15 @@ fn effective_layer(
             continue;
         }
         let (cape, cin) = effective_candidate_cape_cin(profile, sfc, index, start, surface);
-        if qualifies_for_effective_inflow(cape, cin) {
-            bottom_index = Some(index);
-            break;
+        if let Some((bottom, last)) = &mut layer {
+            // Only a measured failure closes a layer. A parcel above the sounding can return NaN.
+            if cape < MIN_INFLOW_CAPE || cin <= MIN_INFLOW_CIN {
+                return (*bottom, last.min(*bottom));
+            }
+            *last = start.pressure;
+        } else if qualifies_for_effective_inflow(cape, cin) {
+            layer = Some((start.pressure, start.pressure));
         }
-    }
-    let Some(bottom_index) = bottom_index else {
-        return (f64::NAN, f64::NAN);
-    };
-
-    let bottom = profile.pressure[bottom_index];
-    let mut previous_valid_pressure = bottom;
-    for index in (bottom_index + 1)..profile.pressure.len().saturating_sub(1) {
-        let start = ParcelStart {
-            pressure: profile.pressure[index],
-            temperature: profile.temperature[index],
-            dewpoint: profile.dewpoint[index],
-        };
-        if [start.pressure, start.temperature, start.dewpoint]
-            .iter()
-            .any(|value| is_missing(*value, profile.missing))
-        {
-            continue;
-        }
-        let (cape, cin) = effective_candidate_cape_cin(profile, sfc, index, start, surface);
-        // A parcel whose LCL is above the sounding can return NaN. Only
-        // a measured failure of a threshold closes an existing layer.
-        if cape < MIN_INFLOW_CAPE || cin <= MIN_INFLOW_CIN {
-            return (bottom, previous_valid_pressure.min(bottom));
-        }
-        previous_valid_pressure = start.pressure;
     }
     (f64::NAN, f64::NAN)
 }
@@ -1098,11 +1075,7 @@ pub fn explicit_parcel(
     missing: Option<f64>,
 ) -> Result<ParcelAscent, String> {
     let Some(profile) = ParcelProfile::new(pres, hght, tmpc, dwpc, sfc, missing)? else {
-        return Ok(ParcelAscent {
-            diagnostics: [f64::NAN; PARCEL_WIDTH],
-            pressure_trace: Vec::new(),
-            temperature_trace: Vec::new(),
-        });
+        return Ok(missing_ascent());
     };
     Ok(lift_parcel::<true, true, false>(
         &profile,

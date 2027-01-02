@@ -78,6 +78,7 @@ export function wireBoxSelection(map: MapLibreMap, panel: number): () => void {
   const finish = (event?: PointerEvent, cancel = false): void => {
     if (gesture === null || (event !== undefined && gesture.id !== event.pointerId)) return;
     event?.preventDefault(); event?.stopImmediatePropagation();
+    if (!cancel && event !== undefined) move(event);
     const previous = gesture;
     gesture = null;
     if (canvas.hasPointerCapture(previous.id)) canvas.releasePointerCapture(previous.id);

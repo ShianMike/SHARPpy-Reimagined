@@ -66,7 +66,7 @@ it("remembers export options on reopening, uses one panel when needed, and resto
   useMapStore.getState().setPanelLayout(1);
   const reopened = renderWithBackend(dialog, createTransport());
   expect(screen.queryByRole("combobox", { name: "Export area" })).toBeNull();
-  expect(screen.getByText("Selected parameter · Panel 1")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Forecast export preview" }).textContent).toContain("Panel 1");
   expect(screen.getByRole("combobox", { name: "Export resolution" }).textContent).toContain("2560 × 1440");
   expect(screen.getByRole("combobox", { name: "Time per forecast hour" }).textContent).toContain("0.5 seconds");
   act(() => { useMapStore.getState().setPanelLayout(2); });
@@ -98,7 +98,7 @@ it("offers hours, resolution and timing without pixel, loop or transition contro
   expect(menu.style.getPropertyValue("--popover-depth")).toBe("1");
   fireEvent.click(screen.getByRole("option", { name: "3840 × 2160 · UHD" }));
   expect(screen.getByRole("combobox", { name: "Export resolution" }).textContent).toContain("3840 × 2160");
-  expect(screen.getByRole("dialog", { name: "Export forecast" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Export Forecast" })).toBeTruthy();
   fireEvent.click(screen.getByRole("combobox", { name: "Time per forecast hour" }));
   fireEvent.click(screen.getByRole("option", { name: "0.5 seconds" }));
   expect(screen.getByRole("combobox", { name: "Time per forecast hour" }).textContent).toContain("0.5 seconds");
@@ -195,6 +195,8 @@ it("reports unsupported PNG clipboard formats without claiming a copy succeeded"
 });
 
 it("copies the actual GIF and reports clipboard errors with a save fallback", async () => {
+  vi.stubGlobal("ClipboardItem", { supports: (type: string) => type === "image/gif" });
+  vi.stubGlobal("navigator", { clipboard: { write: vi.fn() } });
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:forecast") });
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
   const inventory = parseMapCatalog(catalog), product = inventory.products[0];

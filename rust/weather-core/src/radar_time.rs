@@ -234,9 +234,6 @@ fn parse_times(text: &str) -> Vec<OffsetDateTime> {
             continue;
         }
         let trimmed = token.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
         if let Some(dt) = parse_rfc3339_utc_fast(trimmed) {
             parsed.push(dt);
         }

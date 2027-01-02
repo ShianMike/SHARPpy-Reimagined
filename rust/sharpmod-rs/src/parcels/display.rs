@@ -227,9 +227,6 @@ impl Display {
             return None;
         }
         let z = self.height[self.surface];
-        if !self.height.iter().any(|&h| h - z <= 1000.) {
-            return None;
-        }
         let mut upper_winds = Vec::new();
         for &upper in self
             .height

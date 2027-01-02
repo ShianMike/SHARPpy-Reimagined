@@ -73,7 +73,8 @@ def test_critical_implementation_corrections_are_documented() -> None:
     text = _text()
 
     required = (
-        "The GUI and CLI expose six parcel keys",
+        "The sounding controls offer five parcel choices",
+        "accepts `USER`, giving the renderer six parcel keys",
         "The default integration is from the surface to 400 hPa",
         "surface minus 150 hPa to surface minus 350 hPa",
         "does **not** apply a virtual-temperature correction",

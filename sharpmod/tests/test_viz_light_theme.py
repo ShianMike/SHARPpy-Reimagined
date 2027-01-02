@@ -94,64 +94,6 @@ def test_destroyed_window_disconnects_live_preference_callback(
     controller.deleteLater()
 
 
-def _renderer_surfaces(sw):
-    """Return every sounding surface that owns a renderer palette."""
-    candidates = {
-        "spc_widget": sw,
-        "skew_t": sw.sound,
-        "hodograph": sw.hodo,
-        "storm_slinky": sw.storm_slinky,
-        "temperature_advection": sw.inferred_temp_advection,
-        "wind_speed": sw.speed_vs_height,
-        "storm_relative_winds": sw.srwinds_vs_height,
-        "theta_e": sw.thetae_vs_pressure,
-        "watch_type": sw.watch_type,
-        "convective_table": sw.convective,
-        "kinematic_table": sw.kinematic,
-        "index_board": sw.index_board,
-        "streamwiseness": sw.streamwiseness,
-    }
-    candidates.update({
-        f"inset:{name}": widget
-        for name, widget in sw.insets.items()
-    })
-
-    # Active left/right insets and streamwiseness also appear in ``insets``.
-    # De-duplicate by identity while keeping a useful failure label.
-    surfaces = {}
-    seen = set()
-    for name, widget in candidates.items():
-        if widget is None or id(widget) in seen:
-            continue
-        seen.add(id(widget))
-        surfaces[name] = widget
-    return surfaces
-
-
-def _surface_colors(widget):
-    for bg_attr, fg_attr in (("bg_color", "fg_color"), ("bg", "fg")):
-        if hasattr(widget, bg_attr) and hasattr(widget, fg_attr):
-            return (
-                QtGui.QColor(getattr(widget, bg_attr)).name().lower(),
-                QtGui.QColor(getattr(widget, fg_attr)).name().lower(),
-            )
-    raise AssertionError(
-        f"{type(widget).__module__}.{type(widget).__name__} has no palette pair")
-
-
-def _assert_surface_palette(sw, *, bg, fg):
-    actual = {
-        name: _surface_colors(widget)
-        for name, widget in _renderer_surfaces(sw).items()
-    }
-    expected = (bg.lower(), fg.lower())
-    mismatches = {
-        name: colors for name, colors in actual.items() if colors != expected
-    }
-    assert not mismatches, (
-        f"renderer surfaces did not receive {expected}: {mismatches}")
-
-
 def _image_luminance_fractions(widget):
     """Return dark/bright pixel fractions without platform-fragile goldens."""
     image = render_mod.grab_widget_pixmap(widget).toImage().convertToFormat(
@@ -170,38 +112,6 @@ def _image_luminance_fractions(widget):
     red = bgra[..., 2].astype(np.float32)
     luminance = 0.0722 * blue + 0.7152 * green + 0.2126 * red
     return float(np.mean(luminance < 32)), float(np.mean(luminance > 223))
-
-
-class _RecordingPainter:
-    """Minimal QPainter stand-in that records colors used by draw paths."""
-
-    def __init__(self):
-        self.pen_colors = []
-
-    def setPen(self, pen):  # noqa: N802 - Qt painter contract
-        self.pen_colors.append(QtGui.QColor(pen.color()).name().lower())
-
-    def __getattr__(self, _name):
-        return lambda *_args, **_kwargs: None
-
-
-def _reachable_patch_colors(sw):
-    painters = {
-        "corfidi": _RecordingPainter(),
-        "hodo_0500": _RecordingPainter(),
-        "speed_0500": _RecordingPainter(),
-        "mpl": _RecordingPainter(),
-        "tornado": _RecordingPainter(),
-        "stp_stats": _RecordingPainter(),
-    }
-    sw.hodo.drawCorfidi(painters["corfidi"])
-    sw.hodo.draw_hodo(
-        painters["hodo_0500"], sw.hodo.prof, sw.hodo.colors)
-    sw.speed_vs_height.draw_profile(painters["speed_0500"])
-    sw.sound.draw_parcel_levels(painters["mpl"])
-    sw.insets["COND STP"].draw_frame(painters["tornado"])
-    sw.insets["STP STATS"].draw_frame(painters["stp_stats"])
-    return {name: painter.pen_colors for name, painter in painters.items()}
 
 
 def test_full_mounted_canvas_switches_dominant_luminance_with_theme(

@@ -33,7 +33,6 @@ resolved package-relative (never an absolute development path).
 from __future__ import annotations
 
 import os
-from contextlib import suppress
 
 # --- Qt platform / binding setup (must precede the first Qt import) --------
 # Render without a physical display. ``setdefault`` lets a caller override

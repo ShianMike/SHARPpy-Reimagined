@@ -51,6 +51,7 @@ fn profile_precip<'py>(
     let params = py.import("sharppy.sharptab.params")?;
     let watch = py.import("sharppy.sharptab.watch_type")?;
     let out = PyDict::new(py);
+    let _numerics = crate::profile_input::SharppyNumerics::enter(py)?;
     let zone = params.call_method1("dgz", (profile,))?;
     let layer = PyDict::new(py);
     for (i, key) in ["pbot", "ptop"].iter().enumerate() {
@@ -77,10 +78,7 @@ fn profile_precip<'py>(
     let energies = |name: &str| {
         if phase < 0 || !pressure.is_finite() || pressure <= 0. {
             // SHARPpy uses four zeroes for an absent melting/refreezing layer.
-            return (0., 0., 0., 0.)
-                .into_pyobject(py)
-                .map(|t| t.into_any())
-                .map_err(PyErr::from);
+            return (0., 0., 0., 0.).into_pyobject(py).map(|t| t.into_any());
         }
         watch.call_method1(name, (profile, pressure))
     };

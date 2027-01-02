@@ -52,7 +52,7 @@ it("changes the shared projection from Map details and resets it with layers", a
   await userEvent.click(curved);
   expect(curved.getAttribute("aria-pressed")).toBe("true");
   expect(useMapStore.getState().projection).toBe("globe");
-  await userEvent.click(screen.getByRole("button", { name: "Reset layers" }));
+  await userEvent.click(screen.getByRole("button", { name: "Reset Layers" }));
   expect(useMapStore.getState().projection).toBe("mercator");
 });
 
@@ -128,7 +128,6 @@ it("keeps opacity inside settings, with independent visibility and the active pa
   useMapStore.getState().setLayerVisible("radar", false);
   useMapStore.getState().setLayerVisible("satellite", true);
   const layer = LAYER_REGISTRY.find((item) => item.id === "radar");
-  if (layer === undefined) throw new Error("Missing radar descriptor");
   function Row() {
     const state = useMapStore((store) => panelLayers(store, store.activePanel).radar);
     if (layer === undefined) throw new Error("Missing radar descriptor");
@@ -234,7 +233,9 @@ it("opens one weather editor at a time without closing it when another layer is 
   await waitFor(() => { expect(document.activeElement).toBe(screen.getByRole("button", { name: "GOES satellite settings" })); });
   expect(screen.queryByTestId("layer-settings-satellite")).toBeNull();
   await user.click(screen.getByRole("button", { name: "GOES satellite settings" }));
-  await user.click(screen.getByRole("button", { name: "Layers" }));
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back to layers" }));
+  await user.keyboard("{Enter}");
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "GOES satellite settings" }));
   await user.click(screen.getByRole("button", { name: "GOES satellite settings" }));
   await user.click(screen.getByRole("button", { name: "Panel 2" }));
@@ -255,7 +256,7 @@ it("remembers its category after reopening and resets layers in every panel", as
   view.unmount();
   renderWithBackend(<LayerPanel availabilities={new Set()} />, createTransport());
   expect(screen.getByRole("button", { name: "Map details" }).getAttribute("aria-pressed")).toBe("true");
-  await userEvent.click(screen.getByRole("button", { name: "Reset layers" }));
+  await userEvent.click(screen.getByRole("button", { name: "Reset Layers" }));
   expect(screen.getByRole("status", { name: "Layer settings status" }).textContent).toBe("Layers reset · all panels");
   expect(screen.getByRole("button", { name: "Weather" }).getAttribute("aria-pressed")).toBe("true");
   expect(useMapStore.getState()).toMatchObject({ panelLayout: 4, activePanel: 2 });

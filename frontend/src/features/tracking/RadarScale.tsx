@@ -57,7 +57,7 @@ export function RadarScale({ panel, horizontal = false }: { panel: number; horiz
     : selected?.key === "velocity" ? "Negative values move toward the radar; positive values move away. Values outside the scale use the end colors. Purple means range folded. This color table does not undo velocity aliasing."
     : selected?.key === "hydrometeor" ? "Hydrometeor categories use the provider's labelled color key."
     : "Precipitation accumulations use the provider's labelled color key and units.";
-  const scan = frame?.validTime == null ? "" : `Scan ${formatUtc(frame.validTime)} UTC`;
+  const scan = frame?.validTime == null ? "" : `Scan ${formatUtc(frame.validTime)}`;
   const age = Date.parse(time ?? "") - Date.parse(frame?.validTime ?? "");
   const delay = age > 10 * 60_000 ? `Radar scan is ${String(Math.floor(age / 60_000))} minutes behind the selected time` : null;
   const status = !visible ? null : query.isError ? "Unavailable" : query.isFetching ? "Loading…" : delay;
@@ -66,7 +66,7 @@ export function RadarScale({ panel, horizontal = false }: { panel: number; horiz
   if (horizontal) return <div className={styles.inline} aria-label="Radar color key">
     <strong>{label}{shownUnits ? ` · ${shownUnits}` : ""}</strong>
     {palette !== null ? <FieldLegend palette={palette} description={description} /> : frame?.legendPng
-      ? <img src={frame.legendPng} alt={`${label} · NOAA color scale`} /> : <p>Provider color key unavailable.</p>}
+      ? <img src={frame.legendPng} alt={`${label} · NOAA color scale`} /> : <p data-feedback="warning">Provider color key unavailable.</p>}
     {palette === null ? <p>{description}</p> : null}{scan === "" ? null : <p>{scan}</p>}{status === null ? null : <p>{status}</p>}{attribution === null ? null : <p data-testid="radar-attribution">{attribution}</p>}
   </div>;
   return <aside data-motion="fade" className={scaleStyles.panel} aria-label="Radar scale" aria-description={`${label} · ${shownUnits || (palette === null ? "Categories" : "Unitless")} · Panel ${String(panel + 1)}${scan === "" ? "" : ` · ${scan}`}`} data-testid="radar-scale">

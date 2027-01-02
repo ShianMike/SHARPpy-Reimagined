@@ -51,7 +51,7 @@ const ctx: LayerBuildContext = {
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe("layer registry", () => {
-  it.each([["", true], ["", false], ["flag", true]] as const)("keeps flags sharp and reconstructs other fields only in Smooth: units=%s, stepped=%s", (units, stepped) => {
+  it.each([["", true], ["", false], ["flag", true], ["PEARP type", true]] as const)("keeps categories sharp and reconstructs other fields only in Smooth: units=%s, stepped=%s", (units, stepped) => {
     vi.stubGlobal("ImageData", class { constructor(public data: Uint8ClampedArray, public width: number, public height: number) {} });
     const image: ImageBitmap = { width: 2, height: 2, close: vi.fn() };
     const raster = { image, bounds: { west: -100, south: 30, east: -90, north: 40 } };
@@ -65,7 +65,7 @@ describe("layer registry", () => {
     let smoothImage: unknown;
     let paletteImage: unknown;
     for (const smoothing of [true, undefined, false, true]) {
-      const reconstruct = smoothing && units !== "flag";
+      const reconstruct = smoothing && units === "";
       sharpImage.mockClear();
       states["model-field"] = { visible: true, opacity: 0.7, ...(smoothing === undefined ? {} : { smoothing }) };
       const layers = buildDeckLayers(LAYER_REGISTRY, states, context).filter((layer): layer is BitmapLayer => layer instanceof BitmapLayer);
@@ -132,7 +132,6 @@ describe("layer registry", () => {
     expect(dimmed?.props.data).toBe(first?.props.data);
     expect(dimmed?.props.visible).toBe(false);
     expect(dimmed?.props.opacity).toBe(0.4);
-    expect(first).toBeInstanceOf(TextLayer);
     if (!(first instanceof TextLayer)) throw new Error("Expected surface labels");
     expect(first.props.outlineWidth).toBeGreaterThan(0);
     expect(first.props.outlineColor).toEqual(ctx.tokens.colours.labelHalo);

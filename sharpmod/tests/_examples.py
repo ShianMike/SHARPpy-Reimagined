@@ -30,7 +30,6 @@ def _candidates():
     here = Path(__file__).resolve()
     for base in (here, *here.parents):
         yield base / "Sounding Plots"
-        yield base.parent / "Sounding Plots"
 
 
 def examples_dir() -> Path:

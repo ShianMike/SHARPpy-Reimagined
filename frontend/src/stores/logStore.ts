@@ -2,6 +2,11 @@ import { create } from "zustand";
 import { diagnosticMetadata, type DiagnosticInput, type DiagnosticMetadata } from "../lib/diagnostics";
 
 export type LogLevel = "info" | "warning" | "error";
+const REQUEST_FIELDS = ["product", "model", "runTime", "forecastHour", "validTime"] as const;
+interface RequestLog {
+  durationMs: number;
+  parameters: readonly { key: typeof REQUEST_FIELDS[number]; value: string }[];
+}
 export interface LogEntry {
   id: number;
   time: string;
@@ -9,6 +14,7 @@ export interface LogEntry {
   source: string;
   message: string;
   detail: string;
+  request?: RequestLog;
   diagnostic?: DiagnosticMetadata;
 }
 
@@ -19,11 +25,31 @@ export const useLogStore = create<{ entries: readonly LogEntry[]; nextId: number
   clear: () => { set({ entries: [] }); },
 }));
 
-export function recordLog(level: LogLevel, source: string, message: string, detail = "", diagnostic?: DiagnosticInput): void {
-  useLogStore.setState((state) => ({
-    nextId: state.nextId + 1,
-    entries: [{ id: state.nextId, time: new Date().toISOString(), level, source, message: message.slice(0, 4000), detail: detail.slice(0, 8000), ...(level === "info" ? {} : { diagnostic: diagnosticMetadata(source, diagnostic) }) }, ...state.entries].slice(0, MAX_LOG_ENTRIES),
+function append(entry: Omit<LogEntry, "id" | "time">): void {
+  useLogStore.setState(({ nextId, entries }) => ({
+    nextId: nextId + 1,
+    entries: [{ ...entry, id: nextId, time: new Date().toISOString() }, ...entries].slice(0, MAX_LOG_ENTRIES),
   }));
+}
+
+export function recordLog(level: LogLevel, source: string, message: string, detail = "", diagnostic?: DiagnosticInput): void {
+  append({
+    level, source, message: message.slice(0, 4000), detail: detail.slice(0, 8000),
+    ...(level === "info" ? {} : { diagnostic: diagnosticMetadata(source, diagnostic) }),
+  });
+}
+
+export function recordCompletedRequest(source: string, durationMs: number, args?: Readonly<Record<string, unknown>>): void {
+  // Keep only the forecast fields permitted in the session log. Never retain the request payload.
+  const parameters = REQUEST_FIELDS.flatMap((key) => {
+    const value = args?.[key];
+    return typeof value === "string" || typeof value === "number" ? [{ key, value: String(value) }] : [];
+  });
+  append({
+    level: "info", source, message: `Request completed in ${String(durationMs)} ms`,
+    detail: parameters.map(({ key, value }) => `${key}: ${value}`).join(" · ").slice(0, 8000),
+    request: { durationMs, parameters },
+  });
 }
 
 /** Install once at startup, before requests and rendering can fail. */

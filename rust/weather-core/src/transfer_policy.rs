@@ -12,6 +12,18 @@ struct Sample {
     seconds_per_byte: f64,
 }
 
+impl Sample {
+    fn observe(&mut self, bytes: u64, elapsed: Duration) {
+        let rate = elapsed.as_secs_f64() / bytes as f64;
+        self.seconds_per_byte = if self.count == 0 {
+            rate
+        } else {
+            0.75 * self.seconds_per_byte + 0.25 * rate
+        };
+        self.count = self.count.saturating_add(1);
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct History {
     present: bool,
@@ -265,13 +277,7 @@ impl Policy {
         }
         let mut decode = self.decode.lock().unwrap();
         let sample = decode.get_or_insert_with(Sample::default);
-        let rate = elapsed.as_secs_f64() / bytes as f64;
-        sample.seconds_per_byte = if sample.count == 0 {
-            rate
-        } else {
-            0.75 * sample.seconds_per_byte + 0.25 * rate
-        };
-        sample.count = sample.count.saturating_add(1);
+        sample.observe(bytes, elapsed);
     }
 
     pub fn decode_seconds(&self, bytes: u64) -> Option<f64> {
@@ -292,13 +298,7 @@ impl Policy {
             let mut histories = self.histories.lock().unwrap();
             histories.with_history(host, b, |history| {
                 let sample = &mut history.workers[workers - 1];
-                let rate = elapsed.as_secs_f64() / bytes as f64;
-                sample.seconds_per_byte = if sample.count == 0 {
-                    rate
-                } else {
-                    0.75 * sample.seconds_per_byte + 0.25 * rate
-                };
-                sample.count = sample.count.saturating_add(1);
+                sample.observe(bytes, elapsed);
             });
         });
     }

@@ -2,11 +2,9 @@
 import models from "@contracts/public/soundings/models.catalog.json";
 import mapCatalog from "@contracts/public/map/catalog.json";
 import modelMapCatalogs from "@contracts/public/map/catalog.models.json";
-import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BackendProvider } from "../lib/backend/BackendProvider";
+import { backendWrapper } from "../test/backendHarness";
 import { BackendClient } from "../lib/backend/client";
 import { createQueryClient, mapKeys, QUERY_KEYS } from "../lib/backend/queryOptions";
 import { createTransport } from "../lib/backend/fixtureTransport";
@@ -45,9 +43,7 @@ it.each(["hrrr", "hrdps", "refs", "aigfs"])("checks %s product availability for 
   const queryClient = createQueryClient();
   queryClient.setQueryData(QUERY_KEYS.models, parseModelCatalog(models));
   useForecastStore.setState({ modelKey, runTime: null, forecastHour: modelKey === "refs" ? 0 : firstHour });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const hook = renderHook(() => ({ catalog: useMapCatalog(), forecast: useForecast() }), { wrapper });
   await waitFor(() => { expect(hook.result.current.catalog.data?.products).toHaveLength(raw.products.length); });
   expect(call).toHaveBeenLastCalledWith("get_map_catalog", { model: modelKey, runTime: model.suggestedRun, forecastHour: firstHour });
@@ -71,17 +67,16 @@ it.each(["hrrr", "refs-m1"])("only offers complete trailing UH intervals for %s"
   const client = new BackendClient(createTransport());
   const getCatalog = vi.spyOn(client, "getMapCatalog");
   useForecastStore.setState({ modelKey, runTime: null, forecastHour: 0 });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const hook = renderHook(useMapCatalog, { wrapper });
   for (const hour of [0, 1, 2, 3]) {
     act(() => { useForecastStore.getState().setHour(hour); });
     await waitFor(() => { expect(hook.result.current.isSuccess && !hook.result.current.isPlaceholderData).toBe(true); });
     expect(getCatalog).toHaveBeenLastCalledWith(modelKey, expect.any(String), hour);
-    expect(hook.result.current.data?.products.filter((product) => product.key.startsWith("uh-")).map((product) => product.key)).toEqual(
-      hour === 0 ? [] : hour < 3 ? ["uh-0-3km", "uh-0-3km-run", "uh-2-5km-1h", "uh-2-5km-run"] : ["uh-0-3km", "uh-0-3km-run", "uh-2-5km-1h", "uh-2-5km-3h", "uh-2-5km-run"],
-    );
+    const windows = ["uh-0-3km", "uh-0-3km-run", "uh-2-5km-1h", ...(hour >= 3 ? ["uh-2-5km-3h"] : []), "uh-2-5km-run"];
+    if (modelKey === "refs-m1") windows.push("uh-min-0-3km", "uh-min-2-5km");
+    const published = hook.result.current.data?.products.filter((product) => product.key.startsWith("uh-"));
+    expect(published?.map((product) => product.key)).toEqual(hour === 0 ? [] : windows);
   }
 });
 
@@ -103,9 +98,7 @@ it("keeps the palette but waits for HRDPS inventory before loading the previous 
   useForecastStore.setState({ modelKey: model.key, forecastHour: 24, runTime: run });
   useMapStore.getState().setProduct("qpf-24h");
   useMapStore.getState().setLayerVisible("model-field", true);
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const hook = renderHook(() => ({ field: usePanelField(0), drawn: useDrawnFields() }), { wrapper });
   await waitFor(() => { expect(getField).toHaveBeenCalledWith("qpf-24h", run, 24, model.key, expect.anything()); });
 
@@ -134,9 +127,7 @@ it("restores a precipitation-type selection in a split panel and starts a new ru
   useMapStore.getState().setActivePanel(1);
   useMapStore.getState().setProduct(product);
   useMapStore.getState().setLayerVisible("model-field", true);
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const hook = renderHook(() => ({ forecast: useForecast(), field: usePanelField(1) }), { wrapper });
   for (const run of ["2026-10-04T12:00:00Z", "2026-10-04T06:00:00Z"]) {
     act(() => { useForecastStore.getState().setRun(run); });
@@ -175,9 +166,7 @@ it.each([
   const client = new BackendClient(createTransport());
   const getCatalog = vi.spyOn(client, "getMapCatalog").mockImplementation((_model, run) => Promise.resolve(run === undefined
     ? catalog : { ...catalog, maxForecastHours: [archiveEnd, ...catalog.maxForecastHours.slice(1)] }));
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   useForecastStore.setState({ modelKey, runTime: "2026-11-23T00:00:00Z", forecastHour: 0 });
   const hook = renderHook(useForecast, { wrapper });
   await waitFor(() => {
@@ -197,9 +186,7 @@ it("falls back from a hidden model before requesting map products", async () => 
   const client = new BackendClient(createTransport());
   const getCatalog = vi.spyOn(client, "getMapCatalog");
   useForecastStore.setState({ modelKey, runTime: "2000-01-01T00:00:00Z", forecastHour: 0 });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const hook = renderHook(() => ({ catalog: useMapCatalog(), forecast: useForecast() }), { wrapper });
   await waitFor(() => { expect(hook.result.current.catalog.isSuccess).toBe(true); });
   expect(getCatalog).toHaveBeenCalledExactlyOnceWith("hrrr", models.models[0]?.suggestedRun, 0);
@@ -212,9 +199,7 @@ it.each(["nam", "nam-3km-conus"])("defaults %s to its last archived run and acce
   queryClient.setQueryData(QUERY_KEYS.models, parseModelCatalog(models));
   const client = new BackendClient(createTransport());
   useForecastStore.setState({ modelKey, runTime: "2026-11-03T12:00:00Z", forecastHour: 12 });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const hook = renderHook(useForecast, { wrapper });
   await waitFor(() => {
     expect(hook.result.current).toMatchObject({ status: "ready", context: {
@@ -236,9 +221,7 @@ it("waits for ECMWF product availability before advancing playback", async () =>
   queryClient.setQueryData(QUERY_KEYS.models, parseModelCatalog(models));
   const client = new BackendClient({ call: () => new Promise(() => undefined), listen: () => Promise.resolve(() => undefined) });
   useForecastStore.setState({ modelKey, runTime: model.suggestedRun, forecastHour: 18, playing: true });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   renderHook(usePlayback, { wrapper });
   await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
   expect(useForecastStore.getState().forecastHour).toBe(18);

@@ -13,16 +13,16 @@ import { SourceSelect } from "../../features/sounding/SourceFields";
 import { useForecastStore } from "../../stores/forecastStore";
 import { panelLayers, useMapStore } from "../../stores/mapStore";
 import type { FieldProduct } from "../../types/map";
-import { groupMapParameters } from "../mapParameters";
+import { parameterChoice, groupMapParameters } from "../mapParameters";
 import { selectPanelProduct, usePanelField, type PanelField } from "../panelField";
 import { FieldLegend } from "./FieldLegend";
 import styles from "./LayerPanel.module.css";
 
-function ProductSelect({ panel, products, value }: { panel: number; products: readonly FieldProduct[]; value: string }): ReactNode {
+function ProductSelect({ panel, products, value, selected }: { panel: number; products: readonly FieldProduct[]; value: string; selected: string | null }): ReactNode {
   return (
     <SourceSelect label="Product" value={value}
       options={groupMapParameters(products).flatMap(({ category, products }) => products
-        .map((product) => ({ value: product.key, label: product.label, detail: category })))}
+        .map((product) => ({ value: parameterChoice(product, selected), label: product.label, detail: category })))}
       onChange={(key) => { selectPanelProduct(panel, key); }} />
   );
 }
@@ -31,13 +31,13 @@ function FrameState({ field, ready }: { field: PanelField; ready: boolean }): Re
   const context = useForecastContext();
   const { frame, request } = field;
   if (field.blocked === "comparison-unavailable") {
-    return <p className={styles.hint}>{field.comparison?.target == null ? "Comparison run unavailable" : "Frame unavailable at this valid time"}</p>;
+    return <p className={styles.hint} data-feedback="warning">{field.comparison?.target == null ? "Comparison run unavailable" : "Frame unavailable at this valid time"}</p>;
   }
   if (field.blocked === "checking-run") {
-    return <p className={styles.hint}>Checking run availability</p>;
+    return <p className={styles.hint} data-feedback="loading">Checking run availability</p>;
   }
   if (field.blocked === "loading-models") {
-    return <p className={styles.hint}>Loading the forecast models</p>;
+    return <p className={styles.hint} data-feedback="loading">Loading the forecast models</p>;
   }
   if (field.blocked === "other-model" && field.catalog.data !== undefined) {
     const fieldModel = field.catalog.data.fieldModel;
@@ -70,7 +70,7 @@ function FrameState({ field, ready }: { field: PanelField; ready: boolean }): Re
     );
   }
   if (!ready) {
-    return <p className={styles.hint} data-testid="field-loading">{`Loading ${forecastLabel(request.forecastHour)}. A new model hour takes a few seconds.`}</p>;
+    return <p className={styles.hint} data-testid="field-loading" data-feedback="loading">{`Loading ${forecastLabel(request.forecastHour)}. A new model hour takes a few seconds.`}</p>;
   }
   return null;
 }
@@ -87,14 +87,14 @@ export function FieldControls({ panel }: { panel: number }): ReactNode {
   if (catalogError !== null && (comparison === null || !productsAvailable)) return catalogError;
   if (!productsAvailable || (comparison === null && product === null)) {
     if (field.blocked === "comparison-unavailable") return <FrameState field={field} ready={false} />;
-    return <p className={styles.hint}>Loading the map products</p>;
+    return <p className={styles.hint} data-feedback="loading">Loading the map products</p>;
   }
   const shown = field.frame.data;
   const ready = !field.frame.isError && shown !== undefined && request !== null && shown.forecastHour === request.forecastHour
     && (comparison === null || (shown.runTime === request.runTime && shown.product === request.product));
   return (
     <div className={styles.extra}>
-      <ProductSelect panel={panel} products={field.selectableProducts} value={product?.key ?? comparison?.product ?? ""} />
+      <ProductSelect panel={panel} products={field.selectableProducts} selected={field.variant?.key ?? null} value={field.variant?.key ?? product?.key ?? comparison?.product ?? ""} />
       {product?.variants !== undefined && product.variants.length > 0 ? (
         <SourceSelect
           label="Field"

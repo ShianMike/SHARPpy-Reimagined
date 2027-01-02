@@ -90,15 +90,22 @@ describe("readCanvasTokens over the shipped tokens.css", () => {
     });
   });
 
-  it("parses the layout tokens", () => {
-    expect(tokens.layout).toEqual({
-      toolbarHeight: 50.4,
-      railWidth: 208.8,
-      inspectorWidth: 306,
-      layerPanelWidth: 306,
-      timelineHeight: 52.2,
-      chromeGap: 7.2,
-    });
+  it("scales the shell independently of map geometry", () => {
+    const large = readCanvasTokens(cssTokenReader(tokensCss, 20));
+    expect(large.layout).toMatchObject({ toolbarHeight: 70, chromeGap: 10, inspectorWidth: 425 });
+    expect(large.lengths).toEqual(tokens.lengths);
+  });
+
+  it("parses the interface layout at 80% scale", () => {
+    expect(tokens.layout.toolbarHeight).toBeCloseTo(44.8);
+    expect(tokens.layout.railWidth).toBeCloseTo(185.6);
+    expect(tokens.layout.timelineHeight).toBeCloseTo(46.4);
+    expect(tokens.layout).toMatchObject({ inspectorWidth: 272, layerPanelWidth: 272, chromeGap: 6.4 });
+  });
+
+  it("uses the fast motion token for incremental basemap labels and respects reduced motion", () => {
+    expect(tokens.labelFadeMs).toBe(120);
+    expect(readCanvasTokens(withOverride("--motion-fast", "0ms")).labelFadeMs).toBe(0);
   });
 
   it("reads --motion-camera as 600 ms through both readers", () => {
@@ -110,7 +117,7 @@ describe("readCanvasTokens over the shipped tokens.css", () => {
   it("does not read profile blocks or @media overrides as :root values", () => {
     const declarations = rootDeclarations(tokensCss);
     expect(declarations.has("--glass-fill")).toBe(false);
-    expect(declarations.has("--glass-filter")).toBe(false);
+    expect(declarations.has("--glass-lens-fill")).toBe(false);
     expect(declarations.get("--map-radar-label-selected-edge")).toBe("var(--success)");
     expect(declarations.get("--map-radar-label-unavailable-edge")).toBe("var(--danger)");
     expect(declarations.get("--map-radar-label-highlight-width")).toBe("2px");

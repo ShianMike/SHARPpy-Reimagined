@@ -445,7 +445,6 @@ def _retrieve_dataset(config, run_dt, fxx, member=None, download_dir=None,
                 and _api._prefer_nomads_subset(
                     expected_bytes, config.key, source_url):
             try:
-                from sharpmod.backends import get_backend
 
                 point_fetch = download_nomads_subset
                 if get_backend().name == "rust":
@@ -476,7 +475,6 @@ def _retrieve_dataset(config, run_dt, fxx, member=None, download_dir=None,
                 raise DownloadCancelled("forecast-model download cancelled")
             transport = "optimized-ranges"
             if lat is not None and lon is not None and _api._direct_grib_enabled():
-                from sharpmod.backends import get_backend
 
                 if get_backend().name == "rust":
                     from sharpmod_rs import GribDownloadPoint

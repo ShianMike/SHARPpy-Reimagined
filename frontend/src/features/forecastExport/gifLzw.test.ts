@@ -35,11 +35,13 @@ function decodeLzw(bytes: Uint8Array, minCodeSize: number): number[] {
   while (pos < bytes.length) {
     const len = bytes[pos++] ?? 0;
     if (len === 0) break;
+    if (pos + len > bytes.length) throw new Error("Truncated GIF block");
     for (let i = 0; i < len; i++) payload.push(bytes[pos++] ?? 0);
   }
 
   let bitPos = 0;
   const readCode = (bits: number): number => {
+    if (bitPos + bits > payload.length * 8) throw new Error("Missing GIF end code");
     let val = 0;
     for (let i = 0; i < bits; i++) {
       const byte = payload[bitPos >> 3] ?? 0;
@@ -199,4 +201,11 @@ it("clears all inserted hash slots on reuse after a throwing sub-block write", (
       expect(decodeLzw(freshStream.bytes(), 8)).toEqual(Array.from(followUpIndices));
     }
   }
+});
+
+it("stops on missing GIF data instead of decoding zeroes", () => {
+  expect(() => decodeLzw(new Uint8Array(19), 8)).toThrow("Missing GIF end code");
+  const truncated = new Uint8Array(20);
+  truncated[19] = 2;
+  expect(() => decodeLzw(truncated, 8)).toThrow("Truncated GIF block");
 });

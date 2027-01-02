@@ -8,11 +8,10 @@ import outlook from "@contracts/public/map/outlook.cat.json";
 import contourFixture from "@contracts/public/map/contours.json";
 import fieldPng from "@contracts/public/map/field.shrf?url&inline";
 import radarPng from "@contracts/public/map/radar.shrf?url&inline";
-import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { BackendProvider } from "../lib/backend/BackendProvider";
+import { mountPanelScene } from "../test/panelSceneHarness";
+import { backendWrapper } from "../test/backendHarness";
 import { BackendClient } from "../lib/backend/client";
 import { createTransport } from "../lib/backend/fixtureTransport";
 import { createQueryClient, mapKeys } from "../lib/backend/queryOptions";
@@ -62,11 +61,7 @@ it.each([false, true])("loads selected-time pressure lines for a standalone or p
     return command in replies ? Promise.resolve(replies[command]) : fallback.call(command, params);
   });
   const transport: Transport = { call: calls, listen: () => Promise.resolve(() => undefined) };
-  const queryClient = createQueryClient(), client = new BackendClient(transport);
-  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>;
-  const scene: Partial<SceneData> = {};
-  const runtime = { setScene: (patch: Partial<SceneData>) => { Object.assign(scene, patch); }, setStations: vi.fn() } as unknown as MapRuntime;
-  const hook = renderHook(() => usePanelScene(runtime, 0), { wrapper });
+  const { queryClient, scene, hook } = mountPanelScene(transport, 0);
   await waitFor(() => { expect(hook.result.current.catalog.data).toBeDefined(); });
   if (wind) await waitFor(() => { expect(scene.contours?.forecastHour).toBe(3); });
   expect(calls.mock.calls.filter(([method]) => method === "get_field_contours")).toHaveLength(wind ? 1 : 0);
@@ -105,11 +100,7 @@ it("uses the older run for isobars even when its comparison field is hidden", as
   map.setLayerVisible("isobars", true);
   const transport = createTransport();
   const calls = vi.spyOn(transport, "call");
-  const queryClient = createQueryClient(), client = new BackendClient(transport);
-  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>;
-  const scene: Partial<SceneData> = {};
-  const runtime = { setScene: (patch: Partial<SceneData>) => { Object.assign(scene, patch); }, setStations: vi.fn() } as unknown as MapRuntime;
-  const hook = renderHook(() => usePanelScene(runtime, 1), { wrapper });
+  const { queryClient, scene, hook } = mountPanelScene(transport, 1);
   await waitFor(() => { expect(scene.isobars?.forecastHour).toBe(4); });
   expect(scene.isobars?.runTime).toBe("2026-10-04T14:00:00Z");
   expect(calls).not.toHaveBeenCalledWith("get_weather_field", expect.anything());
@@ -125,11 +116,7 @@ it.each(["map", "live"] as const)("renders storm reports at the %s clock with th
   useLiveTrackingStore.setState({ now: liveTime, selectedTime: null });
   useForecastStore.setState({ modelKey: "hrrr", runTime: "2026-10-04T18:00:00Z", forecastHour: 3 });
   const transport = createTransport(), calls = vi.spyOn(transport, "call");
-  const queryClient = createQueryClient(), client = new BackendClient(transport);
-  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>;
-  const scene: Partial<SceneData> = {};
-  const runtime = { setScene: (patch: Partial<SceneData>) => { Object.assign(scene, patch); }, setStations: vi.fn() } as unknown as MapRuntime;
-  const hook = renderHook(() => usePanelScene(runtime, 0), { wrapper });
+  const { queryClient, scene, hook } = mountPanelScene(transport, 0);
   const time = view === "live" ? "2026-10-17T08:00:00Z" : "2026-10-04T21:00:00Z";
   await waitFor(() => { expect(scene.reports?.length).toBeGreaterThan(0); });
   expect(calls).toHaveBeenCalledWith("get_storm_reports", expect.objectContaining({ validTime: time, windowS: 21600, hazardFilter: "all" }));
@@ -169,12 +156,7 @@ it("keeps radar visible during decoding and refresh failure, and clears it on pr
       : Promise.resolve(replies[command]),
     listen: () => Promise.resolve(() => undefined),
   };
-  const queryClient = createQueryClient();
-  const client = new BackendClient(transport);
-  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>;
-  const scene: Partial<SceneData> = {};
-  const runtime = { setScene: (patch: Partial<SceneData>) => { Object.assign(scene, patch); }, setStations: vi.fn() } as unknown as MapRuntime;
-  const hook = renderHook(() => usePanelScene(runtime, 0), { wrapper });
+  const { queryClient, scene, hook } = mountPanelScene(transport, 0);
   try {
     await waitFor(() => { expect(scene.radar).toBeTruthy(); });
     const key = mapKeys.radar(null);
@@ -217,9 +199,7 @@ it.each([true, false])("respects SPC coverage (%s) and accepts a valid empty out
   };
   const queryClient = createQueryClient();
   const client = new BackendClient(transport);
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>
-  );
+  const wrapper = backendWrapper(queryClient, client);
   const scene: Partial<SceneData> = {};
   const setScene = vi.fn((data: Partial<SceneData>) => { Object.assign(scene, data); });
   const runtime = { setScene, setStations: vi.fn() } as unknown as MapRuntime;

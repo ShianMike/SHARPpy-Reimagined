@@ -9,7 +9,7 @@ import { useModelCatalog } from "../features/sounding/soundingQueries";
 import { isNsslMpas, resolveModelRun } from "../features/sounding/soundingTime";
 import { useRunComparisonMode, type ComparisonTarget } from "../features/forecast/runComparison";
 import type { MapCatalog, Palette } from "../types/map";
-import { nameMapParameter } from "./mapParameters";
+import { matchesProduct, nameMapParameter } from "./mapParameters";
 
 const paletteCache = new Map<string, Palette>();
 
@@ -29,7 +29,7 @@ function usesRunInventory(model: string): boolean {
   return model === "hrrr" || model === "rap" || model === "rdps" || model === "hrdps" || model === "rrfs-a" || model === "refs" || model.startsWith("refs-")
     || model === "nam" || model === "nam-3km-conus" || model === "gfs" || model === "gdps" || model === "aigfs"
     || model === "openmeteo-icon-global" || model === "openmeteo-ecmwf-ifs025" || model === "ecmwf-ifs-9km" || model.startsWith("hrw-")
-    || isNsslMpas(model);
+    || model === "icon-eps" || model === "icon-eu-eps" || isNsslMpas(model);
 }
 
 export function useSelectedForecastProducts(): readonly string[] {
@@ -46,8 +46,10 @@ export function minimumMapForecastHour(catalog: MapCatalog | undefined, selected
   if (catalog === undefined) return 0;
   const firstMapHour = isNsslMpas(catalog.fieldModel)
     ? Math.min(...catalog.products.map((product) => product.minimumForecastHour)) : 0;
+  const ensemble = catalog.products.some((item) => item.key === "temp-spread");
   return Math.max(firstMapHour, ...catalog.products.flatMap((product) =>
-    product.palette.ptypeLabels !== undefined && selectedProducts.includes(product.key)
+    (ensemble || product.palette.ptypeLabels !== undefined)
+      && selectedProducts.some((key) => matchesProduct(product, key))
       ? [product.minimumForecastHour] : []));
 }
 
@@ -55,7 +57,10 @@ export function minimumMapForecastHour(catalog: MapCatalog | undefined, selected
 export function mapCatalogQueryOptions(client: BackendClient, model: string, run?: string, hour?: number) {
   const dynamic = usesRunInventory(model);
   const runTime = dynamic ? run : undefined;
-  const forecastHour = dynamic ? hour : undefined;
+  // DWD inventories vary by cycle. A single response includes the exact
+  // valid leads per product, so scrubbing need not reload the whole list.
+  const byCycle = model === "icon-eps" || model === "icon-eu-eps";
+  const forecastHour = byCycle && runTime !== undefined ? 0 : dynamic ? hour : undefined;
   return {
     ...BASE_QUERY_OPTIONS,
     queryKey: mapKeys.catalog(model, runTime, forecastHour),

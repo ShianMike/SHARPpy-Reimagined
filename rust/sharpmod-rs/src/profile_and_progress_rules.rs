@@ -26,6 +26,7 @@
 //! be imported); the backend surface-index validator keeps its plain
 //! ``ValueError`` contract.
 
+use crate::export_layout_rules::python_underscores_valid;
 use crate::python_repr::push_py_str_repr;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -100,12 +101,7 @@ pub(crate) fn clamp_vector_in_range_core(
         return None;
     }
     let magnitude = values[0].hypot(values[1]);
-    if !magnitude.is_finite() {
-        return None;
-    }
-    if magnitude < min_val || magnitude > max_val {
-        return None;
-    }
+    clamp_scalar_in_range_core(Some(magnitude), min_val, max_val)?;
     Some(values.to_vec())
 }
 
@@ -270,7 +266,7 @@ fn py_list_repr(items: &[String]) -> String {
 /// Python's ``f"{value:g}"`` (C ``%g``, six significant digits): plain
 /// decimal notation from ``1e-4`` up to ``1e6``, scientific notation with a
 /// two-digit exponent outside that band, and trailing zeros stripped.
-fn format_g(value: f64) -> String {
+pub(crate) fn format_g(value: f64) -> String {
     if value == 0.0 {
         return if value.is_sign_negative() {
             "-0".to_string()
@@ -496,26 +492,16 @@ fn bridge_validate_choice(
     field_name: &str,
     allowed: Vec<String>,
 ) -> PyResult<String> {
-    let text = value.cast::<PyString>().map_err(|_| {
+    let invalid_choice = || {
         invalid(
             value.py(),
             &format!("{field_name} must be one of {}", allowed.join(", ")),
         )
-    })?;
-    let raw = match text.to_str() {
-        Ok(raw) => raw,
-        Err(_) => {
-            return Err(invalid(
-                value.py(),
-                &format!("{field_name} must be one of {}", allowed.join(", ")),
-            ))
-        }
     };
+    let text = value.cast::<PyString>().map_err(|_| invalid_choice())?;
+    let raw = text.to_str().map_err(|_| invalid_choice())?;
     if !allowed.iter().any(|choice| choice == raw) {
-        return Err(invalid(
-            value.py(),
-            &format!("{field_name} must be one of {}", allowed.join(", ")),
-        ));
+        return Err(invalid_choice());
     }
     Ok(raw.to_string())
 }
@@ -533,19 +519,6 @@ pub(crate) enum SfcCoercion {
     PastI64,
     /// ``int``/``float`` failed or the value was not an exact integer.
     NotAnIndex,
-}
-
-/// Python accepts one underscore between two ASCII decimal digits when the
-/// ``int`` constructor parses a string; any other underscore invalidates it.
-fn python_underscores_valid(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    !bytes.iter().enumerate().any(|(index, byte)| {
-        *byte == b'_'
-            && (index == 0
-                || index + 1 == bytes.len()
-                || !bytes[index - 1].is_ascii_digit()
-                || !bytes[index + 1].is_ascii_digit())
-    })
 }
 
 /// The pure half of ``prepare_sfc_index``'s string path: an int-like string
@@ -641,11 +614,10 @@ pub(crate) fn sfc_coercion_core(value: &Bound<'_, PyAny>) -> PyResult<SfcCoercio
         if !number.is_finite() || number.fract() != 0.0 {
             return Ok(SfcCoercion::NotAnIndex);
         }
-        let truncated = number.trunc();
-        if !(i64::MIN as f64..-(i64::MIN as f64)).contains(&truncated) {
+        if !(i64::MIN as f64..-(i64::MIN as f64)).contains(&number) {
             return Ok(SfcCoercion::PastI64);
         }
-        return Ok(SfcCoercion::Exact(truncated as i64));
+        return Ok(SfcCoercion::Exact(number as i64));
     }
     if let Ok(text) = value.cast::<PyString>() {
         let raw = match text.to_str() {
@@ -845,8 +817,6 @@ mod tests {
 
     #[test]
     fn snapshot_prunes_the_window_like_sample() {
-        // now - 3 lands between the samples at t=10 and t=12, so the
-        // baseline advances exactly like the popleft loop.
         let samples = [(10.0, 0), (12.0, 100)];
         let (_, _, speed) = window_snapshot_core("downloading", 600, &samples, 20.0);
         assert_eq!(speed, (600 - 100) as f64 / (20.0 - 12.0));

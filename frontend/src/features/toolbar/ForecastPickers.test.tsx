@@ -75,27 +75,27 @@ it("finishes outgoing picker motion without disturbing a new or reopened picker"
   const parameter = screen.getByRole<HTMLButtonElement>("button", { name: "Choose parameter" });
   await waitFor(() => { expect(parameter.disabled).toBe(false); });
   await user.click(model);
-  const outgoing = screen.getByRole("dialog", { name: "Forecast model" });
+  const outgoing = screen.getByRole("dialog", { name: "Forecast Model" });
   let finish = (): void => undefined;
   const finished = new Promise<void>((resolve) => { finish = resolve; });
   Object.defineProperty(outgoing, "getAnimations", { value: () => [{ finished }] });
 
   await user.click(parameter);
-  expect(screen.queryByRole("dialog", { name: "Forecast model" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Forecast Model" })).toBeNull();
   expect(outgoing.isConnected).toBe(true);
   expect(outgoing.hasAttribute("inert")).toBe(true);
   expect(outgoing.getAttribute("data-open")).toBe("false");
   expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search parameters" }));
   await user.click(model);
   await act(async () => { finish(); await finished; });
-  expect(screen.getByRole("dialog", { name: "Forecast model" })).toBe(outgoing);
+  expect(screen.getByRole("dialog", { name: "Forecast Model" })).toBe(outgoing);
   expect(outgoing.hasAttribute("inert")).toBe(false);
   await user.keyboard("{Escape}");
   expect(document.activeElement).toBe(model);
   queryClient.clear();
 });
 
-it("groups All parameters in category order and keeps the preview in a separate card", async () => {
+it("groups All Parameters in category order with a single glass surface for results and preview", async () => {
   useForecastStore.getState().setHour(3);
   renderWithBackend(<ForecastControls />, createTransport("field-error"));
   const trigger = screen.getByRole<HTMLButtonElement>("button", { name: "Choose parameter" });
@@ -109,6 +109,8 @@ it("groups All parameters in category order and keeps the preview in a separate 
   expect(buttons).toHaveLength(10);
   expect(buttons.at(-1)?.textContent).toBe("Winter Weather4");
   const results = within(browser).getByRole("region", { name: "Parameter results" });
+  expect(within(categories).getByText("All Categories")).toBeTruthy();
+  expect(within(results).queryByText("All Parameters")).toBeNull();
   expect(within(results).getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual([
     ...mapCatalog.categories.filter((category) => category !== "Winter Weather"),
     "Winter Weather",
@@ -116,10 +118,10 @@ it("groups All parameters in category order and keeps the preview in a separate 
   expect(within(results).getAllByRole("button").slice(0, 3).map((button) => button.getAttribute("aria-label"))).toEqual([
     "200 mb Height, Wind, kt", "300 mb Height, Wind, kt", "500 mb Height, Wind, kt",
   ]);
-  expect(browser.contains(description)).toBe(false);
-  expect(browser.parentElement).toBe(description.parentElement);
+  expect(browser.contains(description)).toBe(true);
+  expect(results.contains(description)).toBe(false);
   expect(browser.getAttribute("data-surface")).toBe("glass");
-  expect(description.getAttribute("data-surface")).toBe("glass");
+  expect(dialog.querySelectorAll('[data-surface="glass"]')).toHaveLength(1);
   await userEvent.click(within(categories).getByRole("button", { name: /^Winter Weather/u }));
   expect(within(browser).getByRole("region", { name: "Parameter results" }).querySelectorAll("button")).toHaveLength(4);
   await userEvent.click(description);
@@ -190,7 +192,13 @@ it("sends an archived UTC run from the date picker through the map, timeline, an
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose run" }));
   await userEvent.click(screen.getByRole("button", { name: "Choose forecast hour" }));
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Select forecast hour 0" }));
-  await userEvent.click(within(screen.getByRole("region", { name: "Valid 2024-03-02" })).getByRole("button", { name: "Select forecast hour 40" }));
+  const validDay = within(screen.getByRole("region", { name: "Valid 2024-03-02" }));
+  expect(validDay.getByRole("heading").textContent).toContain("2 Mar 2024");
+  const afterMidnight = validDay.getByRole("button", { name: "Select forecast hour 40" });
+  expect(afterMidnight.getAttribute("aria-description")).toContain("2024-03-02 04Z");
+  expect(afterMidnight.textContent).toContain("04Z");
+  await userEvent.click(afterMidnight);
+  expect(screen.getByRole("button", { name: "Choose forecast hour" }).getAttribute("aria-description")).toBe("F040 · Valid 2024-03-02 04Z");
   expect(screen.getByLabelText("Valid time").textContent).toContain("03-02 04Z");
   await waitFor(() => { expect(fields).toContainEqual(expect.objectContaining({ runTime: "2024-02-29T12:00:00Z", forecastHour: 40 })); });
   await userEvent.click(screen.getByRole("button", { name: "Open HRRR sounding here" }));
@@ -213,14 +221,22 @@ it("disables future dates and cycles, crosses day boundaries, and returns to the
   await waitFor(() => { expect(screen.getByRole<HTMLButtonElement>("button", { name: "Choose run" }).disabled).toBe(false); });
   await userEvent.click(screen.getByRole("button", { name: "Choose run" }));
   const date = screen.getByRole("button", { name: "Run date · UTC" });
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Run 10-04 23Z" }).disabled).toBe(true);
+  const selected = screen.getByRole("button", { name: "Run 10-04 16Z", pressed: true });
+  expect(selected.textContent).toContain("F018");
+  const pending = screen.getByRole<HTMLButtonElement>("button", { name: "Run 10-04 18Z" });
+  expect(pending.disabled).toBe(false);
+  expect(pending.textContent).toContain("Pending");
+  const future = screen.getByRole<HTMLButtonElement>("button", { name: "Run 10-04 23Z" });
+  expect(future.disabled).toBe(true);
+  expect(future.textContent).toBe("23Z");
   await userEvent.click(date);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Monday, October 5, 2026" }).disabled).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Next month" }).disabled).toBe(true);
   await userEvent.keyboard("{Escape}");
   expect(document.activeElement).toBe(date);
-  expect(screen.getByRole("dialog", { name: "Model run" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Model Run" })).toBeTruthy();
   await chooseDate("2024-03-01");
+  expect(screen.queryByText("Pending")).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Previous run date" }));
   expect(date.textContent).toContain("29 Feb 2024");
   await userEvent.click(screen.getByRole("button", { name: "Next run date" }));
@@ -243,7 +259,7 @@ it("filters products, previews keyboard-focused descriptions, and changes only t
   const search = screen.getByRole("searchbox", { name: "Search parameters" });
   expect(document.activeElement).toBe(search);
   await userEvent.type(search, "no-such-parameter");
-  await userEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+  await userEvent.click(screen.getByRole("button", { name: "Reset Filters" }));
   await userEvent.click(within(screen.getByRole("navigation", { name: "Parameter categories" })).getByText(product.category, { exact: true }));
   const unit = product.palette.units === "m^2/s^2" ? "m²/s²" : product.palette.units;
   const choice = screen.getByRole("button", { name: `${product.label}, ${unit}` });
@@ -267,6 +283,7 @@ it("offers the minimum, mean, and maximum in the REFS Field switcher", async () 
   renderWithBackend(<ForecastControls />, createTransport("field-error"));
   const fieldTrigger = await screen.findByRole<HTMLButtonElement>("combobox", { name: "Field" });
   expect(fieldTrigger.textContent).toContain("Ensemble Mean");
+  expect(within(fieldTrigger).getByText("Mean")).toBeTruthy();
   await userEvent.click(fieldTrigger);
   const listbox = screen.getByRole("listbox", { name: "Field" });
   expect(within(listbox).getAllByRole("option").map((option) => option.textContent))
@@ -274,4 +291,6 @@ it("offers the minimum, mean, and maximum in the REFS Field switcher", async () 
   await userEvent.click(within(listbox).getByRole("option", { name: "Ensemble Maximum" }));
   expect(panelProduct(useMapStore.getState(), 0)).toBe(maximum.key);
   expect(fieldTrigger.textContent).toContain("Ensemble Maximum");
+  expect(fieldTrigger.getAttribute("aria-description")).toBe("Ensemble Maximum");
+  expect(within(fieldTrigger).getByText("Max")).toBeTruthy();
 });

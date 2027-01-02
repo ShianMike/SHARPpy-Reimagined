@@ -457,7 +457,6 @@ pub(crate) fn parse_manifest_file(
 
         let raw_status = match rec.get("status") {
             None | Some(Value::Null) | Some(Value::Bool(false)) => String::new(),
-            Some(Value::String(s)) => s.clone(),
             Some(other) => json_scalar_str(other),
         };
         let status =

@@ -8,7 +8,6 @@ from __future__ import annotations
 from sharpmod.maps import locator_presentation
 from sharpmod.rendering.map_point_symbols import draw_map_point_symbol
 from typing import Any
-import math
 from sharpmod.viz import hodo_locator as _api
 
 

@@ -453,11 +453,7 @@ fn live_consumer_retries_a_shared_producer_that_disappears_before_completing() {
                 )
             })
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while SHARED.load(Ordering::Relaxed) == before && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(SHARED.load(Ordering::Relaxed) > before);
+        wait_for_fixture(|| SHARED.load(Ordering::Relaxed) > before);
         drop(owner);
         let output = follower.join().unwrap().unwrap();
         Python::attach(|py| assert_eq!(value(py, &output, "tmp2m").unwrap(), 7.));
@@ -814,8 +810,6 @@ fn source_revision_subfield_and_model_are_part_of_shared_field_identity() {
     );
     let follower = cache.reserve(Some(key));
     let value = follower.wait(|| Ok(false)).unwrap();
-    let mut output = value.values.clone();
-    output[0] = 99.;
     assert_eq!(value.values[0], 1.);
 }
 

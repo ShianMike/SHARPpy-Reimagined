@@ -6,7 +6,20 @@ import { DEFAULT_FORECAST_EXPORT_SETTINGS } from "./forecastExportSettings";
 import { DEFAULT_GITHUB_STAR_PREFERENCE } from "./githubStarPreferences";
 import { resetAllSettings } from "./preferences";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); useUiStore.setState({ lastVersion: null, lastUpdateCheckWindow: null, whatsNewOpen: false, githubStar: DEFAULT_GITHUB_STAR_PREFERENCE, theme: "system", speed: 1, loop: true, smoothPlayback: false, collapsed: false, popupPositions: {}, forecastExport: DEFAULT_FORECAST_EXPORT_SETTINGS, forecastOutlinesOnly: false }); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); useUiStore.setState({ lastVersion: null, lastUpdateCheckWindow: null, whatsNewOpen: false, githubStar: DEFAULT_GITHUB_STAR_PREFERENCE, theme: "system", uiScale: 80, speed: 1, loop: true, smoothPlayback: false, collapsed: false, popupPositions: {}, forecastExport: DEFAULT_FORECAST_EXPORT_SETTINGS, forecastOutlinesOnly: false }); });
+
+it("keeps the Beta sounding layout opt-in across restarts and resets", () => {
+  const { merge, partialize } = useUiStore.persist.getOptions();
+  if (merge === undefined || partialize === undefined) throw new Error("UI preferences require persistence");
+  const initial = useUiStore.getInitialState();
+  expect(initial.soundingLayout).toBe("classic");
+  expect(merge({}, initial).soundingLayout).toBe("classic");
+  expect(merge({ soundingLayout: "unknown" }, initial).soundingLayout).toBe("classic");
+  useUiStore.getState().setSoundingLayout("beta");
+  expect(merge(partialize(useUiStore.getState()), initial).soundingLayout).toBe("beta");
+  resetAllSettings();
+  expect(useUiStore.getState().soundingLayout).toBe("classic");
+});
 
 it("restores valid forecast export choices and defaults missing or invalid fields independently", () => {
   const merge = useUiStore.persist.getOptions().merge;
@@ -86,14 +99,20 @@ it("follows the system theme and stops following when a theme is chosen", () => 
   const media = { matches: true, addEventListener: (_: string, listener: () => void) => { listeners.add(listener); }, removeEventListener: (_: string, listener: () => void) => { listeners.delete(listener); } };
   vi.stubGlobal("matchMedia", () => media);
   function Theme(): null { useTheme(); return null; }
-  render(<Theme />);
+  const { unmount } = render(<Theme />);
+  const scale = (): string => document.documentElement.style.getPropertyValue("--ui-scale");
+  expect(scale()).toBe("80%");
+  act(() => { useUiStore.getState().setUiScale(115); });
+  expect(scale()).toBe("115%");
   expect(document.documentElement.dataset.theme).toBe("dark");
   act(() => { media.matches = false; listeners.forEach((listener) => { listener(); }); });
   expect(document.documentElement.dataset.theme).toBe("light");
   act(() => { useUiStore.getState().setTheme("dark"); });
   act(() => { listeners.forEach((listener) => { listener(); }); });
   expect(document.documentElement.dataset.theme).toBe("dark");
-  cleanup();
+  expect(scale()).toBe("115%");
+  unmount();
+  expect(scale()).toBe("");
   expect(listeners.size).toBe(0);
 });
 

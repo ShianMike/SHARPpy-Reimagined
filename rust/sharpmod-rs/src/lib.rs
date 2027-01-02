@@ -84,6 +84,7 @@ mod model_planning;
 mod model_point_routes;
 mod model_sources;
 mod model_surface;
+mod nomads;
 mod nssl_mpas_archive;
 mod numeric_grid;
 mod nwp;
@@ -956,6 +957,7 @@ fn sharpmod_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     model_http_bindings::register(module)?;
     model_map_fields::register(module)?;
     model_companion::register(module)?;
+    module.add("NOMADS_ORIGIN", *nomads::ORIGIN)?;
     nwp::register(module)?;
     model_point_routes::register(module)?;
     model_surface::register(module)?;

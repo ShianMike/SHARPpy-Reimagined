@@ -54,23 +54,25 @@ export function OutlookDiscussionSummary({ discussion, compact = false }: Outloo
     ? sections
     : sections.filter((section) => section.heading === activeHeading);
   const Label = compact ? "span" : "h3";
-  const expandLabel = compact
-    ? `Read full discussion · ${String(sections.length)} ${sections.length === 1 ? "section" : "sections"}`
-    : "Read full discussion";
+  const action = open ? "Hide" : "Read";
+  const toggleLabel = compact && !open
+    ? `Read Full Discussion · ${String(sections.length)} ${sections.length === 1 ? "section" : "sections"}`
+    : `${action} Full Discussion`;
 
   return (
     <div className={cx(styles.discussion, compact ? styles.compact : styles.overviewDiscussion)}>
       <div className={styles.header}>
-        <Label className={styles.label}>Forecast discussion</Label>
+        <Label className={styles.label}>Forecast Discussion</Label>
         {sections.length === 0 ? null : (
           <button
             type="button"
             className={styles.toggle}
+            aria-label={toggleLabel}
             aria-expanded={open}
             aria-controls={bodyId}
             onClick={() => { setOpen((wasOpen) => !wasOpen); }}
           >
-            {open ? "Hide full discussion" : expandLabel}
+            {compact ? toggleLabel : <span>{action}<span className={styles.detailLabel}> Full Discussion</span></span>}
             {compact ? null : <CaretDownIcon className="chevron icon-sm" aria-hidden="true" />}
           </button>
         )}

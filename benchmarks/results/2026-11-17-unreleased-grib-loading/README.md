@@ -65,11 +65,12 @@ Point-route policy, companion overlap/ownership, adaptive worker limits and
 mirror selection are covered by separate correctness tests; this table does
 not quantify their production speedup.
 
-Environment: SHARPpyBuilder WSL Docker; four-CPU and six-GiB container limit;
-Rust 1.90.0 release profile with thin LTO; CPython 3.11.18; NumPy 2.4.6;
-ecCodes Python 2.50.1 and eccodeslib 2.50.0.34. Existing user-requested previews
-remained running, and host background load was not controlled. First loads
-are process/cache cold, with potentially warm OS file/code caches.
+The Docker container ran under WSL with a four-CPU quota and a 6 GiB memory
+limit. It used Rust 1.90.0 in release mode with thin LTO, CPython 3.11.18,
+NumPy 2.4.6, ecCodes Python 2.50.1 and eccodeslib 2.50.0.34. Previews
+remained active and host background load was uncontrolled. First loads
+used a fresh process and application cache. OS file and code caches may
+have been warm.
 
 ## Reproduce
 

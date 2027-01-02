@@ -141,40 +141,37 @@ def _install_skewt_box_mean_badge():
     the callout only appears when the collection says ``box_mean``. Idempotent
     and guarded: a failure here must never cost the render.
     """
-    try:
-        import sharppy.viz.skew as _skew
-        _cls = _skew.plotSkewT
-        if getattr(_cls, "_sharpmod_box_mean_badge", False):
-            return
-        _QtGui = _skew.QtGui
-        _QtCore = _skew.QtCore
-        _orig = _cls.plotData
+    import sharppy.viz.skew as _skew
+    _cls = _skew.plotSkewT
+    if getattr(_cls, "_sharpmod_box_mean_badge", False):
+        return
+    _QtGui = _skew.QtGui
+    _QtCore = _skew.QtCore
+    _orig = _cls.plotData
 
-        def plotData(self):
-            _orig(self)
+    def plotData(self):
+        _orig(self)
+        try:
+            collections = getattr(self, "prof_collections", None) or []
+            index = int(getattr(self, "pc_idx", 0) or 0)
+            if not 0 <= index < len(collections):
+                return
+            lines = box_mean_badge_lines_for(collections[index])
+            if not lines:
+                return
+            qp = _QtGui.QPainter()
+            qp.begin(self.plotBitMap)
             try:
-                collections = getattr(self, "prof_collections", None) or []
-                index = int(getattr(self, "pc_idx", 0) or 0)
-                if not 0 <= index < len(collections):
-                    return
-                lines = box_mean_badge_lines_for(collections[index])
-                if not lines:
-                    return
-                qp = _QtGui.QPainter()
-                qp.begin(self.plotBitMap)
-                try:
-                    qp.setClipping(False)
-                    qp.setRenderHint(_QtGui.QPainter.Antialiasing, True)
-                    draw_box_mean_badge(self, lines, _QtCore, _QtGui, qp)
-                finally:
-                    qp.end()
-            except Exception:
-                pass
+                qp.setClipping(False)
+                qp.setRenderHint(_QtGui.QPainter.Antialiasing, True)
+                draw_box_mean_badge(self, lines, _QtCore, _QtGui, qp)
+            finally:
+                qp.end()
+        except Exception:
+            pass
 
-        _cls.plotData = plotData
-        _cls._sharpmod_box_mean_badge = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    _cls.plotData = plotData
+    _cls._sharpmod_box_mean_badge = True
 
 
 def _install_skewt_isotherm_label_fit():
@@ -187,43 +184,40 @@ def _install_skewt_isotherm_label_fit():
     bottom) and shrinks the font only if it would not fit that slot, so the
     labels are never clipped. Idempotent + guarded (per-call fallback).
     """
-    try:
-        import sharppy.viz.skew as _skew
-        _cls = _skew.backgroundSkewT
-        if getattr(_cls, "_sharpmod_isotherm_fit", False):
-            return
-        _tab = _skew.tab
-        _QtGui = _skew.QtGui
-        _QtCore = _skew.QtCore
-        _orig = _cls.draw_isotherm_labels
+    import sharppy.viz.skew as _skew
+    _cls = _skew.backgroundSkewT
+    if getattr(_cls, "_sharpmod_isotherm_fit", False):
+        return
+    _tab = _skew.tab
+    _QtGui = _skew.QtGui
+    _QtCore = _skew.QtCore
+    _orig = _cls.draw_isotherm_labels
 
-        def draw_isotherm_labels(self, t, qp):
-            try:
-                x1 = (self.originx
-                      + self.tmpc_to_pix(t, self.pmax) / self.scale)
-                if not (x1 >= self.lpad and x1 <= self.wid):
-                    return
-                f = _QtGui.QFont(self.label_font)
-                f.setBold(True)
+    def draw_isotherm_labels(self, t, qp):
+        try:
+            x1 = (self.originx
+                  + self.tmpc_to_pix(t, self.pmax) / self.scale)
+            if not (x1 >= self.lpad and x1 <= self.wid):
+                return
+            f = _QtGui.QFont(self.label_font)
+            f.setBold(True)
+            fm = _QtGui.QFontMetrics(f)
+            # Shrink only if the glyphs would not fit the bottom pad slot.
+            while fm.height() > self.bpad and f.pointSizeF() > 5:
+                f.setPointSizeF(f.pointSizeF() - 1)
                 fm = _QtGui.QFontMetrics(f)
-                # Shrink only if the glyphs would not fit the bottom pad slot.
-                while fm.height() > self.bpad and f.pointSizeF() > 5:
-                    f.setPointSizeF(f.pointSizeF() - 1)
-                    fm = _QtGui.QFontMetrics(f)
-                qp.setFont(f)
-                qp.setPen(_QtGui.QPen(self.fg_color))
-                qp.setClipping(False)
-                rect = _QtCore.QRectF(x1 - 20, self.bry, 40, self.bpad)
-                qp.drawText(rect,
-                            _QtCore.Qt.TextDontClip | _QtCore.Qt.AlignCenter,
-                            _tab.utils.INT2STR(t))
-            except Exception:
-                _orig(self, t, qp)
+            qp.setFont(f)
+            qp.setPen(_QtGui.QPen(self.fg_color))
+            qp.setClipping(False)
+            rect = _QtCore.QRectF(x1 - 20, self.bry, 40, self.bpad)
+            qp.drawText(rect,
+                        _QtCore.Qt.TextDontClip | _QtCore.Qt.AlignCenter,
+                        _tab.utils.INT2STR(t))
+        except Exception:
+            _orig(self, t, qp)
 
-        _cls.draw_isotherm_labels = draw_isotherm_labels
-        _cls._sharpmod_isotherm_fit = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    _cls.draw_isotherm_labels = draw_isotherm_labels
+    _cls._sharpmod_isotherm_fit = True
 
 
 def _install_slinky_title_fit():
@@ -238,45 +232,42 @@ def _install_slinky_title_fit():
     so the glyphs (descenders included) stay above the bottom border.
     Idempotent + guarded (per-call fallback to the vendored method).
     """
-    try:
-        import sharppy.viz.slinky as _slinky
-        _cls = _slinky.backgroundSlinky
-        if getattr(_cls, "_sharpmod_title_fit", False):
-            return
-        _QtGui = _slinky.QtGui
-        _QtCore = _slinky.QtCore
-        _orig = _cls.draw_frame
+    import sharppy.viz.slinky as _slinky
+    _cls = _slinky.backgroundSlinky
+    if getattr(_cls, "_sharpmod_title_fit", False):
+        return
+    _QtGui = _slinky.QtGui
+    _QtCore = _slinky.QtCore
+    _orig = _cls.draw_frame
 
-        def draw_frame(self, qp):
-            try:
-                pen = _QtGui.QPen(self.fg_color, 2, _QtCore.Qt.SolidLine)
-                qp.setPen(pen)
-                qp.setFont(self.title_font)
-                # Border lines (unchanged from the vendored method).
-                qp.drawLine(self.tlx, self.tly, self.brx, self.tly)
-                qp.drawLine(self.brx, self.tly, self.brx, self.bry)
-                qp.drawLine(self.brx, self.bry, self.tlx, self.bry)
-                qp.drawLine(self.tlx, self.bry, self.tlx, self.tly)
-                # Title: size the slot to the font's full height and clamp so
-                # the descenders stay above the bottom border (no clip).
-                fm = _QtGui.QFontMetrics(self.title_font)
-                h = fm.height()
-                yval = self.bry - h - 2
-                if yval < self.tly:
-                    yval = self.tly
-                rect0 = _QtCore.QRect(self.lpad, yval,
-                                      max(self.brx - self.lpad, 20), h)
-                qp.setClipping(False)
-                qp.drawText(rect0,
-                            _QtCore.Qt.TextDontClip | _QtCore.Qt.AlignLeft,
-                            'Storm Slinky')
-            except Exception:
-                _orig(self, qp)
+    def draw_frame(self, qp):
+        try:
+            pen = _QtGui.QPen(self.fg_color, 2, _QtCore.Qt.SolidLine)
+            qp.setPen(pen)
+            qp.setFont(self.title_font)
+            # Border lines (unchanged from the vendored method).
+            qp.drawLine(self.tlx, self.tly, self.brx, self.tly)
+            qp.drawLine(self.brx, self.tly, self.brx, self.bry)
+            qp.drawLine(self.brx, self.bry, self.tlx, self.bry)
+            qp.drawLine(self.tlx, self.bry, self.tlx, self.tly)
+            # Title: size the slot to the font's full height and clamp so
+            # the descenders stay above the bottom border (no clip).
+            fm = _QtGui.QFontMetrics(self.title_font)
+            h = fm.height()
+            yval = self.bry - h - 2
+            if yval < self.tly:
+                yval = self.tly
+            rect0 = _QtCore.QRect(self.lpad, yval,
+                                  max(self.brx - self.lpad, 20), h)
+            qp.setClipping(False)
+            qp.drawText(rect0,
+                        _QtCore.Qt.TextDontClip | _QtCore.Qt.AlignLeft,
+                        'Storm Slinky')
+        except Exception:
+            _orig(self, qp)
 
-        _cls.draw_frame = draw_frame
-        _cls._sharpmod_title_fit = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    _cls.draw_frame = draw_frame
+    _cls._sharpmod_title_fit = True
 
 
 # --- Chart enlargement (skew-T + hodograph) --------------------------------

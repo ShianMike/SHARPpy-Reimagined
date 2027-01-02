@@ -36,6 +36,22 @@ it.each([
   expect(labels).toContain("NOAA · OpenStreetMap");
 });
 
+it("exports the PEARP precipitation type labels without a numeric gradient", () => {
+  const product = parseMapCatalog(modelCatalogs.pearp).products.find((item) => item.key === "ptype-max-1h");
+  if (product === undefined) throw new Error("PEARP types missing");
+  const context = { fillRect: vi.fn(), drawImage: vi.fn(), fillText: vi.fn(), strokeText: vi.fn(), strokeRect: vi.fn() };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
+  const map = document.createElement("canvas");
+  map.width = 1280; map.height = 720;
+  composeForecast(document.createElement("canvas"), { map, frame: { forecastHour: 6, validTime: "2026-12-31T06:00:00Z",
+    attribution: "Météo-France", basemapAttribution: "OpenStreetMap" } }, { width: 1280, height: 720,
+    model: "PEARP", run: "2026-12-31T00:00:00Z", product, units: DEFAULT_UNITS });
+  const labels = context.fillText.mock.calls.map(([label]) => String(label));
+  expect(labels).toContain("Freezing drizzle");
+  expect(labels).toContain("Intermittent wet snow");
+  expect(labels).not.toContain("PEARP type");
+});
+
 it("exports 500 mb Height Anomaly with dam unit and 10-dam tick labels", () => {
   const product = parseMapCatalog(modelCatalogs.gfs).products.find((item) => item.key === "hgt-anom-500");
   if (product === undefined) throw new Error("GFS hgt-anom-500 fixture missing");
@@ -166,11 +182,7 @@ it.each([[1920, 1080], [640, 360]])("fits one stacked REFS QPF legend inside a %
   for (const [index, [path]] of context.stroke.mock.calls.entries()) expect(path).toBe(paths[index]);
 });
 
-it("draws the one-column stacked REFS icon layout on HRDPS precipitation exports", () => {
-  const product = parseMapCatalog(modelCatalogs.hrdps).products.find((item) => item.key === "prate-ptype");
-  if (product === undefined) throw new Error("HRDPS precipitation rate fixture missing");
-  const { context } = renderStackedPtypeExport(product, { width: 1280, height: 720, model: "HRDPS", attribution: "ECCC" });
-
+function checkStackedLegend(context: ReturnType<typeof renderStackedPtypeExport>["context"]) {
   expect(context.drawImage).toHaveBeenCalledTimes(1);
   const ramps = context.strokeRect.mock.calls;
   expect(ramps).toHaveLength(4);
@@ -178,7 +190,15 @@ it("draws the one-column stacked REFS icon layout on HRDPS precipitation exports
   expect(context.rotate).not.toHaveBeenCalled();
   expect(context.translate).toHaveBeenCalledTimes(4);
   expect(context.stroke.mock.calls.map(([path]) => path.data)).toEqual(PRECIPITATION_ICON_PATHS.flatMap((path) => [path, path]));
-  const ticks = context.fillText.mock.calls.slice(4, -1);
+  return context.fillText.mock.calls.slice(4, -1);
+}
+
+it("draws the one-column stacked REFS icon layout on HRDPS precipitation exports", () => {
+  const product = parseMapCatalog(modelCatalogs.hrdps).products.find((item) => item.key === "prate-ptype");
+  if (product === undefined) throw new Error("HRDPS precipitation rate fixture missing");
+  const { context } = renderStackedPtypeExport(product, { width: 1280, height: 720, model: "HRDPS", attribution: "ECCC" });
+
+  const ticks = checkStackedLegend(context);
   expect(ticks.map(([text]) => text)).toEqual(Array.from({ length: 4 }, () => ["0.01", "0.05", "0.1", "0.2", "0.5+"]).flat());
 });
 
@@ -187,14 +207,7 @@ it.each([[1920, 1080], [640, 360]])("draws non-overlapping stacked dBZ ticks for
   if (product === undefined) throw new Error("HRRR refd-1km-ptype fixture missing");
   const { tickHeights, context } = renderStackedPtypeExport(product, { width, height, model: "HRRR", attribution: "NOAA" });
 
-  expect(context.drawImage).toHaveBeenCalledTimes(1);
-  const ramps = context.strokeRect.mock.calls;
-  expect(ramps).toHaveLength(4);
-  expect(new Set(ramps.map(([left]) => left)).size).toBe(1);
-  expect(context.rotate).not.toHaveBeenCalled();
-  expect(context.translate).toHaveBeenCalledTimes(4);
-  expect(context.stroke.mock.calls.map(([path]) => path.data)).toEqual(PRECIPITATION_ICON_PATHS.flatMap((path) => [path, path]));
-  const ticks = context.fillText.mock.calls.slice(4, -1);
+  const ticks = checkStackedLegend(context);
   expect(context.strokeText.mock.calls).toEqual(ticks);
   expect(ticks.length % 4).toBe(0);
   const perBlock = ticks.length / 4;

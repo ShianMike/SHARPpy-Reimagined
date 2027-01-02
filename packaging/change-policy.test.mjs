@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkChangePolicy, validateReleaseNotes } from "./change-policy.mjs";
+import { checkChangePolicy, readPolicyInputs, validateReleaseNotes } from "./change-policy.mjs";
 
 const notes = { "3.11.1": { summary: "Adjust the chart range.", highlights: [{ title: "Chart range", description: "Choose the trace top." }] } };
 const previous = "## [Unreleased]\n\n## [v3.11.0] - 2026-11-28\n\n- Shipped charts.\n";
@@ -53,6 +53,40 @@ test("protects unprefixed release sections while allowing Unreleased edits", () 
   assert.match(checkChangePolicy([], legacy, legacy.replace("Shipped charts.", "Different history."))[0], /3\.11\.0/);
   assert.match(checkChangePolicy([], legacy, "## [Unreleased]\n")[0], /3\.11\.0/);
   assert.deepEqual(checkChangePolicy([], legacy, legacy.replace("## [Unreleased]\n", "## [Unreleased]\n\n- New charts.\n")), []);
+});
+
+test("reads only required blobs in one batch and keeps rename and byte boundaries", () => {
+  const id = "a".repeat(40);
+  const diff = [
+    `:100644 100644 ${id} ${id} M`, "sharpmod/tests/ignored.py",
+    `:100644 100644 ${id} ${id} R100`, "old.txt", "sharpmod/new.py",
+    `:100644 100644 ${id} ${id} R100`, "old.py", "sharpmod/empty\nname.py",
+    `:100644 100644 ${id} ${id} M`, "sharpmod/oversize.py", "",
+  ].join("\0");
+  const log = previous + "Δ\n";
+  const blobs = [log, log, "", "ø\r\n".repeat(1000)];
+  let batches = 0;
+  const result = readPolicyInputs(([command], options) => {
+    if (command === "diff") return diff;
+    assert.equal(command, "cat-file");
+    batches++;
+    assert.equal(options.input, `base:CHANGELOG.md\nHEAD:CHANGELOG.md\n${id}\n${id}\n`);
+    return Buffer.from(blobs.map(text => `${id} blob ${Buffer.byteLength(text)}\n${text}\n`).join(""));
+  }, "base");
+  assert.equal(batches, 1);
+  assert.equal(result.previous, log);
+  assert.equal(result.current, log);
+  assert.equal(result.changes[2].content, "");
+  const problems = checkChangePolicy(result.changes, result.previous, result.current);
+  assert.equal(problems.length, 2);
+  assert.match(problems[0], /new\.py/);
+  assert.match(problems[1], /oversize\.py has 1000 lines/);
+});
+
+test("fails closed for missing or truncated policy inputs", () => {
+  const read = (data) => readPolicyInputs(([cmd]) => cmd === "diff" ? "" : Buffer.from(data), "base");
+  assert.throws(() => read("HEAD:CHANGELOG.md missing\n"), /Expected a Git blob/);
+  assert.throws(() => read("abc blob 10\nshort\n"), /Incomplete Git blob/);
 });
 
 test("validates release metadata in a source tree without policy scripts", (t) => {

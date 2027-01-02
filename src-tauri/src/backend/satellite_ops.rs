@@ -7,6 +7,7 @@
 //! The frame reaches the webview as one binary SHRF frame holding the rendered
 //! PNG, the same shape as the radar frames (`backend/map_ops.rs`).
 
+use sharpmod_weather::satellite::MAX_IMAGE_BYTES;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::backend::map_ops::{context, shrf_frame_bytes, time_ok};
@@ -18,11 +19,10 @@ use crate::error::{BackendError, ErrorCode};
 
 pub const OP_SATELLITE: &str = "get_satellite_frame";
 
-const MAX_IMAGE_BYTES: usize = 6 * 1024 * 1024 - 4096;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 impl Router {
-    /// The GOES frame nearest `valid_time`, over the map's fixed extent.
+    /// The GOES frame nearest `valid_time`, over the selected geographic extent.
     pub async fn satellite_frame(
         &self,
         valid_time: &str,
@@ -34,23 +34,11 @@ impl Router {
         }
         let when = OffsetDateTime::parse(valid_time, &Rfc3339)
             .map_err(|_| invalid(&context, "validTime must be an RFC 3339 time"))?;
-        let channel = match channel {
-            Some(key @ ("visible" | "infrared")) => key,
-            Some(_) => {
-                return Err(invalid(
-                    &context,
-                    "channel must be \"visible\" or \"infrared\"",
-                ));
-            }
-            None => "infrared",
-        };
+        let channel = channel.unwrap_or("infrared");
+        let bounds = sharpmod_weather::satellite::map_bounds(channel)
+            .ok_or_else(|| invalid(&context, "unsupported GOES region or channel"))?;
         let frame = sharpmod_weather::satellite::client()
-            .fetch(
-                when,
-                sharpmod_weather::satellite::FRAME_BOUNDS,
-                channel,
-                OffsetDateTime::now_utc(),
-            )
+            .fetch(when, bounds, channel, OffsetDateTime::now_utc())
             .await
             .map_err(|error| BackendError {
                 code: ErrorCode::OverlayFetchFailed,

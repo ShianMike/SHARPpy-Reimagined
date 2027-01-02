@@ -75,6 +75,11 @@ fn readonly_array1<'a>(array: &'a PyReadonlyArray1<'_, f64>) -> std::borrow::Cow
 // Display wording (mean_model_label / box_mean_badge_lines)
 // ---------------------------------------------------------------------------
 
+pub(crate) fn longitude_delta(a: f64, b: f64) -> f64 {
+    let delta = (a - b).abs() % 360.;
+    delta.min(360. - delta)
+}
+
 /// The pure half of ``mean_model_label``: the model name to display for a
 /// mean of ``members`` soundings (``str(model or "").strip() or "MODEL"``,
 /// ``int(members)`` falling back to 0, then the count suffix).
@@ -234,7 +239,7 @@ pub(crate) fn reference_member_index_core(
     for (index, (levels, member_lat, member_lon)) in members.iter().enumerate() {
         let distance = match (lat, lon, *member_lat, *member_lon) {
             (Some(lat_value), Some(lon_value), Some(m_lat), Some(m_lon)) => {
-                (m_lat - lat_value).powi(2) + ((m_lon - lon_value) * scale).powi(2)
+                (m_lat - lat_value).powi(2) + (longitude_delta(m_lon, lon_value) * scale).powi(2)
             }
             _ => 0.0,
         };
@@ -342,10 +347,10 @@ pub(crate) fn interpolate_log_pressure_core(
                 low = midpoint;
             }
         }
-        let value = if target == pairs[low].0 {
-            pairs[low].1
-        } else if target == pairs[high].0 {
+        let value = if target == pairs[high].0 {
             pairs[high].1
+        } else if target == pairs[low].0 {
+            pairs[low].1
         } else {
             let (x_low, y_low) = pairs[low];
             let (x_high, y_high) = pairs[high];
@@ -678,6 +683,11 @@ mod tests {
 
     #[test]
     fn reference_member_is_the_deepest_then_the_nearest() {
+        let near_date_line = [(3, Some(0.), Some(-179.)), (3, Some(0.), Some(170.))];
+        assert_eq!(
+            reference_member_index_core(&near_date_line, Some(0.), Some(179.)),
+            Some(0)
+        );
         let members = [
             (5, Some(36.0), Some(-96.0)),
             (9, Some(38.0), Some(-96.0)),
@@ -760,6 +770,10 @@ mod tests {
 
     #[test]
     fn interpolate_handles_duplicates_like_np_interp() {
+        assert_eq!(
+            interpolate_log_pressure_core(&[2.], &[1., 2., 2.], &[10., 20., 30.]).unwrap(),
+            vec![30.]
+        );
         // Exact hits on a duplicate run return the last of the run, and the
         // interior bracket interpolates from it (verified against np.interp).
         let source = [1.0, 1.0, 2.0];

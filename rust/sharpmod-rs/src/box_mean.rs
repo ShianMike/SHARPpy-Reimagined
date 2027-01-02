@@ -128,11 +128,7 @@ fn interpolate_log_sorted(target_log: &[f64], source_log: &[f64], values: &[f64]
             } else {
                 let (x0, y0) = pairs[idx - 1];
                 let (x1, y1) = pairs[idx];
-                if x1 == x0 {
-                    y0
-                } else {
-                    y0 + (t - x0) * (y1 - y0) / (x1 - x0)
-                }
+                y0 + (t - x0) * (y1 - y0) / (x1 - x0)
             }
         })
         .collect()
@@ -445,7 +441,8 @@ fn run_box_mean(
             let dist = |m: &MemberInput| -> f64 {
                 match (lat, lon, m.lat, m.lon) {
                     (Some(la), Some(lo), Some(mla), Some(mlo)) => {
-                        (mla - la).powi(2) + ((mlo - lo) * scale).powi(2)
+                        (mla - la).powi(2)
+                            + (crate::box_mean_rules::longitude_delta(mlo, lo) * scale).powi(2)
                     }
                     _ => 0.0,
                 }

@@ -239,6 +239,10 @@ fn wind_measurement_validates_and_normalizes_the_view() {
     Python::attach(|py| {
         for json in [
             r#"{"edits": [], "measureWind": null}"#,
+            r#"{"edits": [], "profileData": "true"}"#,
+            r#"{"edits": [], "profileData": true, "measureWind": true}"#,
+            r#"{"edits": [], "profileData": true, "animationRange": 80}"#,
+            r#"{"edits": [], "profileData": true, "drag": {"target": "wind:0", "x": 0.2, "y": 0.3}}"#,
             r#"{"edits": [], "measureWind": 1}"#,
             r#"{"edits": [], "measureWind": "true"}"#,
             r#"{"edits": [], "measureWind": true, "animationRange": 80}"#,

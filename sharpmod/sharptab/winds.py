@@ -250,7 +250,7 @@ def wind_shear(prof, pbot, ptop):
     return utop - ubot, vtop - vbot
 
 
-def mean_wind(prof, pbot, ptop, dp=-1, stu=0, stv=0):
+def mean_wind(prof, pbot, ptop, dp=-1, stu=0, stv=0, *, _weighted=True):
     """Return the pressure-weighted mean ``(u, v)`` wind (kt) over ``pbot``->``ptop``.
 
     Integrates the interpolated wind over the layer at a ``dp`` hPa increment and
@@ -262,23 +262,28 @@ def mean_wind(prof, pbot, ptop, dp=-1, stu=0, stv=0):
         return MISSING, MISSING
     if abs(float(dp)) == 1.0 and _finite_values(stu, stv):
         layer = _workspace_layer_for_pressures(prof, pbot, ptop)
-        if layer is not None and _finite_values(layer.mean_u, layer.mean_v):
-            return layer.mean_u - float(stu), layer.mean_v - float(stv)
+        if layer is not None:
+            u, v = (
+                (layer.mean_u, layer.mean_v) if _weighted
+                else (layer.mean_npw_u, layer.mean_npw_v)
+            )
+            if _finite_values(u, v):
+                return u - float(stu), v - float(stv)
     if dp > 0:
         dp = -dp
     if _backends.get_backend().name == "rust":
         import sharpmod_rs
         native = getattr(sharpmod_rs, "pressure_layer_mean_wind", None)
         if native is not None:
-            return native(prof, pbot, ptop, dp, stu, stv, True)
+            return native(prof, pbot, ptop, dp, stu, stv, _weighted)
     ps = _pressure_samples(pbot, ptop, dp)
     if ps.size == 0:
         return MISSING, MISSING
     u, v = interp.components(prof, ps)
     if is_missing(u) or is_missing(v):
         return MISSING, MISSING
-    mnu = ma.average(u, weights=ps) - stu
-    mnv = ma.average(v, weights=ps) - stv
+    mnu = (ma.average(u, weights=ps) if _weighted else u.mean()) - stu
+    mnv = (ma.average(v, weights=ps) if _weighted else v.mean()) - stv
     if is_missing(mnu) or is_missing(mnv):
         return MISSING, MISSING
     return float(mnu), float(mnv)
@@ -290,35 +295,7 @@ def mean_wind_npw(prof, pbot, ptop, dp=-1, stu=0, stv=0):
     Used by the Bunkers storm-motion estimate. Returns ``(MISSING, MISSING)``
     when winds are absent or the layer cannot be resolved.
     """
-    if not _has_winds(prof) or is_missing(pbot) or is_missing(ptop):
-        return MISSING, MISSING
-    if abs(float(dp)) == 1.0 and _finite_values(stu, stv):
-        layer = _workspace_layer_for_pressures(prof, pbot, ptop)
-        if layer is not None and _finite_values(
-            layer.mean_npw_u, layer.mean_npw_v,
-        ):
-            return (
-                layer.mean_npw_u - float(stu),
-                layer.mean_npw_v - float(stv),
-            )
-    if dp > 0:
-        dp = -dp
-    if _backends.get_backend().name == "rust":
-        import sharpmod_rs
-        native = getattr(sharpmod_rs, "pressure_layer_mean_wind", None)
-        if native is not None:
-            return native(prof, pbot, ptop, dp, stu, stv, False)
-    ps = _pressure_samples(pbot, ptop, dp)
-    if ps.size == 0:
-        return MISSING, MISSING
-    u, v = interp.components(prof, ps)
-    if is_missing(u) or is_missing(v):
-        return MISSING, MISSING
-    mnu = u.mean() - stu
-    mnv = v.mean() - stv
-    if is_missing(mnu) or is_missing(mnv):
-        return MISSING, MISSING
-    return float(mnu), float(mnv)
+    return mean_wind(prof, pbot, ptop, dp, stu, stv, _weighted=False)
 
 
 # ---------------------------------------------------------------------------

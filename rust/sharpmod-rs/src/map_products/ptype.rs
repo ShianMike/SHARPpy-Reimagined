@@ -46,7 +46,7 @@ const GROUP_COLOURS: [[&str; 17]; 4] = [
 ];
 
 /// Band the rate encoders place each type in: Rain +0, Snow +10, Frzr +20, Sleet +30.
-pub(super) const RATE_OFFSETS: [f64; 4] = [0.0, 10.0, 20.0, 30.0];
+pub(crate) const RATE_OFFSETS: [f64; 4] = [0.0, 10.0, 20.0, 30.0];
 /// Band the dBZ encoders place each type in, a stride of 100 so reflectivity never spills.
 pub(super) const DBZ_OFFSETS: [f64; 4] = [0.0, 100.0, 200.0, 300.0];
 /// Reflectivity stops spanning the composite palette's per-type ramp.
@@ -169,7 +169,7 @@ pub(super) fn categorical_offset(cfrzr: f64, cicep: f64, csnow: f64, _crain: f64
 }
 
 /// Encode an instantaneous or averaged liquid-equivalent rate (in/h) in its band.
-pub(super) fn encode_ptype_rate(rate_in_h: f64, offset: f64) -> f64 {
+pub(crate) fn encode_ptype_rate(rate_in_h: f64, offset: f64) -> f64 {
     if !rate_in_h.is_finite() || !offset.is_finite() || rate_in_h < RATE_FLOOR {
         return f64::NAN;
     }
@@ -228,15 +228,24 @@ pub(super) fn eccc_ptype_offset(code: f64) -> f64 {
 
 #[inline]
 fn categorical_offset_f32(cfrzr: f32, cicep: f32, csnow: f32) -> f64 {
-    if cfrzr > 0.0 {
-        RATE_OFFSETS[2]
-    } else if cicep > 0.0 {
-        RATE_OFFSETS[3]
-    } else if csnow > 0.0 {
-        RATE_OFFSETS[1]
-    } else {
-        RATE_OFFSETS[0]
-    }
+    categorical_offset(f64::from(cfrzr), f64::from(cicep), f64::from(csnow), 0.0)
+}
+
+fn categorical_grids(
+    fields: &Bound<'_, PyDict>,
+    shape: &[usize],
+    what: &str,
+) -> PyResult<[Vec<f32>; 3]> {
+    let crain_shape = grid_shape(fields, "crain")?;
+    let (csnow_shape, csnow) = grid(fields, "csnow")?;
+    let (cfrzr_shape, cfrzr) = grid(fields, "cfrzr")?;
+    let (cicep_shape, cicep) = grid(fields, "cicep")?;
+    equal_shapes(
+        what,
+        shape,
+        &[&crain_shape, &csnow_shape, &cfrzr_shape, &cicep_shape],
+    )?;
+    Ok([csnow, cfrzr, cicep])
 }
 
 fn grid_shape(fields: &Bound<'_, PyDict>, name: &str) -> PyResult<Vec<usize>> {
@@ -309,15 +318,7 @@ fn derive_gfs_prate_ptype<'py>(
     fields: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
     let (shape, rate) = grid(fields, "prate")?;
-    let crain_shape = grid_shape(fields, "crain")?;
-    let (csnow_shape, csnow) = grid(fields, "csnow")?;
-    let (cfrzr_shape, cfrzr) = grid(fields, "cfrzr")?;
-    let (cicep_shape, cicep) = grid(fields, "cicep")?;
-    equal_shapes(
-        "GFS precipitation type",
-        &shape,
-        &[&crain_shape, &csnow_shape, &cfrzr_shape, &cicep_shape],
-    )?;
+    let [csnow, cfrzr, cicep] = categorical_grids(fields, &shape, "GFS precipitation type")?;
     Ok(output(py, &shape, rate.len(), |cell| {
         let raw = rate[cell];
         if !raw.is_finite() || raw <= 0.0 {
@@ -364,15 +365,8 @@ fn derive_refs_member_qpf_ptype<'py>(
     fields: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
     let (shape, apcp) = grid(fields, "apcp")?;
-    let crain_shape = grid_shape(fields, "crain")?;
-    let (csnow_shape, csnow) = grid(fields, "csnow")?;
-    let (cfrzr_shape, cfrzr) = grid(fields, "cfrzr")?;
-    let (cicep_shape, cicep) = grid(fields, "cicep")?;
-    equal_shapes(
-        "REFS member precipitation type",
-        &shape,
-        &[&crain_shape, &csnow_shape, &cfrzr_shape, &cicep_shape],
-    )?;
+    let [csnow, cfrzr, cicep] =
+        categorical_grids(fields, &shape, "REFS member precipitation type")?;
     Ok(output(py, &shape, apcp.len(), |cell| {
         let raw = apcp[cell];
         if !raw.is_finite() || raw <= 0.0 {
@@ -396,15 +390,7 @@ fn derive_hrrr_refd_ptype<'py>(
     fields: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
     let (shape, dbz) = grid(fields, "refd1km")?;
-    let crain_shape = grid_shape(fields, "crain")?;
-    let (csnow_shape, csnow) = grid(fields, "csnow")?;
-    let (cfrzr_shape, cfrzr) = grid(fields, "cfrzr")?;
-    let (cicep_shape, cicep) = grid(fields, "cicep")?;
-    equal_shapes(
-        "HRRR reflectivity type",
-        &shape,
-        &[&crain_shape, &csnow_shape, &cfrzr_shape, &cicep_shape],
-    )?;
+    let [csnow, cfrzr, cicep] = categorical_grids(fields, &shape, "HRRR reflectivity type")?;
     Ok(output(py, &shape, dbz.len(), |cell| {
         let raw = dbz[cell];
         if !raw.is_finite() || f64::from(raw) < DBZ_FLOOR {
@@ -726,7 +712,11 @@ mod tests {
                 let expected = match model.as_str() {
                     "hrrr" | "nssl-mpas-htpo" | "nssl-mpas-rn" | "gfs" | "refs" | "refs-m1"
                     | "refs-m2" | "refs-m3" | "refs-m4" | "refs-m5" => 1,
-                    "ecmwf-ifs-9km" | "openmeteo-ecmwf-ifs025" | "openmeteo-icon-global" => 3,
+                    "ecmwf-ifs-9km"
+                    | "openmeteo-ecmwf-ifs025"
+                    | "openmeteo-icon-global"
+                    | "reps"
+                    | "pearp" => 3,
                     "gdps" | "rdps" | "hrdps" => 6,
                     _ => 0,
                 };
@@ -753,7 +743,7 @@ mod tests {
                 }
                 assert_eq!(found, expected != 0, "{model}");
             }
-            assert_eq!(checked, 16);
+            assert_eq!(checked, 18);
             Ok(())
         })
         .unwrap();

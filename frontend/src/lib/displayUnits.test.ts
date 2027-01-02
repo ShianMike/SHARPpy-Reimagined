@@ -52,3 +52,7 @@ it("changes only complete reading tokens, preserving missing values, direction, 
   expect(displayReading("10-20 °C · 15-25 kt", { temperature: "°F", wind: "mph" }))
     .toBe("10-20 °C · 15-25 kt");
 });
+
+it("converts signed temperatures with either minus sign", () => {
+  expect(displayReading("−20 °C / -20 °C", { temperature: "°F", wind: "kt" })).toBe("-4 °F / -4 °F");
+});

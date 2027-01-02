@@ -62,7 +62,7 @@ pub fn encode_request(id: u64, method: &str, params: Value) -> Result<Vec<u8>, S
 #[derive(Debug, PartialEq, Eq)]
 pub enum LineRead {
     Line(Vec<u8>),
-    /// More than the cap arrived without a newline; the stream is corrupt.
+    /// The payload exceeded the cap, excluding the optional line terminator.
     Oversized,
     /// End of stream (a trailing partial line is discarded).
     Eof,
@@ -76,16 +76,19 @@ pub async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> std::io::Resu
         if available.is_empty() {
             return Ok(LineRead::Eof);
         }
-        if let Some(end) = available.iter().position(|b| *b == b'\n') {
-            line.extend_from_slice(&available[..=end]);
-            reader.consume(end + 1);
-            return Ok(LineRead::Line(line));
-        }
-        let taken = available.len();
-        line.extend_from_slice(available);
-        reader.consume(taken);
-        if line.len() > MAX_FRAME_BYTES + 1 {
+        let end = available.iter().position(|b| *b == b'\n');
+        let chunk = &available[..end.unwrap_or(available.len())];
+        let last = chunk.last().or_else(|| line.last());
+        let limit = MAX_FRAME_BYTES + usize::from(last == Some(&b'\r'));
+        if line.len().saturating_add(chunk.len()) > limit {
             return Ok(LineRead::Oversized);
+        }
+        line.extend_from_slice(chunk);
+        let taken = chunk.len() + usize::from(end.is_some());
+        reader.consume(taken);
+        if end.is_some() {
+            line.push(b'\n');
+            return Ok(LineRead::Line(line));
         }
     }
 }

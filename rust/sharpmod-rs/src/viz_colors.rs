@@ -101,13 +101,7 @@ const SEMANTIC_COLORS: [(&str, &str); 28] = [
 const CAPE_RULES: [(f64, usize); 5] =
     [(4000.0, 6), (3000.0, 5), (2000.0, 4), (1000.0, 3), (0.0, 2)];
 const CINH_RULES: [(f64, usize); 4] = [(-25.0, 6), (-50.0, 5), (-75.0, 4), (-125.0, 3)];
-const LCL_RULES: [(f64, usize); 5] = [
-    (750.0, 6),
-    (1000.0, 5),
-    (1250.0, 4),
-    (1500.0, 3),
-    (2000.0, 3),
-];
+const LCL_RULES: [(f64, usize); 4] = [(750.0, 6), (1000.0, 5), (1250.0, 4), (2000.0, 3)];
 const LI_RULES: [(f64, usize); 4] = [(-13.0, 6), (-10.0, 5), (-7.0, 4), (-4.0, 3)];
 
 /// CPython's two-argument `min`/`max` keep the first operand when the second
@@ -428,29 +422,18 @@ fn cinh_color_core(value: Option<f64>, cape: Option<f64>) -> &'static str {
     ALERT_TIERS[2]
 }
 
-fn lcl_color_core(value: Option<f64>, cape: Option<f64>) -> &'static str {
+fn cape_dependent_color(
+    value: Option<f64>,
+    cape: Option<f64>,
+    rules: &[(f64, usize)],
+) -> &'static str {
     let (Some(v), Some(cape_v)) = (value, cape) else {
         return FG_COLOR;
     };
     if v == 0.0 || cape_v <= 0.0 {
         return FG_COLOR;
     }
-    for &(threshold, tier) in &LCL_RULES {
-        if v < threshold {
-            return ALERT_TIERS[tier];
-        }
-    }
-    ALERT_TIERS[2]
-}
-
-fn li_color_core(value: Option<f64>, cape: Option<f64>) -> &'static str {
-    let (Some(v), Some(cape_v)) = (value, cape) else {
-        return FG_COLOR;
-    };
-    if v == 0.0 || cape_v <= 0.0 {
-        return FG_COLOR;
-    }
-    for &(threshold, tier) in &LI_RULES {
+    for &(threshold, tier) in rules {
         if v < threshold {
             return ALERT_TIERS[tier];
         }
@@ -552,8 +535,8 @@ fn tier_color_core(
     Some(match key {
         "cape" => cape_color_core(value, has_positive_cape),
         "cinh" => cinh_color_core(value, cape),
-        "lcl" => lcl_color_core(value, cape),
-        "li" => li_color_core(value, cape),
+        "lcl" => cape_dependent_color(value, cape, &LCL_RULES),
+        "li" => cape_dependent_color(value, cape, &LI_RULES),
         "lapse_rate" => lapse_rate_color_core(value),
         "stp_fixed" => stp_fixed_color_core(value),
         "stp_effective" | "stp_cin" => stp_effective_color_core(value),
@@ -618,9 +601,6 @@ fn ramp_rgb_by<T>(position: f64, stops: &[T], mut entry: impl FnMut(&T) -> (f64,
     for item in rest {
         let (stop, color) = entry(item);
         if position <= stop {
-            if stop <= previous_stop {
-                return color;
-            }
             let weight = (position - previous_stop) / (stop - previous_stop);
             return (
                 ramp_blend(previous_color.0, color.0, weight),

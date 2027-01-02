@@ -25,7 +25,7 @@ export function SurfacePlotControls(): ReactNode {
           testId="surface-error"
         />
       ) : snapshot === undefined ? (
-        <p className={styles.hint} role="status">Loading surface observations…</p>
+        <p className={styles.hint} role="status" data-feedback="loading">Loading surface observations…</p>
       ) : (
         <div className={styles.extra} data-testid="surface-shown">
           <dl className={styles.feedRows}>
@@ -35,7 +35,7 @@ export function SurfacePlotControls(): ReactNode {
             </time></dd></div>
           </dl>
           <p className={styles.hint}>Latest METAR · NOAA Aviation Weather Center</p>
-          {plots.isRefetchError ? <p className={styles.warning} role="status">Refresh failed. Showing the last available snapshot.</p> : null}
+          {plots.isRefetchError ? <p className={styles.warning} role="status" data-feedback="warning">Refresh failed. Showing the last available snapshot.</p> : null}
         </div>
       )}
       <p className={styles.hint}><span className={styles.obsUpper}>Temperature</span> / <span className={styles.obsLower}>dewpoint</span> in {displayUnit("°C", units)} · wind barbs in kt.</p>

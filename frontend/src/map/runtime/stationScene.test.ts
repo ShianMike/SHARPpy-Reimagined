@@ -162,9 +162,14 @@ it("reuses unchanged label layouts during four-panel contour playback, invalidat
   const map = { getBounds: () => ({ getWest: () => -100, getEast: () => east, getSouth: () => 34, getNorth: () => 40 }),
     getCanvas: () => ({ clientWidth: 800, clientHeight: 600 }), getZoom: () => 5, getBearing: () => 0, getPitch: () => 0, project } as unknown as MapLibreMap;
   const read = cssTokenReader(tokensCss);
+  useMapStore.getState().setPanelLayout(4);
   const scenes = Array.from({ length: 4 }, (_, panel) => {
     const scene = new StationScene({ setProps: vi.fn() } as unknown as MapLibreOverlay, readCanvasTokens(read), read("--font-mono"), panel, vi.fn());
     scene.setStations(stationFixture.stations as Station[]);
+    scene.updateLabels(map);
+    expect(project).not.toHaveBeenCalled();
+    useMapStore.getState().setActivePanel(panel);
+    useMapStore.getState().setLayerVisible("station-labels", true);
     return scene;
   });
   // An initial layout and an unchanged refresh prove reuse for every panel.

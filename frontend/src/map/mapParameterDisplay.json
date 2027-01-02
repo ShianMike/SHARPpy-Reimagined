@@ -1,14 +1,13 @@
 {
   "categoryOrder": [
     "Height and Wind", "Surface", "Precipitation", "Radar", "Instability", "Wind Shear",
-    "Composite Parameters", "Explicit Convective", "Guidance", "Winter Weather"
+    "Composite Parameters", "Explicit Convective", "Guidance", "Winter Weather", "Upper Air", "Clouds and Visibility", "Energy Fluxes"
   ],
   "productOrder": [
-    "hgt-wind-200", "hgt-wind-300", "hgt-wind-500", "hgt-wind-700", "hgt-wind-850", "hgt-wind-925",
-    "hgt-anom-500",
-    "tmp-2m", "tmp-2m-wind", "dpt-2m", "dpt-2m-wind", "rh-2m", "thetae-2m", "mslp", "wind-10m", "wind-10m-4h", "wind-10m-24h",
+    "hgt-wind", "hgt-anom-500",
+    "tmp-2m", "temp-spread", "tmp-2m-wind", "dpt-2m", "dpt-2m-wind", "rh-2m", "thetae-2m", "mslp", "wind-10m", "wind-10m-4h", "wind-10m-24h",
     "gust", "gust-6h-max", "ltng",
-    "prate", "prate-ptype", "qpf-1h-ptype", "refd-1km-ptype", "qpf-1h", "qpf-3h", "qpf-6h", "qpf-12h",
+    "prate", "prate-ptype", "ptype-1h", "ptype-3h", "ptype-max-1h", "ptype-max-3h", "qpf-1h-ptype", "refd-1km-ptype", "qpf-1h", "qpf-3h", "qpf-6h", "qpf-12h",
     "qpf-24h", "qpf-48h", "qpf-120h", "apcp", "pwat",
     "refc", "refd-1km", "refc-4h", "refc-24h",
     "sbcape", "sbcin", "lcl", "lftx", "mlcape", "mlcin", "mucape", "cape", "cape-0-3km",
@@ -19,7 +18,76 @@
     "grefs-tor-4h", "grefs-hail-4h", "grefs-wind-4h", "grefs-tor-24h", "grefs-hail-24h", "grefs-wind-24h",
     "prate-snow", "prate-sleet", "prate-frzr", "snow-1h", "snow-10-1", "snod"
   ],
+  "coreProducts": {
+    "gefs": [
+      "tmp-2m", "temp-spread", "dpt-2m", "rh-2m", "mslp", "wind-10m", "tmp-2m-wind", "dpt-2m-wind",
+      "thetae-2m", "qpf-3h", "qpf-6h", "mucape", "pwat", "snod", "hgt-wind-200", "hgt-wind-300",
+      "hgt-wind-500", "hgt-wind-700", "hgt-wind-850", "hgt-wind-925", "lapse-700-500", "hgt-anom-500"
+    ],
+    "aigefs": [
+      "tmp-2m", "temp-spread", "mslp", "wind-10m", "tmp-2m-wind", "qpf-6h", "hgt-wind-200", "hgt-wind-300",
+      "hgt-wind-500", "hgt-wind-700", "hgt-wind-850", "hgt-wind-925", "lapse-700-500", "hgt-anom-500"
+    ],
+    "naefs": [
+      "tmp-2m", "temp-spread", "dpt-2m", "rh-2m", "mslp", "wind-10m", "tmp-2m-wind", "dpt-2m-wind",
+      "thetae-2m", "hgt-wind-200", "hgt-wind-500", "hgt-wind-700", "hgt-wind-850", "hgt-wind-925", "lapse-700-500", "hgt-anom-500"
+    ],
+    "reps": [
+      "tmp-2m", "temp-spread", "dpt-2m", "rh-2m", "mslp", "wind-10m", "tmp-2m-wind", "dpt-2m-wind",
+      "thetae-2m", "apcp", "snod", "hgt-wind-200", "hgt-wind-500", "hgt-wind-700", "hgt-wind-850", "hgt-wind-925",
+      "lapse-700-500"
+    ],
+    "icon-eps": [
+      "tmp-2m", "temp-spread", "dpt-2m", "rh-2m", "gust", "wind-10m", "tmp-2m-wind", "dpt-2m-wind",
+      "thetae-2m", "apcp"
+    ],
+    "icon-eu-eps": [
+      "tmp-2m", "temp-spread", "mslp", "gust", "wind-10m", "tmp-2m-wind", "apcp", "pwat",
+      "mlcape", "hgt-wind-300", "hgt-wind-500", "hgt-wind-850"
+    ],
+    "icon-d2-eps": [
+      "tmp-2m", "temp-spread", "dpt-2m", "rh-2m", "mslp", "gust", "wind-10m", "tmp-2m-wind",
+      "dpt-2m-wind", "thetae-2m", "apcp", "pwat", "snod", "refc", "mlcape", "mlcin",
+      "hgt-wind-500", "hgt-wind-700", "hgt-wind-850", "lapse-700-500"
+    ],
+    "mogreps-g": [
+      "tmp-2m", "temp-spread", "dpt-2m", "rh-2m", "mslp", "gust", "wind-10m", "tmp-2m-wind",
+      "dpt-2m-wind", "thetae-2m", "qpf-1h", "qpf-3h", "prate", "prate-snow", "sbcape", "sbcin",
+      "mucape", "mlcape", "mlcin", "hgt-wind-200", "hgt-wind-300", "hgt-wind-500", "hgt-wind-700", "hgt-wind-850",
+      "hgt-wind-925", "lapse-700-500", "hgt-anom-500"
+    ],
+    "mogreps-uk": [
+      "tmp-2m", "temp-spread", "dpt-2m", "rh-2m", "mslp", "gust", "wind-10m", "tmp-2m-wind",
+      "dpt-2m-wind", "thetae-2m", "qpf-1h", "prate", "prate-snow", "sbcape", "sbcin", "mucape",
+      "refc", "mlcape", "mlcin", "hgt-wind-200", "hgt-wind-300", "hgt-wind-500", "hgt-wind-700", "hgt-wind-850",
+      "hgt-wind-925", "lapse-700-500"
+    ],
+    "refs": [
+      "hgt-wind-500", "hgt-wind-700", "hgt-wind-850", "tmp-2m", "dpt-2m", "wind-10m-4h", "wind-10m-24h", "qpf-1h-ptype",
+      "qpf-3h", "qpf-6h", "qpf-24h", "qpf-48h", "pwat", "snow-1h", "refc-4h", "refc-24h",
+      "sbcape", "mucape", "srh-0-3km", "srh-0-1km", "ehi-0-1km", "ehi-0-3km", "scp", "stp",
+      "grefs-tor-4h", "grefs-hail-4h", "grefs-wind-4h", "grefs-tor-24h", "grefs-hail-24h", "grefs-wind-24h", "sbcin", "tmp-2m-wind",
+      "dpt-2m-wind"
+    ],
+    "refs-member": [
+      "hgt-wind-300", "hgt-wind-500", "hgt-wind-700", "hgt-wind-850", "tmp-2m", "dpt-2m", "thetae-2m", "rh-2m",
+      "ltng", "gust", "wind-10m", "qpf-1h", "qpf-6h", "qpf-12h", "qpf-24h", "apcp",
+      "qpf-1h-ptype", "pwat", "snow-1h", "refc", "sbcape", "sbcin", "lcl", "lapse-700-500",
+      "shear-0-1km", "shear-0-6km", "srh-0-1km", "srh-0-3km", "ehi-0-1km", "ehi-0-3km", "scp", "stp",
+      "uh-0-3km", "uh-0-3km-run", "uh-2-5km-1h", "uh-2-5km-3h", "uh-2-5km-run", "tmp-2m-wind", "dpt-2m-wind"
+    ],
+    "pearp": [
+      "tmp-2m", "temp-spread", "dpt-2m", "rh-2m", "mslp", "gust", "wind-10m", "tmp-2m-wind",
+      "dpt-2m-wind", "thetae-2m", "apcp", "qpf-3h", "qpf-6h", "prate", "prate-snow", "mucape",
+      "pwat", "snod", "hgt-wind-200", "hgt-wind-250", "hgt-wind-300", "hgt-wind-400", "hgt-wind-500", "hgt-wind-700",
+      "hgt-wind-800", "hgt-wind-850", "hgt-wind-925", "hgt-wind-1000", "lapse-700-500", "hgt-anom-500"
+    ]
+  },
   "names": {
+    "ptype-1h": { "label": "1-hour Dominant Precipitation Type", "shortLabel": "1 h P-Type" },
+    "ptype-3h": { "label": "3-hour Dominant Precipitation Type", "shortLabel": "3 h P-Type" },
+    "ptype-max-1h": { "label": "1-hour Maximum Precipitation Type", "shortLabel": "1 h Max P-Type" },
+    "ptype-max-3h": { "label": "3-hour Maximum Precipitation Type", "shortLabel": "3 h Max P-Type" },
     "hgt-anom-500": { "label": "500 mb Height Anomaly", "shortLabel": "500 mb Anom" },
     "tmp-2m": { "label": "2 m AGL Temperature", "shortLabel": "2 m Temp", "surfaceOverlays": true },
     "tmp-2m-wind": { "label": "2 m AGL Temperature, 10 m AGL Wind", "shortLabel": "2 m Temp, Wind" },

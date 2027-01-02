@@ -1,3 +1,4 @@
+import { ensembleMemberKey } from "../../map/mapParameters";
 import type { QueryClient } from "@tanstack/react-query";
 import type { BackendClient } from "../../lib/backend/client";
 import { fieldQueryOptions, type FrameRequest } from "../../map/mapQueries";
@@ -86,14 +87,14 @@ export async function exportForecast(options: ForecastExportOptions, client: Bac
         const request: FrameRequest = { model: options.context.model.key, product: requestKey, runTime: options.run, forecastHour: hour };
         const catalog = await queryFrame(queryClient, mapCatalogQueryOptions(client, request.model, request.runTime, hour), loadSignal, { keepUntil });
         const product = productOf(catalog, requestKey, part.panel);
-        if (catalog.fieldModel !== request.model || product?.key !== part.product.key || hour < product.minimumForecastHour)
+        if (catalog.fieldModel !== request.model || product?.key !== part.product.key || hour < product.minimumForecastHour || product.forecastHours?.includes(hour) === false)
             throw new Error(`Panel ${String(part.panel + 1)} does not offer ${part.product.label} at F${String(hour).padStart(3, "0")}.`);
         const pressureAvailable = catalog.products.some(product => product.key === "mslp");
         if (panelLayers(originalMap, part.panel).isobars.visible && !pressureAvailable)
             throw new Error(`Panel ${String(part.panel + 1)} cannot load its enabled isobars at F${String(hour).padStart(3, "0")}.`);
         const [frame] = await Promise.all([
             queryFrame(queryClient, fieldQueryOptions(client, queryClient, request), loadSignal, { keepUntil }),
-            ...(fieldAuxiliaries(product) ? [queryFrame(queryClient, contourQueryOptions(client, queryClient, { ...request, product: product.key }), loadSignal, { keepUntil })] : []),
+            ...(fieldAuxiliaries(product) ? [queryFrame(queryClient, contourQueryOptions(client, queryClient, { ...request, product: ensembleMemberKey(product.key, requestKey) }), loadSignal, { keepUntil })] : []),
             ...forecastOverlayLoads(client, queryClient, originalMap, part.panel, request, pressureAvailable, loadSignal, keepUntil),
         ]);
         return { request, frame };

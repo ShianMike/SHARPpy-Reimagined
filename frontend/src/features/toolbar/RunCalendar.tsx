@@ -20,6 +20,20 @@ function shiftMonth(date: string, amount: number): string {
   return utcDate(moment);
 }
 
+function MonthPreview({ first, selected }: { first: string; selected: number | null }): ReactNode {
+  const end = new Date(`${first}T00:00:00Z`);
+  const offset = end.getUTCDay();
+  end.setUTCMonth(end.getUTCMonth() + 1, 0);
+  const marks = Array.from({ length: end.getUTCDate() }, (_, index) => {
+    const cell = offset + index;
+    return `M${String(cell % 7 * 5 + 3)} ${String(Math.floor(cell / 7) * 5 + 3)}h0`;
+  });
+  return <svg aria-hidden="true" className={styles.preview} viewBox="0 0 36 31" stroke="currentColor" strokeLinecap="round">
+    <path d={marks.join("")} />
+    {selected === null ? null : <path className={styles.selectedDay} d={marks[selected - 1]} />}
+  </svg>;
+}
+
 export function RunCalendar({ value, min = MIN_DATE, max, label = "Run calendar", closeLabel = "Back to cycles", onChange, onClose }: {
   value: string; min?: string; max: string; label?: string; closeLabel?: string; onChange: (date: string) => void; onClose: () => void;
 }): ReactNode {
@@ -32,7 +46,9 @@ export function RunCalendar({ value, min = MIN_DATE, max, label = "Run calendar"
   const first = `${month}-01T00:00:00Z`;
   const offset = new Date(first).getUTCDay();
   const days = Array.from({ length: 42 }, (_, index) => addHours(first, (index - offset) * 24).slice(0, 10));
-  const validYear = /^\d{1,4}$/.test(year) && Number(year) >= Number(min.slice(0, 4)) && Number(year) <= Number(max.slice(0, 4));
+  const firstYear = Number(min.slice(0, 4));
+  const lastYear = Number(max.slice(0, 4));
+  const validYear = /^\d{1,4}$/.test(year) && Number(year) >= firstYear && Number(year) <= lastYear;
   const move = (date: string): void => { setFocused(date < min ? min : date > max ? max : date); };
   const choose = (date: string): void => { onChange(date); onClose(); };
   useLayoutEffect(() => { root.current?.querySelector<HTMLElement>(monthsOpen ? "input" : '[data-focused="true"]')?.focus(); }, [focused, monthsOpen]);
@@ -50,16 +66,29 @@ export function RunCalendar({ value, min = MIN_DATE, max, label = "Run calendar"
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
   }}>
     <div className={styles.heading}>
-      {monthsOpen ? <label className={styles.year}>Year<input aria-label="Calendar year" inputMode="numeric" type="number" min={min.slice(0, 4)} max={max.slice(0, 4)} value={year} onChange={(event) => { setYear(event.target.value); }} /></label> : <>
+      {monthsOpen ? <div className={styles.year}>
+        <IconAction icon={CaretLeftIcon} size="sm" label="Previous year" disabled={!validYear || Number(year) <= firstYear}
+          onClick={() => { setYear(String(Number(year) - 1).padStart(4, "0")); }} />
+        <input aria-label="Calendar year" aria-invalid={!validYear} inputMode="numeric" type="number" min={firstYear} max={lastYear}
+          value={year} onChange={(event) => { setYear(event.target.value); }} />
+        <IconAction icon={CaretRightIcon} size="sm" label="Next year" disabled={!validYear || Number(year) >= lastYear}
+          onClick={() => { setYear(String(Number(year) + 1).padStart(4, "0")); }} />
+      </div> : <>
         <IconAction icon={CaretLeftIcon} size="sm" label="Previous month" disabled={month <= min.slice(0, 7)} onClick={() => { move(shiftMonth(focused, -1)); }} />
         <button type="button" className={styles.monthTitle} aria-label="Choose month and year" onClick={() => { setYear(focused.slice(0, 4)); setMonthsOpen(true); }}>{MONTHS[monthNumber]} {focused.slice(0, 4)}<CaretDownIcon className="icon-sm" aria-hidden="true" /></button>
         <IconAction icon={CaretRightIcon} size="sm" label="Next month" disabled={month >= max.slice(0, 7)} onClick={() => { move(shiftMonth(focused, 1)); }} />
       </>}
       {monthsOpen ? <button type="button" className={styles.back} onClick={() => { setMonthsOpen(false); }}>Back to days</button> : null}
     </div>
-    {monthsOpen ? <div className={styles.months} data-motion="fade" aria-label="Months">{MONTHS.map((name, index) => {
+    {monthsOpen ? <div className={styles.months} data-motion="fade" role="group" aria-label="Months">{MONTHS.map((name, index) => {
       const date = `${year.padStart(4, "0")}-${String(index + 1).padStart(2, "0")}-01`;
-      return <button type="button" key={name} disabled={!validYear || date > max || date.slice(0, 7) < min.slice(0, 7)} aria-pressed={date.slice(0, 7) === month} onClick={() => { move(date); setMonthsOpen(false); }}>{name.slice(0, 3)}</button>;
+      const selected = date.slice(0, 7) === value.slice(0, 7) ? Number(value.slice(8)) : null;
+      return <button type="button" key={name} title={name} disabled={!validYear || date > max || date.slice(0, 7) < min.slice(0, 7)}
+        aria-description={selected === null ? undefined : `Selected date, ${dateLabel(value)}`}
+        aria-pressed={date.slice(0, 7) === month} onClick={() => { move(date); setMonthsOpen(false); }}>
+        {name.slice(0, 3)}
+        {validYear ? <MonthPreview first={date} selected={selected} /> : null}
+      </button>;
     })}</div> : <div role="grid" data-motion="fade" aria-label={`${MONTHS[monthNumber] ?? ""} ${focused.slice(0, 4)}`} className={styles.days}>
       <div role="row" className={styles.weekdays}>{["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((name) => <span role="columnheader" key={name}>{name.slice(0, 2)}</span>)}</div>
       {Array.from({ length: 6 }, (_, week) => <div role="row" key={week}>{days.slice(week * 7, week * 7 + 7).map((date) => <div role="gridcell" key={date} aria-selected={date === value}>

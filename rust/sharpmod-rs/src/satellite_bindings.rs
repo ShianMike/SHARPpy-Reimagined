@@ -1,5 +1,7 @@
 //! GOES transport shares the model HTTP pool and keeps caller-supplied openers.
 
+mod map;
+
 use pyo3::{
     exceptions::PyTypeError,
     prelude::*,
@@ -292,5 +294,5 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(goes_parse_listing, module)?)?;
     module.add_function(wrap_pyfunction!(goes_render_frame, module)?)?;
     module.add_function(wrap_pyfunction!(goes_fetch_frame, module)?)?;
-    Ok(())
+    map::register(module)
 }

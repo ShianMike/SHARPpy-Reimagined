@@ -2,6 +2,7 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { createTransport } from "../../lib/backend/fixtureTransport";
+import { encodeShrf, parseShrf } from "../../lib/contracts/frames";
 import { mapKeys } from "../../lib/backend/queryOptions";
 import { useForecastStore } from "../../stores/forecastStore";
 import { LIVE_MINUTE, liveTimestamp, useLiveTrackingStore } from "../../stores/liveTrackingStore";
@@ -28,6 +29,32 @@ it("does not fetch other radar frames or tilts while live playback is paused", a
   act(() => { useLiveTrackingStore.getState().tick(now + LIVE_MINUTE); });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   expect(call.mock.calls.filter(([command]) => command === "get_radar_site_frame" || command === "get_radar_tilts")).toHaveLength(0);
+  view.unmount(); queryClient.clear();
+});
+
+it("prepares the displayed nearest site before the map has saved a camera", async () => {
+  vi.useFakeTimers(); vi.setSystemTime(now);
+  const map = useMapStore.getState();
+  map.setRadarScope("site"); map.setRadarSite(null);
+  useMapStore.setState({ cameraSnapshot: null });
+  useLiveTrackingStore.getState().selectTime(now - 60 * LIVE_MINUTE);
+  const raster = parseShrf(frame(now - 55 * LIVE_MINUTE));
+  const transport = createTransport(), original = transport.call.bind(transport);
+  const call = vi.spyOn(transport, "call").mockImplementation((command, args) => command === "get_radar_site_frame"
+    ? Promise.resolve(encodeShrf({ ...raster.header, kind: "radar-site", siteId: args?.site, product: "reflectivity" }, raster.body))
+    : original(command, args));
+  const { view, queryClient } = renderWithBackend(<LiveTimeline />, transport);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  act(() => {
+    queryClient.setQueryData(mapKeys.radarSites, { sites: [
+      { id: "KTLX", longitude: -97.28, latitude: 35.33 },
+      { id: "KAMX", longitude: -80.41, latitude: 25.61 },
+    ] });
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+  fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+  expect(call.mock.calls.filter(([command]) => command === "get_radar_site_frame").map(([, args]) => args?.site)).toEqual(["KTLX"]);
   view.unmount(); queryClient.clear();
 });
 
@@ -137,7 +164,7 @@ it("keeps the old time until reports settle and shows a missing alert history st
   expect(useLiveTrackingStore.getState().selectedTime).toBe(next);
   expect(screen.getByTestId("alerts-time").textContent).toBe("history unavailable");
   expect(screen.getByTestId("reports-time").textContent).toBe(liveTimestamp(next));
-  expect(screen.getByLabelText("Live data status").textContent).toContain("layers unavailable");
+  expect(screen.getByLabelText("Live data status").textContent).toContain("1 layer unavailable");
   expect(call.mock.calls.filter(([command, args]) => command === "get_weather_alerts" && args?.validTime === liveTimestamp(next))).toHaveLength(1);
   view.unmount(); queryClient.clear();
 });

@@ -345,6 +345,7 @@ class AcceleratedConvectiveProfile(sp_profile.ConvectiveProfile):
                 pass
         return new_prof
 
+    @known_sharppy_numerical_warnings()
     def get_parcels(self):
         try:
             thermodynamics = backends._profile_thermodynamics_buffers(
@@ -420,6 +421,7 @@ class AcceleratedConvectiveProfile(sp_profile.ConvectiveProfile):
             )
             super().get_parcels()
 
+    @known_sharppy_numerical_warnings()
     def get_indices(self):
         from sharpmod_rs import populate_severe_indices
 

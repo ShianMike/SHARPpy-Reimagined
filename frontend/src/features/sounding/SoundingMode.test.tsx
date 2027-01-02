@@ -26,10 +26,10 @@ it("places weather choices above Profile and restores severe-only controls", asy
   expect(modes.compareDocumentPosition(profile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Winter" }));
   await waitFor(() => { expect(screen.getByRole("button", { name: "Winter" }).getAttribute("aria-pressed")).toBe("true"); });
-  expect(screen.queryByRole("region", { name: "Chart panels" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Chart Panels" })).toBeNull();
   expect(screen.queryByRole("button", { name: "SFC" })).toBeNull();
   await waitFor(() => { expect(screen.getByRole<HTMLButtonElement>("button", { name: "Severe" }).disabled).toBe(false); });
   await userEvent.click(screen.getByRole("button", { name: "Severe" }));
-  expect(screen.getByRole("region", { name: "Chart panels" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Chart Panels" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "SFC" })).toBeTruthy();
 });

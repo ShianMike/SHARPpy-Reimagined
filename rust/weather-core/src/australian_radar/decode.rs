@@ -359,9 +359,7 @@ fn read_ray<'a>(bytes: &'a [u8], site: &[u8], moment: &[u8; 3]) -> Result<Ray<'a
     let elevation = bytes[22];
     let status = bytes[21] & 0x0f;
     if !(1..=MAX_RADIALS).contains(&number)
-        || !azimuth.is_finite()
         || !(0.0..360.0).contains(&azimuth)
-        || !angle.is_finite()
         || !(-1.0..=90.0).contains(&angle)
         || elevation == 0
         || status > 5

@@ -261,6 +261,8 @@ fn geomet_median_and_profile_rows_bit_parity_with_reference() {
         &[0.0, -0.0, -0.0],
         &[-0.0, 0.0, 0.0],
         &[nan_b, nan_a],
+        &[nan_b, nan_a, 1.0],
+        &[nan_a, neg_nan, -1.0],
         &[neg_nan, f64::NEG_INFINITY, -0.0, 0.0, f64::INFINITY, nan_a],
         &[45.5, 45.25, 45.5, 45.5, 45.125, 45.75, 45.5],
     ];
@@ -268,7 +270,19 @@ fn geomet_median_and_profile_rows_bit_parity_with_reference() {
     for case in median_cases {
         let r = ref_median(case.to_vec());
         let o = geomet::median_total_cmp(case, &mut scratch);
-        assert_eq!(r.to_bits(), o.to_bits(), "median bit mismatch on {case:?}");
+        // Adding two NaNs can propagate either payload. Test the partition
+        // itself bit-for-bit and the arithmetic result by its classification.
+        if case.len().is_multiple_of(2) && r.is_nan() {
+            assert!(o.is_nan(), "expected a NaN median on {case:?}");
+            let mut sorted = case.to_vec();
+            sorted.sort_by(f64::total_cmp);
+            let mid = case.len() / 2;
+            let lower = scratch[..mid].iter().max_by(|a, b| a.total_cmp(b)).unwrap();
+            assert_eq!(lower.to_bits(), sorted[mid - 1].to_bits());
+            assert_eq!(scratch[mid].to_bits(), sorted[mid].to_bits());
+        } else {
+            assert_eq!(r.to_bits(), o.to_bits(), "median bit mismatch on {case:?}");
+        }
     }
 
     let levels = [1015_u16, 1000, 975, 850, 700, 500];

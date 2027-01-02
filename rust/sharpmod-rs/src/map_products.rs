@@ -6,6 +6,7 @@ mod hrdps;
 mod icon;
 mod palettes;
 pub(crate) mod ptype;
+mod refs_fields;
 mod regional;
 mod surface_wind;
 
@@ -285,6 +286,9 @@ fn map_product_catalogue(
     model: &str,
     products: Vec<Py<PyAny>>,
 ) -> PyResult<Vec<Py<PyAny>>> {
+    if let Some(ensemble) = crate::model_map_fields::ensembles::model(model) {
+        return ensemble.catalogue(py);
+    }
     if crate::nssl_mpas_archive::is_model(model) {
         return crate::model_map_fields::nssl_mpas::catalogue(py);
     }
@@ -293,6 +297,7 @@ fn map_product_catalogue(
     ptype::extend_catalogue(py, model, &mut products)?;
     height_anomaly::extend_catalogue(py, model, &mut products)?;
     surface_wind::extend_catalogue(py, model, &mut products)?;
+    refs_fields::extend_catalogue(py, model, &mut products)?;
     Ok(products)
 }
 

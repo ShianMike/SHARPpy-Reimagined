@@ -60,7 +60,7 @@ enum CoercedDimension {
 
 /// Python accepts one underscore between two ASCII decimal digits when the
 /// ``int`` constructor parses a string; any other underscore invalidates it.
-fn python_underscores_valid(text: &str) -> bool {
+pub(crate) fn python_underscores_valid(text: &str) -> bool {
     let bytes = text.as_bytes();
     !bytes.iter().enumerate().any(|(index, byte)| {
         *byte == b'_'
@@ -310,9 +310,6 @@ pub(crate) fn valid_png_parts_core(
     header: &[u8; PNG_SIGNATURE.len()],
     trailer: &[u8; IEND_CHUNK.len()],
 ) -> bool {
-    if size <= PNG_SIGNATURE.len() as u64 {
-        return false;
-    }
     if size < (PNG_SIGNATURE.len() + IEND_CHUNK.len()) as u64 {
         return false;
     }
@@ -425,17 +422,7 @@ pub(crate) fn patch_registry_validate_specs_core(
 /// Python loop does: ``str(getattr(spec, "name", "") or "")``.  A missing
 /// attribute or a falsy value is the empty name.
 fn spec_name(spec: &Bound<'_, PyAny>) -> PyResult<String> {
-    let raw = match spec.getattr("name") {
-        Ok(value) => {
-            if value.is_truthy()? {
-                value.str()?.to_str()?.to_owned()
-            } else {
-                String::new()
-            }
-        }
-        Err(_) => String::new(),
-    };
-    Ok(raw)
+    python_str_or_empty(spec.getattr("name").ok().as_ref())
 }
 
 /// Read whether the spec's installer attribute exists and is callable
@@ -809,22 +796,13 @@ mod tests {
     }
 
     #[test]
-    fn compose_layout_scales_down_and_centers() {
+    fn compose_layout_fits_caption_and_centers() {
         // 808x606 canvas, 404x300 widget, caption band of 40 pixels.
         let layout = compose_layout_core(808, 606, 404, 300, "Survey").unwrap();
-        let caption_height = ((606.0f64) * 0.065).round_ties_even() as i64;
-        let caption_height = caption_height.clamp(40, 72);
-        assert_eq!(layout.3, caption_height);
-        let content_height = 606 - caption_height;
-        assert_eq!(layout.2, content_height);
-        let scale = python_min(808.0 / 404.0, content_height as f64 / 300.0);
-        assert_eq!(layout.4, scale);
-        let rendered_width = (((404.0f64) * layout.4).round_ties_even() as i64).max(1);
-        let rendered_height = (((300.0f64) * layout.4).round_ties_even() as i64).max(1);
-        assert_eq!(layout.5, rendered_width);
-        assert_eq!(layout.6, rendered_height);
-        assert_eq!(layout.7, (808 - layout.5).div_euclid(2));
-        assert_eq!(layout.8, (layout.2 - layout.6).div_euclid(2));
+        assert_eq!((layout.2, layout.3), (566, 40));
+        assert_eq!(layout.4, 566.0 / 300.0);
+        assert_eq!((layout.5, layout.6), (762, 566));
+        assert_eq!((layout.7, layout.8), (23, 0));
         assert_eq!(layout.9, "Survey");
     }
 

@@ -10,13 +10,13 @@ import { Notice } from "../../components/Notice";
 import { SoundingErrorNotice } from "../sounding/SoundingErrorNotice";
 
 const LABELS = {
-  models: { title: "Forecast downloads", description: "Model data used to open forecast soundings." },
-  maps: { title: "Map images", description: "Forecast frames, wind barbs and contours." },
-  outlooks: { title: "SPC & WPC outlooks", description: "Downloaded severe weather and excessive rainfall outlooks." },
-  radar: { title: "Radar data", description: "Level II volumes, single-site radar and mosaic frames." },
-  satellite: { title: "Satellite imagery", description: "Downloaded GOES imagery for Live Tracking." },
-  observations: { title: "Surface observations", description: "Downloaded station readings and weather plots." },
-  alerts: { title: "Warnings & watches", description: "NWS alerts and cached warning and watch polygons." },
+  models: { title: "Forecast Downloads", description: "Model data used to open forecast soundings." },
+  maps: { title: "Map Images", description: "Forecast frames, wind barbs and contours." },
+  outlooks: { title: "SPC & WPC Outlooks", description: "Downloaded severe weather and excessive rainfall outlooks." },
+  radar: { title: "Radar Data", description: "Level II volumes, single-site radar and mosaic frames." },
+  satellite: { title: "Satellite Imagery", description: "Downloaded GOES imagery for Live Tracking." },
+  observations: { title: "Surface Observations", description: "Downloaded station readings and weather plots." },
+  alerts: { title: "Warnings & Watches", description: "NWS alerts and cached warning and watch polygons." },
 };
 const CLEAR_KEY = ["storage", "clear"];
 
@@ -58,10 +58,10 @@ export function StorageSettings(): ReactNode {
   const error = mutation.error ?? usage.error;
   return <div className={styles.storage} aria-busy={busy}>
     <section className={styles.section} aria-label="Cache usage">
-      <div className={styles.storageHeading}><h3>Cached weather data</h3><IconAction icon={ArrowsClockwiseIcon} size="sm" label="Refresh storage usage" disabled={busy} onClick={() => { mutation.reset(); void usage.refetch(); }} /></div>
+      <div className={styles.storageHeading}><h3>Cached Weather Data</h3><IconAction icon={ArrowsClockwiseIcon} size="sm" label="Refresh storage usage" loading={usage.isFetching} disabled={busy} onClick={() => { mutation.reset(); void usage.refetch(); }} /></div>
       <div className={styles.storageSummary}><div>
         <p className={styles.storageTotal}>{usage.data === undefined ? "—" : formatStorageBytes(total)}</p>
-        <p className={styles.hint}>{clearing ? "Clearing cached weather data…" : usage.isPending ? "Calculating cache usage…" : total === 0 && usage.data !== undefined ? "No cached weather data on this device." : usage.data === undefined ? "Cache usage is unavailable." : `${formatStorageBytes(clearable)} can be cleared`}</p>
+        <p className={styles.hint} data-feedback={clearing || usage.isPending ? "loading" : undefined}>{clearing ? "Clearing cached weather data…" : usage.isPending ? "Calculating cache usage…" : total === 0 && usage.data !== undefined ? "No cached weather data on this device." : usage.data === undefined ? "Cache usage is unavailable." : `${formatStorageBytes(clearable)} can be cleared`}</p>
       </div><Action disabled={busy || clearable === 0 || confirm} onClick={() => { mutation.reset(); setConfirm(true); }}>Clear all caches…</Action></div>
       {usage.data === undefined ? null : <div className={styles.storageBar} aria-hidden="true">{usage.data.caches.map((row) => <span key={row.key} data-cache={row.key} style={{ "--cache-bytes": row.bytes } as CSSProperties} />)}</div>}
       {confirm ? <div className={styles.cacheConfirm}><p>Clear all available caches?</p><div className={styles.updateActions}><Action disabled={clearing} onClick={() => { setConfirm(false); }}>Cancel</Action><Action tone="accent" disabled={busy || clearable === 0} onClick={() => { mutation.mutate("all"); }}>{clearing ? "Clearing…" : "Clear now"}</Action></div></div> : null}

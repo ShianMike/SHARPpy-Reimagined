@@ -98,19 +98,6 @@ impl Run {
         )
     }
 
-    #[cfg(test)]
-    fn archive_path(self) -> String {
-        let year = self.init.year();
-        format!(
-            "{DIRECTORY}/{year:04}/{:02}{:02}{:02}{:02}_{}.tar",
-            year % 100,
-            u8::from(self.init.month()),
-            self.init.day(),
-            self.init.hour(),
-            self.model.tag()
-        )
-    }
-
     fn archive_url(self) -> String {
         let year = self.init.year();
         format!(

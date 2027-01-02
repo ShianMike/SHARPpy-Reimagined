@@ -1,44 +1,64 @@
-import { useId, useRef, type ReactNode } from "react";
-import { ListChecksIcon, EraserIcon } from "@phosphor-icons/react";
-import { Action, IconAction } from "../../ui/Controls";
-import { forecastLabel } from "../sounding/soundingTime";
-import styles from "./ForecastExportDialog.module.css";
+import { useId, useMemo, useRef, type ReactNode } from "react";
+import { addHours, forecastLabel, formatUtc } from "../sounding/soundingTime";
+import styles from "./ForecastHourSelection.module.css";
 
-export function ForecastHourSelection({ hours, currentHour, selected, disabled, onChange }: {
-  hours: readonly number[]; currentHour: number; selected: readonly number[]; disabled: boolean;
+const dateLabel = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+
+function groupHours(run: string, hours: readonly number[]) {
+  const days = new Map<string, { hour: number; valid: string }[]>();
+  for (const hour of hours) {
+    const valid = addHours(run, hour);
+    const date = valid.slice(0, 10);
+    const group = days.get(date);
+    if (group) group.push({ hour, valid });
+    else days.set(date, [{ hour, valid }]);
+  }
+  return [...days];
+}
+
+export function ForecastHourSelection({ run, hours, currentHour, selected, disabled, onChange }: {
+  run: string; hours: readonly number[]; currentHour: number; selected: readonly number[]; disabled: boolean;
   onChange: (hours: number[]) => void;
 }): ReactNode {
   const hint = useId();
   const anchor = useRef<number | null>(null);
   const shift = useRef(false);
-  const selection = hours.filter(hour => selected.includes(hour));
+  const days = useMemo(() => groupHours(run, hours), [run, hours]);
+  const chosen = new Set(selected);
+  const selection = hours.filter(hour => chosen.has(hour));
   const choose = (next: number[]): void => { anchor.current = null; onChange(next); };
   return <fieldset disabled={disabled} className={styles.hoursSection}>
-    <legend>Forecast hours <span>{selection.length} selected</span></legend>
+    <legend>Forecast hours <span>{selection.length} of {hours.length}</span></legend>
     <div className={styles.hourActions}>
-      <IconAction icon={ListChecksIcon} size="sm" label="Select all" hintText="Select all forecast hours" onClick={() => { choose([...hours]); }} />
-      <IconAction icon={EraserIcon} size="sm" label="Clear" hintText="Clear selected hours" onClick={() => { choose([]); }} />
-      <Action onClick={() => { choose(hours.filter(hour => hour >= currentHour && hour <= currentHour + 6)); }}
-        aria-label="Next 6 hours" title="Include the current hour through six hours ahead">Next 6h</Action>
-      <Action onClick={() => { choose(hours.filter(hour => hour >= currentHour && hour <= currentHour + 12)); }}
-        aria-label="Next 12 hours" title="Include the current hour through twelve hours ahead">Next 12h</Action>
-      <Action disabled={selection.length < 2} onClick={() => { const first = selection[0];
+      <button type="button" aria-label="Select all" onClick={() => { choose([...hours]); }}>All</button>
+      <button type="button" onClick={() => { choose([]); }}>Clear</button>
+      {[6, 12].map(length => <button type="button" key={length}
+        onClick={() => { choose(hours.filter(hour => hour >= currentHour && hour <= currentHour + length)); }}
+        aria-label={`Next ${String(length)} hours`} title={`From ${forecastLabel(currentHour)} through ${forecastLabel(currentHour + length)}`}>Next {length}h</button>)}
+      <button type="button" disabled={selection.length < 2} onClick={() => { const first = selection[0];
         if (first !== undefined) choose(selection.filter(hour => (hour - first) % 3 === 0));
-      }} aria-label="Every 3 hours" title="Keep hours three hours apart, starting with the first selected hour">Every 3h</Action>
+      }} aria-label="Every 3 hours" title="Keep every third hour from the start of the selection">Every 3h</button>
     </div>
-    <p id={hint} className={styles.hourHint}>Ranges start at {forecastLabel(currentHour)} and include the endpoint. Shift-click to select or clear a range.</p>
-    <div className={styles.hours} role="group" aria-label="Hours to export" aria-describedby={hint}>{hours.map(hour => <label key={hour}>
-      <input type="checkbox" aria-label={`Export forecast hour ${String(hour)}`} checked={selected.includes(hour)}
-        onClick={event => { shift.current = event.shiftKey; }} onChange={event => {
-          if (!shift.current || anchor.current === null || !hours.includes(anchor.current)) anchor.current = hour;
-          const start = anchor.current;
-          const next = new Set(selected);
-          for (const value of hours) if (value >= Math.min(start, hour) && value <= Math.max(start, hour)) {
-            if (event.currentTarget.checked) next.add(value); else next.delete(value);
-          }
-          shift.current = false;
-          onChange(hours.filter(value => next.has(value)));
-        }} /><span>{forecastLabel(hour)}</span>
-    </label>)}</div>
+    <div className={styles.schedule} role="group" aria-label="Hours to export" aria-describedby={hint}>
+      {days.map(([date, entries]) => <section key={date} aria-label={date}>
+        <div className={styles.day}><time dateTime={date}>{dateLabel.format(new Date(date))}</time><span>Valid UTC</span></div>
+        <div className={styles.hours}>{entries.map(({ hour, valid }) => <label key={hour}>
+          <input type="checkbox" aria-label={`Export forecast hour ${String(hour)}`} aria-description={formatUtc(valid)} checked={chosen.has(hour)}
+            onClick={event => { shift.current = event.shiftKey; }} onChange={event => {
+              if (!shift.current || anchor.current === null || !hours.includes(anchor.current)) anchor.current = hour;
+              const start = anchor.current;
+              const next = new Set(selected);
+              for (const value of hours) if (value >= Math.min(start, hour) && value <= Math.max(start, hour)) {
+                if (event.currentTarget.checked) next.add(value); else next.delete(value);
+              }
+              shift.current = false;
+              onChange(hours.filter(value => next.has(value)));
+            }} />
+          <span><strong>{forecastLabel(hour)}</strong><time dateTime={valid}>{valid.slice(11, 13)}Z</time></span>
+        </label>)}</div>
+      </section>)}
+      {hours.length === 0 ? <p>No hours are available for this selection.</p> : null}
+    </div>
+    <p id={hint} className={styles.hourHint}>Shift-click to select or clear a range.</p>
   </fieldset>;
 }

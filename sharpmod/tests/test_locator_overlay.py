@@ -66,9 +66,6 @@ def _attached_keys(collection) -> set[str]:
 def test_every_family_key_matches_its_provider_module():
     """The table is written out to keep start-up light; this stops it rotting.
 
-    ``reports`` is absent on purpose: its key is a forward declaration, made now
-    so the dependency on the outlook is defined in one place, and there is no
-    ``sharpmod.storm_reports`` to compare against until the provider lands.
     """
     from sharpmod import hrrr_field, radar_mosaic, radar_site, spc_outlook
 

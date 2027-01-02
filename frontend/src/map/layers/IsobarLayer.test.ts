@@ -55,7 +55,6 @@ describe("independent isobars", () => {
     if (!(halo instanceof PathLayer) || !(line instanceof PathLayer)) throw new Error("Expected outlined pressure paths");
     expect(line.props.getWidth).toBe(1.5);
     expect(halo.props.getWidth).toBe(3);
-    expect(halo.props.getWidth).toBeGreaterThan(Number(line.props.getWidth));
   });
 
   it("prints only native pressure values at their supplied anchors, with outlined readable text", () => {

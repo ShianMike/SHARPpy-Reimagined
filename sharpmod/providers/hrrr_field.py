@@ -64,7 +64,8 @@ from sharpmod.providers.hrrr_products import (
 )
 from sharpmod.models.lambert_grid import HRRR_GRID, HRRR_PROJ4, NAM_GRID, NAM_PROJ4, HRW_GRID
 from sharpmod.models.model_disk_cache import map_disk_cache_root as disk_cache_root
-from sharpmod.providers.hrrr_products import HRW_MODELS, NSSL_MPAS_MODELS
+from sharpmod.models.model_sources import NOMADS_ORIGIN
+from sharpmod.providers.hrrr_products import ENSEMBLE_MODELS, HRW_MODELS, NSSL_MPAS_MODELS
 from sharpmod.models.model_transport import DownloadCancelled
 from sharpmod.maps.map_overlays import MAX_RASTER_BYTES, OverlayRaster
 
@@ -134,6 +135,9 @@ def field_grid(model: str = "hrrr"):
 
 
 def field_bounds(model: str = "hrrr"):
+    if model in ENSEMBLE_MODELS:
+        from sharpmod_rs import ensemble_bounds
+        return ensemble_bounds(model)
     if model == "rap":
         return field_grid(model).bounds()
     if model == "hrdps":
@@ -299,12 +303,12 @@ def grib_url(run: datetime, fxx: int, source: str, model: str = "hrrr", *, relea
                 f"gfs.t{run:%H}z.pgrb2.0p25.f{int(fxx):03d}")
     if model == "aigfs":
         product = "sfc" if source == SOURCE_SURFACE else "pres"
-        return (f"https://nomads.ncep.noaa.gov/pub/data/nccf/com/aigfs/prod/aigfs.{run:%Y%m%d}/"
+        return (f"{NOMADS_ORIGIN}/pub/data/nccf/com/aigfs/prod/aigfs.{run:%Y%m%d}/"
                 f"{run:%H}/model/atmos/grib2/aigfs.t{run:%H}z.{product}.f{int(fxx):03d}.grib2")
     if model in HRW_MODELS:
         core = "fv3" if model == "hrw-fv3" else "arw"
         domain = "conusmem2" if model == "hrw-wrf-nssl" else "conus"
-        return (f"https://nomads.ncep.noaa.gov/pub/data/nccf/com/hiresw/prod/hiresw.{run:%Y%m%d}/"
+        return (f"{NOMADS_ORIGIN}/pub/data/nccf/com/hiresw/prod/hiresw.{run:%Y%m%d}/"
                 f"hiresw.t{run:%H}z.{core}_5km.f{int(fxx):02d}.{domain}.grib2")
     if model in ECMWF_MODELS:
         from sharpmod.providers.ecmwf_fields import grib_url as ecmwf_url
@@ -863,8 +867,7 @@ def clear_cache() -> None:
         native.clear_model_field_cache()
     with _CACHE_LOCK:
         _CACHE.clear()
-    with _DERIVED_LOCK:
-        _DERIVED_CACHE.clear()
+    clear_derived_cache()
     with _INVENTORY_LOCK:
         _INVENTORY_CACHE.clear()
 

@@ -1,42 +1,47 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { ImageMode, RenderChoice } from "../../types/soundings";
+import type { RenderChoice } from "../../types/soundings";
 import type { ViewPoint } from "../../types/soundingView";
 import { convertUnit, displayUnit } from "../../lib/displayUnits";
 import { useUiStore } from "../../stores/uiStore";
-import { useUpdateStore } from "../../stores/updateStore";
 import { useSoundingStore } from "../../stores/soundingStore";
 import { SoundingErrorNotice } from "./SoundingErrorNotice";
 import { useObjectUrl } from "./soundingQueries";
 import { LevelReadout } from "./LevelReadout";
+import { levelReadings } from "./levelReadings";
 import { SoundingControls } from "./SoundingControls";
 import { SourceSelect } from "./SourceFields";
+import { useSoundingGesture } from "./useSoundingGesture";
+import { useSoundingZoom } from "./useSoundingZoom";
+import { ZoomActions } from "./SoundingViewControls";
+import { ChartLevels } from "./ChartLevels";
 import { useSoundingView } from "./useSoundingView";
 import { useSoundingLocator, useSoundingLocatorSource } from "./useSoundingLocator";
 import { replaceValues } from "./viewHistory";
 import { SoundingRenderStatus, type SoundingRenderPhase } from "./SoundingRenderStatus";
 import styles from "./Viewer.module.css";
 
-export function SoundingImage({ soundingId, choice, title, timeControl, navigation, controlsTarget, timeIndex = 0 }: { soundingId: string; choice: RenderChoice; title: string; timeControl?: ReactNode; navigation?: ReactNode; controlsTarget?: HTMLDivElement | null; timeIndex?: number }): ReactNode {
+export function SoundingImage({ soundingId, choice, title, timeControl, navigation, controlsTarget, compact = false, timeIndex = 0 }: {
+  soundingId: string; choice: RenderChoice; title: string; timeControl?: ReactNode; navigation?: ReactNode;
+  controlsTarget?: HTMLDivElement | null; compact?: boolean; timeIndex?: number;
+}): ReactNode {
   const units = useUiStore((state) => state.units);
   const mode = useSoundingStore((state) => state.mode);
   const parcelColumns = useSoundingStore((state) => state.parcelColumns);
   const setParcelColumns = useSoundingStore((state) => state.setParcelColumns);
-  const [quality, setQuality] = useState<ImageMode>("uhd");
-  const [editing, setEditing] = useState(false);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [zoom, setZoom] = useState<number | null>(null);
-  const [fitWidth, setFitWidth] = useState(true);
-  const [size, setSize] = useState({ width: 0, height: 0 });
-  const [preview, setPreview] = useState<{ id: string; x: number; y: number } | null>(null);
+  const quality = useSoundingStore((state) => state.quality);
+  const setQuality = useSoundingStore((state) => state.setQuality);
+  const editing = useSoundingStore((state) => state.editing);
+  const setEditing = useSoundingStore((state) => state.setEditing);
+  const [selectedPoint, setSelected] = useState<string | null>(null);
   const [inspected, setInspected] = useState<{ image: Blob; index: number; x: number; y: number; chart: "skew" | "hodograph"; box: DOMRect } | null>(null);
-  const viewport = useRef<HTMLDivElement>(null);
-  const frame = useRef<HTMLDivElement>(null);
+  const clearInspection = useCallback(() => { setInspected(null); }, []);
   const inspectButton = useRef<HTMLButtonElement>(null);
   const locatorSource = useSoundingLocatorSource(soundingId, timeIndex);
-  const { image, edit, state, edits, request, busy, ready, update } = useSoundingView(soundingId, choice, quality, timeIndex, locatorSource !== null);
+  const { image, edit, state, chartOptions, edits, request, busy, ready, update } = useSoundingView(soundingId, choice, quality, timeIndex, locatorSource !== null);
   const { view: data, pending: locatorPending, contains: insideLocator } = useSoundingLocator(soundingId, timeIndex, locatorSource, image.data, image.isPlaceholderData);
-  const gesture = useRef<{ id: string | null; x: number; y: number; left: number; top: number; request: typeof request; view: typeof image.data } | null>(null);
+  const { viewport, frame, scale, ratio, fitted, fitWidth, zoomTo, panTo, onFit, fitPlot } = useSoundingZoom(data, compact, clearInspection);
+  const pixels = compact ? Math.round : Math.floor;
   const editedLevels = useMemo(() => {
     const indices = new Set(edits.map((edit) => String(edit.index)));
     return new Set(data?.points.filter((point) => indices.has(point.id.split(":")[1] ?? "") && point.values.some((field) => field.original !== null && field.value !== field.original)).map((point) => point.id.split(":")[1]));
@@ -47,7 +52,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
   }).join(", ")}`) : [], [data?.points, units, editing]);
   const unavailable = busy || image.isError;
   const statusPhase: SoundingRenderPhase | null = busy ? (data === undefined ? "initial" : edit.isPending ? "recalculating" : "updating")
-    : data !== undefined && locatorPending ? "refining" : null;
+    : data !== undefined && locatorPending && !image.isError && !edit.isError ? "refining" : null;
   const pointsById = useMemo(() => new Map((data?.points ?? []).map((point) => [point.id, point])), [data?.points]);
   const levelIndex = inspected?.image === data?.image ? inspected?.index ?? 0 : 0;
   const level = data?.inspection.levels[levelIndex];
@@ -55,18 +60,9 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
   const windIndex = Math.max(0, windLevels.findIndex((wind) => wind.index === level?.index));
   const windLevel = windLevels[windIndex];
   const inspecting = !editing && !unavailable && inspected !== null && inspected.image === data?.image && level !== undefined;
-  const readings = useMemo<[string, string][]>(() => {
-    if (level === undefined || editing) return [];
-    const reading = (value: number | null, source: string): string => {
-      const unit = displayUnit(source, units);
-      return value === null ? "Unavailable" : `${convertUnit(value, source, unit).toFixed(1)} ${unit}`;
-    };
-    return [
-      ["Pressure", `${level.pressure.toFixed(1)} hPa`], ["Height", level.height === null ? "Unavailable" : `${String(Math.round(level.height))} m MSL`],
-      ["Temperature", reading(level.tmpc, "°C")], ["Dewpoint", reading(level.dwpc, "°C")],
-      ["Wind", level.windSpeed === 0 ? "Calm" : level.windDirection === null || level.windSpeed === null ? "Unavailable" : `${String(Math.round(level.windDirection)).padStart(3, "0")}° / ${reading(level.windSpeed, "kt")}`],
-    ];
-  }, [level, units, editing]);
+  const winter = data?.beta?.winter;
+  const { all: readings, wind: windReadings, skew: skewReadings } = useMemo(
+    () => levelReadings(editing ? undefined : level, units, winter), [level, units, editing, winter]);
   const inspect = (index: number, position?: { x: number; y: number }, chart: "skew" | "hodograph" = "skew"): void => {
     if (data === undefined || unavailable || editing) return;
     const rect = frame.current?.getBoundingClientRect();
@@ -77,9 +73,6 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
     setInspected((previous) => previous?.image === data.image && previous.index === index && previous.x === x && previous.y === y && previous.chart === chart ? previous : { image: data.image, index, x, y, chart, box: rect });
   };
   const url = useObjectUrl(data?.image);
-  const ratio = window.devicePixelRatio || 1;
-  const fit = data === undefined ? 1 : Math.min(1 / ratio, Math.max(1, size.width - 24) / data.width, fitWidth ? Infinity : Math.max(1, size.height - 24) / data.height);
-  const scale = zoom ?? fit;
   const box = inspected?.box;
   const linkedPosition = (chart: "skew" | "hodograph"): { x: number; y: number } => {
     if (inspected?.chart === chart) return inspected;
@@ -89,13 +82,16 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
     return { x: (box?.left ?? 0) + (point?.x ?? (chart === "skew" ? data?.inspection.bounds.right ?? 0 : 0.75)) * (box?.width ?? 0),
       y: (box?.top ?? 0) + (chart === "skew" ? level?.y ?? 0 : point?.y ?? data?.inspection.bounds.top ?? 0) * (box?.height ?? 0) };
   };
-  const zoomTo = useCallback((value: number): void => { setZoom(Math.max(0.1, Math.min(2 / ratio, value))); }, [ratio]);
   const undo = useCallback((): void => { if (!busy && state.cursor > 0) update({ ...state, cursor: state.cursor - 1 }); }, [busy, state, update]);
   const redo = useCallback((): void => { if (!busy && state.cursor < state.history.length - 1) update({ ...state, cursor: state.cursor + 1 }); }, [busy, state, update]);
-  const cancelGesture = useCallback((): void => { gesture.current = null; setPreview(null); }, []);
-  const handleInspectMode = useCallback((): void => { cancelGesture(); setEditing(false); setSelected(null); }, [cancelGesture]);
+  const { gesture, preview, start, move, finish, cancel: cancelGesture } = useSoundingGesture({
+    viewport, data, view: image.data, request, editing, unavailable, insideLocator,
+    select: setSelected, edit: edit.mutate, inspect, clear: clearInspection, scale, zoomTo, panTo,
+  });
+  const handleInspectMode = useCallback((): void => { cancelGesture(); setEditing(false); setSelected(null); }, [cancelGesture, setEditing]);
   const firstPointId = data?.points[0]?.id ?? null;
-  const handleStartEdit = useCallback((): void => { setEditing(true); setSelected((current) => current ?? firstPointId); }, [firstPointId]);
+  const selected = editing ? selectedPoint ?? firstPointId : null;
+  const handleStartEdit = useCallback((): void => { setEditing(true); setSelected((current) => current ?? firstPointId); }, [firstPointId, setEditing]);
   const { mutate: mutateEdit } = edit;
   const handleResetEdit = useCallback((): void => { mutateEdit({ ...request, edits: [] }); }, [mutateEdit, request]);
   const handleSelectHistory = useCallback((cursor: number): void => { update({ ...state, cursor }); }, [state, update]);
@@ -103,98 +99,29 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
     mutateEdit({ ...request, edits: replaceValues(edits, Number(point.id.split(":")[1]), values) });
   }, [mutateEdit, request, edits]);
   const handleOptionChange = useCallback((groupKey: string, value: string, allHeights: boolean): void => {
-    const options = { ...state.options, [groupKey === "chart" && value === "HEIGHT CHARTS" ? "panel" : groupKey]: value };
+    const options = { ...chartOptions, [groupKey === "chart" && value === "HEIGHT CHARTS" ? "panel" : groupKey]: value };
     if (groupKey === "chart" && value !== "HEIGHT CHARTS" && allHeights) delete options.panel;
+    useSoundingStore.setState({ chartOptions: options });
     update({ ...state, options });
-  }, [state, update]);
-  const handleFit = useCallback((nextFitWidth: boolean): void => { setFitWidth(nextFitWidth); setZoom(null); }, []);
+  }, [chartOptions, state, update]);
 
   useEffect(() => {
-    const element = viewport.current;
-    if (element === null) return;
-    const measure = (): void => {
-      setInspected(null);
-      setSize({ width: element.clientWidth, height: element.clientHeight });
-    };
-    let frame: number | null = null;
-    const observer = new ResizeObserver(() => {
-      frame ??= requestAnimationFrame(() => { frame = null; measure(); });
-    });
-    measure();
-    // Image scrollbars must not change the box used to fit that same image.
-    observer.observe(element, { box: "border-box" });
-    return () => { observer.disconnect(); if (frame !== null) cancelAnimationFrame(frame); };
-  }, []);
-
-  useEffect(() => {
-    if (!inspecting) return;
+    if (!inspecting || compact) return;
     const dismiss = (event: KeyboardEvent): void => { if (event.key === "Escape") { event.preventDefault(); setInspected(null); } };
     window.addEventListener("keydown", dismiss);
     return () => { window.removeEventListener("keydown", dismiss); };
-  }, [inspecting]);
+  }, [compact, inspecting]);
 
-  const start = (event: PointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0 || data === undefined || unavailable || viewport.current === null) return;
-    const rect = frame.current?.getBoundingClientRect();
-    if (rect === undefined) return;
-    if (insideLocator((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height)) return;
-    const nearest = editing ? data.points.reduce<{ id: string | null; distance: number }>((best, point) => {
-      if (insideLocator(point.x, point.y)) return best;
-      const distance = Math.hypot(point.x * rect.width + rect.left - event.clientX, point.y * rect.height + rect.top - event.clientY);
-      return distance < best.distance ? { id: point.id, distance } : best;
-    }, { id: null, distance: 16 }).id : null;
-    if (editing && nearest === null) return;
-    if (nearest !== null) setSelected(nearest);
-    setInspected(null);
-    event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
-    gesture.current = { id: nearest, x: event.clientX, y: event.clientY, left: viewport.current.scrollLeft, top: viewport.current.scrollTop,
-      request, view: image.data };
-  };
-  const move = (event: PointerEvent<HTMLDivElement>): void => {
-    const active = gesture.current;
-    if (active === null) {
-      const rect = frame.current?.getBoundingClientRect();
-      if (rect === undefined || data === undefined || unavailable || editing || event.buttons !== 0) return;
-      const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height;
-      if (insideLocator(x, y)) { setInspected(null); return; }
-      const { bounds, levels } = data.inspection;
-      const skew = x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
-      const nearest = levels.reduce((best, level, index) => {
-        const distance = skew ? Math.abs(level.y - y) : level.hodograph === null ? Infinity
-          : Math.hypot((level.hodograph.x - x) * rect.width, (level.hodograph.y - y) * rect.height);
-        return distance < best.distance ? { index, distance } : best;
-      }, { index: -1, distance: skew ? Infinity : 18 });
-      if (nearest.index < 0) setInspected(null);
-      else inspect(nearest.index, { x: event.clientX, y: event.clientY }, skew ? "skew" : "hodograph");
-      return;
-    }
-    if (viewport.current === null) return;
-    if (active.id === null) {
-      viewport.current.scrollLeft = active.left - event.clientX + active.x;
-      viewport.current.scrollTop = active.top - event.clientY + active.y;
-    } else {
-      const rect = frame.current?.getBoundingClientRect();
-      if (Math.hypot(event.clientX - active.x, event.clientY - active.y) > 3) useUpdateStore.getState().noteSoundingWork();
-      if (rect !== undefined) setPreview({ id: active.id, x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)), y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) });
-    }
-  };
-  const finish = (event: PointerEvent<HTMLDivElement>): void => {
-    const active = gesture.current; cancelGesture();
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    if (editing && active?.id && !unavailable && active.view === image.data
-      && preview !== null && Math.hypot(event.clientX - active.x, event.clientY - active.y) > 3) {
-      edit.mutate({ ...active.request, drag: { target: active.id, x: preview.x, y: preview.y } });
-    }
-  };
   const parcelColumnControl = useMemo(() => (
     <SourceSelect label="Parcel table columns" inlineLabel="Parcel table" value={parcelColumns} options={[
       { value: "cape", label: "ECAPE / 3CAPE / 6CAPE" },
       { value: "levels", label: "LFC / EL / MPL" },
     ]} onChange={setParcelColumns} />
   ), [parcelColumns, setParcelColumns]);
+  const layout = useUiStore((store) => store.soundingLayout);
   const exportFilename = useMemo(
-    () => title.replace(/[^a-zA-Z0-9_-]+/g, "-") + (mode === "winter" ? "-winter" : "-" + choice) + (timeIndex > 0 ? `-time-${String(timeIndex + 1)}` : "") + (edits.length ? "-edited" : "") + ".png",
-    [title, mode, choice, timeIndex, edits.length],
+    () => title.replace(/[^a-zA-Z0-9_-]+/g, "-") + (layout === "beta" ? "-beta" : "") + (mode === "winter" ? "-winter" : "-" + choice) + (timeIndex > 0 ? `-time-${String(timeIndex + 1)}` : "") + (edits.length ? "-edited" : "") + ".png",
+    [title, layout, mode, choice, timeIndex, edits.length],
   );
   const controls = <SoundingControls
     docked={controlsTarget !== undefined}
@@ -216,7 +143,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
     request={request}
     scale={scale}
     ratio={ratio}
-    fitted={zoom === null}
+    fitted={fitted}
     fitWidth={fitWidth}
     filename={exportFilename}
     timeControl={timeControl}
@@ -231,7 +158,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
     onApplyPointEdit={handleApplyPointEdit}
     onOptionChange={handleOptionChange}
     onZoom={zoomTo}
-    onFit={handleFit}
+    onFit={onFit}
     onQualityChange={setQuality}
   />;
   return <div className={styles.imageViewer} onKeyDown={(event) => {
@@ -244,15 +171,23 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
       event.preventDefault(); if (event.shiftKey || event.key.toLowerCase() === "y") redo(); else undo();
     }
   }}>
-    {navigation == null ? null : <div className={styles.showSidebar}>{navigation}</div>}
+    {compact ? <div className={styles.profile}>
+      {navigation}
+      {data === undefined || data.inspection.levels.length === 0 ? null :
+        <button type="button" disabled={unavailable} onClick={fitPlot}>Fit Skew-T</button>}
+    </div> : navigation == null ? null : <div className={styles.showSidebar}>{navigation}</div>}
     {controlsTarget === undefined ? controls : controlsTarget === null ? null : createPortal(controls, controlsTarget)}
-    <div className={styles.stage} data-testid="sounding-stage" aria-busy={busy}>
-      <div ref={viewport} className={styles.viewport} tabIndex={0} role="region" aria-label="Sounding image. Use zoom controls, then drag to pan." onScroll={() => { setInspected(null); }}>
+    <div className={styles.stage} data-testid="sounding-stage">
+      <div ref={viewport} className={styles.viewport} aria-busy={busy} tabIndex={0} role="region" aria-label="Sounding image. Use zoom controls, then drag to pan." onScroll={() => { if (!compact) clearInspection(); }}>
         <div className={styles.canvasSpace}>
           {url !== null && data !== undefined ? <div ref={frame} className={styles.imageFrame} data-editing={editing}
-            style={{ "--image-width": String(Math.floor(data.width * scale)) + "px", "--image-height": String(Math.floor(data.height * scale)) + "px" } as CSSProperties}
-            onPointerDown={start} onPointerMove={move} onPointerLeave={(event) => { if (!(event.relatedTarget instanceof Element) || event.relatedTarget.closest("[data-sounding-level]") === null) setInspected(null); }} onPointerUp={finish} onPointerCancel={() => { cancelGesture(); setInspected(null); }} onLostPointerCapture={cancelGesture}>
-            <img className={styles.image} src={url} alt={"Sounding: " + title} draggable={false} data-testid="sounding-image" />
+            style={{ "--image-width": String(pixels(data.width * scale)) + "px", "--image-height": String(pixels(data.height * scale)) + "px" } as CSSProperties}
+            onPointerDown={start} onPointerMove={move} onPointerLeave={(event) => {
+              if (event.pointerType !== "touch" && event.pointerType !== "pen"
+                && (!(event.relatedTarget instanceof Element) || event.relatedTarget.closest("[data-sounding-level]") === null)) clearInspection();
+            }} onPointerUp={finish}
+            onPointerCancel={(event) => { cancelGesture(event); setInspected(null); }} onLostPointerCapture={cancelGesture}>
+            <img className={styles.image} src={url} alt={(data.beta ? "Beta sounding: " : "Sounding: ") + title} draggable={false} data-testid="sounding-image" />
             {editing || unavailable || data.inspection.levels.length === 0 ? null : <svg className={styles.inspectionOverlay} viewBox={`0 0 ${String(data.width)} ${String(data.height)}`}>
               <rect x={data.inspection.bounds.left * data.width} y={data.inspection.bounds.top * data.height}
                 width={(data.inspection.bounds.right - data.inspection.bounds.left) * data.width} height={(data.inspection.bounds.bottom - data.inspection.bounds.top) * data.height}
@@ -265,7 +200,7 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
                 }} />
               {windLevel?.hodograph == null ? null : <circle className={styles.windCursor} cx={windLevel.hodograph.x * data.width} cy={windLevel.hodograph.y * data.height} r={12 / scale}
                 role="slider" tabIndex={0} aria-label="Hodograph inspection level" aria-valuemin={0} aria-valuemax={windLevels.length - 1} aria-valuenow={windIndex}
-                aria-valuetext={readings.filter((_, index) => index === 0 || index === 1 || index === 4).map(([label, value]) => `${label}: ${value}`).join("; ")}
+                aria-valuetext={windReadings.map(([label, value]) => `${label}: ${value}`).join("; ")}
                 onFocus={() => { inspect(data.inspection.levels.indexOf(windLevel), undefined, "hodograph"); }} onBlur={() => { setInspected(null); }} onKeyDown={(event) => {
                   if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
                   event.preventDefault();
@@ -286,12 +221,23 @@ export function SoundingImage({ soundingId, choice, title, timeControl, navigati
           </div> : null}
         </div>
       </div>
-      {statusPhase === null ? null : <SoundingRenderStatus phase={statusPhase} overImage={data !== undefined} />}
-      {image.isError || edit.isError ? <div className={styles.failure} data-retained={data !== undefined}><SoundingErrorNotice error={edit.error ?? image.error} operation="render_sounding_view" onRetry={() => { if (edit.variables) edit.mutate(edit.variables); else void image.refetch(); }} busy={busy} testId="render-error" /></div> : null}
+      {statusPhase === null ? null : <SoundingRenderStatus phase={statusPhase} overImage={data !== undefined} title={title} />}
+      {!busy && (image.isError || edit.isError) ? <div className={styles.failure} data-retained={data !== undefined}><SoundingErrorNotice error={edit.error ?? image.error} operation="render_sounding_view" onRetry={() => { if (edit.isError && edit.variables) edit.mutate(edit.variables); else void image.refetch(); }} busy={busy} testId="render-error" /></div> : null}
     </div>
-    {!inspecting ? null : <>
-      <LevelReadout chart="skew" position={linkedPosition("skew")} readings={readings.slice(0, 4)} onLeave={() => { setInspected(null); }} />
-      <LevelReadout chart="hodograph" position={linkedPosition("hodograph")} readings={readings.filter((_, index) => index === 0 || index === 1 || index === 4)}
+    {compact && data !== undefined ? <div className={styles.chartTools}>
+      <div role="group" aria-label="Chart zoom" className={styles.chartZoom}>
+        <ZoomActions scale={scale} ratio={ratio} fitted={fitted} fitWidth={fitWidth} onZoom={zoomTo} onFit={onFit} />
+      </div>
+      {editing ? <div className={styles.editStatus}>
+        <span>Drag a point to edit its level.</span>
+        <button type="button" onClick={() => { handleInspectMode(); viewport.current?.focus({ preventScroll: true }); }}>Done</button>
+      </div> : unavailable || level === undefined ? null :
+        <ChartLevels index={levelIndex} count={data.inspection.levels.length} readings={readings}
+          active={inspecting} plotted={level.hodograph !== null} onSelect={inspect} />}
+    </div> : null}
+    {!inspecting || compact ? null : <>
+      <LevelReadout chart="skew" position={linkedPosition("skew")} readings={skewReadings} onLeave={() => { setInspected(null); }} />
+      <LevelReadout chart="hodograph" position={linkedPosition("hodograph")} readings={windReadings}
         unplotted={level.hodograph === null} onLeave={() => { setInspected(null); }} />
     </>}
   </div>;

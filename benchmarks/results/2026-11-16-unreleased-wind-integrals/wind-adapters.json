@@ -16,7 +16,7 @@
     }
   },
   "environment": {
-    "platform": "Linux Docker in SHARPpyBuilder WSL",
+    "platform": "Linux Docker under WSL",
     "cpuLimit": 4,
     "memoryGiB": 6,
     "python": "3.11.18 (main, Nov  5 2026, 08:03:00) [GCC 12.2.0]",

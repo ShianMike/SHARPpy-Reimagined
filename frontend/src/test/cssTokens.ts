@@ -63,7 +63,7 @@ function resolveValue(name: string, declarations: Map<string, string>, seen: Set
 }
 
 /** A reader with getComputedStyle semantics: "" for a missing token. */
-export function cssTokenReader(css: string): CssTokenReader {
+export function cssTokenReader(css: string, fontSize = 16 * 0.8): CssTokenReader {
   const declarations = rootDeclarations(css);
-  return (name) => resolveValue(name, declarations, new Set());
+  return (name) => name === "font-size" ? `${String(fontSize)}px` : resolveValue(name, declarations, new Set());
 }

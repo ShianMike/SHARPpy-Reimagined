@@ -7,7 +7,7 @@ export function HostedEdgeStatus({ path }: { path: string }): ReactNode {
   const { data } = useQuery({ ...edgeStatusQuery(path), enabled: false });
 
   if (data === undefined) return null;
-  if (data === null) return <span className={styles.edgeStatus}>Hosted service status unavailable</span>;
+  if (data === null) return <span className={styles.edgeStatus} data-feedback="warning">Hosted service status unavailable</span>;
 
   const asOf = data.checkedAtMs === null ? null : new Date(data.checkedAtMs).toISOString();
   const stale = data.stale || asOf === null;

@@ -1,0 +1,50 @@
+.preview {
+  display: block;
+  width: 100%;
+  border-radius: var(--space-2);
+  outline: var(--hairline) solid var(--border-subtle);
+  outline-offset: calc(-1 * var(--hairline));
+  overflow: hidden;
+}
+.day {
+  --water: color-mix(in srgb, var(--map-domain) 38%, var(--theme-preview-light));
+  --land: var(--theme-preview-light);
+  --chrome: var(--theme-preview-light);
+  color: var(--basemap-road);
+}
+.night {
+  --water: var(--basemap-water);
+  --land: var(--basemap-background);
+  --chrome: var(--theme-preview-dark);
+  color: var(--basemap-label);
+}
+.split { clip-path: polygon(0 0, 61% 0, 39% 100%, 0 100%); }
+.preview[data-palette] {
+  color: var(--sounding-name-on-dark);
+  background: var(--sounding-preview-dark);
+}
+.preview[data-palette="inverted"] {
+  color: var(--sounding-name-on-light);
+  background: var(--sounding-preview-light);
+}
+.primaryTrace { stroke: var(--sounding-preview-temp); }
+.secondaryTrace { stroke: var(--sounding-preview-dewpoint); }
+.preview[data-palette="inverted"] .primaryTrace { stroke: var(--sounding-preview-inverted-temp); }
+.preview[data-palette="inverted"] .secondaryTrace { stroke: var(--sounding-preview-inverted-dewpoint); }
+.preview[data-palette="protanopia"] .secondaryTrace { stroke: var(--sounding-preview-protanopia-dewpoint); }
+.upperWind { stroke: var(--map-domain); }
+.preview[data-beta="true"] {
+  background: var(--plot-dark-paper);
+  color: var(--plot-dark-label);
+  --sounding-preview-temp: var(--plot-dark-temp);
+  --sounding-preview-dewpoint: var(--plot-dark-dew);
+  --sounding-preview-protanopia-dewpoint: var(--plot-dark-water);
+  --map-domain: var(--plot-dark-water);
+}
+.preview[data-beta="true"][data-palette="inverted"] {
+  background: var(--plot-light-paper);
+  color: var(--plot-light-label);
+  --sounding-preview-inverted-temp: var(--plot-light-temp);
+  --sounding-preview-inverted-dewpoint: var(--plot-light-dew);
+  --map-domain: var(--plot-light-water);
+}

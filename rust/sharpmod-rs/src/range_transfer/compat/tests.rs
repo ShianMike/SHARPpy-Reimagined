@@ -6,7 +6,7 @@ impl super::super::Body for Body {
         Ok(self.0.take())
     }
 }
-struct Network(Mutex<Vec<(u16, Vec<u8>)>>);
+struct Network(Mutex<Vec<(u16, Vec<u8>)>>, Option<&'static str>);
 impl Transport for Network {
     fn get(
         &self,
@@ -18,7 +18,11 @@ impl Transport for Network {
         let (status, bytes) = self.0.lock().unwrap().remove(0);
         Ok(super::super::Response {
             status,
-            headers: Default::default(),
+            headers: self
+                .1
+                .map(|v| ("content-range".to_string(), v.to_string()))
+                .into_iter()
+                .collect(),
             body: Box::new(Body(Some(bytes))),
         })
     }
@@ -47,10 +51,10 @@ fn full_response_replaces_earlier_partial_bytes_and_invalid_download_preserves_o
     let output = root.join("subset.grib2");
     let full = b"GRIBabcdefghijklmnopqrstuvwxyz7777".to_vec();
     let events = Events::default();
-    let network = Network(Mutex::new(vec![
-        (206, b"GRIBabcd".to_vec()),
-        (200, full.clone()),
-    ]));
+    let network = Network(
+        Mutex::new(vec![(206, b"GRIBabcd".to_vec()), (200, full.clone())]),
+        None,
+    );
     assert_eq!(
         download(
             &network,
@@ -73,7 +77,19 @@ fn full_response_replaces_earlier_partial_bytes_and_invalid_download_preserves_o
         8 + full.len() as u64
     );
     std::fs::write(&output, b"prior invalid output").unwrap();
-    let broken = Network(Mutex::new(vec![(200, b"not GRIB".to_vec())]));
+    for header in ["bytes 1-34/100", "invalid"] {
+        let wrong = Network(Mutex::new(vec![(206, full.clone())]), Some(header));
+        let range = ByteRange {
+            start: 0,
+            end: full.len() as u64 - 1,
+        };
+        assert!(matches!(
+            download(&wrong, &events, "https://test/file", &[range], &output, 4, false),
+            Err(Error::Unavailable(reason)) if reason.contains("Content-Range")
+        ));
+        assert_eq!(std::fs::read(&output).unwrap(), b"prior invalid output");
+    }
+    let broken = Network(Mutex::new(vec![(200, b"not GRIB".to_vec())]), None);
     assert!(download(&broken, &events, "https://test/file", &[], &output, 4, true).is_err());
     assert_eq!(std::fs::read(&output).unwrap(), b"prior invalid output");
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);

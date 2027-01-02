@@ -45,8 +45,11 @@ function report(file, line, rule, message) {
 const isTest = (file) => /\.test\.tsx?$/.test(file);
 const isTs = (file) => /\.tsx?$/.test(file);
 const isCss = (file) => file.endsWith(".css");
-const srcFiles = walk(srcRoot, (file) => isTs(file) || isCss(file));
-const srcRel = (file) => relative(srcRoot, file).split(sep).join("/");
+const hasTsLimit = (file) => isTs(file) && !file.endsWith(".d.ts");
+const frontendFiles = walk(frontendRoot, (file) => {
+  if (file.startsWith(srcRoot + sep)) return isTs(file) || isCss(file);
+  return hasTsLimit(file) || file.endsWith(".module.css");
+});
 
 function linesOf(file) {
   return readFileSync(file, "utf8").split(/\r?\n/);
@@ -56,11 +59,8 @@ function linesOf(file) {
 const COLOUR = /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![0-9a-zA-Z_-])|\b(?:rgba?|hsla?)\(/g;
 const PIXEL = /(?<![\w.-])(?:\d+\.?\d*|\.\d+)px\b/g;
 const AT_CONDITION = /^\s*@(?:media|container)\b[^{]*/;
-for (const file of srcFiles) {
-  if (srcRel(file) === "styles/tokens.css" || isTest(file)) {
-    continue;
-  }
-  linesOf(file).forEach((text, index) => {
+function checkLiterals(file, lines) {
+  lines.forEach((text, index) => {
     for (const match of text.matchAll(COLOUR)) {
       report(file, index + 1, 1, `colour literal ${match[0]} (use a token from styles/tokens.css)`);
     }
@@ -73,11 +73,8 @@ for (const file of srcFiles) {
 }
 
 // Rule 3: only tauriTransport.ts touches @tauri-apps/api or calls invoke(.
-for (const file of srcFiles) {
-  if (srcRel(file) === "lib/backend/tauriTransport.ts") {
-    continue;
-  }
-  linesOf(file).forEach((text, index) => {
+function checkIpc(file, lines) {
+  lines.forEach((text, index) => {
     if (text.includes("@tauri-apps/api")) {
       report(file, index + 1, 3, "@tauri-apps/api is imported only by src/lib/backend/tauriTransport.ts");
     }
@@ -91,9 +88,7 @@ for (const file of srcFiles) {
 // the glass class names are applied only by components/GlassSurface.tsx.
 const GLASS_SELECTOR = /(?<![\w$)\]-])\.glass(?:--[\w-]+)?(?![\w-])/g;
 const STRING = /(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
-for (const file of srcFiles) {
-  const name = srcRel(file);
-  const lines = linesOf(file);
+function checkGlass(file, name, lines) {
   lines.forEach((text, index) => {
     if (name !== "styles/glass.css" && text.includes("backdrop-filter")) {
       report(file, index + 1, 4, "backdrop-filter appears only in src/styles/glass.css");
@@ -102,7 +97,7 @@ for (const file of srcFiles) {
       report(file, index + 1, 4, "the .glass selector appears only in src/styles/glass.css");
     }
     GLASS_SELECTOR.lastIndex = 0;
-    if (isTs(file) && name !== "components/GlassSurface.tsx" && !isTest(file)) {
+    if (text.includes("glass") && isTs(file) && name !== "components/GlassSurface.tsx" && !isTest(file)) {
       for (const match of text.matchAll(STRING)) {
         const tokens = (match[2] ?? "").split(/\s+/);
         if (tokens.some((token) => token === "glass" || /^glass--[\w-]+$/.test(token) || /^\.glass(--[\w-]+)?$/.test(token))) {
@@ -135,23 +130,46 @@ const SCIENCE_ALLOWLIST = new Map([
     "map/hover/ReportPopup.tsx:dewpoint",
     "the visible label for sharpmod.bridge.surface_plots' numeric reading; only display units change",
   ],
-  [
-    "features/sounding/SoundingImage.tsx:dewpoint",
-    "the visible label for sharpmod.rendering.interactive's native profile value; only display units change",
-  ],
+  ...["dewpoint", "wet bulb"]
+    .flatMap(term => [
+      [`features/sounding/levelReadings.ts:${term}`, "display native temperature labels"],
+      [`features/sounding/beta/display.test.ts:${term}`, "verify units for native readings"],
+    ]),
+  ["features/settings/UnitSettings.tsx:dewpoint", "explain which Beta readings use the temperature setting"],
+  ["features/sounding/beta/winter.ts:wet bulb", "precipitation source temperature label from Rust"],
+  ["features/settings/UnitSettings.tsx:lapse", "explain fixed gradient units in the display picker"],
+  ["features/sounding/beta/layers.ts:cape", "label the native energy value inside the hail growth zone"],
+  ["features/sounding/beta/tables.ts:ehi", "index labels for native data"],
+  ...["cin", "cape"]
+    .map(term => [`features/sounding/beta/heightCharts.ts:${term}`, "labels for the precomputed stepwise height traces"]),
+  ...["ehi", "cin", "cape", "stp", "scp", "lapse", "storm motion"]
+    .map(term => [`features/sounding/beta/heightCharts.test.ts:${term}`, "assert the displayed index list and chart titles"]),
+  ...["dewpoint"]
+    .map(term => [`features/sounding/beta/inspection.ts:${term}`, "visible labels for Rust sounding data"]),
+  ...["dewpoint", "wet bulb", "shear", "srh", "cape", "cin", "lcl", "lfc", "parcel", "lapse", "storm motion", "stp", "scp", "lifted"]
+    .map(term => [`features/sounding/beta/tables.ts:${term}`, "visible labels for Rust sounding data"]),
+  ...["lapse", "lcl", "lfc"]
+    .map(term => [`features/sounding/beta/skew.test.ts:${term}`, "assert placement of native annotations"]),
+  ["features/sounding/beta/winter.test.ts:wet bulb", "assert the native level label during inspection"],
+  ...["lcl", "lfc"]
+    .map(term => [`features/sounding/beta/thermal.ts:${term}`, "visible labels for Rust sounding data"]),
+  ...["cape", "cin", "lcl", "lfc", "parcel"]
+    .map(term => [`lib/contracts/soundingPlot.ts:${term}`, "field names in the native sounding response"]),
+  ...["cape", "cin", "lcl", "lfc", "parcel", "virtual temperature", "stp", "scp", "theta"]
+    .map(term => [`types/soundingPlot.ts:${term}`, "field names in the native sounding response"]),
   ["features/sounding/SoundingImage.tsx:parcel", "the label of the native sounding table control"],
   ["features/sounding/SoundingImage.tsx:cape", "the native table mode value for the first option"],
   ["features/sounding/SoundingImage.tsx:lfc", "the visible label for the native table's height columns"],
   ["features/sounding/SoundingLayout.test.tsx:parcel", "assertions for the native sounding table control"],
   ["features/sounding/SoundingLayout.test.tsx:cape", "assertions for the first table mode label"],
   ["features/sounding/SoundingLayout.test.tsx:lfc", "assertions for the height table mode label"],
-  ["stores/soundingStore.ts:cape", "the default native table mode"],
+  ...["cape", "theta", "stp"].map(term => [`stores/soundingPreferences.ts:${term}`, "validate stored Classic chart and table keys accepted by the native renderer"]),
   ["types/soundingView.ts:cape", "the parcelColumns request contract value"],
 ]);
-for (const file of srcFiles.filter(isTs)) {
-  linesOf(file).forEach((text, index) => {
+function checkScience(file, name, lines) {
+  lines.forEach((text, index) => {
     for (const match of text.matchAll(SCIENCE)) {
-      if (!SCIENCE_ALLOWLIST.has(`${srcRel(file)}:${match[0].toLowerCase()}`)) {
+      if (!SCIENCE_ALLOWLIST.has(`${name}:${match[0].toLowerCase()}`)) {
         report(file, index + 1, 5, `meteorological term "${match[0]}" in TypeScript (no science in the frontend)`);
       }
     }
@@ -159,36 +177,44 @@ for (const file of srcFiles.filter(isTs)) {
 }
 
 // Rule 6: file size ceilings.
-function lineCount(file) {
-  const text = readFileSync(file, "utf8");
-  if (text === "") {
-    return 0;
-  }
-  const lines = text.split(/\r?\n/);
-  return lines[lines.length - 1] === "" ? lines.length - 1 : lines.length;
-}
-function checkSize(files, limit, what) {
-  for (const file of files) {
-    const count = lineCount(file);
-    if (count > limit) {
-      report(file, limit + 1, 6, `${what} has ${String(count)} lines (limit ${String(limit)})`);
-    }
+function checkSize(file, lines, limit, what) {
+  const count = lines.at(-1) === "" ? lines.length - 1 : lines.length;
+  if (count > limit) {
+    report(file, limit + 1, 6, `${what} has ${String(count)} lines (limit ${String(limit)})`);
   }
 }
-const frontendTs = walk(frontendRoot, (file) => isTs(file) && !file.endsWith(".d.ts"));
-checkSize(frontendTs, 300, "TypeScript file");
-checkSize(walk(frontendRoot, (file) => file.endsWith(".module.css")), 300, "CSS module");
-checkSize(srcFiles.filter((file) => srcRel(file) === "styles/tokens.css"), 400, "tokens.css");
+
+// Share one file's lines between rules, then release them before reading the next file.
+let sourceCount = 0;
+for (const file of frontendFiles) {
+  const lines = linesOf(file);
+  if (file.startsWith(srcRoot + sep)) {
+    sourceCount++;
+    const name = relative(srcRoot, file).split(sep).join("/");
+    if (name !== "styles/tokens.css" && !isTest(file)) checkLiterals(file, lines);
+    if (name !== "lib/backend/tauriTransport.ts") checkIpc(file, lines);
+    checkGlass(file, name, lines);
+    if (isTs(file)) checkScience(file, name, lines);
+    if (name === "styles/tokens.css") checkSize(file, lines, 400, "tokens.css");
+  }
+  if (hasTsLimit(file)) checkSize(file, lines, 300, "TypeScript file");
+  if (file.endsWith(".module.css")) checkSize(file, lines, 300, "CSS module");
+}
 const rustDir = join(repoRoot, "src-tauri", "src");
-checkSize(walk(rustDir, (file) => file.endsWith(".rs")), 400, "Rust file");
+for (const file of walk(rustDir, (path) => path.endsWith(".rs"))) {
+  checkSize(file, linesOf(file), 400, "Rust file");
+}
 const bridgeDir = join(repoRoot, "sharpmod", "bridge");
-checkSize(walk(bridgeDir, (file) => file.endsWith(".py")), 300, "Python bridge file");
+for (const file of walk(bridgeDir, (path) => path.endsWith(".py"))) {
+  checkSize(file, linesOf(file), 300, "Python bridge file");
+}
 
 for (const required of [rustDir, bridgeDir, srcRoot]) {
   if (!statSync(required, { throwIfNoEntry: false })?.isDirectory()) {
     violations.push(`${rel(required)}: [setup] expected directory is missing`);
   }
 }
+if (sourceCount === 0) violations.push("frontend/src: [setup] no source files found");
 
 if (violations.length > 0) {
   for (const line of violations) {
@@ -197,4 +223,4 @@ if (violations.length > 0) {
   console.error(`check-boundaries: ${String(violations.length)} violation(s)`);
   process.exit(1);
 }
-console.log(`check-boundaries: ${String(srcFiles.length)} source files checked, no violations`);
+console.log(`check-boundaries: ${String(sourceCount)} source files checked, no violations`);

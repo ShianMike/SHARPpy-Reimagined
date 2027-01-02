@@ -13,7 +13,13 @@ version=$3
 sample=$4
 report_directory=$5
 test -x "$app"
-test -x "$backend"
+command=("$app")
+if [[ "$app" == *.AppImage ]]; then
+  # Run the actual download without FUSE or an installed copy of the DEB.
+  command+=(--appimage-extract-and-run)
+else
+  test -x "$backend"
+fi
 test -r "$sample"
 mkdir -p "$report_directory"
 
@@ -26,7 +32,7 @@ export XDG_CACHE_HOME="$report_directory/cache"
 cd "$report_directory"
 
 if [[ $(uname -s) == Linux ]]; then
-  xvfb-run -a dbus-run-session -- "$app" --desktop-runtime-check "$report_directory/desktop-runtime.json" "$sample"
+  xvfb-run -a dbus-run-session -- "${command[@]}" --desktop-runtime-check "$report_directory/desktop-runtime.json" "$sample"
 else
   "$app" --desktop-runtime-check "$report_directory/desktop-runtime.json" "$sample"
 fi || { cat "$report_directory/desktop-runtime.json" >&2; exit 1; }

@@ -46,7 +46,9 @@ describe("sounding contracts", () => {
     }
     const multi = parseSoundingSummary(summaryMultiTime);
     expect(multi.times).toHaveLength(multi.timeCount);
-    const hrrr = parseModelCatalog(modelCatalog).models.find((model) => model.key === "hrrr");
+    const models = parseModelCatalog(modelCatalog).models;
+    expect(models.find((model) => model.key === "naefs")?.members).toHaveLength(50);
+    const hrrr = models.find((model) => model.key === "hrrr");
     expect(hrrr?.outline.length).toBeGreaterThan(100);
     expect(hrrr?.recentRuns).toContain(hrrr?.suggestedRun);
   });
@@ -66,6 +68,13 @@ describe("sounding contracts", () => {
         ),
     ],
     ["a non-finite value", () => parseSoundingAnalysis(edit(analysisExample, (c) => (c.hazard = 3)))],
+    [
+      "a model with too many members",
+      () => parseModelCatalog(edit(modelCatalog, (c) => {
+        const models = c.models as { key: string; members: string[] }[];
+        models.find((model) => model.key === "naefs")?.members.push("51");
+      })),
+    ],
     [
       "a model with invalid cycle limits",
       () => parseModelCatalog(edit(modelCatalog, (c) => {
@@ -108,6 +117,9 @@ describe("sounding contracts", () => {
       expect(blob.size).toBe(png.length);
     }
     expect(() => parsePng(Uint8Array.from([1, 2, 3]))).toThrow(ContractError);
-    expect(() => parsePng("iVBOR")).toThrow(ContractError);
+    for (const byte of [393, -119, 137.1, NaN]) {
+    expect(() => parsePng([byte, ...png.slice(1)])).toThrow(ContractError);
+  }
+  expect(() => parsePng("iVBOR")).toThrow(ContractError);
   });
 });

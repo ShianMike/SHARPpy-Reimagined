@@ -233,10 +233,7 @@ pub(crate) fn centred_bounds_core(
                 .max(required_half_lon * cos_lat / LON_ASPECT);
             required_half_lon
         }
-        None => {
-            half_lat = half_lat.min(MAX_HALF_LAT_DEGREES);
-            0.0
-        }
+        None => 0.0,
     };
     half_lat = half_lat.min(90.0);
     let half_lon = (half_lat * LON_ASPECT / cos_lat).max(required_half_lon);
@@ -374,12 +371,7 @@ pub(crate) fn parse_overlay_spec_core(text: Option<&str>) -> Result<Vec<Selectio
         return Ok(Vec::new());
     };
     let cleaned = text.trim();
-    let is_none = cleaned.is_empty()
-        || if cleaned.is_ascii() {
-            cleaned.eq_ignore_ascii_case("none")
-        } else {
-            cleaned.to_lowercase() == "none"
-        };
+    let is_none = cleaned.is_empty() || cleaned.eq_ignore_ascii_case("none");
     if is_none {
         return Ok(Vec::new());
     }

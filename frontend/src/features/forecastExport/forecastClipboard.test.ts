@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../../stores/appStore";
-import { copyForecastGif } from "./forecastClipboard";
+import { renderHook } from "@testing-library/react";
+import { copyForecastGif, useCanCopyGif } from "./forecastClipboard";
 
 const native = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/backend/tauriTransport", () => ({ copyForecastGif: native }));
@@ -79,4 +80,13 @@ it("reports a missing browser clipboard API", async () => {
   vi.stubGlobal("ClipboardItem", class { constructor(readonly data: Record<string, Blob>) {} });
   vi.stubGlobal("navigator", {});
   await expect(copyForecastGif(new Blob(["GIF89a"], { type: "image/gif" }))).rejects.toThrow("GIF clipboard unavailable");
+});
+
+it("hides GIF copy when a browser only supports PNG", () => {
+  useAppStore.setState({ platform: "browser" });
+  vi.stubGlobal("navigator", { clipboard: { write: vi.fn() } });
+  vi.stubGlobal("ClipboardItem", { supports: (type: string) => type === "image/png" });
+  const hook = renderHook(useCanCopyGif);
+  expect(hook.result.current).toBe(false);
+  hook.unmount();
 });

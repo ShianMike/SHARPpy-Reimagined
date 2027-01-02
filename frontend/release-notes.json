@@ -1,4 +1,39 @@
 {
+  "3.13.0": {
+    "summary": "Preview display changes, compare runs and check the age of data on the map.",
+    "highlights": [
+      {
+        "section": "Settings",
+        "title": "Set the size of your workspace",
+        "description": "In Appearance, drag the UI scale ruler from 70% to 125% or reset to 80%. Map zoom stays the same. Choose a workspace theme and a separate sounding palette. Linux users can now run a portable AppImage or install the DEB."
+      },
+      {
+        "section": "Forecasts",
+        "title": "Compare ensemble maps by member",
+        "description": "Search all fields from the compact Parameters list or choose Show All. HGEFS includes all 62 GEFS and AIGEFS forecasts. REPS offers probabilities and percentiles. PEARP has 139 member fields and temperature spread without an API key. Check run availability in Overview and choose ECMWF 0.1° or 0.25°."
+      },
+      {
+        "section": "Soundings",
+        "title": "Try the Beta sounding layout",
+        "description": "Choose Classic or Beta in Soundings → Controls. Your workspace remembers the layout, parcel, hodograph, zoom and export settings. In Beta, inspect storm motion in Severe or cloud and icing layers in Winter. AIGEFS and HGEFS use a GEFS surface. ICON profiles identify fields from the deterministic run."
+      },
+      {
+        "section": "Live Tracking",
+        "title": "Track storms with GOES-East and GOES-West",
+        "description": "In Layers, choose one of 13 areas and up to 16 bands, then fit the map to the coverage. The last scan stays visible during refreshes for up to 20 minutes from its observation time. Check radar age and retry individual layers. NWS updates preserve large warning boundaries."
+      },
+      {
+        "section": "Map controls",
+        "title": "Jump to a region and link up to four maps",
+        "description": "Choose from 19 regions with the globe button. Model outlines follow regional grids. Country names return at the default zoom. Link up to four panels in Map Layout or compare runs. On phones, use the icon bar and compact timeline for more map space."
+      },
+      {
+        "section": "Exports and logs",
+        "title": "Preview animations and search request logs",
+        "description": "Preview the map, UTC hours and loop duration before export. Windows reuses unchanged soundings for faster redraws. Progress notices identify the sounding being drawn. Recent Activity keeps the latest error visible. Search Logs by source, operation or UTC time."
+      }
+    ]
+  },
   "3.12.0": {
     "summary": "Find available forecast runs, check sounding data and read full NWS bulletins on the map.",
     "highlights": [

@@ -4,6 +4,9 @@ use std::ffi::CString;
 #[test]
 #[ignore = "manual measurement with a previous native extension and source archive"]
 fn measure_migration_phases() {
+    // The reference shows winds through 12 km AGL. The current default
+    // stops at 150 hPa. The 128-level fixture puts both cuts between
+    // indices 119 and 120 so the benchmark compares the same targets.
     let _guard = crate::lock_python_backend_test();
     Python::initialize();
     Python::attach(|py|->PyResult<()> {
@@ -48,15 +51,21 @@ def measure(label,reference,current,iterations):
 
 sample=Path(decoder.__file__).parents[2]/'examples/soundings/hrrr_point_36.68N_95.66W_f018.npz'
 profile=BasicProfile.copy(next(iter(decoder.load_npz(sample)[0]._profs.values()))[0])
+"#).unwrap(),Some(&scope),Some(&scope))?;
+        // The previous extension calls SHARPpy's masked interpolators.
+        let numerics = crate::profile_input::SharppyNumerics::enter(py)?;
+        py.run(&CString::new(r#"
 a,b=previous.profile_thermo(profile),native.profile_thermo(profile)
 for key in a:
     if key=='inf_temp_adv':
         for x,y in zip(a[key],b[key]): np.testing.assert_allclose(x,y,rtol=2e-10,atol=2e-10)
     else: np.testing.assert_allclose(a[key],b[key],rtol=2e-10,atol=2e-10,err_msg=key)
 measure('full_profile_thermo',lambda:previous.profile_thermo(profile),lambda:native.profile_thermo(profile),30)
-
+"#).unwrap(),Some(&scope),Some(&scope))?;
+        drop(numerics);
+        py.run(&CString::new(r#"
 n=128
-p=types.SimpleNamespace(pres=np.linspace(1000.,100.,n),hght=np.linspace(0.,16000.,n),tmpc=np.linspace(25.,-70.,n),dwpc=np.linspace(20.,-75.,n),u=np.linspace(5.,100.,n),v=np.linspace(10.,40.,n),wdir=np.linspace(180.,260.,n),wspd=np.linspace(10.,110.,n),sfc=0)
+p=types.SimpleNamespace(pres=np.linspace(1000.,100.,n),hght=np.linspace(0.,12800.,n),tmpc=np.linspace(25.,-70.,n),dwpc=np.linspace(20.,-75.,n),u=np.linspace(5.,100.,n),v=np.linspace(10.,40.,n),wdir=np.linspace(180.,260.,n),wspd=np.linspace(10.,110.,n),sfc=0)
 sound=types.SimpleNamespace(width=lambda:1200,height=lambda:700,lpad=10.,tpad=20.,brx=1150.,bry=650.,pmin=100.,pmax=1050.,scale=1.,originx=0.,originy=0.,pres_to_pix=lambda pressure:(1050.-pressure)/2.,tmpc_to_pix=lambda t,p:500.+t*5.,mapTo=lambda *args:QPoint(0,0))
 hodo=types.SimpleNamespace(width=lambda:800,height=lambda:700,uv_to_pix=lambda u,v:(u*3.,v*3.),srwind=(10.,20.,-10.,20.),mapTo=lambda *args:QPoint(1200,0))
 widget=types.SimpleNamespace(default_prof=p,sound=sound,hodo=hodo,width=lambda:2000,height=lambda:1000)

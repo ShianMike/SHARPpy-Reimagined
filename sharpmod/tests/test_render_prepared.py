@@ -215,12 +215,8 @@ def test_derived_reuse_invalidates_every_input(tmp_path, counted_decode, field):
         getattr(prof, field)[0] += 0.5
     elif field in {"date", "location"}:
         setattr(prof, field, datetime(2026, 8, 5) if field == "date" else "new")
-    elif field in {"u", "v", "wetbulb", "tmp_stdev", "dew_stdev"}:
-        setattr(prof, field, np.array([1., 2., 3.]))
-    elif field in {"srwind", "user_srwind", "bunkers"}:
+    elif field == "srwind":
         setattr(prof, field, (1., 2., 3., 4.))
-    else:
-        setattr(prof, field, 8e-5)
     assert _derived_profile(prof) is not wrapper
 
 

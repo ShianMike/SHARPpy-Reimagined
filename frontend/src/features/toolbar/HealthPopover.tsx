@@ -94,7 +94,8 @@ export function HealthPopover(props: HealthPopoverProps): ReactNode {
       label="Backend status"
       initialFocus="first"
       align="end"
-      width="popover"
+      className={styles.panel}
+      width="content"
       testId="health-popover"
     >
       <div className={styles.body}>

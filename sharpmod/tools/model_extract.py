@@ -322,10 +322,10 @@ _CONFIGS = (
         grid_spacing_km=27.8,
         notes="ECMWF open-data deterministic IFS pressure levels"),
     ModelConfig(
-        "ecmwf-ifs-9km", "ECMWF 9km", "ifs-01", "oper-pl",
+        "ecmwf-ifs-9km", "ECMWF 0.1°", "ifs-01", "oper-pl",
         search=IFS_PRESSURE_SEARCH, fxx_values=_ifs_hours(),
         grid_spacing_km=11.1,
-        notes="ECMWF IFS 9 km forecast on the 0.1-degree open-data grid. "
+        notes="ECMWF IFS on the 0.1° open-data grid. "
               "All published pressure levels and a verified surface row. "
               "Published about two hours after the 0.25-degree feed"),
     ModelConfig(
@@ -750,14 +750,13 @@ def cached_source_fields_compatible(
 def hrrr_zarr_candidate(config, fxx, lat=None, lon=None):
     """Whether this request may use the point-only HRRR analysis archive."""
     mode = os.environ.get("SHARPMOD_HRRR_BACKEND", "auto").strip().lower()
-    point_mode = os.environ.get("SHARPMOD_POINT_BACKENDS", "auto").strip().lower()
     return (
         config.key == "hrrr"
         and int(fxx) == 0
         and lat is not None
         and lon is not None
         and mode not in {"0", "false", "no", "off", "grib"}
-        and point_mode not in {"0", "false", "no", "off", "grib"}
+        and _point_backends_enabled()
     )
 
 
@@ -873,7 +872,6 @@ from sharpmod.tools.model_extract_probe import (  # noqa: E402
 
 from sharpmod.tools.model_extract_config import (  # noqa: E402
     _LocalGribDataset,
-    ModelConfig,
     ProviderCapability,
     forecast_hours,
     provider_capability,

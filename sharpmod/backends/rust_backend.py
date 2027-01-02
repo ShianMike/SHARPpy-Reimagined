@@ -158,19 +158,6 @@ def _same_decoded_point(left, right):
     )
 
 
-def _reuse_selected_grib_point(cache, key, decoded):
-    """Reuse an equal selected-cell result without conflating mixed grids."""
-    existing = cache.get(key)
-    if existing is not None and _same_decoded_point(existing, decoded):
-        cache.move_to_end(key)
-        return existing
-    cache[key] = decoded
-    cache.move_to_end(key)
-    while len(cache) > _GRIB_POINT_CACHE_MAX:
-        cache.popitem(last=False)
-    return decoded
-
-
 def _batch_analysis_from_raw(raw, profile_count, layer_count, max_threads):
     try:
         (
@@ -611,6 +598,30 @@ class RustBackend:
                 f"{matrix.shape}")
         return tuple(np.ascontiguousarray(matrix[:, index]) for index in range(6))
 
+    def _reuse_selected_grib_point(self, request_key, decoded):
+        """Recheck and publish a decoded point under the caller's cache lock."""
+        points = self._grib_point_cache
+        existing = points.get(request_key)
+        if existing is not None:
+            points.move_to_end(request_key)
+            return existing
+
+        # Different requests can select the same cell on one grid but not another.
+        identity, _, _, missing = request_key
+        key = (identity, decoded.selected_lat, decoded.selected_lon, missing)
+        selected = self._grib_selected_cache
+        existing = selected.get(key)
+        if existing is not None and _same_decoded_point(existing, decoded):
+            decoded = existing
+        else:
+            selected[key] = decoded
+        selected.move_to_end(key)
+        points[request_key] = decoded
+        for cache in (selected, points):
+            while len(cache) > _GRIB_POINT_CACHE_MAX:
+                cache.popitem(last=False)
+        return decoded
+
     def decode_grib_point(
         self, path, lat, lon, *, missing=-9999.0,
     ) -> DecodedPoint:
@@ -633,24 +644,8 @@ class RustBackend:
             missing_value,
         )
         decoded = _decoded_point_from_raw(raw, missing_value)
-        selected_key = (
-            identity,
-            decoded.selected_lat,
-            decoded.selected_lon,
-            missing_value,
-        )
         with self._grib_cache_lock:
-            existing = self._grib_point_cache.get(cache_key)
-            if existing is not None:
-                self._grib_point_cache.move_to_end(cache_key)
-                return existing
-            decoded = _reuse_selected_grib_point(
-                self._grib_selected_cache, selected_key, decoded,
-            )
-            self._grib_point_cache[cache_key] = decoded
-            while len(self._grib_point_cache) > _GRIB_POINT_CACHE_MAX:
-                self._grib_point_cache.popitem(last=False)
-        return decoded
+            return self._reuse_selected_grib_point(cache_key, decoded)
 
     def decode_grib_points(
         self, path, points, *, missing=-9999.0,
@@ -725,23 +720,7 @@ class RustBackend:
                     pending.items(), raw_results,
                 ):
                     decoded = _decoded_point_from_raw(raw, missing_value)
-                    selected_key = (
-                        identity,
-                        decoded.selected_lat,
-                        decoded.selected_lon,
-                        missing_value,
-                    )
-                    existing = self._grib_point_cache.get(request_key)
-                    if existing is not None:
-                        decoded = existing
-                        self._grib_point_cache.move_to_end(request_key)
-                    else:
-                        decoded = _reuse_selected_grib_point(
-                            self._grib_selected_cache, selected_key, decoded,
-                        )
-                        self._grib_point_cache[request_key] = decoded
-                        while len(self._grib_point_cache) > _GRIB_POINT_CACHE_MAX:
-                            self._grib_point_cache.popitem(last=False)
+                    decoded = self._reuse_selected_grib_point(request_key, decoded)
                     for index in entry["positions"]:
                         results[index] = decoded
 

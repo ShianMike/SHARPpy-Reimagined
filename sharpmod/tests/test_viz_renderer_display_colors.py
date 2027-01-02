@@ -138,7 +138,6 @@ def test_derived_rows_show_all_present_values():
     # J/kg CAPE readouts are rounded integers.
     assert rows["HGZ CAPE"] == "350"
     assert rows["6CAPE"] == "1800"
-    # No value cell is a missing indicator when every value is present.
     assert MISSING_STR not in rows.values()
 
 
@@ -213,7 +212,6 @@ def test_hazard_label_text_matches_classify(label):
     expected = classify(prof)
     # Sanity: the constructed profile actually classifies as intended.
     assert expected == label
-    # The renderer helper reproduces the classifier output character-for-char.
     assert hazard_label_text(prof) == expected
     assert hazard_label_text(prof) in HAZARD_LABELS
 
@@ -239,23 +237,12 @@ def test_hazard_widget_draws_exact_classify_label(qt_app, label):
     w.resize(180, 60)
     w.setProf(prof)
 
-    # The widget's drawn label is the verbatim classifier output.
     assert w.label == classify(prof)
     assert w.label == label
     # It is one of the defined labels and drew content onto the pixmap.
     assert w.label in HAZARD_LABELS
     image = w.plotBitMap.toImage()
     assert _bg_pixel_count(image) > 0
-
-
-def test_hazard_widget_no_transformation_applied(qt_app):
-    """The drawn text is not title-cased, mapped, or abbreviated (9.5)."""
-    prof = _hazard_profile("supercell")
-    w = plotHazard()
-    w.resize(180, 60)
-    w.setProf(prof)
-    # Lowercase classifier label preserved verbatim (no "Supercell"/"SUP").
-    assert w.label == "supercell"
 
 
 # ===========================================================================
@@ -346,9 +333,7 @@ def test_index_board_preserves_primary_widths_with_compact_composites(qt_app):
     assert rects["conv"].width() == 372
     assert rects["kin"].width() == 328
     assert rects["comp"].width() == 275
-    assert rects["kin"].width() > rects["comp"].width()
     assert rects["comp"].x() + rects["comp"].width() == 999
-    assert 1000 - (rects["comp"].x() + rects["comp"].width()) == 1
 
 
 def test_index_board_uses_compact_mcs_index_label(qt_app):
@@ -667,10 +652,6 @@ def test_index_board_uses_five_lapse_rows_and_places_lrghail_below_moshe(qt_app)
             ("Supercell Comp = ", "STP (cin) = ", "STP (fix) = ",
              "SHIP = ", "Derecho Comp = ")):
         assert lapse_y[lapse_label] == severe_y[severe_label]
-    top_gap = severe_y["Supercell Comp = "] - lapse_y["SFC - 500 m LR = "]
-    bottom_gap = lapse_y["700-500 LR = "] - severe_y["Derecho Comp = "]
-    assert top_gap == 0
-    assert bottom_gap == 0
     row_rects = {text: (y, h) for text, y, h in records}
     assert row_rects["700-500 LR = "][0] + row_rects["700-500 LR = "][1] == 400
     assert row_rects["Derecho Comp = "][0] + row_rects["Derecho Comp = "][1] == 400
@@ -817,7 +798,6 @@ def test_index_board_agl_barbs_use_a_compact_scale(qt_app, monkeypatch):
     bounds = paths[0].boundingRect().united(paths[1].boundingRect())
     assert 30 <= bounds.width() <= 45
     assert 35 <= bounds.height() <= 50
-    assert scales
     assert max(scales) <= 1.25
 
 
@@ -862,6 +842,5 @@ def test_reapply_is_consistent_across_panels():
 
 def test_hazard_label_colors_use_amber_substitutions():
     """The hazard widget's per-label colors reuse the modern amber tiers (22.3)."""
-    # marginal -> alert_l2 (#e0a800); wind -> alert_l1 (#c8911f).
     assert HAZARD_LABEL_COLORS["marginal"] == colors.ALERT_L2_COLOR == "#e0a800"
     assert HAZARD_LABEL_COLORS["wind"] == colors.ALERT_L1_COLOR == "#c8911f"

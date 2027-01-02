@@ -8,14 +8,14 @@ import { useGraphicsStore } from "../../stores/graphicsStore";
 import { mapProjection, panelLayers, useMapStore, type FocusRequest } from "../../stores/mapStore";
 import type { Station } from "../../types/contracts";
 import { documentTokenReader, readCameraDurationMs, readCanvasTokens, type CanvasTokens } from "../canvasTokens";
-import { applyBasemapLabels, prepareBasemap } from "../basemap/basemapLayers";
+import { applyBasemapLabels, prepareBasemap, updateCountryLabelZoom } from "../basemap/basemapLayers";
 import { basemapStyle } from "../basemap/basemapStyle";
 import { clearRemovedMarker, useHoverStore } from "../hover/hoverStore";
 import { LAYER_REGISTRY } from "../layers/descriptors";
 import { applyStyleLayers, type SceneData } from "../layers/registry";
 import { useMapNoticeStore } from "../notices/mapNoticeStore";
-import { CAMERA_SNAPSHOT_DEBOUNCE_MS, CONUS_BOUNDS, FOCUS_ZOOM, isValidCamera } from "./camera";
-import { linkCamera } from "./cameraLink";
+import { CAMERA_SNAPSHOT_DEBOUNCE_MS, CONUS_BOUNDS, FOCUS_ZOOM, isValidCamera, type RegionBounds } from "./camera";
+import { linkCamera, refreshCameraDensity } from "./cameraLink";
 import { mapOptions, panelPixelRatio } from "./mapOptions";
 import { createPanelOverlay, wireMapEvents, wireOverlayEvents, type RuntimeEventTarget } from "./runtimeEvents";
 import { createRuntimeWatch, subscribeToStores } from "./runtimeWiring";
@@ -27,7 +27,6 @@ type E2eModule = typeof import("./e2eHooks");
 type E2eTarget = import("./e2eHooks").E2eTarget; // type-only: the module loads in fixture builds alone
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const NO_PADDING = { top: 0, bottom: 0, left: 0, right: 0 };
 export class MapRuntime implements RuntimeEventTarget {
   private disposed = false;
   /** Read by the fixture-only probe, as are scene, container, and errors. */
@@ -62,6 +61,9 @@ export class MapRuntime implements RuntimeEventTarget {
       map.keyboard.disableRotation();
       map.touchZoomRotate.disableRotation();
       wireMapEvents(map, this);
+      map.on("resize", this.live(() => {
+        if (this.styleReady) updateCountryLabelZoom(map);
+      }));
       // The overlay snapshots this camera for picking before its first move event.
       this.initialView(map);
       // Right after construction: the stations never wait for the basemap.
@@ -74,7 +76,13 @@ export class MapRuntime implements RuntimeEventTarget {
       this.failConstruction(error);
       return;
     }
-    this.unsubscribers.push(linkCamera(this.map, this.live(() => { this.moveEnded(); })));
+    this.unsubscribers.push(linkCamera(this.map, this.live(() => { this.moveEnded(); }), this.live(() => {
+      const ratio = this.pixelRatio();
+      // MapLibre tracks container resizes. setPixelRatio also resizes the canvas.
+      if (this.map === null || this.map.getPixelRatio() === ratio) return;
+      this.map.setPixelRatio(ratio);
+      this.overlay?.setProps({ useDevicePixels: ratio });
+    })));
     this.unsubscribers.push(wireMapDrawingTools(this.map, panel, this.live(() => { this.scene?.render(); })));
     this.subscribe();
     this.redraw();
@@ -115,8 +123,10 @@ export class MapRuntime implements RuntimeEventTarget {
     this.map?.zoomTo(this.map.getZoom() + delta, { duration: this.cameraDuration() });
   }
 
-  resetView(): void {
-    this.map?.fitBounds(CONUS_BOUNDS, { duration: this.cameraDuration() });
+  fitRegion(bounds: RegionBounds): void {
+    // A globe flight can produce NaN when returning to a region at the same center.
+    const linear = mapProjection(useMapStore.getState()) === "globe";
+    this.map?.fitBounds(bounds, { duration: this.cameraDuration(), linear });
   }
 
   dispose(): void {
@@ -192,19 +202,11 @@ export class MapRuntime implements RuntimeEventTarget {
   }
 
   private initialView(map: maplibregl.Map): void {
-    this.applyPadding();
     const saved = useMapStore.getState().cameraSnapshot;
     if (isValidCamera(saved)) {
       map.jumpTo({ center: saved.center, zoom: saved.zoom });
     } else {
       map.fitBounds(CONUS_BOUNDS, { animate: false });
-    }
-  }
-
-  /** The map is contained within the workspace, clear of application chrome. */
-  private applyPadding(): void {
-    if (this.map !== null && this.tokens !== null) {
-      this.map.setPadding(NO_PADDING);
     }
   }
 
@@ -224,9 +226,7 @@ export class MapRuntime implements RuntimeEventTarget {
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     this.unsubscribers.push(() => { themeObserver.disconnect(); });
     const applyPixelRatio = (): void => {
-      const ratio = this.pixelRatio();
-      this.map?.setPixelRatio(ratio);
-      this.overlay?.setProps({ useDevicePixels: ratio });
+      if (this.map !== null) refreshCameraDensity(this.map);
     };
     this.unsubscribers.push(...subscribeToStores(this.panel, {
       selectionChanged: this.redraw.bind(this),
@@ -234,9 +234,7 @@ export class MapRuntime implements RuntimeEventTarget {
       focus: this.focus.bind(this),
       profileChanged: () => { applyPixelRatio(); this.redraw(); },
       pixelRatioChanged: applyPixelRatio,
-    }), useMapStore.subscribe((state) => state.panelLayout, () => {
-      applyPixelRatio(); this.applyPadding(); this.map?.resize();
-    }));
+    }), useMapStore.subscribe((state) => state.panelLayout, applyPixelRatio));
   }
 
   private redraw(): void {

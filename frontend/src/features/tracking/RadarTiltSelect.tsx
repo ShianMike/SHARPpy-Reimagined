@@ -31,10 +31,15 @@ export function RadarTiltSelect({ label, site, product, tilt, angle, toolbarIcon
       && (weather.radarSite === null || weather.radarSite === site) && (weather.radarProduct ?? "reflectivity") === product
       && weather.radarTilt === tilt && first !== undefined && query.data?.tilts.find((item) => item.tilt === tilt)?.status !== "available") state.setRadarTilt(first);
   }, [first, panel, product, site, tilt, query.data]);
-  const empty = fixedScan ? (/^D[A-Z]{3}$/.test(site ?? "") ? "Varies by direction" : "Lowest available") : query.isError ? "Elevations unavailable" : query.data === undefined ? "Checking tilts…"
-    : query.data.tilts.some((cut) => cut.status === "unknown") ? "Could not verify tilts" : "No recent scans";
-  return <><SourceSelect label={label} value={tilt} options={available.length === 0 ? [{ value: tilt, label: empty }] : available.map((cut) => ({ ...cut, label: cut.value === tilt && angle !== null && angle !== undefined ? `${angle.toFixed(1)}°` : cut.label }))}
-    disabled={available.length === 0} onChange={useMapStore.getState().setRadarTilt} {...(toolbarIcon === undefined ? {} : { toolbarIcon, popup: "list" })} />
+  const [empty, short] = fixedScan ? (/^D[A-Z]{3}$/.test(site ?? "") ? ["Varies by direction", "Varies"] : ["Lowest available", "Low"])
+    : query.isError ? ["Elevations unavailable", "N/A"] : query.data === undefined ? ["Checking tilts…", "…"]
+    : query.data.tilts.some((cut) => cut.status === "unknown") ? ["Could not verify tilts", "N/A"] : ["No recent scans", "None"];
+  const options = available.length === 0 ? [{ value: tilt, label: empty, ...(toolbarIcon && { shortLabel: short }) }] : available.map((cut) => {
+    if (cut.value === tilt && angle != null) return { ...cut, label: `${angle.toFixed(1)}°` };
+    return toolbarIcon && cut.label.includes("/") ? { ...cut, shortLabel: cut.label.replaceAll("° / ", "/") } : cut;
+  });
+  return <><SourceSelect label={label} value={tilt} options={options}
+    disabled={available.length === 0} onChange={useMapStore.getState().setRadarTilt} {...(toolbarIcon === undefined ? {} : { toolbarIcon, popup: "list", inlineLabel: "Tilt" })} />
     {query.isError && toolbarIcon === undefined ? <SoundingErrorNotice error={query.error} operation="get_radar_tilts"
       onRetry={() => { void query.refetch(); }} busy={query.isFetching} testId="radar-tilts-error" /> : null}</>;
 }

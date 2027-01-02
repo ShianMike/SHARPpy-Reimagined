@@ -398,7 +398,6 @@ def test_direct_grib_models_are_excluded_but_still_real_grib_models():
 def test_retrieve_dataset_routes_every_point_provider_away_from_grib(
         key, monkeypatch):
     """The model-hour cache must use the same point provider as the CLI."""
-    from types import SimpleNamespace
 
     from sharpmod import eccc_geomet, openmeteo
 
@@ -650,7 +649,6 @@ def test_hrrr_extract_requires_and_records_verified_surface_merge(tmp_path):
         assert float(payload["hght"][0]) == 500.0
         assert float(payload["tmpc"][0]) == pytest.approx(25.0)
         assert float(payload["dwpc"][0]) == pytest.approx(15.0)
-    import json
     metadata = json.loads(output.with_suffix(".json").read_text("utf-8"))
     assert metadata["surface_merged"] is True
     assert metadata["surface_pressure_hpa"] == 900.0
@@ -834,7 +832,6 @@ def test_direct_profile_uses_targeted_wind_stencil_when_vorticity_is_absent(
         assert float(payload["surface_relative_vorticity"]) == pytest.approx(
             2.5e-5
         )
-    import json
     metadata = json.loads(output.with_suffix(".json").read_text("utf-8"))
     assert metadata["backend"] == (
         "direct GRIB point decoder + targeted wind stencil"

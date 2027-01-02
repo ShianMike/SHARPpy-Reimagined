@@ -84,7 +84,7 @@ describe("StationSearch", () => {
     useMapStore.getState().setPanelLayout(2); useMapStore.getState().setActivePanel(1);
     const layers = useMapStore.getState().layers;
     const { user } = await setup();
-    await user.click(screen.getByRole("button", { name: "Radar sites" }));
+    await user.click(screen.getByRole("button", { name: "Radar Sites" }));
     const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search radar sites" });
     await waitFor(() => { expect(input.disabled).toBe(false); });
     expect(document.activeElement).toBe(input);
@@ -107,7 +107,7 @@ describe("StationSearch", () => {
     useMapStore.getState().setRadarScope("site"); useMapStore.getState().setRadarProduct("velocity");
     const { user, input } = await setup();
     await user.type(input, "norman");
-    await user.click(screen.getByRole("button", { name: "Radar sites" }));
+    await user.click(screen.getByRole("button", { name: "Radar Sites" }));
     const radarInput = screen.getByRole<HTMLInputElement>("combobox", { name: "Search radar sites" });
     await waitFor(() => { expect(radarInput.disabled).toBe(false); });
     expect(radarInput.value).toBe("");
@@ -133,7 +133,7 @@ describe("StationSearch", () => {
       { id: "ABRD", name: "Broadmeadows", country: "AU", products: ["reflectivity"], latitude: -37.85, longitude: 144.75 },
     ] }) : original(command, args);
     const { user } = await setup(null, transport);
-    await user.click(screen.getByRole("button", { name: "Radar sites" }));
+    await user.click(screen.getByRole("button", { name: "Radar Sites" }));
     const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search radar sites" });
     await waitFor(() => { expect(input.disabled).toBe(false); });
     await user.type(input, query);
@@ -149,7 +149,7 @@ describe("StationSearch", () => {
   it("disables radar-site search in Model Viewer and clears it when leaving Live Tracking", async () => {
     useAppStore.getState().setActiveWorkspace("map");
     const { user, input } = await setup();
-    const radarSection = screen.getByRole("button", { name: "Radar sites" });
+    const radarSection = screen.getByRole("button", { name: "Radar Sites" });
     expect(radarSection.hasAttribute("disabled")).toBe(true);
     await user.click(radarSection);
     expect(screen.queryByRole("combobox", { name: "Search radar sites" })).toBeNull();

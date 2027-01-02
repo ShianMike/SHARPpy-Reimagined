@@ -116,8 +116,8 @@ function parseMember(value: unknown, path: string, wanted: ReadonlySet<string>):
   if (member.usable !== verdict) {
     throw new ContractError(path, "only a qualifying or nonqualifying member is usable");
   }
-  if ((member.satisfied !== null) !== member.usable) {
-    throw new ContractError(path, "a member reports a verdict exactly when it is usable");
+  if (member.satisfied !== (verdict ? member.state === "qualifying" : null)) {
+    throw new ContractError(at(path, "satisfied"), "the verdict must match the member state");
   }
   if (member.state === "not_loaded" && (member.loaded || member.usable)) {
     throw new ContractError(path, "a member that never loaded reports neither");
@@ -163,7 +163,15 @@ export function parseThresholdEvaluation(value: unknown, path = "evaluation"): T
   ]);
   const definition = parseDefinition(obj.definition, at(path, "definition"));
   const wanted = new Set(definition.conditions.map((condition) => condition.metric));
-  const members = expectArray(obj.members, at(path, "members"), (item, p) => parseMember(item, p, wanted));
+  const requestedMemberCount = expectInteger(obj.requestedMemberCount, at(path, "requestedMemberCount"), { min: 2, max: 32 });
+  const membersPath = at(path, "members");
+  if (!Array.isArray(obj.members) || obj.members.length !== requestedMemberCount) {
+    throw new ContractError(membersPath, "expected one row per requested member");
+  }
+  const members = Array.from(obj.members, (item: unknown, i) => parseMember(item, at(membersPath, i), wanted));
+  if (new Set(members.map((m) => m.member)).size !== requestedMemberCount) {
+    throw new ContractError(membersPath, "members must be unique");
+  }
   const evaluation: ThresholdEvaluation = {
     definition,
     definitionSummary: expectString(obj.definitionSummary, at(path, "definitionSummary"), { minLength: 1, maxLength: 300 }),
@@ -174,7 +182,7 @@ export function parseThresholdEvaluation(value: unknown, path = "evaluation"): T
       }
       return text;
     }),
-    requestedMemberCount: expectInteger(obj.requestedMemberCount, at(path, "requestedMemberCount"), { min: 2, max: 32 }),
+    requestedMemberCount,
     loadedMemberCount: expectInteger(obj.loadedMemberCount, at(path, "loadedMemberCount"), { min: 0, max: 32 }),
     usableMemberCount: expectInteger(obj.usableMemberCount, at(path, "usableMemberCount"), { min: 0, max: 32 }),
     qualifyingMemberCount: expectInteger(obj.qualifyingMemberCount, at(path, "qualifyingMemberCount"), { min: 0, max: 32 }),
@@ -215,9 +223,6 @@ function validateTallies(evaluation: ThresholdEvaluation, path: string): void {
       throw new ContractError(at(path, key), "a reported count disagrees with the member rows");
     }
   }
-  if (evaluation.qualifyingMemberCount + evaluation.nonqualifyingMemberCount !== evaluation.usableMemberCount) {
-    throw new ContractError(path, "the usable members split into qualifying and nonqualifying");
-  }
   if (evaluation.usableMemberCount + evaluation.loadedUnusableMemberCount !== evaluation.loadedMemberCount) {
     throw new ContractError(path, "the loaded members split into usable and unusable");
   }
@@ -234,16 +239,15 @@ function validateTallies(evaluation: ThresholdEvaluation, path: string): void {
   if (!evaluation.reconciles) {
     throw new ContractError(at(path, "reconciles"), "the reported counts must reconcile");
   }
-  if ((evaluation.agreementFraction !== null) !== (evaluation.usableMemberCount > 0)) {
-    throw new ContractError(at(path, "agreementFraction"), "an agreement fraction exists exactly when usable members do");
-  }
-  if (evaluation.agreementFraction !== null && (evaluation.agreementFraction < 0 || evaluation.agreementFraction > 1)) {
-    throw new ContractError(at(path, "agreementFraction"), "an agreement fraction must lie within [0, 1]");
-  }
-  if ((evaluation.requestedCoverage !== null) !== (evaluation.requestedMemberCount > 0)) {
-    throw new ContractError(at(path, "requestedCoverage"), "a coverage exists exactly when members were requested");
-  }
-  if (evaluation.requestedCoverage !== null && (evaluation.requestedCoverage < 0 || evaluation.requestedCoverage > 1)) {
-    throw new ContractError(at(path, "requestedCoverage"), "a coverage must lie within [0, 1]");
+  for (const [key, numerator, denominator] of [
+    ["agreementFraction", tallies.qualifyingMemberCount, tallies.usableMemberCount],
+    ["requestedCoverage", tallies.usableMemberCount, evaluation.requestedMemberCount],
+  ] as const) {
+    const ratio = evaluation[key];
+    if (denominator === 0 && ratio === null) continue;
+    if (ratio === null || denominator === 0 || ratio < 0 || ratio > 1 ||
+        Math.abs(ratio - numerator / denominator) > Number.EPSILON) {
+      throw new ContractError(at(path, key), "the fraction must match the member counts");
+    }
   }
 }

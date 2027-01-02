@@ -3,10 +3,12 @@
 import { notifyManager, useQueries, useQuery, useQueryClient, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useBackendClient } from "../lib/backend/BackendProvider";
 import type { BackendClient } from "../lib/backend/client";
+import { BackendFailure } from "../lib/backend/errors";
 import { requireForecastFrame } from "../lib/contracts/frames";
 import { BASE_QUERY_OPTIONS, mapKeys, QUERY_KEYS } from "../lib/backend/queryOptions";
 import { profileSettings } from "../lib/graphics/profileSettings";
 import { useGraphicsStore } from "../stores/graphicsStore";
+import { useLiveTrackingStore } from "../stores/liveTrackingStore";
 import { useSoundingStore } from "../stores/soundingStore";
 import { releaseTime } from "../features/sounding/soundingTime";
 import { OUTLOOK_KEYS, type AvailabilityReport, type ContourLines, type FieldFrame, type PlaceLabels, type ReportOptions, type SatelliteChannel, type SatelliteFrame, type SpcOutlook, type StormReports } from "../types/map";
@@ -126,6 +128,24 @@ export function useSpcOutlooks(enabled: readonly boolean[], validTime: string | 
   });
 }
 
+/** A scan may answer several minute requests. Share only the PNG, and only if its bytes match. */
+export function satelliteRequest(client: BackendClient, channel: SatelliteChannel, time: string) {
+  return {
+    queryKey: mapKeys.satellite(channel, time),
+    queryFn: async (context?: { client: QueryClient }) => {
+      const frame = await client.getSatelliteFrame(time, channel);
+      const prior = context?.client.getQueriesData<SatelliteFrame>({ queryKey: ["satellite", channel] })
+        .findLast(([, item]) => item?.validTime === frame.validTime && item.satellite === frame.satellite
+          && item.product === frame.product && item.png.size === frame.png.size)?.[1];
+      if (!prior || prior.png === frame.png) return frame;
+      const [a, b] = await Promise.all([prior.png.arrayBuffer(), frame.png.arrayBuffer()]);
+      const previous = new Uint8Array(a), incoming = new Uint8Array(b);
+      for (let i = 0; i < incoming.length; i++) if (incoming[i] !== previous[i]) return frame;
+      return { ...frame, png: prior.png };
+    },
+  };
+}
+
 /** Keep the requested time and actual GOES scan time distinct. */
 export function useSatelliteFrame(
   channel: SatelliteChannel,
@@ -133,12 +153,19 @@ export function useSatelliteFrame(
   enabled: boolean,
 ): UseQueryResult<SatelliteFrame> {
   const client = useBackendClient();
+  const queryClient = useQueryClient();
+  const request = satelliteRequest(client, channel, validTime ?? "");
+  const wanted = enabled && validTime !== null;
+  const playback = useLiveTrackingStore((state) => state.playing && state.selectedTime !== null);
+  // The preloader already attempted this step. Manual retry and the next loop can try again.
+  const failedStep = playback && queryClient.getQueryState(request.queryKey)?.status === "error";
   return useQuery({
     ...BASE_QUERY_OPTIONS,
-    queryKey: mapKeys.satellite(channel, validTime ?? ""),
-    queryFn: () => client.getSatelliteFrame(validTime ?? "", channel),
-    enabled: enabled && validTime !== null,
-    staleTime: OUTLOOK_STALE_MS,
+    ...request,
+    enabled: wanted && !failedStep,
+    meta: { reportUnavailable: wanted && failedStep },
+    // Live updates use a new key each minute. A prepared playback key already has its scan.
+    staleTime: Number.POSITIVE_INFINITY,
     gcTime: Number.POSITIVE_INFINITY,
   });
 }
@@ -203,7 +230,9 @@ export function useStationAvailability(observationTime: string | null, enabled =
     enabled: time !== null,
     staleTime: AVAILABILITY_STALE_MS,
     refetchInterval: AVAILABILITY_STALE_MS,
-    // Opening another station view must not restart a failed shared check.
+    // UWyo already retries inside one deadline. Keep the usual retries for a busy bridge.
+    retry: (count, error) => error instanceof BackendFailure && error.error.code !== "STATION_LIST_UNAVAILABLE"
+      && BASE_QUERY_OPTIONS.retry(count, error),
     retryOnMount: false,
   });
 }

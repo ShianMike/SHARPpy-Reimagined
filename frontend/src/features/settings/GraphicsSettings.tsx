@@ -56,7 +56,7 @@ export function GraphicsSettings(): ReactNode {
         <strong>{option.label}</strong><small>{option.value === "auto" ? "Recommended" : option.hint}</small>
       </Action>)}
     </div>
-    <div className={styles.graphicsDetails}>
+    <div className={styles.graphicsDetails} data-profile={probed && !mapOff ? effective.profile : undefined}>
       <table className={styles.table} aria-label="Profile comparison">
         <thead><tr><th scope="col">Setting</th><th scope="col">Low</th><th scope="col">Balanced</th><th scope="col">High</th></tr></thead>
         <tbody>

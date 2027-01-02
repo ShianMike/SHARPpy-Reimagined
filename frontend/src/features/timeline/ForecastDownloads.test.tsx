@@ -43,6 +43,7 @@ it("shows loading, stopping, completion and cache errors in the inline controls"
     loaded: 0, total: 19, cached: 0, ready: 1, message: "0 of 19 hours saved", started: false,
     failed: false, missing: Array.from({ length: 19 }, (_, hour) => hour), failedHours: [], cacheError: false, disabled: false, hourStates: [] };
   const { rerender } = render(<ForecastDownloads download={download} />);
+  expect(screen.getByRole("progressbar", { name: "Saved Forecast Hours" }).getAttribute("value")).toBe("0");
   await user.click(screen.getByRole("button", { name: "Load Hours" }));
   expect(download.toggle).toHaveBeenCalledOnce();
   rerender(<ForecastDownloads download={{ ...download, running: true, started: true, loaded: 3, cached: 2, disabled: true }} />);
@@ -92,8 +93,10 @@ it("marks cached, downloading and failed hours in the top-bar picker, retries on
     const user = userEvent.setup();
     const trigger = screen.getByRole("button", { name: "Choose forecast hour" });
     await user.click(trigger);
-    const dialog = screen.getByRole("dialog", { name: "Forecast hour" });
+    const dialog = screen.getByRole("dialog", { name: "Forecast Hour" });
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(within(dialog).getByRole("region", { name: "Valid 2026-10-04" }).querySelector("h3")).toBeNull();
+    expect(dialog.querySelector("time")?.dateTime).toBe(run);
     expect(within(dialog).getByRole("button", { name: "Select forecast hour 1" }).getAttribute("data-hour-state")).toBe("cached");
     expect(within(dialog).getByRole("button", { name: "Select forecast hour 2" }).getAttribute("data-hour-state")).toBe("loading");
     const failed = within(dialog).getByRole("button", { name: "Retry forecast hour 3" });
@@ -104,6 +107,7 @@ it("marks cached, downloading and failed hours in the top-bar picker, retries on
     await waitFor(() => { expect(cached.getAttribute("data-hour-state")).toBe("cached"); });
     expect(document.activeElement).toBe(cached);
     expect(cached.getAttribute("aria-pressed")).toBe("true");
+    expect(dialog.querySelector("time")?.dateTime).toBe("2026-10-04T15:00:00Z");
     expect(requests.filter((request) => request?.forecastHour === 3)).toHaveLength(1);
     expect(useForecastStore.getState()).toMatchObject({ forecastHour: 3, playing: false });
     expect(screen.getByRole("slider", { name: "Forecast hour" }).getAttribute("aria-valuetext")).toContain("F003");

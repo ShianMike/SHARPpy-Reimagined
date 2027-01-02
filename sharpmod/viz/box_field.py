@@ -28,7 +28,6 @@ magnitude and must keep the same reading under every chrome theme.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 
 from qtpy.QtCore import QRectF, Qt
 from qtpy.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF

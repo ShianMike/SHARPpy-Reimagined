@@ -75,7 +75,7 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
   const savedAreaHint = hasAreas ? "Click any risk band to edit it." : undefined;
   const selected = polygons.find((polygon) => polygon.id === selectedId);
   const feedbackTitle = mode === "draw" ? `Draw ${selectedRisk}` : mode === "edit" ? `${moving ? "Move" : "Edit"} ${selectedRisk}`
-    : moving ? "Move area" : "Draw forecast";
+    : moving ? "Move area" : "Draw Forecast";
   const status = saving ? "Updating forecast…"
     : mode === "draw" ? vertexCount < 3 ? `Place vertices · ${String(vertexCount)}/3` : `${String(vertexCount)} vertices · Ready to finish`
     : moving ? (mode === "edit" ? "Drag inside the outline to move it." : "Drag a risk band to move it.")
@@ -83,7 +83,7 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
       vertexCount < MAX_FORECAST_VERTICES ? "Click an edge handle to add a vertex." : "Vertex limit reached."}`
     : !open && hiddenSelection ? "Hatch hidden. Open Areas to edit it." : null;
   const feedbackNote = status === null ? null : <p className={styles.note} aria-hidden="true">{status}</p>;
-  const feedbackError = error === null ? null : <p className={styles.error} role="alert">{error}</p>;
+  const feedbackError = error === null ? null : <p className={styles.error} role="alert" data-feedback="danger">{error}</p>;
 
   useLayoutEffect(() => {
     if (!open || transferring || !restoreProductFocus.current) return;
@@ -176,7 +176,7 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
       <header className={cx(styles.heading, styles.pickerHeader)} data-popover-drag>
         <IconAction icon={DotsSixIcon} size="sm" label="Move popup" data-popover-move
           aria-description="Drag the header to move the picker. Use the arrow keys to move or Home to center." />
-        <h2 id={`${id}-title`}>Draw forecast</h2>
+        <h2 id={`${id}-title`}>Draw Forecast</h2>
         <IconAction icon={XIcon} size="sm" label="Close forecast risk" onClick={() => { closePicker(); }} />
       </header>
       <div className={styles.body}>
@@ -219,7 +219,7 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
           {polygons.length > 0 ? <div className={styles.areaManager} id={`${id}-areas`}
             data-motion="disclosure" hidden={!areasOpen} inert={!areasOpen} aria-hidden={!areasOpen || undefined}>
             <section className={styles.areas} aria-labelledby={`${id}-authored`}>
-              <h3 id={`${id}-authored`}>Authored areas</h3>
+              <h3 id={`${id}-authored`}>Authored Areas</h3>
               <ul className={styles.areaList}>
                 {polygons.map((polygon, index) => {
                   const visibility = result?.hiddenHatches.includes(polygon.id) === true ? "Hidden hatch"
@@ -248,7 +248,7 @@ export function ForecastDrawingTools({ feedbackTarget }: { feedbackTarget: HTMLE
               </div>
             </section>
             {result !== undefined && result.generatedContours.length > 0 ? <section className={styles.areas} aria-labelledby={`${id}-generated`}>
-              <h3 id={`${id}-generated`}>Generated contours</h3>
+              <h3 id={`${id}-generated`}>Generated Contours</h3>
               <ul className={styles.areaList}>
                 {result.generatedContours.map((contour, contourIndex) => {
                   const source = polygons.findIndex((polygon) => polygon.id === contour.sourceId);

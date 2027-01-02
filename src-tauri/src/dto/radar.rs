@@ -2,9 +2,11 @@
 //! Read from the bridge in snake_case, written to the webview in camelCase.
 //! Re-exported from `map.rs` beside the other map DTOs.
 
+use crate::dto::stations::check_text_fast;
 use serde::{Deserialize, Serialize};
 
 use crate::dto::checks::check_lat_lon;
+use crate::dto::map::bounds_ok;
 use crate::dto::models::Bounds;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,24 +195,6 @@ impl From<&sharpmod_weather::radar_sites::RadarSite> for RadarSite {
     }
 }
 
-fn text_ok(field: &str, value: &str, low: usize, high: usize) -> Result<(), String> {
-    let bytes = value.len();
-    let ok = if bytes < low {
-        false
-    } else if bytes <= high && value.is_ascii() {
-        true
-    } else if bytes > high.saturating_mul(4) {
-        false
-    } else {
-        (low..=high).contains(&value.chars().count())
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err(format!("{field} must be {low} to {high} characters"))
-    }
-}
-
 /// The public site DTO: the catalogue sites that pass the record rule.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -230,9 +214,9 @@ impl RadarSiteResult {
             palette.validate()?;
         }
         crate::dto::checks::check_radar_legend(self.legend_png_base64.as_ref())?;
-        text_ok("product", &self.product, 1, 40)?;
-        text_ok("siteId", &self.site_id, 1, 16)?;
-        text_ok("label", &self.label, 1, 120)?;
+        check_text_fast("product", &self.product, 1, 40)?;
+        check_text_fast("siteId", &self.site_id, 1, 16)?;
+        check_text_fast("label", &self.label, 1, 120)?;
         if !bounds_ok(&self.bounds) || !self.update_interval_s.is_finite() {
             return Err("bounds or the update interval are out of range".into());
         }
@@ -266,15 +250,10 @@ impl RadarSiteCatalog {
             return Err("too many radar sites".into());
         }
         for site in &self.sites {
-            text_ok("id", &site.id, 1, 16)?;
-            if !(-90.0..=90.0).contains(&site.lat) {
-                return Err("latitude must be within [-90, 90]".into());
-            }
-            if !(-180.0..=180.0).contains(&site.lon) {
-                return Err("longitude must be within [-180, 180]".into());
-            }
+            check_text_fast("id", &site.id, 1, 16)?;
+            check_lat_lon(Some(site.lat), Some(site.lon))?;
             if let Some(name) = &site.name {
-                text_ok("name", name, 1, 120)?;
+                check_text_fast("name", name, 1, 120)?;
             }
             if let Some(country) = &site.country {
                 if country.len() != 2 || !country.bytes().all(|c| c.is_ascii_uppercase()) {
@@ -310,7 +289,7 @@ impl RadarSiteCatalog {
                 }
             }
             if let Some(provider) = &site.provider {
-                text_ok("provider", provider, 1, 40)?;
+                check_text_fast("provider", provider, 1, 40)?;
             }
         }
         Ok(())
@@ -333,13 +312,6 @@ impl RadarSiteCatalog {
                 .collect(),
         }
     }
-}
-
-fn bounds_ok(b: &Bounds) -> bool {
-    check_lat_lon(Some(b.south), Some(b.west)).is_ok()
-        && check_lat_lon(Some(b.north), Some(b.east)).is_ok()
-        && b.west < b.east
-        && b.south < b.north
 }
 
 #[cfg(test)]

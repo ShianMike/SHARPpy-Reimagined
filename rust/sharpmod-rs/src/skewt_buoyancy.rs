@@ -29,6 +29,7 @@
 //! broadcasting errors.
 
 use crate::board_formatting::py_fixed;
+use crate::board_formatting::{builtin_float, masked_constant};
 use numpy::PyReadonlyArray1;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -65,21 +66,6 @@ fn slice_or_vec<'a>(arr: &'a PyReadonlyArray1<'_, f64>) -> Cow<'a, [f64]> {
         Ok(slice) => Cow::Borrowed(slice),
         Err(_) => Cow::Owned(arr.as_array().iter().copied().collect()),
     }
-}
-
-/// Class-name probe for the NumPy masked constant without importing numpy,
-/// matching the `viz_colors` helper.
-fn masked_constant(value: &Bound<'_, PyAny>) -> bool {
-    value
-        .getattr("__class__")
-        .and_then(|class| class.getattr("__name__"))
-        .and_then(|name| name.extract::<String>())
-        .is_ok_and(|name| name == "MaskedConstant")
-}
-
-/// Builtins `float`, imported lazily like the `viz_colors` boundary helper.
-fn builtin_float(py: Python<'_>) -> Option<Bound<'_, PyAny>> {
-    py.import("builtins").ok()?.getattr("float").ok()
 }
 
 fn py_float_with<'py>(
@@ -382,21 +368,9 @@ pub(crate) fn cape_fill_polygons_core(
     x_env: &[f64],
     y: &[f64],
 ) -> Vec<BuoyancyPolygon> {
-    let valid: Vec<bool> = env_on_parcel
-        .iter()
-        .map(|value| value.is_finite())
-        .collect();
-    if env_on_parcel
-        .iter()
-        .filter(|value| value.is_finite())
-        .count()
-        < 2
-    {
-        return Vec::new();
-    }
     let mut polygons: Vec<BuoyancyPolygon> = Vec::new();
     for k in 0..env_on_parcel.len().saturating_sub(1) {
-        if !valid[k] || !valid[k + 1] {
+        if !env_on_parcel[k].is_finite() || !env_on_parcel[k + 1].is_finite() {
             continue;
         }
         let d0 = parcel_tv[k] - env_on_parcel[k];
@@ -1482,17 +1456,7 @@ mod tests {
         let fp: Vec<f64> = samples.iter().map(|pair| pair.1).collect();
         parcel_p
             .iter()
-            .map(|&x| {
-                if xp.is_empty() || x.is_nan() || x < xp[0] || x > xp[xp.len() - 1] {
-                    return f64::NAN;
-                }
-                let j = xp.partition_point(|&sample| sample <= x);
-                if j == xp.len() {
-                    return fp[fp.len() - 1];
-                }
-                let slope = (fp[j] - fp[j - 1]) / (xp[j] - xp[j - 1]);
-                fp[j - 1] + slope * (x - xp[j - 1])
-            })
+            .map(|&x| np_interp(x, &xp, &fp, f64::NAN, f64::NAN))
             .collect()
     }
 
@@ -1504,18 +1468,7 @@ mod tests {
         if target.is_nan() {
             return f64::NAN;
         }
-        if target < xp[0] {
-            return fp[0];
-        }
-        if target > xp[xp.len() - 1] {
-            return fp[fp.len() - 1];
-        }
-        let j = xp.partition_point(|&s| s <= target);
-        if j == xp.len() {
-            return fp[fp.len() - 1];
-        }
-        let slope = (fp[j] - fp[j - 1]) / (xp[j] - xp[j - 1]);
-        fp[j - 1] + slope * (target - xp[j - 1])
+        np_interp(target, &xp, &fp, fp[0], fp[fp.len() - 1])
     }
 
     #[test]

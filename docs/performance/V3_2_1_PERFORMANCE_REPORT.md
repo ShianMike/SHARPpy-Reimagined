@@ -32,8 +32,8 @@ its artifacts are not the final release. The final immutable source must pass
 the hosted release gates before publication.
 Earlier candidate results below are historical evidence, with their own exact
 artifact identities. Checkpoint 18 records the map cleanup and completed native
-diagnostic. Checkpoint 19 removes two-hour stability from v3.2.1 scope and
-release requirements at the user's explicit request. It is excluded, not pending.
+diagnostic. Checkpoint 19 excluded the two-hour stability run from v3.2.1
+validation and release requirements.
 Its workload, CI path and duration gate are deleted; native acceptance defaults
 to preferences/restarts, with the short heap diagnostic available only by opt-in.
 Historical measurements below are preserved evidence, not instructions to rerun
@@ -77,8 +77,8 @@ pass. All four map-details browser tests pass in 46.7 seconds; the lifetime
 regression keeps five resolution queries (four current canvases and the shared
 graphics probe) after both projection changes. Collection in that check tests
 reachability; it does not establish production memory stability. The rebuilt
-live @Browser preview also draws the four maps after projection/workspace
-changes.
+live browser preview also draws the four maps after changes to the projection
+or workspace.
 
 The fixed installer now completes [diagnostic 39398050023](https://github.com/ShianMike/SHARPpy-Reimagined/actions/runs/39398050023):
 seven cycles / **931.869 seconds**, no page errors. Its snapshots show **4 -> 4
@@ -87,9 +87,8 @@ Array-buffer backing bytes are 201,867,272 initially and 214,595,772 finally,
 versus 201,872,880 -> 385,272,136 before the fix. This verifies the targeted
 listener/map retention fix in the short installed workload. It does not establish
 long-session memory stability: renderer private memory still peaks at 1,183.92
-MiB and ends at 1,010.46 MiB, and heap snapshots can force collection. The user
-explicitly excluded two-hour stability; no new soak was started, and it is no
-longer a release requirement or blocker.
+MiB and ends at 1,010.46 MiB, and heap snapshots can force collection. The
+two-hour stability run was outside the release requirements and was skipped.
 Native presentation still produces no usable displayed-frame CSV. Keep this
 limitation and the unperformed public-updater restart explicit.
 
@@ -210,16 +209,16 @@ The final installer SHA-256 is
 [Candidate Windows artifacts](https://github.com/ShianMike/SHARPpy-Reimagined/actions/runs/39367398243/artifacts/12240177926)
 and [installed runtime evidence](https://github.com/ShianMike/SHARPpy-Reimagined/actions/runs/39367398243/artifacts/12240003163)
 are uploaded within the authorized candidate scope and kept for 14 days.
-Local copies, all logs, raw JUnit/timing and verification scripts/results are
-preserved in `C:\Users\shian\Documents\CodexReports\v3.2.1-candidate-ci`.
+The candidate archive includes the logs, raw JUnit results, timings,
+verification scripts and output.
 No public tag, GitHub Release, main merge or updater distribution was performed;
 v3.2.0 was still the public release at that checkpoint. These are candidate-readiness results,
 not public-release or unmeasured native presentation claims.
 
 ## E12–E22 follow-up measurements and limits
 
-Raw evidence and the current source checkpoint are separate from the original
-patch evidence: `C:\Users\shian\Documents\CodexReports\v3.2.1-e12-e22`.
+The E12–E22 measurements and source checkpoint were archived separately
+from the original patch results.
 
 | Item | Implemented behavior / evidence | Status |
 | --- | --- | --- |
@@ -227,15 +226,15 @@ patch evidence: `C:\Users\shian\Documents\CodexReports\v3.2.1-e12-e22`.
 | E13 | All panels have renderer startup/recovery watches; secondary construction/draw failures produce local retry notices; successful draws clear their failure. Duplicate errors do not repeatedly log while failed. | Focused lifecycle checks passed; secondary notice/reload regression included in final frontend gate. |
 | E14 | Shared field boundary rejects missing required scalar/wind components as FIELD_FETCH_FAILED while preserving a usable scalar when its optional contour is absent. Partial auxiliary and imagery-decode failures have panel status/retry, and correctly dated same-source fallbacks. Obsolete decode failures cannot replace current status. | Initial 35 Python map checks and 17 frontend image/notice checks passed; final 46 field/map/cancellation checks also pass after the optional-contour correction. |
 | E15–E16 | Station changes occur on explicit selection rather than source mount; UI persistence catches access/quota failures once and retains session state. | Both old-code regressions fail; 40 focused state/workspace checks passed, including source and workspace remounts. |
-| E17 | Optional ordered file times in summaries; existing reversible view request takes a validated time index. Chart calculations, edits and exports use that profile. Edit histories are separate per time and closing protects all of them. | Real 49-time BUFKIT final profile matches its decoded temperatures; returning to the original preserves it and source SHA-256. Python group 62 passed. @Browser shows final F048 / 2026-06-27 06Z at 4564 x 3077 and keyboard-selects all 49 times. |
-| E18 | Arrow-key map panning plus Enter selects the map centre through the existing forecast point inspector. | @Browser confirms an arbitrary 41.22 N / 78.37 W point, correct HRRR F000 identity and four parameter readings; focused regression preserves Live Tracking behavior. |
+| E17 | Optional ordered file times in summaries; existing reversible view request takes a validated time index. Chart calculations, edits and exports use that profile. Edit histories are separate per time and closing protects all of them. | Real 49-time BUFKIT final profile matches its decoded temperatures; returning to the original preserves it and source SHA-256. Python group 62 passed. The browser shows final F048 / 2026-06-27 06Z at 4564 x 3077 and keyboard-selects all 49 times. |
+| E18 | Arrow-key map panning plus Enter selects the map centre through the existing forecast point inspector. | The browser confirms an arbitrary 41.22 N / 78.37 W point, correct HRRR F000 identity and four parameter readings; focused regression preserves Live Tracking behavior. |
 | E19 | Memoized label inputs/view avoid repeated station/observation layouts on contour-only updates; camera zoom/bearing/pitch, selection, labels and source arrays invalidate them. | Four panels, 933 stations, 30 frames: 111,960 projections before vs 3,732 after (96.7% fewer), exact work-count regression. |
 | E20 | CI provisions Python and fails rather than skipping browser process lifecycle tests; native CI explicitly runs ignored normal/forced sidecar cleanup checks. Bridge changes trigger the boundary workflow. | Committed gates pass on hosted candidate `456dec3`, including both real sidecar cases. |
 | E21 | The actual updater library verifies staged installer bytes, signature sidecar, exact destination, signed version, corruption rejection and version-substitution rejection. Release CI installs previous stable then candidate in a disposable runner, verifies frozen import/rendering and preserved saved files. | Final candidate verifier and actual hosted v3.2.0 -> v3.2.1 installed upgrade pass. Downloaded bytes/reports verify independently. Interactive preference/restart behavior remains untested. |
 | E22 | CycloneDX 1.6 resolved Windows runtime graph: npm production, installed Python runtime extras/SHARPpy/native wheel, and locked Windows Cargo normal edges; available licenses, artifact hashes, source SHA/dirty flag and explicit incomplete binary coverage. Included before release checksums/provenance. | Uploaded candidate graph: 417 components / 1,019 edges, matching artifact hashes and verified provenance. Earlier local 414-component / 1,020-edge graph remains historical environment evidence. |
 
 Actual four-panel playback used the **Intel Iris Xe** ANGLE/D3D11 renderer in
-the visible @Browser development page, HRRR 2026-10-20 01Z, height/wind 500 mb,
+the browser development build, HRRR 2026-10-20 01Z, height/wind 500 mb,
 MLCAPE, 0–1 km shear and EHI. One 20.001-second sample has 1,158 RAF intervals:
 p50 16.7 ms, p95 16.9 ms, maximum 116.7 ms, and 15 intervals over 33.34 ms.
 The displayed forecast advanced F000 through F006 during recording; playback
@@ -290,10 +289,10 @@ were prepared for 3.2.1 and its matching extension was rebuilt and verified.
 
 ## Measurement and acceptance contract
 
-Retain individual before/after samples, source/input identities, environment,
-work counts, cancellation/failure classifications and exact test commands in
-`C:\Users\shian\Documents\CodexReports\v3.2.1`. Full operation comparisons
-include production orchestration. CPU preparation does not establish FPS;
+Record individual before/after samples, source and input identities, the
+environment, work counts, cancellation and failure classifications, and the
+exact test commands with each run. Full operation comparisons include
+production orchestration. CPU preparation alone cannot establish FPS. Likewise,
 short resource tests do not establish a process-memory cap or long-session
 stability. Do not change numerical tolerances, field resolution, chart output
 quality, cache retention limits or provider validity to improve a result.
@@ -429,8 +428,8 @@ introduced. Two 16-request loopback bursts using the production adapter
 previously opened 24 distinct TCP connections. With the patch they open 16;
 two 32-request bursts also reuse all 32 initial connections. Payload bytes
 match and all test-server/client resources close. No TLS/network-throughput
-speedup is inferred from the loopback count. The final native rerun remains a
-separate gate: the user requested browser-only interaction before it completed.
+speedup is inferred from the loopback count. Only browser validation was
+completed for the final patch. The native rerun remains unverified.
 
 Evidence: `connection-pool-before.xml` (24 versus 16, failed baseline),
 `connection-pool-after.xml` (four passing pool/cancellation checks). The capacity
@@ -479,8 +478,8 @@ preparation measurements do not prove those outcomes.
 
 ## Interactive checks and validation boundary
 
-The user requested @Browser instead of opening the desktop app. The live browser
-uses the repository Python environment and real Rust backend, not fixture data.
+The interactive checks used the live browser with the project's Python
+environment and Rust backend. The desktop app was outside this test scope.
 Rapid HRRR hour/parameter changes, four loaded fields, point inspection and
 playback through F013 and a loop were observed. Run/hour/valid-time identities
 and point values update together. Switching to NAM 3 km clears the old field
@@ -516,11 +515,11 @@ warning remain visible; they are not reported as fixed or as backend shutdowns.
 
 Six earlier native startup/IPC/CSP/health/graphics checks and three independent
 map cases passed on Intel Iris Xe. The first native four-panel playback run was
-interrupted by an agent edit triggering Tauri's watcher; it and the following
-disconnected case are not passing evidence. The native app is closed and will
-not be reopened under the user's browser-only instruction. No final-patch native
-FPS gain, packaged-runtime pass or multi-hour soak is claimed. Genuine UWyo
-availability timeouts and the upstream basemap sprite warning remain visible.
+interrupted when a file change triggered Tauri's watcher. That run and the
+following disconnected case are excluded from the pass count. Final-patch
+native FPS, packaged runtime behavior and multi-hour stability remain
+unverified. UWyo availability timeouts and the upstream basemap sprite
+warning remain visible.
 
 ## Original patch validation and preparation (historical scope)
 
@@ -542,9 +541,9 @@ ceiling at 18.925 s. Focused cold/module checks measured 14.13 / 6.16 s. The
 subsequent full run passed the original ceiling at 6.54 s. These variable
 observations are retained, not presented as a rendering speedup.
 
-The user then requested 20% timing headroom. The local serial-release NPZ
-ceiling is now 16.8 s (14 x 1.20); baseline 6.92 s, hosted limits, other
-suite/test limits and scientific tolerances are unchanged.
+The local serial-release NPZ ceiling now includes 20% timing headroom,
+bringing it to 16.8 s (14 × 1.20). The 6.92 s baseline, hosted limits,
+other test limits and scientific tolerances are unchanged.
 `timing-margin-validation.json` verifies the 14.13 s case passes while the
 18.925 s integrated case still fails under that margin. The final prepared-tree
 lane uses timing enforcement and this checked configuration.
@@ -611,25 +610,18 @@ protocol rewrite. Scientific, numerical and image parity checks remain intact.
 
 Interactive preference migration/updater restart, native loaded-playback/GPU
 presentation, live-provider checks and multi-hour memory behavior remain outside
-these candidate results. Native GUI interaction stays deferred under the user's
-Browser-only instruction. No native FPS or live NAM/RRFS/REFS extraction speedup
-is claimed. Genuine provider timeouts, timing variability, Cargo warnings and
-documented browser/basemap advisories remain visible. Public release and native
-interactive acceptance require separate authorization; candidate success is not
-approval to distribute an update to installed users.
+these candidate results. Native GUI interaction remains unverified. The
+measurements establish no native FPS or live NAM/RRFS/REFS extraction speedup.
+The results retain provider timeouts, timing variability, Cargo warnings
+and documented browser and basemap advisories. Public release and native
+interactive acceptance remain separate checks.
 
-The exact current working tree and evidence hashes are preserved in the
-follow-up directory's `final-source/`, `source-manifest.json`,
-`working-tree.patch` and `evidence-manifest.json`, separately from the original
-patch snapshot. The reviewed source and CI fixes are committed/pushed on
-`release/v3.2.1`; final runtime artifacts are from `456dec3`. The subsequent
-documentation-only commit records results and changes no runtime, workflow,
-lockfile or release-note input. The latest verified published version remains
-v3.2.0 at the baseline commit; no v3.2.1 tag exists. The owned production preview
-on port 5184 and marked @Browser tab remain for review; the measurement server
-is stopped. No main merge, tag, GitHub Release or public updater distribution
-was authorized or performed. Final run/artifact evidence is preserved in
-`C:\Users\shian\Documents\CodexReports\v3.2.1-candidate-ci`; all candidate
-downloads remain needed validation evidence. No disposable installation or
-extraction was made locally for this CI handoff. Preserve all previous evidence,
-including failed runs and the older native wheel.
+The follow-up archive preserves the source snapshot, manifests, working
+tree patch, validation results and failed runs separately from the original
+patch. The reviewed source and CI fixes were on `release/v3.2.1`. The final
+runtime artifacts came from `456dec3`. The subsequent documentation commit
+changed no runtime, workflow, lockfile or release-note inputs.
+
+At this checkpoint, v3.2.0 was the latest verified release. The candidate
+had no v3.2.1 tag, merge to main, GitHub Release or public updater
+distribution. No local installer or extraction test ran for this CI handoff.

@@ -191,19 +191,12 @@ pub fn deserialize_literal_opt_json_map<'de, D: Deserializer<'de>>(
     }
 }
 
-fn parse_literal_json_object(decoded: &[u8]) -> Option<serde_json::Map<String, Value>> {
-    match deserialize_literal_json_slice(decoded).ok()? {
-        Value::Object(map) => Some(map),
-        _ => None,
-    }
-}
-
 pub fn read_gzip_json_object_from_bytes(
     compressed: &[u8],
     max_bytes: usize,
 ) -> Option<serde_json::Map<String, Value>> {
     let decoded = decompress_gzip_bounded(compressed, max_bytes).ok()?;
-    parse_literal_json_object(&decoded)
+    deserialize_literal_json_map(&decoded).ok()
 }
 
 pub fn read_live_cache_file(
@@ -224,7 +217,7 @@ pub fn read_live_cache_file(
     }
     let file = File::open(path).ok()?;
     let decoded = decompress_gzip_bounded(file, max_bytes).ok()?;
-    parse_literal_json_object(&decoded)
+    deserialize_literal_json_map(&decoded).ok()
 }
 
 #[derive(Clone, Debug)]

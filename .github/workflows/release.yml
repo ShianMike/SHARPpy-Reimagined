@@ -69,13 +69,15 @@ jobs:
           PUBLISH: ${{ github.event_name == 'push' || inputs.publish_release }}
         run: |
           printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          if [[ -f src-tauri/tauri.linux.release.conf.json && -f packaging/package_linux_desktop.sh ]]; then
+          # The reusable Linux job builds both formats. Older manual candidates can still test Windows.
+          if [[ -f src-tauri/tauri.linux.release.conf.json &&
+                -f packaging/package_linux_desktop.sh && -f packaging/package_linux_appimage.sh ]]; then
             echo "linux_supported=true" >> "$GITHUB_OUTPUT"
           elif [[ "$PUBLISH" == true ]]; then
-            echo "Publication requires Linux packaging support in the release source." >&2
+            echo "Publication requires the Linux configuration and both DEB and AppImage packaging scripts." >&2
             exit 1
           else
-            echo "Skipping the Linux package: this candidate source does not support it."
+            echo "Skipping Linux for this candidate because its source lacks support for both DEB and AppImage packaging."
           fi
 
       - name: Check publication policy
@@ -228,14 +230,20 @@ jobs:
       - name: Install constrained package and build dependencies
         shell: pwsh
         run: |
-          $constraint = (Resolve-Path "constraints/release.txt").Path
-          $env:PIP_CONSTRAINT = $constraint
-          python -m pip install --upgrade --constraint $constraint pip
-          python -m pip install --no-compile --constraint $constraint `
-            ".[render,era5,wrf]"
+          # pip splits paths in these variables on whitespace.
+          $constraint = (Resolve-Path -LiteralPath "constraints/release.txt").Path
+          $env:PIP_CONSTRAINT = ([uri]$constraint).AbsoluteUri
+          $env:PIP_BUILD_CONSTRAINT = $env:PIP_CONSTRAINT
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw "Constrained pip upgrade failed" }
+          python -m pip install --no-compile ".[render,era5,wrf]"
+          if ($LASTEXITCODE -ne 0) { throw "Desktop dependency installation failed" }
           python scripts/install_sharppy_compat.py --sharppy-only
-          python -m pip install --constraint $constraint pyinstaller maturin
+          if ($LASTEXITCODE -ne 0) { throw "SHARPpy compatibility installation failed" }
+          python -m pip install pyinstaller maturin
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller and maturin installation failed" }
           python -m pip check
+          if ($LASTEXITCODE -ne 0) { throw "Installed dependency check failed" }
           Get-ChildItem -LiteralPath "." -Force -Directory |
             Where-Object {
               $_.Name -match '^sharpmod(?:[-_]\d.*)?\.(egg|dist)-info$'
@@ -541,19 +549,44 @@ jobs:
           name: unix-package-linux-x64
           path: release-artifacts
 
-      - name: Checksum the tested assets
+      - name: Validate and checksum the tested assets
+        id: assets
         working-directory: release-artifacts
+        shell: bash
         run: |
           prefix="SHARPpy-Reimagined-$RELEASE_TAG"
           files=("$prefix-windows-x64-setup.exe" "$prefix-windows-x64-setup.exe.sig"
-            "$prefix-windows-x64.zip" "$prefix-linux-x64.deb" latest.json)
-          for file in "${files[@]}"; do test -s "$file"; done
-          sha256sum -- "${files[@]}" > "$prefix-SHA256SUMS.txt"
+            "$prefix-windows-x64.zip" "$prefix-linux-x64.deb" "$prefix-linux-x64.AppImage" latest.json)
+          # Count every entry, including hidden files and any pre-existing checksum manifest.
+          shopt -s dotglob nullglob
+          entries=(*)
+          if (( ${#entries[@]} != ${#files[@]} )); then
+            printf 'Expected %d release inputs, found %d\n' "${#files[@]}" "${#entries[@]}" >&2
+            printf '  %q\n' "${entries[@]}" >&2
+            exit 1
+          fi
+          for file in "${files[@]}"; do
+            if [[ -L "$file" || ! -f "$file" || ! -s "$file" ]]; then
+              printf 'Expected a nonempty regular release file: %s\n' "$file" >&2
+              exit 1
+            fi
+          done
+          manifest="$prefix-SHA256SUMS.txt"
+          sha256sum -- "${files[@]}" > "$manifest"
+          files+=("$manifest")
+          {
+            echo 'paths<<EOF'
+            printf 'release-artifacts/%s\n' "${files[@]}"
+            echo 'EOF'
+            echo 'names<<EOF'
+            printf '%s\n' "${files[@]}" | LC_ALL=C sort
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
 
       - name: Attest tested release artifacts
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-path: release-artifacts/*
+          subject-path: ${{ steps.assets.outputs.paths }}
 
       - name: Check out publication policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -567,15 +600,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ steps.assets.outputs.names }}
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
           node ../release-policy/packaging/release-policy.mjs --tag "$RELEASE_TAG" --releases "$RUNNER_TEMP/releases.json"
           draft_id=$(jq -r --arg tag "$RELEASE_TAG" '.[][] | select(.draft and .tag_name == $tag) | .id' "$RUNNER_TEMP/releases.json")
           if [[ -n "$draft_id" ]]; then
             # The upload action replaces by label as well as by filename.
+            mapfile -t files <<< "$EXPECTED"
             aliases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$draft_id/assets" | jq -r --args '
               .[][] | select(.label as $label | $label != .name and any($ARGS.positional[]; . == $label)) | .name
-            ' -- *)
+            ' -- "${files[@]}")
             if [[ -n "$aliases" ]]; then
               printf 'Draft attachments use a staged filename as a label:\n%s\n' "$aliases" >&2
               exit 1
@@ -602,7 +637,7 @@ jobs:
 
       - name: Upload the verified release as a draft
         id: create-release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ needs.resolve-release.outputs.tag }}
           target_commitish: ${{ needs.resolve-release.outputs.source_sha }}
@@ -611,13 +646,13 @@ jobs:
           generate_release_notes: true
           body: |
             **Windows x64:** Run the setup EXE, or extract the portable ZIP and open SHARPpy-Reimagined.exe from its folder.
-            **Linux x64:** Install the DEB on Ubuntu 24.04. The packages include Python and the scientific backend.
+            **Linux x64:** Install the DEB on Ubuntu 24.04 or run the portable AppImage on a compatible distribution. Make the AppImage executable first with `chmod +x`. Both include Python and the scientific backend.
 
             Compare your download against SHA256SUMS. GitHub provenance is available with `gh attestation verify PATH-TO-ASSET --repo ${{ github.repository }}`.
             The final PySide6/Qt GUI is available in [v2.0.0 Legacy](https://github.com/ShianMike/SHARPpy-Reimagined/releases/tag/v2.0.0).
           overwrite_files: true
           fail_on_unmatched_files: true
-          files: release-artifacts/*
+          files: ${{ steps.assets.outputs.paths }}
 
       - name: Publish the completed draft
         working-directory: release-artifacts
@@ -625,6 +660,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.create-release.outputs.id }}
+          EXPECTED: ${{ steps.assets.outputs.names }}
         run: |
           export LC_ALL=C
           release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
@@ -635,14 +671,13 @@ jobs:
             fi
           }
           require_draft
-          expected=$(printf '%s\n' * | sort)
           assets=$(gh api --paginate "$release/assets" --jq '.[] | [.id, .name] | @tsv')
           prefix="SHARPpy-Reimagined-$RELEASE_TAG"
           current=()
           obsolete_ids=()
           while IFS=$'\t' read -r asset_id name; do
             [[ -n "$asset_id" ]] || continue
-            if grep -Fxq -- "$name" <<< "$expected"; then
+            if grep -Fxq -- "$name" <<< "$EXPECTED"; then
               current+=("$name")
               continue
             fi
@@ -659,12 +694,12 @@ jobs:
                 exit 1 ;;
             esac
           done <<< "$assets"
-          diff -u --label staged --label draft <(printf '%s\n' "$expected") <(printf '%s\n' "${current[@]}" | sort)
+          diff -u --label staged --label draft <(printf '%s\n' "$EXPECTED") <(printf '%s\n' "${current[@]}" | sort)
           for asset_id in "${obsolete_ids[@]}"; do
             require_draft
             gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
           done
           assets=$(gh api --paginate "$release/assets" --jq '.[].name')
-          diff -u --label staged --label draft <(printf '%s\n' "$expected") <(printf '%s\n' "$assets" | sort)
+          diff -u --label staged --label draft <(printf '%s\n' "$EXPECTED") <(printf '%s\n' "$assets" | sort)
           require_draft
           gh api --method PATCH "$release" -F draft=false -F prerelease=false -f make_latest=true >/dev/null

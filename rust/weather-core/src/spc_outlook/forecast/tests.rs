@@ -1035,18 +1035,19 @@ fn validate_ring_sweep_preserves_error_precedence_above_sweep_threshold() {
 
     // Duplicate vertex at index 11 makes edge 10 touch edge 12 at i = 10 (< 11),
     // whereas duplicate at index 0 triggers immediately at i = 0.
-    let mut dup_ring: Vec<[f64; 2]> = (0..20)
+    let base20: Vec<[f64; 2]> = (0..20)
         .map(|k| {
             let angle = (k as f64) * std::f64::consts::TAU / 20.0;
             [-97.0 + 3.0 * angle.cos(), 35.0 + 2.0 * angle.sin()]
         })
         .collect();
-    let mut late_dup = dup_ring.clone();
+    let mut late_dup = base20.clone();
     late_dup[12] = late_dup[11];
     assert_eq!(
         super::geometry::validate_ring(&late_dup),
         Err("a ring must have no self-intersections")
     );
+    let mut dup_ring = base20.clone();
     dup_ring[1] = dup_ring[0];
     assert_eq!(
         super::geometry::validate_ring(&dup_ring),
@@ -1055,13 +1056,6 @@ fn validate_ring_sweep_preserves_error_precedence_above_sweep_threshold() {
 
     // Pure self-intersections with no consecutive duplicates or backtracking execute
     // the sweep-and-prune path above VALIDATE_SWEEP_THRESHOLD (n > 16).
-    let base20: Vec<[f64; 2]> = (0..20)
-        .map(|k| {
-            let angle = (k as f64) * std::f64::consts::TAU / 20.0;
-            [-97.0 + 3.0 * angle.cos(), 35.0 + 2.0 * angle.sin()]
-        })
-        .collect();
-
     // (a) Non-adjacent interior edge crossing via swapped vertices.
     let mut swapped = base20.clone();
     swapped.swap(4, 7);

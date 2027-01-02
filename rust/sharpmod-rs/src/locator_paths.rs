@@ -203,42 +203,32 @@ fn draw_locator_lines(
         let mut points = 0;
         for line in lines.iter() {
             let path = constructor.call0()?;
+            let mut draw_point = |index: usize, point: &Bound<'_, PyAny>| -> PyResult<()> {
+                let (lon, lat) = extract_lon_lat(point)?;
+                let position = prepared.point(lon, lat);
+                if index == 0 {
+                    path.call_method1(move_to_name, position)?;
+                } else {
+                    path.call_method1(line_to_name, position)?;
+                }
+                points += 1;
+                Ok(())
+            };
             if let Ok(tuple_pts) = line.cast_exact::<PyTuple>() {
                 for (index, point) in tuple_pts.iter().enumerate() {
-                    let (lon, lat) = extract_lon_lat(&point)?;
-                    let position = prepared.point(lon, lat);
-                    if index == 0 {
-                        path.call_method1(move_to_name, position)?;
-                    } else {
-                        path.call_method1(line_to_name, position)?;
-                    }
-                    points += 1;
+                    draw_point(index, &point)?;
                 }
             } else if let Ok(list_pts) = line.cast_exact::<pyo3::types::PyList>() {
                 let mut index = 0;
                 while index < list_pts.len() {
                     let point = list_pts.get_item(index)?;
-                    let (lon, lat) = extract_lon_lat(&point)?;
-                    let position = prepared.point(lon, lat);
-                    if index == 0 {
-                        path.call_method1(move_to_name, position)?;
-                    } else {
-                        path.call_method1(line_to_name, position)?;
-                    }
-                    points += 1;
+                    draw_point(index, &point)?;
                     index += 1;
                 }
             } else {
                 for (index, point) in line.try_iter()?.enumerate() {
                     let point = point?;
-                    let (lon, lat) = extract_lon_lat(&point)?;
-                    let position = prepared.point(lon, lat);
-                    if index == 0 {
-                        path.call_method1(move_to_name, position)?;
-                    } else {
-                        path.call_method1(line_to_name, position)?;
-                    }
-                    points += 1;
+                    draw_point(index, &point)?;
                 }
             }
             paths.push(path.unbind());

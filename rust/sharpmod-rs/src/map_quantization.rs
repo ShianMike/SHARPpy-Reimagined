@@ -26,6 +26,53 @@ fn encode_cell(value: f64, low: f64, scale: f64) -> [u8; 2] {
     cell.to_le_bytes()
 }
 
+fn encode_grid<T: Copy + Into<f64> + Sync>(
+    cells: &mut [[u8; 2]],
+    values: &[T],
+    low: f64,
+    scale: f64,
+    constant: bool,
+) {
+    const QUANT_CHUNK: usize = 4096;
+    cells
+        .par_chunks_mut(QUANT_CHUNK)
+        .zip(values.par_chunks(QUANT_CHUNK))
+        .for_each(|(dst_chunk, src_chunk)| {
+            let pairs = dst_chunk.iter_mut().zip(src_chunk);
+            if constant {
+                for (dst, &value) in pairs {
+                    if !value.into().is_finite() {
+                        *dst = [255, 255];
+                    }
+                }
+            } else {
+                for (dst, &value) in pairs {
+                    *dst = encode_cell(value.into(), low, scale);
+                }
+            }
+        });
+}
+
+fn finite_limits<T: numpy::ndarray::NdFloat + Into<f64>>(values: &[T]) -> Option<(f64, f64)> {
+    const LIMIT_CHUNK: usize = 16384;
+
+    values
+        .par_chunks(LIMIT_CHUNK)
+        .filter_map(|chunk| {
+            let mut acc: Option<(T, T)> = None;
+            for &v in chunk {
+                if v.is_finite() {
+                    acc = Some(match acc {
+                        Some((low, high)) => (v.min(low), v.max(high)),
+                        None => (v, v),
+                    });
+                }
+            }
+            acc.map(|(low, high)| (low.into(), high.into()))
+        })
+        .reduce_with(|(low, high), (next_low, next_high)| (next_low.min(low), next_high.max(high)))
+}
+
 pub(crate) fn quantize_view(values: BufferView<'_>, count: usize) -> (Vec<u8>, f64, f64, f64) {
     if count == 0 {
         return (Vec::new(), 1.0, 0.0, 0.0);
@@ -39,44 +86,9 @@ pub(crate) fn quantize_view(values: BufferView<'_>, count: usize) -> (Vec<u8>, f
         };
     }
 
-    const LIMIT_CHUNK: usize = 16384;
-    const QUANT_CHUNK: usize = 4096;
-
     let limits = match values {
-        BufferView::Single(slice) => slice[..count]
-            .par_chunks(LIMIT_CHUNK)
-            .filter_map(|chunk| {
-                let mut acc: Option<(f32, f32)> = None;
-                for &v in chunk {
-                    if v.is_finite() {
-                        acc = Some(match acc {
-                            Some((low, high)) => (v.min(low), v.max(high)),
-                            None => (v, v),
-                        });
-                    }
-                }
-                acc.map(|(low, high)| (f64::from(low), f64::from(high)))
-            })
-            .reduce_with(|(low, high), (next_low, next_high)| {
-                (next_low.min(low), next_high.max(high))
-            }),
-        BufferView::Double(slice) => slice[..count]
-            .par_chunks(LIMIT_CHUNK)
-            .filter_map(|chunk| {
-                let mut acc: Option<(f64, f64)> = None;
-                for &v in chunk {
-                    if v.is_finite() {
-                        acc = Some(match acc {
-                            Some((low, high)) => (v.min(low), v.max(high)),
-                            None => (v, v),
-                        });
-                    }
-                }
-                acc
-            })
-            .reduce_with(|(low, high), (next_low, next_high)| {
-                (next_low.min(low), next_high.max(high))
-            }),
+        BufferView::Single(slice) => finite_limits(&slice[..count]),
+        BufferView::Double(slice) => finite_limits(&slice[..count]),
     };
     let Some((low, high)) = limits else {
         return (vec![255; count * 2], 1.0, 0.0, 0.0);
@@ -88,56 +100,12 @@ pub(crate) fn quantize_view(values: BufferView<'_>, count: usize) -> (Vec<u8>, f
     };
     let mut bytes = vec![0; count * 2];
     let dst_cells = bytes.as_chunks_mut::<2>().0;
-    if high == low {
-        match values {
-            BufferView::Single(slice) => {
-                dst_cells
-                    .par_chunks_mut(QUANT_CHUNK)
-                    .zip(slice[..count].par_chunks(QUANT_CHUNK))
-                    .for_each(|(dst_chunk, src_chunk)| {
-                        for (dst, &v) in dst_chunk.iter_mut().zip(src_chunk) {
-                            if !v.is_finite() {
-                                *dst = [255, 255];
-                            }
-                        }
-                    });
-            }
-            BufferView::Double(slice) => {
-                dst_cells
-                    .par_chunks_mut(QUANT_CHUNK)
-                    .zip(slice[..count].par_chunks(QUANT_CHUNK))
-                    .for_each(|(dst_chunk, src_chunk)| {
-                        for (dst, &v) in dst_chunk.iter_mut().zip(src_chunk) {
-                            if !v.is_finite() {
-                                *dst = [255, 255];
-                            }
-                        }
-                    });
-            }
-        }
-        return (bytes, scale, low, high);
-    }
-
     match values {
         BufferView::Single(slice) => {
-            dst_cells
-                .par_chunks_mut(QUANT_CHUNK)
-                .zip(slice[..count].par_chunks(QUANT_CHUNK))
-                .for_each(|(dst_chunk, src_chunk)| {
-                    for (dst, &v) in dst_chunk.iter_mut().zip(src_chunk) {
-                        *dst = encode_cell(f64::from(v), low, scale);
-                    }
-                });
+            encode_grid(dst_cells, &slice[..count], low, scale, high == low)
         }
         BufferView::Double(slice) => {
-            dst_cells
-                .par_chunks_mut(QUANT_CHUNK)
-                .zip(slice[..count].par_chunks(QUANT_CHUNK))
-                .for_each(|(dst_chunk, src_chunk)| {
-                    for (dst, &v) in dst_chunk.iter_mut().zip(src_chunk) {
-                        *dst = encode_cell(v, low, scale);
-                    }
-                });
+            encode_grid(dst_cells, &slice[..count], low, scale, high == low)
         }
     }
     (bytes, scale, low, high)

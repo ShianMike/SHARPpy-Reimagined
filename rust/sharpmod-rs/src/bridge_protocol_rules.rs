@@ -468,13 +468,9 @@ fn bridge_check_request_params(
 /// The pure half of ``encode_frame``'s size contract: a frame over the cap
 /// fails with Python's message; a passing frame gains its ``\n``
 /// terminator.
-pub(crate) fn encode_frame_check_core(data: &[u8]) -> Result<Vec<u8>, String> {
-    if data.len() > MAX_FRAME_BYTES {
-        return Err(format!(
-            "frame of {} bytes exceeds {}",
-            data.len(),
-            MAX_FRAME_BYTES
-        ));
+fn encode_frame_check_core(data: &[u8], limit: usize) -> Result<Vec<u8>, String> {
+    if data.len() > limit {
+        return Err(format!("frame of {} bytes exceeds {}", data.len(), limit));
     }
     let mut framed = Vec::with_capacity(data.len() + 1);
     framed.extend_from_slice(data);
@@ -482,15 +478,26 @@ pub(crate) fn encode_frame_check_core(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(framed)
 }
 
-/// Append one frame's newline terminator after checking the wire cap.
-///
-/// ``data`` is one serialized frame without its terminator.  It must be at
-/// most 8 MiB; anything longer raises ``ValueError`` with
-/// ``encode_frame``'s message, and a passing frame is returned with its
-/// terminating ``\n``.
+/// Large browser results also need space in the live cache. Requests and
+/// desktop JSON frames stay at 8 MiB. Desktop GOES uses binary SHRF.
 #[pyfunction]
-fn bridge_encode_frame_check<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
-    let framed = encode_frame_check_core(data).map_err(PyValueError::new_err)?;
+fn bridge_response_limit(method: &str) -> usize {
+    match method {
+        "get_weather_alerts" | "alerts.weather" => sharpmod_weather::alerts::MAX_ALERT_BYTES,
+        "get_satellite_frame" | "satellite.goes" => sharpmod_weather::satellite::MAX_RESPONSE_BYTES,
+        _ => MAX_FRAME_BYTES,
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (data, command = None))]
+fn bridge_encode_frame_check<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    command: Option<&str>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let limit = command.map_or(MAX_FRAME_BYTES, bridge_response_limit);
+    let framed = encode_frame_check_core(data, limit).map_err(PyValueError::new_err)?;
     Ok(PyBytes::new(py, &framed))
 }
 
@@ -703,7 +710,7 @@ pub(crate) fn format_iso_utc_core(epoch_seconds: i64) -> Option<String> {
 /// the ``datetime`` year range raise ``ValueError`` (Python callers never
 /// hold one).
 #[pyfunction]
-fn bridge_format_iso_utc(epoch_seconds: i64) -> PyResult<String> {
+pub(crate) fn bridge_format_iso_utc(epoch_seconds: i64) -> PyResult<String> {
     format_iso_utc_core(epoch_seconds)
         .ok_or_else(|| PyValueError::new_err("epoch seconds are outside the supported range"))
 }
@@ -712,6 +719,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(bridge_decode_request_frame, module)?)?;
     module.add_function(wrap_pyfunction!(bridge_check_request_params, module)?)?;
     module.add_function(wrap_pyfunction!(bridge_encode_frame_check, module)?)?;
+    module.add_function(wrap_pyfunction!(bridge_response_limit, module)?)?;
     module.add_function(wrap_pyfunction!(bridge_validate_rfc3339_time, module)?)?;
     module.add_function(wrap_pyfunction!(bridge_format_iso_utc, module)?)?;
     Ok(())
@@ -985,15 +993,20 @@ mod tests {
 
     #[test]
     fn frames_gain_a_terminator_under_the_cap() {
-        assert_eq!(encode_frame_check_core(b"").unwrap(), b"\n".to_vec());
         assert_eq!(
-            encode_frame_check_core(b"data").unwrap(),
+            encode_frame_check_core(b"", MAX_FRAME_BYTES).unwrap(),
+            b"\n".to_vec()
+        );
+        assert_eq!(
+            encode_frame_check_core(b"data", MAX_FRAME_BYTES).unwrap(),
             b"data\n".to_vec()
         );
-        let at_cap = encode_frame_check_core(&vec![b'x'; MAX_FRAME_BYTES]).unwrap();
+        let at_cap =
+            encode_frame_check_core(&vec![b'x'; MAX_FRAME_BYTES], MAX_FRAME_BYTES).unwrap();
         assert_eq!(at_cap.len(), MAX_FRAME_BYTES + 1);
         assert_eq!(at_cap.last(), Some(&b'\n'));
-        let over = encode_frame_check_core(&vec![b'x'; MAX_FRAME_BYTES + 1]).unwrap_err();
+        let over =
+            encode_frame_check_core(&vec![b'x'; MAX_FRAME_BYTES + 1], MAX_FRAME_BYTES).unwrap_err();
         assert_eq!(
             over,
             format!(
@@ -1002,6 +1015,32 @@ mod tests {
                 MAX_FRAME_BYTES
             )
         );
+    }
+
+    #[test]
+    fn satellite_limit_fits_full_resolution_png_and_base64_cache_only_for_goes() {
+        let png = sharpmod_weather::satellite::MAX_IMAGE_BYTES;
+        assert!(png > 4 * sharpmod_weather::satellite::MAX_OUTPUT_PIXELS);
+        let limit = bridge_response_limit("get_satellite_frame");
+        assert_eq!(limit, bridge_response_limit("satellite.goes"));
+        assert!(4 * png.div_ceil(3) + 4096 <= limit);
+        let bytes = vec![0; 9 * 1024 * 1024];
+        assert!(encode_frame_check_core(&bytes, limit).is_ok());
+        assert!(encode_frame_check_core(&bytes, bridge_response_limit("radar.mosaic")).is_err());
+        assert!(encode_frame_check_core(&vec![0; limit + 1], limit).is_err());
+    }
+
+    #[test]
+    fn alert_snapshots_get_the_larger_browser_and_cache_budget() {
+        let bytes = vec![b' '; 13_681_492];
+        let limit = bridge_response_limit("get_weather_alerts");
+        assert_eq!(limit, bridge_response_limit("alerts.weather"));
+        assert!(encode_frame_check_core(&bytes, limit).is_ok());
+        assert!(
+            encode_frame_check_core(&bytes, bridge_response_limit("get_weather_alert_detail"))
+                .is_err()
+        );
+        assert!(encode_frame_check_core(&vec![0; limit + 1], limit).is_err());
     }
 
     // -----------------------------------------------------------------

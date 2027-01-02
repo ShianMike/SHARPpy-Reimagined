@@ -51,10 +51,7 @@ describe("BackendErrorNotice", () => {
 
   it("keeps provider diagnostics in a closed disclosure", async () => {
     const [catalogue] = publicErrors().filter((error) => error.code === "CATALOG_UNAVAILABLE");
-    expect(catalogue).toBeDefined();
-    if (catalogue === undefined) {
-      return;
-    }
+  if (catalogue === undefined) throw new Error("Missing CATALOG_UNAVAILABLE fixture");
     render(<BackendErrorNotice error={catalogue} onRetry={vi.fn()} onRestart={vi.fn()} logFile={null} />);
     const text = screen.getByRole("alert").textContent;
     expect(text).toContain("Stations unavailable");
@@ -64,7 +61,6 @@ describe("BackendErrorNotice", () => {
     expect(details?.open).toBe(false);
     await userEvent.click(screen.getByText("Details", { exact: true }));
     expect(details?.open).toBe(true);
-    expect(errorTitle({ operation: "something_new" })).toBe("Weather request failed");
   });
 
   it.each([undefined, "something_new", "__proto__"])("uses the generic title for unknown operation %s", (operation) => {

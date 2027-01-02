@@ -399,10 +399,7 @@ mod tests {
 
     #[test]
     fn bindings_preserve_contiguous_and_strided_field_and_rgba_views() {
-        use numpy::{
-            ndarray::{Array2, ShapeBuilder},
-            PyArrayMethods,
-        };
+        use numpy::ndarray::{Array2, ShapeBuilder};
 
         let _guard = crate::lock_python_backend_test();
         Python::initialize();

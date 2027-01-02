@@ -9,6 +9,7 @@ use super::{
     StrictBoolSeed, MAX_FEATURES,
 };
 use crate::format_rfc3339_utc;
+use crate::geojson_stream::scalar_fallback;
 use crate::geojson_stream::skip::{
     deserialize_raw_seed, drain_seq, enter_depth, validate_document_str, validate_raw_value,
     ValidatedSkipSeed, ROOT_DEPTH,
@@ -128,35 +129,8 @@ impl<'de> DeserializeSeed<'de> for AlertFeatureSeed<'_, '_> {
                 }
                 Ok(())
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                self.state.collection_invalid = true;
-                Ok(())
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                self.state.collection_invalid = true;
-                Ok(())
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                self.state.collection_invalid = true;
-                Ok(())
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if v.is_finite() {
-                    self.state.collection_invalid = true;
-                    Ok(())
-                } else {
-                    Err(E::custom("number out of range"))
-                }
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                self.state.collection_invalid = true;
-                Ok(())
-            }
+            scalar_fallback!();
             fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                self.state.collection_invalid = true;
-                Ok(())
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
                 self.state.collection_invalid = true;
                 Ok(())
             }
@@ -270,31 +244,7 @@ impl<'de> DeserializeSeed<'de> for AlertCollectionSeed<'_, '_> {
                 drain_seq(&mut seq, child)?;
                 Ok(EnvelopeCheck::NotObjectOrHasError)
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(EnvelopeCheck::NotObjectOrHasError)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(EnvelopeCheck::NotObjectOrHasError)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(EnvelopeCheck::NotObjectOrHasError)
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if v.is_finite() {
-                    Ok(EnvelopeCheck::NotObjectOrHasError)
-                } else {
-                    Err(E::custom("number out of range"))
-                }
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(EnvelopeCheck::NotObjectOrHasError)
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(EnvelopeCheck::NotObjectOrHasError)
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(EnvelopeCheck::NotObjectOrHasError)
-            }
+            scalar_fallback!(EnvelopeCheck::NotObjectOrHasError);
         }
         deserializer.deserialize_any(V(self.0))
     }

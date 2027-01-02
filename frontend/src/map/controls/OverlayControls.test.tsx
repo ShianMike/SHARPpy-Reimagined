@@ -6,7 +6,8 @@ import { useMapStore } from "../../stores/mapStore";
 import { createTransport } from "../../lib/backend/fixtureTransport";
 import { renderWithBackend } from "../../test/backendHarness";
 import { AvailabilityControl } from "./AvailabilityControl";
-import { RadarControls, SatelliteControls } from "./OverlayControls";
+import { SatelliteControls } from "./SatelliteControls";
+import { RadarControls } from "./OverlayControls";
 import { ReportControls } from "./ReportControls";
 
 const initial = useMapStore.getState();
@@ -63,4 +64,31 @@ it("chooses provider settings through custom menus and preserves numeric and aut
   await userEvent.click(availability);
   await userEvent.keyboard("{Home}{Enter}");
   expect(useMapStore.getState().availabilityTime).toBeNull();
+});
+
+it("keeps GOES coverage and compatible bands per panel and can fit the selected area", async () => {
+  const store = useMapStore.getState();
+  useMapStore.setState({ view: "live" });
+  store.setPanelLayout(2);
+  store.setActivePanel(1);
+  const onRegionChange = vi.fn();
+  renderWithBackend(<SatelliteControls onRegionChange={onRegionChange} />, createTransport());
+  const choose = async (label: string, option: string) => {
+    await userEvent.click(screen.getByRole("combobox", { name: label }));
+    await userEvent.click(await screen.findByRole("option", { name: option }));
+  };
+  await choose("Coverage", "Pacific & West Coast");
+  await choose("Channel", "Visible");
+  expect(useMapStore.getState().livePanels[1]?.satelliteChannel).toBe("west:visible");
+  await choose("Coverage", "Alaska");
+  expect(useMapStore.getState().livePanels[1]?.satelliteChannel).toBe("alaska:infrared");
+  expect(screen.getByRole("status").textContent).toMatch(/Switched to Clean IR/);
+  await userEvent.click(screen.getByRole("button", { name: "Fit coverage" }));
+  expect(onRegionChange).toHaveBeenCalledWith([[-180, 48], [-126, 73]]);
+  await userEvent.click(screen.getByRole("combobox", { name: "Channel" }));
+  expect(screen.queryByRole("option", { name: "Visible" })).toBeNull();
+  await userEvent.click(screen.getByRole("option", { name: "Upper water vapor" }));
+  await choose("Coverage", "Caribbean & Gulf");
+  expect(useMapStore.getState().livePanels[1]?.satelliteChannel).toBe("carib:upper");
+  expect(useMapStore.getState().livePanels[0]?.satelliteChannel).toBe("infrared");
 });

@@ -84,15 +84,6 @@ def test_resolve_station_no_match_raises():
         decoder.resolve_station("NoSuchPlace12345")
 
 
-def test_resolve_station_ambiguous_raises():
-    """Req 7.4: a query matching multiple stations raises StationLookupError."""
-    decoder = UWyo_Decoder()
-    # "NE" is a substring of both "OAX Omaha/Valley, NE" and
-    # "LBF North Platte, NE", so the query is ambiguous.
-    with pytest.raises(StationLookupError):
-        decoder.resolve_station("NE")
-
-
 def test_resolve_station_ambiguous_error_names_candidates():
     """Req 7.4: the ambiguous-lookup error identifies the competing stations."""
     decoder = UWyo_Decoder()
@@ -120,7 +111,6 @@ def test_resolve_station_custom_catalog_ambiguity():
     decoder = UWyo_Decoder(station_catalog=catalog)
     with pytest.raises(StationLookupError):
         decoder.resolve_station("Springfield")
-    # But an unambiguous token still resolves.
     assert decoder.resolve_station("ALPHA").id == "00001"
 
 

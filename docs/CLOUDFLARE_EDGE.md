@@ -75,7 +75,7 @@ routing. No paid database, queue, object storage or additional VPS is needed.
 
 ## Local validation
 
-Use the `SHARPpyBuilder` WSL Docker preview with separate data, plus Wrangler
+Run a Docker preview under WSL with separate test data and start Wrangler
 in local mode. The checked-in `wrangler.toml` contains a local origin and a
 dummy KV namespace ID. Use Rust 1.91 or newer, the
 `wasm32-unknown-unknown` target, `worker-build` 0.9.0 and Wrangler 4.158.0.

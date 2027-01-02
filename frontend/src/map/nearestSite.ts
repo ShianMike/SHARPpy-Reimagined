@@ -1,6 +1,17 @@
-// The nearest radar antenna to a point, by great-circle distance — the same
-// pick the legacy controller resolves from the map centre. Distance is
-// geometry, not meteorology, so it lives in the frontend.
+import type { RadarSite } from "../types/map";
+import { DEFAULT_CAMERA_CENTER } from "./runtime/camera";
+
+// The picker, readout, scale and player share one catalogue and camera.
+const closest = new WeakMap<readonly RadarSite[], { lon: number; lat: number; site: string | null }>();
+
+export function nearestCameraSite(sites: readonly RadarSite[], center = DEFAULT_CAMERA_CENTER): string | null {
+  const [lon, lat] = center;
+  const cached = closest.get(sites);
+  if (cached?.lon === lon && cached.lat === lat) return cached.site;
+  const site = nearestRadarSite(sites, lat, lon);
+  closest.set(sites, { lon, lat, site });
+  return site;
+}
 
 /**
  * The id of the catalogue antenna closest to `latitude`/`longitude`, or null
@@ -10,7 +21,7 @@
  * wrong Alaskan radar.
  */
 export function nearestRadarSite(
-  sites: readonly { id: string; latitude: number; longitude: number }[],
+  sites: readonly RadarSite[],
   latitude: number,
   longitude: number,
 ): string | null {

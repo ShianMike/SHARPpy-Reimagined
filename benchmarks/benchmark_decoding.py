@@ -699,15 +699,12 @@ class LegacyAdapter(BaseAdapter):
         second_lon: float,
     ) -> StageSession:
         if stage == "application-cold":
-            def before() -> None:
-                self.activate()
-
             def call() -> Any:
                 return self._decode(lat, lon, "")
 
             return StageSession(
                 call,
-                before_sample=before,
+                before_sample=self.activate,
                 details={
                     "cache_state": "cfgrib index disabled explicitly",
                     "os_file_cache": "not flushed",
@@ -781,16 +778,13 @@ class LegacyAdapter(BaseAdapter):
             )
 
         if stage == "end-to-end":
-            def before() -> None:
-                self.activate()
-
             def call() -> Any:
                 point = self._decode(lat, lon, "")
                 return point, _build_profile(point)
 
             return StageSession(
                 call,
-                before_sample=before,
+                before_sample=self.activate,
                 details={
                     "scope": (
                         "no-index GRIB decode plus Profile construction"

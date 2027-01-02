@@ -73,7 +73,6 @@ def run_with_sw(fn):
         k: sys.modules.get(k)
         for k in ("qtpy", "qtpy.QtCore", "sharpmod.rendering.interactive")
     }
-    mock_qpoint = None
     try:
         qtpy = types.ModuleType("qtpy")
         core = types.ModuleType("qtpy.QtCore")
@@ -82,7 +81,6 @@ def run_with_sw(fn):
                 self._x, self._y = x, y
             def x(self): return self._x
             def y(self): return self._y
-        mock_qpoint = QPoint
         core.QPoint = QPoint
         qtpy.QtCore = core
         sys.modules["qtpy"] = qtpy
@@ -126,7 +124,7 @@ def run_with_sw(fn):
         )
         sw.width = lambda: 1000.0
         sw.height = lambda: 600.0
-        return fn(sw), mock_qpoint
+        return fn(sw), QPoint
     finally:
         for k, v in saved.items():
             if v is None:

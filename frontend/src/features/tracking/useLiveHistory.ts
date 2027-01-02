@@ -2,7 +2,7 @@ import { hashKey, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBackendClient } from "../../lib/backend/BackendProvider";
 import { useRadarSites } from "../../map/mapQueries";
-import { nearestRadarSite } from "../../map/nearestSite";
+import { nearestCameraSite } from "../../map/nearestSite";
 import { FRAME_INTERVAL_MS } from "../../map/usePlayback";
 import { useAppStore } from "../../stores/appStore";
 import { useMapStore } from "../../stores/mapStore";
@@ -24,11 +24,6 @@ export function useLiveHistory() {
   const queryClient = useQueryClient();
   const live = useMapStore((state) => state.view === "live");
   const sites = useRadarSites(live).data?.sites;
-  const site = useMapStore((state) => {
-    if (!live || sites === undefined || sites.length === 0) return null;
-    const [lng, lat] = state.cameraSnapshot?.center ?? [0, 0];
-    return nearestRadarSite(sites, lat, lng);
-  });
   const now = useLiveTrackingStore((state) => state.now);
   const selectedTime = useLiveTrackingStore((state) => state.selectedTime);
   const playing = useLiveTrackingStore((state) => state.playing);
@@ -36,6 +31,12 @@ export function useLiveHistory() {
   const loop = useUiStore((state) => state.loop);
   const panels = useMapStore((state) => state.livePanels);
   const layout = useMapStore((state) => state.panelLayout);
+  const site = useMapStore((state) => {
+    if (!playing || !live || !sites?.length) return null;
+    const automatic = panels.some((panel, index) => index < layout && panel.layers.radar.visible
+      && panel.radarScope === "site" && panel.radarSite === null);
+    return automatic ? nearestCameraSite(sites, state.cameraSnapshot?.center) : null;
+  });
   const [preparing, setPreparing] = useState(false);
   const cycle = useRef<LivePreparation | null>(null);
 

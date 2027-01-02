@@ -1,4 +1,6 @@
 use super::*;
+use hdf5_reader::checksum::jenkins_lookup3;
+use hdf5_reader::superblock::HDF5_MAGIC;
 use hdf5_reader::ByteOrder;
 use std::sync::atomic::AtomicUsize;
 
@@ -548,6 +550,88 @@ fn read_typed_region_bounds_concurrent_decode_buffers_in_band_and_tile_paths() {
     assert_eq!(tile_err.unwrap_err(), "tile boom");
 }
 
+fn with_render_grid(
+    source_side: usize,
+    side: usize,
+    workers: usize,
+    test: impl FnOnce(RenderGrid<'_>),
+) {
+    let (x_axis, y_axis) = goes_axes(source_side, source_side);
+    let bounds = Bounds {
+        west: -78.0,
+        east: -72.0,
+        south: 30.0,
+        north: 40.0,
+    };
+    let geom = goes_projection();
+    let x_lookup = AxisLookup::new(&x_axis, false);
+    let y_lookup = AxisLookup::new(&y_axis, true);
+    let longitude = make_lon(bounds, side, -75.0);
+    test(RenderGrid {
+        width: side,
+        height_px: side,
+        bounds,
+        longitude: &longitude,
+        x_lookup: &x_lookup,
+        y_lookup: &y_lookup,
+        y_off: 0,
+        x_off: 0,
+        sub_ny: source_side,
+        sub_nx: source_side,
+        geom: &geom,
+        workers,
+    });
+}
+
+fn goes_axes(nx: usize, ny: usize) -> (Vec<f64>, Vec<f64>) {
+    let x_axis: Vec<f64> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .collect();
+    let y_axis: Vec<f64> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .collect();
+    (x_axis, y_axis)
+}
+
+fn goes_axis_bytes(nx: usize, ny: usize) -> (Vec<u8>, Vec<u8>) {
+    let x_raw: Vec<u8> = (0..nx)
+        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    let y_raw: Vec<u8> = (0..ny)
+        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    (x_raw, y_raw)
+}
+
+fn goes_projection() -> ProjectionGeom {
+    let semi_major = 6_378_137.0;
+    let semi_minor = 6_356_752.314_14;
+    ProjectionGeom {
+        e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
+        ratio_sq: (semi_minor / semi_major).powi(2),
+        inv_ratio_sq: (semi_major / semi_minor).powi(2),
+        semi_minor,
+        r_sat: semi_major + 35_786_023.0,
+        sweep_y: false,
+    }
+}
+
+fn make_lon(b: Bounds, width: usize, origin: f64) -> Vec<(f64, f64)> {
+    (0..width)
+        .map(|col| {
+            let lon = if width > 1 {
+                b.west + (b.east - b.west) * (col as f64) / ((width - 1) as f64)
+            } else {
+                b.west
+            };
+            let lam = (lon - origin).to_radians();
+            (lam.sin(), lam.cos())
+        })
+        .collect()
+}
+
 #[test]
 fn cropped_render_matches_full_grid_for_modular_longitude_origins() {
     let neg_bounds = Bounds {
@@ -573,12 +657,7 @@ fn cropped_render_matches_full_grid_for_modular_longitude_origins() {
 
     let ny = 300;
     let nx = 300;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let full_cmi: Vec<i16> = (0..(ny * nx))
         .map(|i| ((i * 37 + 13) % 1200) as i16)
         .collect();
@@ -609,19 +688,6 @@ fn cropped_render_matches_full_grid_for_modular_longitude_origins() {
             east: -65.0,
             south: 30.0,
             north: 45.0,
-        };
-        let make_lon = |b: Bounds, width: usize, origin: f64| -> Vec<(f64, f64)> {
-            (0..width)
-                .map(|col| {
-                    let lon = if width > 1 {
-                        b.west + (b.east - b.west) * (col as f64) / ((width - 1) as f64)
-                    } else {
-                        b.west
-                    };
-                    let lam = (lon - origin).to_radians();
-                    (lam.sin(), lam.cos())
-                })
-                .collect()
         };
         let lon_neg75_w2 = make_lon(wide_bounds, 2, -75.0);
         let lon_285_w2 = make_lon(wide_bounds, 2, 285.0);
@@ -948,59 +1014,28 @@ fn full_walk_btree_index_limits_subdivisions_without_hurting_goes_or_direct_inde
     // MAX_FULL_INDEX_WALK_RECORDS and retain parallel band decoding on v1 B-trees
     // even with standard GOES Shuffle+Deflate 2x chunk filter scratch.
     let goes_cmi_scratch = ChunkFilterScratch::BoundedBytes(226 * 226 * 2 * 2);
-    let goes_ir = plan_region_read(
-        RegionPlanSpec {
-            chunks: Some(&[226, 226]),
-            chunk_index: ChunkIndexProfile::full_walk(84),
-            chunk_filter_scratch: goes_cmi_scratch,
-            elem_size: 2,
-            is_full_dataset: true,
-        },
-        0,
-        1500,
-        0,
-        2500,
-        6,
-        ReadBudget::default_goes(),
-    )
-    .unwrap();
-    assert!(matches!(goes_ir, ReadPlan::Bands { bands_count, .. } if bands_count >= 4));
-
-    let goes_vis = plan_region_read(
-        RegionPlanSpec {
-            chunks: Some(&[226, 226]),
-            chunk_index: ChunkIndexProfile::full_walk(322),
-            chunk_filter_scratch: goes_cmi_scratch,
-            elem_size: 2,
-            is_full_dataset: true,
-        },
-        0,
-        3000,
-        0,
-        5000,
-        6,
-        ReadBudget::default_goes(),
-    )
-    .unwrap();
-    assert!(matches!(goes_vis, ReadPlan::Bands { bands_count, .. } if bands_count >= 4));
-
-    let goes_fd_ir = plan_region_read(
-        RegionPlanSpec {
-            chunks: Some(&[226, 226]),
-            chunk_index: ChunkIndexProfile::full_walk(576),
-            chunk_filter_scratch: goes_cmi_scratch,
-            elem_size: 2,
-            is_full_dataset: true,
-        },
-        0,
-        5424,
-        0,
-        5424,
-        6,
-        ReadBudget::default_goes(),
-    )
-    .unwrap();
-    assert!(matches!(goes_fd_ir, ReadPlan::Bands { bands_count, .. } if bands_count >= 4));
+    for (rows, cols, chunks) in [(1500, 2500, 84), (3000, 5000, 322), (5424, 5424, 576)] {
+        let plan = plan_region_read(
+            RegionPlanSpec {
+                chunks: Some(&[226, 226]),
+                chunk_index: ChunkIndexProfile::full_walk(chunks),
+                chunk_filter_scratch: goes_cmi_scratch,
+                elem_size: 2,
+                is_full_dataset: true,
+            },
+            0,
+            rows,
+            0,
+            cols,
+            6,
+            ReadBudget::default_goes(),
+        )
+        .unwrap();
+        assert!(
+            matches!(plan, ReadPlan::Bands { bands_count, .. } if bands_count >= 4),
+            "{rows} x {cols}"
+        );
+    }
 
     // Tile path bounds both total full-index walks and per-worker B-tree index working sets:
     // 1 x 2048 with 1x1 chunks (2,048 chunks) caps total_items to MAX_FULL_INDEX_WALK_RECORDS / 2048 = 8
@@ -1611,73 +1646,28 @@ fn fallible_thread_spawning_drains_budgeted_work_in_band_tile_dqf_and_render_pat
     }
 
     // render_rows also degrades cleanly without panicking when worker threads cannot start.
-    let ny = 64;
-    let nx = 64;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
-    let bounds = Bounds {
-        west: -78.0,
-        east: -72.0,
-        south: 30.0,
-        north: 40.0,
-    };
-    let semi_major = 6_378_137.0;
-    let semi_minor = 6_356_752.314_14;
-    let geom = ProjectionGeom {
-        e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
-        ratio_sq: (semi_minor / semi_major).powi(2),
-        inv_ratio_sq: (semi_major / semi_minor).powi(2),
-        semi_minor,
-        r_sat: semi_major + 35_786_023.0,
-        sweep_y: false,
-    };
-    let x_lookup = AxisLookup::new(&x_axis, false);
-    let y_lookup = AxisLookup::new(&y_axis, true);
-    let longitude: Vec<_> = (0..32)
-        .map(|col| {
-            let lon = bounds.west + (bounds.east - bounds.west) * (col as f64) / 31.0;
-            let lam = (lon - (-75.0)).to_radians();
-            (lam.sin(), lam.cos())
-        })
-        .collect();
-    let grid = RenderGrid {
-        width: 32,
-        height_px: 32,
-        bounds,
-        longitude: &longitude,
-        x_lookup: &x_lookup,
-        y_lookup: &y_lookup,
-        y_off: 0,
-        x_off: 0,
-        sub_ny: ny,
-        sub_nx: nx,
-        geom: &geom,
-        workers: 4,
-    };
-    let mut ref_out = vec![0_u8; 32 * 32 * 2];
-    let ref_valid = render_rows::<2, _>(&mut ref_out, &grid, |cell, dst| {
-        dst[0] = (cell & 0xff) as u8;
-        dst[1] = 255;
-        true
-    })
-    .unwrap();
-    for limit in [0, 1] {
-        let mut out = vec![0_u8; 32 * 32 * 2];
-        let valid = with_test_spawn_limit(limit, || {
-            render_rows::<2, _>(&mut out, &grid, |cell, dst| {
-                dst[0] = (cell & 0xff) as u8;
-                dst[1] = 255;
-                true
-            })
+    with_render_grid(64, 32, 4, |grid| {
+        let mut ref_out = vec![0_u8; 32 * 32 * 2];
+        let ref_valid = render_rows::<2, _>(&mut ref_out, &grid, |cell, dst| {
+            dst[0] = (cell & 0xff) as u8;
+            dst[1] = 255;
+            true
         })
         .unwrap();
-        assert_eq!(valid, ref_valid);
-        assert_eq!(out, ref_out);
-    }
+        for limit in [0, 1] {
+            let mut out = vec![0_u8; 32 * 32 * 2];
+            let valid = with_test_spawn_limit(limit, || {
+                render_rows::<2, _>(&mut out, &grid, |cell, dst| {
+                    dst[0] = (cell & 0xff) as u8;
+                    dst[1] = 255;
+                    true
+                })
+            })
+            .unwrap();
+            assert_eq!(valid, ref_valid);
+            assert_eq!(out, ref_out);
+        }
+    });
 }
 
 #[test]
@@ -1686,150 +1676,104 @@ fn render_rows_releases_queue_lock_before_rendering_chunks() {
     use std::sync::{Condvar, Mutex};
     use std::thread::ThreadId;
 
-    let ny = 64;
-    let nx = 64;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
-    let bounds = Bounds {
-        west: -78.0,
-        east: -72.0,
-        south: 30.0,
-        north: 40.0,
-    };
-    let semi_major = 6_378_137.0;
-    let semi_minor = 6_356_752.314_14;
-    let geom = ProjectionGeom {
-        e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
-        ratio_sq: (semi_minor / semi_major).powi(2),
-        inv_ratio_sq: (semi_major / semi_minor).powi(2),
-        semi_minor,
-        r_sat: semi_major + 35_786_023.0,
-        sweep_y: false,
-    };
-    let x_lookup = AxisLookup::new(&x_axis, false);
-    let y_lookup = AxisLookup::new(&y_axis, true);
-    let longitude: Vec<_> = (0..16)
-        .map(|col| {
-            let lon = bounds.west + (bounds.east - bounds.west) * (col as f64) / 15.0;
-            let lam = (lon - (-75.0)).to_radians();
-            (lam.sin(), lam.cos())
-        })
-        .collect();
-    let grid = RenderGrid {
-        width: 16,
-        height_px: 16,
-        bounds,
-        longitude: &longitude,
-        x_lookup: &x_lookup,
-        y_lookup: &y_lookup,
-        y_off: 0,
-        x_off: 0,
-        sub_ny: ny,
-        sub_nx: nx,
-        geom: &geom,
-        workers: 2,
-    };
-
-    // Each worker registers its ThreadId while inside the callback and removes it before
-    // exiting. All sampled pixels share one test-wide deadline; if the deadline expires,
-    // remaining pixels finish immediately without waiting and the timeout is terminal so
-    // serialized execution can never pass.
-    struct Rendezvous {
-        active: HashSet<ThreadId>,
-        concurrent: bool,
-        timed_out: bool,
-    }
-    let run_rendezvous = |timeout: Duration| -> (usize, bool, bool) {
-        let state = (
-            Mutex::new(Rendezvous {
-                active: HashSet::new(),
-                concurrent: false,
-                timed_out: false,
-            }),
-            Condvar::new(),
-        );
-        let done = AtomicBool::new(false);
-        let deadline = std::time::Instant::now() + timeout;
-        let mut out = vec![0_u8; 16 * 16 * 2];
-        let valid = render_rows::<2, _>(&mut out, &grid, |cell, dst| {
-            if !done.load(Ordering::Acquire) {
-                let (lock, cvar) = &state;
-                let tid = std::thread::current().id();
-                let mut guard = lock.lock().unwrap();
-                if !guard.concurrent && !guard.timed_out {
-                    if std::time::Instant::now() >= deadline {
-                        guard.timed_out = true;
-                        done.store(true, Ordering::Release);
-                        cvar.notify_all();
-                    } else {
-                        guard.active.insert(tid);
-                        if guard.active.len() >= 2 {
-                            guard.concurrent = true;
+    with_render_grid(64, 16, 2, |grid| {
+        // Each worker registers its ThreadId while inside the callback and removes it before
+        // exiting. All sampled pixels share one test-wide deadline; if the deadline expires,
+        // remaining pixels finish immediately without waiting and the timeout is terminal so
+        // serialized execution can never pass.
+        struct Rendezvous {
+            active: HashSet<ThreadId>,
+            concurrent: bool,
+            timed_out: bool,
+        }
+        let run_rendezvous = |timeout: Duration| -> (usize, bool, bool) {
+            let state = (
+                Mutex::new(Rendezvous {
+                    active: HashSet::new(),
+                    concurrent: false,
+                    timed_out: false,
+                }),
+                Condvar::new(),
+            );
+            let done = AtomicBool::new(false);
+            let deadline = std::time::Instant::now() + timeout;
+            let mut out = vec![0_u8; 16 * 16 * 2];
+            let valid = render_rows::<2, _>(&mut out, &grid, |cell, dst| {
+                if !done.load(Ordering::Acquire) {
+                    let (lock, cvar) = &state;
+                    let tid = std::thread::current().id();
+                    let mut guard = lock.lock().unwrap();
+                    if !guard.concurrent && !guard.timed_out {
+                        if std::time::Instant::now() >= deadline {
+                            guard.timed_out = true;
                             done.store(true, Ordering::Release);
                             cvar.notify_all();
                         } else {
-                            while !guard.concurrent && !guard.timed_out {
-                                let Some(remaining) = deadline
-                                    .checked_duration_since(std::time::Instant::now())
-                                    .filter(|d| !d.is_zero())
-                                else {
-                                    guard.timed_out = true;
-                                    done.store(true, Ordering::Release);
-                                    cvar.notify_all();
-                                    break;
-                                };
-                                let (next_guard, wait_res) =
-                                    cvar.wait_timeout(guard, remaining).unwrap();
-                                guard = next_guard;
-                                if guard.concurrent {
-                                    break;
-                                }
-                                if wait_res.timed_out() {
-                                    guard.timed_out = true;
-                                    done.store(true, Ordering::Release);
-                                    cvar.notify_all();
-                                    break;
+                            guard.active.insert(tid);
+                            if guard.active.len() >= 2 {
+                                guard.concurrent = true;
+                                done.store(true, Ordering::Release);
+                                cvar.notify_all();
+                            } else {
+                                while !guard.concurrent && !guard.timed_out {
+                                    let Some(remaining) = deadline
+                                        .checked_duration_since(std::time::Instant::now())
+                                        .filter(|d| !d.is_zero())
+                                    else {
+                                        guard.timed_out = true;
+                                        done.store(true, Ordering::Release);
+                                        cvar.notify_all();
+                                        break;
+                                    };
+                                    let (next_guard, wait_res) =
+                                        cvar.wait_timeout(guard, remaining).unwrap();
+                                    guard = next_guard;
+                                    if guard.concurrent {
+                                        break;
+                                    }
+                                    if wait_res.timed_out() {
+                                        guard.timed_out = true;
+                                        done.store(true, Ordering::Release);
+                                        cvar.notify_all();
+                                        break;
+                                    }
                                 }
                             }
+                            guard.active.remove(&tid);
                         }
-                        guard.active.remove(&tid);
                     }
                 }
-            }
-            dst[0] = (cell & 0xff) as u8;
-            dst[1] = 255;
-            true
-        })
-        .unwrap();
-        let final_state = state.0.lock().unwrap();
-        assert!(final_state.active.is_empty());
-        (valid, final_state.concurrent, final_state.timed_out)
-    };
+                dst[0] = (cell & 0xff) as u8;
+                dst[1] = 255;
+                true
+            })
+            .unwrap();
+            let final_state = state.0.lock().unwrap();
+            assert!(final_state.active.is_empty());
+            (valid, final_state.concurrent, final_state.timed_out)
+        };
 
-    let (valid, concurrent, timed_out) = run_rendezvous(Duration::from_secs(2));
-    assert!(valid > 0);
-    assert!(
-        concurrent && !timed_out,
-        "render_rows could not establish concurrent chunk overlap before deadline \
+        let (valid, concurrent, timed_out) = run_rendezvous(Duration::from_secs(2));
+        assert!(valid > 0);
+        assert!(
+            concurrent && !timed_out,
+            "render_rows could not establish concurrent chunk overlap before deadline \
          (concurrent={concurrent}, timed_out={timed_out})"
-    );
+        );
 
-    // When extra workers cannot start, the single test-wide deadline must expire once
-    // and let all remaining pixels complete immediately without reporting overlap.
-    let started = std::time::Instant::now();
-    let (serial_valid, serial_concurrent, serial_timed_out) =
-        with_test_spawn_limit(0, || run_rendezvous(Duration::from_millis(50)));
-    assert!(serial_valid > 0);
-    assert!(!serial_concurrent);
-    assert!(serial_timed_out);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "single test-wide deadline must not wait once per sampled pixel"
-    );
+        // When extra workers cannot start, the single test-wide deadline must expire once
+        // and let all remaining pixels complete immediately without reporting overlap.
+        let started = std::time::Instant::now();
+        let (serial_valid, serial_concurrent, serial_timed_out) =
+            with_test_spawn_limit(0, || run_rendezvous(Duration::from_millis(50)));
+        assert!(serial_valid > 0);
+        assert!(!serial_concurrent);
+        assert!(serial_timed_out);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "single test-wide deadline must not wait once per sampled pixel"
+        );
+    });
 }
 
 #[test]
@@ -1964,17 +1908,11 @@ fn concurrent_tile_spawn_failure_stays_within_budget_without_whole_window_fallba
         plan_cmi_dqf_reads(cmi_big, Some(dqf_contig), 0, 1024, 0, 2048, 4, budget_32m).unwrap();
     match &big_sched {
         PairReadSchedule::Concurrent {
-            cmi: ReadPlan::Tiles { active_workers, .. },
-            dqf: ReadPlan::Serial { .. },
+            cmi: cmi @ ReadPlan::Tiles { active_workers, .. },
+            dqf: dqf @ ReadPlan::Serial { .. },
         } => {
             assert!(*active_workers >= 2);
-            assert!(
-                match &big_sched {
-                    PairReadSchedule::Concurrent { cmi, dqf } =>
-                        cmi.peak_bytes() + dqf.peak_bytes(),
-                    _ => unreachable!(),
-                } <= 32 * 1024 * 1024
-            );
+            assert!(cmi.peak_bytes() + dqf.peak_bytes() <= 32 * 1024 * 1024);
         }
         other => panic!("expected concurrent Tiles + Serial schedule, got {other:?}"),
     }
@@ -2267,147 +2205,89 @@ fn serial_fallback_enforces_peak_memory_via_raw_full_streaming_and_rejection() {
         .collect();
     let dqf_i8: Vec<i8> = dqf_u8.iter().map(|&b| b as i8).collect();
 
-    for order in [ByteOrder::BigEndian, ByteOrder::LittleEndian] {
-        let raw_i16: Vec<u8> = vals_i16
-            .iter()
-            .flat_map(|&v| match order {
-                ByteOrder::BigEndian => v.to_be_bytes(),
-                ByteOrder::LittleEndian => v.to_le_bytes(),
-            })
-            .collect();
-        for (unsigned_attr, kind, visible, scale, offset) in [
-            (false, SampleKind::I16(order), false, 0.125, 195.0),
-            (true, SampleKind::U16(order), true, 0.0005, 0.0),
-        ] {
-            let typed = GridSamples {
-                data: TypedData::I16(vals_i16.clone()),
-                unsigned_attr,
-                fill: Some(32767.0),
-                scale,
-                offset,
-            };
-            let raw = GridSamples {
-                data: TypedData::Raw {
-                    bytes: raw_i16.clone(),
-                    kind,
-                },
-                unsigned_attr: false,
-                fill: Some(32767.0),
-                scale,
-                offset,
-            };
-            for i in 0..(ny * nx) {
-                let a = typed.value(i);
-                let b = raw.value(i);
-                assert_eq!(a.to_bits(), b.to_bits());
-            }
-            assert_eq!(
-                typed.build_visible_lut(100_000),
-                raw.build_visible_lut(100_000)
-            );
-            assert_eq!(
-                typed.build_infrared_lut(100_000),
-                raw.build_infrared_lut(100_000)
-            );
-
-            let dqf_typed = GridSamples {
-                data: TypedData::I8(dqf_i8.clone()),
-                unsigned_attr: false,
-                fill: Some(-1.0),
-                scale: 1.0,
-                offset: 0.0,
-            };
-            let dqf_raw = GridSamples {
-                data: TypedData::Raw {
-                    bytes: dqf_u8.clone(),
-                    kind: SampleKind::I8,
-                },
-                unsigned_attr: false,
-                fill: Some(-1.0),
-                scale: 1.0,
-                offset: 0.0,
-            };
-            assert_eq!(
-                dqf_typed.build_dqf_ok_byte_lut(),
-                dqf_raw.build_dqf_ok_byte_lut()
-            );
-            let chk_typed = DqfCheck::from_opt(Some(&dqf_typed));
-            let chk_raw = DqfCheck::from_opt(Some(&dqf_raw));
-            for i in 0..(ny * nx) {
-                assert_eq!(chk_typed.is_ok(i), chk_raw.is_ok(i));
-            }
-
-            // Render via LUT path (total_pixels >= 65_536) and compare pixels bit-for-bit.
-            let x_axis: Vec<f64> = (0..nx)
-                .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-                .collect();
-            let y_axis: Vec<f64> = (0..ny)
-                .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-                .collect();
-            let bounds = Bounds {
-                west: -78.0,
-                east: -72.0,
-                south: 30.0,
-                north: 40.0,
-            };
-            let semi_major = 6_378_137.0;
-            let semi_minor = 6_356_752.314_14;
-            let geom = ProjectionGeom {
-                e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
-                ratio_sq: (semi_minor / semi_major).powi(2),
-                inv_ratio_sq: (semi_major / semi_minor).powi(2),
-                semi_minor,
-                r_sat: semi_major + 35_786_023.0,
-                sweep_y: false,
-            };
-            let x_lookup = AxisLookup::new(&x_axis, false);
-            let y_lookup = AxisLookup::new(&y_axis, true);
-            let width = 256;
-            let height_px = 256;
-            let longitude: Vec<_> = (0..width)
-                .map(|col| {
-                    let lon = bounds.west
-                        + (bounds.east - bounds.west) * (col as f64) / ((width - 1) as f64);
-                    let lam = (lon - (-75.0)).to_radians();
-                    (lam.sin(), lam.cos())
+    with_render_grid(nx, 256, 2, |grid| {
+        let pixels = grid.width * grid.height_px;
+        for order in [ByteOrder::BigEndian, ByteOrder::LittleEndian] {
+            let raw_i16: Vec<u8> = vals_i16
+                .iter()
+                .flat_map(|&v| match order {
+                    ByteOrder::BigEndian => v.to_be_bytes(),
+                    ByteOrder::LittleEndian => v.to_le_bytes(),
                 })
                 .collect();
-            let grid = RenderGrid {
-                width,
-                height_px,
-                bounds,
-                longitude: &longitude,
-                x_lookup: &x_lookup,
-                y_lookup: &y_lookup,
-                y_off: 0,
-                x_off: 0,
-                sub_ny: ny,
-                sub_nx: nx,
-                geom: &geom,
-                workers: 2,
-            };
-            let want = render_samples_window(
-                &typed,
-                Some(&dqf_typed),
-                None,
-                &grid,
-                visible,
-                width * height_px,
-            )
-            .unwrap();
-            let got = render_samples_window(
-                &raw,
-                Some(&dqf_raw),
-                None,
-                &grid,
-                visible,
-                width * height_px,
-            )
-            .unwrap();
-            assert_eq!(got.2, want.2);
-            assert_eq!(got.0, want.0);
+            for (unsigned_attr, kind, visible, scale, offset) in [
+                (false, SampleKind::I16(order), false, 0.125, 195.0),
+                (true, SampleKind::U16(order), true, 0.0005, 0.0),
+            ] {
+                let typed = GridSamples {
+                    data: TypedData::I16(vals_i16.clone()),
+                    unsigned_attr,
+                    fill: Some(32767.0),
+                    scale,
+                    offset,
+                };
+                let raw = GridSamples {
+                    data: TypedData::Raw {
+                        bytes: raw_i16.clone(),
+                        kind,
+                    },
+                    unsigned_attr: false,
+                    fill: Some(32767.0),
+                    scale,
+                    offset,
+                };
+                for i in 0..(ny * nx) {
+                    let a = typed.value(i);
+                    let b = raw.value(i);
+                    assert_eq!(a.to_bits(), b.to_bits());
+                }
+                assert_eq!(
+                    typed.build_visible_lut(100_000),
+                    raw.build_visible_lut(100_000)
+                );
+                assert_eq!(
+                    typed.build_infrared_lut(100_000),
+                    raw.build_infrared_lut(100_000)
+                );
+
+                let dqf_typed = GridSamples {
+                    data: TypedData::I8(dqf_i8.clone()),
+                    unsigned_attr: false,
+                    fill: Some(-1.0),
+                    scale: 1.0,
+                    offset: 0.0,
+                };
+                let dqf_raw = GridSamples {
+                    data: TypedData::Raw {
+                        bytes: dqf_u8.clone(),
+                        kind: SampleKind::I8,
+                    },
+                    unsigned_attr: false,
+                    fill: Some(-1.0),
+                    scale: 1.0,
+                    offset: 0.0,
+                };
+                assert_eq!(
+                    dqf_typed.build_dqf_ok_byte_lut(),
+                    dqf_raw.build_dqf_ok_byte_lut()
+                );
+                let chk_typed = DqfCheck::from_opt(Some(&dqf_typed));
+                let chk_raw = DqfCheck::from_opt(Some(&dqf_raw));
+                for i in 0..(ny * nx) {
+                    assert_eq!(chk_typed.is_ok(i), chk_raw.is_ok(i));
+                }
+
+                // Render via LUT path (total_pixels >= 65_536) and compare pixels bit-for-bit.
+                let want =
+                    render_samples_window(&typed, Some(&dqf_typed), None, &grid, visible, pixels)
+                        .unwrap();
+                let got = render_samples_window(&raw, Some(&dqf_raw), None, &grid, visible, pixels)
+                    .unwrap();
+                assert_eq!(got.2, want.2);
+                assert_eq!(got.0, want.0);
+            }
         }
-    }
+    });
 
     // Also verify U8 DQF fast path and BigEndian F32/F64 through TypedData::Raw.
     let dqf_u8_raw = GridSamples {
@@ -3076,12 +2956,7 @@ fn crop_plan_refusal_retries_full_window_and_preserves_full_grid_dqf_mask() {
     //    full-grid CMI + full-grid DQF bit-for-bit and excludes every flagged pixel.
     let ny = 128;
     let nx = 128;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let full_cmi: Vec<i16> = (0..(ny * nx))
         .map(|i| ((i * 41 + 7) % 1000) as i16)
         .collect();
@@ -3094,28 +2969,12 @@ fn crop_plan_refusal_retries_full_window_and_preserves_full_grid_dqf_mask() {
         south: 30.0,
         north: 40.0,
     };
-    let semi_major = 6_378_137.0;
-    let semi_minor = 6_356_752.314_14;
-    let geom = ProjectionGeom {
-        e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
-        ratio_sq: (semi_minor / semi_major).powi(2),
-        inv_ratio_sq: (semi_major / semi_minor).powi(2),
-        semi_minor,
-        r_sat: semi_major + 35_786_023.0,
-        sweep_y: false,
-    };
+    let geom = goes_projection();
     let x_lookup = AxisLookup::new(&x_axis, false);
     let y_lookup = AxisLookup::new(&y_axis, true);
     let width = 48;
     let height_px = 48;
-    let longitude: Vec<_> = (0..width)
-        .map(|col| {
-            let lon =
-                bounds.west + (bounds.east - bounds.west) * (col as f64) / ((width - 1) as f64);
-            let lam = (lon - (-75.0)).to_radians();
-            (lam.sin(), lam.cos())
-        })
-        .collect();
+    let longitude = make_lon(bounds, width, -75.0);
     let (y0, y1, x0, x1) = (10, 118, 12, 116);
     let sub_ny = y1 - y0;
     let sub_nx = x1 - x0;
@@ -3204,6 +3063,174 @@ fn crop_plan_refusal_retries_full_window_and_preserves_full_grid_dqf_mask() {
     assert_eq!(got.0, want.0);
 }
 
+fn push_blob(buf: &mut Vec<u8>, bytes: &[u8]) -> u64 {
+    buf.resize((buf.len() + 7) & !7, 0);
+    let addr = buf.len() as u64;
+    buf.extend_from_slice(bytes);
+    addr
+}
+
+fn finish_goes_hdf5(mut file: Vec<u8>, root_addr: u64) -> Vec<u8> {
+    let total_len = file.len() as u64;
+    let mut sb = Vec::with_capacity(48);
+    sb.extend_from_slice(&HDF5_MAGIC);
+    sb.extend_from_slice(&[2, 8, 8, 0]);
+    sb.extend_from_slice(&0_u64.to_le_bytes());
+    sb.extend_from_slice(&u64::MAX.to_le_bytes());
+    sb.extend_from_slice(&total_len.to_le_bytes());
+    sb.extend_from_slice(&root_addr.to_le_bytes());
+    let sb_csum = jenkins_lookup3(&sb);
+    sb.extend_from_slice(&sb_csum.to_le_bytes());
+    file[..48].copy_from_slice(&sb);
+    file
+}
+
+fn pad8(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    out.resize((bytes.len() + 7) & !7, 0);
+    out
+}
+
+fn ohdr_msg(msg_type: u8, payload: &[u8]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(4 + payload.len());
+    m.push(msg_type);
+    m.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+    m.push(0);
+    m.extend_from_slice(payload);
+    m
+}
+
+fn build_ohdr(msgs: &[Vec<u8>]) -> Vec<u8> {
+    let body_len: usize = msgs.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(10 + body_len + 4);
+    out.extend_from_slice(b"OHDR");
+    out.push(2);
+    out.push(0x02);
+    out.extend_from_slice(&(body_len as u32).to_le_bytes());
+    for m in msgs {
+        out.extend_from_slice(m);
+    }
+    let csum = jenkins_lookup3(&out);
+    out.extend_from_slice(&csum.to_le_bytes());
+    out
+}
+
+fn ds_bytes(dims: &[u64]) -> Vec<u8> {
+    let mut b = vec![1, dims.len() as u8, 0, 0, 0, 0, 0, 0];
+    for &d in dims {
+        b.extend_from_slice(&d.to_le_bytes());
+    }
+    b
+}
+
+fn dt_f64() -> Vec<u8> {
+    let mut b = Vec::with_capacity(20);
+    b.extend_from_slice(&(1_u32 | (1 << 4) | (0x20 << 8)).to_le_bytes());
+    b.extend_from_slice(&8_u32.to_le_bytes());
+    b.extend_from_slice(&0_u16.to_le_bytes());
+    b.extend_from_slice(&64_u16.to_le_bytes());
+    b.extend_from_slice(&[52, 11, 0, 52]);
+    b.extend_from_slice(&1023_u32.to_le_bytes());
+    b
+}
+
+fn dt_int(size: u8, signed: bool) -> Vec<u8> {
+    let mut b = Vec::with_capacity(12);
+    let flags = if signed { 0x08_u32 } else { 0 };
+    b.extend_from_slice(&((1 << 4) | (flags << 8)).to_le_bytes());
+    b.extend_from_slice(&u32::from(size).to_le_bytes());
+    b.extend_from_slice(&0_u16.to_le_bytes());
+    b.extend_from_slice(&(u16::from(size) * 8).to_le_bytes());
+    b
+}
+
+fn dt_str(len: usize) -> Vec<u8> {
+    let mut b = Vec::with_capacity(8);
+    b.extend_from_slice(&(3_u32 | (1 << 4)).to_le_bytes());
+    b.extend_from_slice(&(len as u32).to_le_bytes());
+    b
+}
+
+fn attr_msg(name: &str, dt: &[u8], raw_val: &[u8]) -> Vec<u8> {
+    let ds = ds_bytes(&[]);
+    let name = format!("{name}\0");
+    let mut p = Vec::new();
+    p.push(1);
+    p.push(0);
+    p.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    p.extend_from_slice(&(dt.len() as u16).to_le_bytes());
+    p.extend_from_slice(&(ds.len() as u16).to_le_bytes());
+    p.extend_from_slice(&pad8(name.as_bytes()));
+    p.extend_from_slice(&pad8(dt));
+    p.extend_from_slice(&pad8(&ds));
+    p.extend_from_slice(raw_val);
+    ohdr_msg(0x0C, &p)
+}
+
+fn link_msg(name: &str, addr: u64) -> Vec<u8> {
+    let mut p = Vec::with_capacity(3 + name.len() + 8);
+    p.push(1);
+    p.push(0);
+    p.push(name.len() as u8);
+    p.extend_from_slice(name.as_bytes());
+    p.extend_from_slice(&addr.to_le_bytes());
+    ohdr_msg(0x06, &p)
+}
+
+fn layout_contig(addr: u64, size: usize) -> Vec<u8> {
+    let mut p = vec![4, 1];
+    p.extend_from_slice(&addr.to_le_bytes());
+    p.extend_from_slice(&(size as u64).to_le_bytes());
+    ohdr_msg(0x08, &p)
+}
+
+fn layout_implicit_2d(cy: u32, cx: u32, addr: u64) -> Vec<u8> {
+    let mut p = vec![4, 2, 0, 2, 4];
+    p.extend_from_slice(&cy.to_le_bytes());
+    p.extend_from_slice(&cx.to_le_bytes());
+    p.push(2);
+    p.extend_from_slice(&addr.to_le_bytes());
+    ohdr_msg(0x08, &p)
+}
+
+#[test]
+fn attribute_name_includes_nul_before_alignment_padding() {
+    let msg = attr_msg("sweep_angle_axis", &dt_str(1), b"x");
+    let payload = &msg[4..];
+    assert_eq!(u16::from_le_bytes([payload[2], payload[3]]), 17);
+    assert_eq!(&payload[8..25], b"sweep_angle_axis\0");
+    assert_eq!(&payload[32..40], dt_str(1));
+}
+
+fn encode_goes_samples<T: Copy, const N: usize>(
+    values: &[T],
+    (ny, nx): (usize, usize),
+    chunk_dims: Option<(u32, u32)>,
+    fill: T,
+    encode: fn(T) -> [u8; N],
+) -> Vec<u8> {
+    let Some((cy, cx)) = chunk_dims else {
+        return values.iter().copied().flat_map(encode).collect();
+    };
+    let (cy, cx) = (cy as usize, cx as usize);
+    let mut out = Vec::with_capacity(ny.div_ceil(cy) * nx.div_ceil(cx) * cy * cx * N);
+    for row in (0..ny).step_by(cy) {
+        for col in (0..nx).step_by(cx) {
+            for r in row..row + cy {
+                for c in col..col + cx {
+                    let value = if r < ny && c < nx {
+                        values[r * nx + c]
+                    } else {
+                        fill
+                    };
+                    out.extend_from_slice(&encode(value));
+                }
+            }
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_test_goes_hdf5(
     x_axis: &[f64],
@@ -3214,9 +3241,6 @@ fn build_test_goes_hdf5(
     lon_origin: f64,
     sweep: &str,
 ) -> Vec<u8> {
-    use hdf5_reader::checksum::jenkins_lookup3;
-    use hdf5_reader::superblock::HDF5_MAGIC;
-
     let nx = x_axis.len();
     let ny = y_axis.len();
     assert_eq!(cmi.len(), ny * nx);
@@ -3224,110 +3248,7 @@ fn build_test_goes_hdf5(
         assert_eq!(d.len(), ny * nx);
     }
 
-    let pad8 = |bytes: &[u8]| -> Vec<u8> {
-        let mut out = bytes.to_vec();
-        out.resize((bytes.len() + 7) & !7, 0);
-        out
-    };
-    let ohdr_msg = |msg_type: u8, payload: &[u8]| -> Vec<u8> {
-        let mut m = Vec::with_capacity(4 + payload.len());
-        m.push(msg_type);
-        m.extend_from_slice(&(payload.len() as u16).to_le_bytes());
-        m.push(0);
-        m.extend_from_slice(payload);
-        m
-    };
-    let build_ohdr = |msgs: &[Vec<u8>]| -> Vec<u8> {
-        let body_len: usize = msgs.iter().map(Vec::len).sum();
-        let mut out = Vec::with_capacity(10 + body_len + 4);
-        out.extend_from_slice(b"OHDR");
-        out.push(2);
-        out.push(0x02);
-        out.extend_from_slice(&(body_len as u32).to_le_bytes());
-        for m in msgs {
-            out.extend_from_slice(m);
-        }
-        let csum = jenkins_lookup3(&out);
-        out.extend_from_slice(&csum.to_le_bytes());
-        out
-    };
-    let ds_bytes = |dims: &[u64]| -> Vec<u8> {
-        let mut b = vec![1, dims.len() as u8, 0, 0, 0, 0, 0, 0];
-        for &d in dims {
-            b.extend_from_slice(&d.to_le_bytes());
-        }
-        b
-    };
-    let dt_f64 = || -> Vec<u8> {
-        let mut b = Vec::with_capacity(20);
-        b.extend_from_slice(&(1_u32 | (1 << 4) | (0x20 << 8)).to_le_bytes());
-        b.extend_from_slice(&8_u32.to_le_bytes());
-        b.extend_from_slice(&0_u16.to_le_bytes());
-        b.extend_from_slice(&64_u16.to_le_bytes());
-        b.extend_from_slice(&[52, 11, 0, 52]);
-        b.extend_from_slice(&1023_u32.to_le_bytes());
-        b
-    };
-    let dt_int = |size: u8, signed: bool| -> Vec<u8> {
-        let mut b = Vec::with_capacity(12);
-        let flags = if signed { 0x08_u32 } else { 0 };
-        b.extend_from_slice(&((1 << 4) | (flags << 8)).to_le_bytes());
-        b.extend_from_slice(&(size as u32).to_le_bytes());
-        b.extend_from_slice(&0_u16.to_le_bytes());
-        b.extend_from_slice(&((size as u16) * 8).to_le_bytes());
-        b
-    };
-    let dt_str = |len: usize| -> Vec<u8> {
-        let mut b = Vec::with_capacity(8);
-        b.extend_from_slice(&(3_u32 | (1 << 4)).to_le_bytes());
-        b.extend_from_slice(&(len as u32).to_le_bytes());
-        b
-    };
-    let attr_msg = |name: &str, dt: &[u8], raw_val: &[u8]| -> Vec<u8> {
-        let ds = ds_bytes(&[]);
-        let mut p = Vec::new();
-        p.push(1);
-        p.push(0);
-        p.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        p.extend_from_slice(&(dt.len() as u16).to_le_bytes());
-        p.extend_from_slice(&(ds.len() as u16).to_le_bytes());
-        p.extend_from_slice(&pad8(name.as_bytes()));
-        p.extend_from_slice(&pad8(dt));
-        p.extend_from_slice(&pad8(&ds));
-        p.extend_from_slice(raw_val);
-        ohdr_msg(0x0C, &p)
-    };
-    let link_msg = |name: &str, addr: u64| -> Vec<u8> {
-        let mut p = Vec::with_capacity(3 + name.len() + 8);
-        p.push(1);
-        p.push(0);
-        p.push(name.len() as u8);
-        p.extend_from_slice(name.as_bytes());
-        p.extend_from_slice(&addr.to_le_bytes());
-        ohdr_msg(0x06, &p)
-    };
-    let layout_contig = |addr: u64, size: usize| -> Vec<u8> {
-        let mut p = vec![4, 1];
-        p.extend_from_slice(&addr.to_le_bytes());
-        p.extend_from_slice(&(size as u64).to_le_bytes());
-        ohdr_msg(0x08, &p)
-    };
-    let layout_implicit_2d = |cy: u32, cx: u32, addr: u64| -> Vec<u8> {
-        let mut p = vec![4, 2, 0, 2, 4];
-        p.extend_from_slice(&cy.to_le_bytes());
-        p.extend_from_slice(&cx.to_le_bytes());
-        p.push(2);
-        p.extend_from_slice(&addr.to_le_bytes());
-        ohdr_msg(0x08, &p)
-    };
-
     let mut file = vec![0_u8; 48];
-    let push_blob = |buf: &mut Vec<u8>, bytes: &[u8]| -> u64 {
-        buf.resize((buf.len() + 7) & !7, 0);
-        let addr = buf.len() as u64;
-        buf.extend_from_slice(bytes);
-        addr
-    };
 
     let x_raw: Vec<u8> = x_axis.iter().flat_map(|v| v.to_le_bytes()).collect();
     let y_raw: Vec<u8> = y_axis.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -3335,53 +3256,11 @@ fn build_test_goes_hdf5(
     let y_data_addr = push_blob(&mut file, &y_raw);
     let proj_data_addr = push_blob(&mut file, &0_i32.to_le_bytes());
 
-    let cmi_bytes = if let Some((cy, cx)) = chunk_dims {
-        let cy_u = cy as usize;
-        let cx_u = cx as usize;
-        let n_cr = ny.div_ceil(cy_u);
-        let n_cc = nx.div_ceil(cx_u);
-        let mut out = Vec::with_capacity(n_cr * n_cc * cy_u * cx_u * 2);
-        for cr in 0..n_cr {
-            for cc in 0..n_cc {
-                for lr in 0..cy_u {
-                    for lc in 0..cx_u {
-                        let r = cr * cy_u + lr;
-                        let c = cc * cx_u + lc;
-                        let v = if r < ny && c < nx { cmi[r * nx + c] } else { 0 };
-                        out.extend_from_slice(&v.to_le_bytes());
-                    }
-                }
-            }
-        }
-        out
-    } else {
-        cmi.iter().flat_map(|v| v.to_le_bytes()).collect()
-    };
+    let cmi_bytes = encode_goes_samples(cmi, (ny, nx), chunk_dims, 0, i16::to_le_bytes);
     let cmi_data_addr = push_blob(&mut file, &cmi_bytes);
-
     let dqf_data_addr = dqf.map(|d| {
-        let d_bytes = if let Some((cy, cx)) = chunk_dims {
-            let cy_u = cy as usize;
-            let cx_u = cx as usize;
-            let n_cr = ny.div_ceil(cy_u);
-            let n_cc = nx.div_ceil(cx_u);
-            let mut out = Vec::with_capacity(n_cr * n_cc * cy_u * cx_u);
-            for cr in 0..n_cr {
-                for cc in 0..n_cc {
-                    for lr in 0..cy_u {
-                        for lc in 0..cx_u {
-                            let r = cr * cy_u + lr;
-                            let c = cc * cx_u + lc;
-                            out.push(if r < ny && c < nx { d[r * nx + c] } else { 255 });
-                        }
-                    }
-                }
-            }
-            out
-        } else {
-            d.to_vec()
-        };
-        push_blob(&mut file, &d_bytes)
+        let bytes = encode_goes_samples(d, (ny, nx), chunk_dims, 255, u8::to_le_bytes);
+        push_blob(&mut file, &bytes)
     });
 
     let f64_dt = dt_f64();
@@ -3464,18 +3343,7 @@ fn build_test_goes_hdf5(
     let root_ohdr = build_ohdr(&root_links);
     let root_addr = push_blob(&mut file, &root_ohdr);
 
-    let total_len = file.len() as u64;
-    let mut sb = Vec::with_capacity(48);
-    sb.extend_from_slice(&HDF5_MAGIC);
-    sb.extend_from_slice(&[2, 8, 8, 0]);
-    sb.extend_from_slice(&0_u64.to_le_bytes());
-    sb.extend_from_slice(&u64::MAX.to_le_bytes());
-    sb.extend_from_slice(&total_len.to_le_bytes());
-    sb.extend_from_slice(&root_addr.to_le_bytes());
-    let sb_csum = jenkins_lookup3(&sb);
-    sb.extend_from_slice(&sb_csum.to_le_bytes());
-    file[..48].copy_from_slice(&sb);
-    file
+    finish_goes_hdf5(file, root_addr)
 }
 
 #[test]
@@ -3626,12 +3494,7 @@ fn large_cmi_dqf_pairs_fit_peak_limit_via_compact_bitmask_and_streamed_cmi() {
     //    to standard whole-grid `GridSamples` rendering while excluding flagged DQF cells.
     let ny = 64;
     let nx = 64;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let cmi_vals: Vec<i16> = (0..(ny * nx))
         .map(|i| {
             if i % 29 == 0 {
@@ -3747,29 +3610,13 @@ fn large_cmi_dqf_pairs_fit_peak_limit_via_compact_bitmask_and_streamed_cmi() {
         assert_ne!(stream_decoded, unmasked_decoded);
     }
 
-    let semi_major = 6_378_137.0;
-    let semi_minor = 6_356_752.314_14;
-    let geom = ProjectionGeom {
-        e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
-        ratio_sq: (semi_minor / semi_major).powi(2),
-        inv_ratio_sq: (semi_major / semi_minor).powi(2),
-        semi_minor,
-        r_sat: semi_major + 35_786_023.0,
-        sweep_y: false,
-    };
+    let geom = goes_projection();
     let x_lookup = AxisLookup::new(&x_axis, false);
     let y_lookup = AxisLookup::new(&y_axis, true);
     let width = 40;
     let height_px = 40;
     let total_pixels = width * height_px;
-    let longitude: Vec<_> = (0..width)
-        .map(|col| {
-            let lon =
-                bounds.west + (bounds.east - bounds.west) * (col as f64) / ((width - 1) as f64);
-            let lam = (lon - (-75.0)).to_radians();
-            (lam.sin(), lam.cos())
-        })
-        .collect();
+    let longitude = make_lon(bounds, width, -75.0);
     let (cy0, cy1, cx0, cx1) = needed_source_window(
         bounds, -75.0, width, height_px, ny, nx, &longitude, &x_lookup, &y_lookup, &geom,
     );
@@ -4349,107 +4196,8 @@ fn build_filtered_goes_hdf5(
     dqf: Option<TestChunkedU8Dataset<'_>>,
     lon_origin: f64,
 ) -> Vec<u8> {
-    use hdf5_reader::checksum::jenkins_lookup3;
-    use hdf5_reader::superblock::HDF5_MAGIC;
-
     let nx = x_axis.len();
     let ny = y_axis.len();
-    let pad8 = |bytes: &[u8]| -> Vec<u8> {
-        let mut out = bytes.to_vec();
-        out.resize((bytes.len() + 7) & !7, 0);
-        out
-    };
-    let ohdr_msg = |msg_type: u8, payload: &[u8]| -> Vec<u8> {
-        let mut m = Vec::with_capacity(4 + payload.len());
-        m.push(msg_type);
-        m.extend_from_slice(&(payload.len() as u16).to_le_bytes());
-        m.push(0);
-        m.extend_from_slice(payload);
-        m
-    };
-    let build_ohdr = |msgs: &[Vec<u8>]| -> Vec<u8> {
-        let body_len: usize = msgs.iter().map(Vec::len).sum();
-        let mut out = Vec::with_capacity(10 + body_len + 4);
-        out.extend_from_slice(b"OHDR");
-        out.push(2);
-        out.push(0x02);
-        out.extend_from_slice(&(body_len as u32).to_le_bytes());
-        for m in msgs {
-            out.extend_from_slice(m);
-        }
-        let csum = jenkins_lookup3(&out);
-        out.extend_from_slice(&csum.to_le_bytes());
-        out
-    };
-    let ds_bytes = |dims: &[u64]| -> Vec<u8> {
-        let mut b = vec![1, dims.len() as u8, 0, 0, 0, 0, 0, 0];
-        for &d in dims {
-            b.extend_from_slice(&d.to_le_bytes());
-        }
-        b
-    };
-    let dt_f64 = || -> Vec<u8> {
-        let mut b = Vec::with_capacity(20);
-        b.extend_from_slice(&(1_u32 | (1 << 4) | (0x20 << 8)).to_le_bytes());
-        b.extend_from_slice(&8_u32.to_le_bytes());
-        b.extend_from_slice(&0_u16.to_le_bytes());
-        b.extend_from_slice(&64_u16.to_le_bytes());
-        b.extend_from_slice(&[52, 11, 0, 52]);
-        b.extend_from_slice(&1023_u32.to_le_bytes());
-        b
-    };
-    let dt_int = |size: u8, signed: bool| -> Vec<u8> {
-        let mut b = Vec::with_capacity(12);
-        let flags = if signed { 0x08_u32 } else { 0 };
-        b.extend_from_slice(&((1 << 4) | (flags << 8)).to_le_bytes());
-        b.extend_from_slice(&(u32::from(size)).to_le_bytes());
-        b.extend_from_slice(&0_u16.to_le_bytes());
-        b.extend_from_slice(&(u16::from(size) * 8).to_le_bytes());
-        b
-    };
-    let dt_str = |len: usize| -> Vec<u8> {
-        let mut b = Vec::with_capacity(8);
-        b.extend_from_slice(&(3_u32 | (1 << 4)).to_le_bytes());
-        b.extend_from_slice(&(len as u32).to_le_bytes());
-        b
-    };
-    let attr_msg = |name: &str, dt: &[u8], raw_val: &[u8]| -> Vec<u8> {
-        let ds = ds_bytes(&[]);
-        let mut p = Vec::new();
-        p.push(1);
-        p.push(0);
-        p.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        p.extend_from_slice(&(dt.len() as u16).to_le_bytes());
-        p.extend_from_slice(&(ds.len() as u16).to_le_bytes());
-        p.extend_from_slice(&pad8(name.as_bytes()));
-        p.extend_from_slice(&pad8(dt));
-        p.extend_from_slice(&pad8(&ds));
-        p.extend_from_slice(raw_val);
-        ohdr_msg(0x0C, &p)
-    };
-    let link_msg = |name: &str, addr: u64| -> Vec<u8> {
-        let mut p = Vec::with_capacity(3 + name.len() + 8);
-        p.push(1);
-        p.push(0);
-        p.push(name.len() as u8);
-        p.extend_from_slice(name.as_bytes());
-        p.extend_from_slice(&addr.to_le_bytes());
-        ohdr_msg(0x06, &p)
-    };
-    let layout_contig = |addr: u64, size: usize| -> Vec<u8> {
-        let mut p = vec![4, 1];
-        p.extend_from_slice(&addr.to_le_bytes());
-        p.extend_from_slice(&(size as u64).to_le_bytes());
-        ohdr_msg(0x08, &p)
-    };
-    let layout_implicit_2d = |cy: u32, cx: u32, addr: u64| -> Vec<u8> {
-        let mut p = vec![4, 2, 0, 2, 4];
-        p.extend_from_slice(&cy.to_le_bytes());
-        p.extend_from_slice(&cx.to_le_bytes());
-        p.push(2);
-        p.extend_from_slice(&addr.to_le_bytes());
-        ohdr_msg(0x08, &p)
-    };
     let filter_pipeline_msg = |filters: &[(u16, &[u32])]| -> Vec<u8> {
         let mut p = vec![2_u8, filters.len() as u8];
         for &(id, cd) in filters {
@@ -4467,12 +4215,6 @@ fn build_filtered_goes_hdf5(
     };
 
     let mut file = vec![0_u8; 48];
-    let push_blob = |buf: &mut Vec<u8>, bytes: &[u8]| -> u64 {
-        buf.resize((buf.len() + 7) & !7, 0);
-        let addr = buf.len() as u64;
-        buf.extend_from_slice(bytes);
-        addr
-    };
     let emit_u8_chunked_layout = |buf: &mut Vec<u8>, spec: &TestChunkedU8Dataset<'_>| -> Vec<u8> {
         let (cy, cx) = spec.chunk_dims;
         let mode = match &spec.index_layout {
@@ -4919,30 +4661,14 @@ fn build_filtered_goes_hdf5(
     let root_ohdr = build_ohdr(&root_links);
     let root_addr = push_blob(&mut file, &root_ohdr);
 
-    let total_len = file.len() as u64;
-    let mut sb = Vec::with_capacity(48);
-    sb.extend_from_slice(&HDF5_MAGIC);
-    sb.extend_from_slice(&[2, 8, 8, 0]);
-    sb.extend_from_slice(&0_u64.to_le_bytes());
-    sb.extend_from_slice(&u64::MAX.to_le_bytes());
-    sb.extend_from_slice(&total_len.to_le_bytes());
-    sb.extend_from_slice(&root_addr.to_le_bytes());
-    let sb_csum = jenkins_lookup3(&sb);
-    sb.extend_from_slice(&sb_csum.to_le_bytes());
-    file[..48].copy_from_slice(&sb);
-    file
+    finish_goes_hdf5(file, root_addr)
 }
 
 #[test]
 fn unsupported_dqf_filter_omits_dqf_and_renders_cmi_cleanly() {
     let ny = 64;
     let nx = 64;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let cmi_vals: Vec<i16> = (0..(ny * nx))
         .map(|i| ((i * 37 + 11) % 1100) as i16)
         .collect();
@@ -5046,12 +4772,7 @@ fn skipped_filter_mask_chunks_render_cleanly_while_active_unknown_filter_rejects
 
     let ny = 64;
     let nx = 64;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let cmi_u8: Vec<u8> = (0..(ny * nx))
         .map(|i| {
             if i % 31 == 0 {
@@ -5404,12 +5125,7 @@ fn cumulative_btree_index_walk_limit_blocks_oversized_multi_tile_streams() {
 fn streamed_tile_dest_rects_skip_empty_tiles_and_match_reference_render() {
     let ny = 64_usize;
     let nx = 64_usize;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let cmi_vals: Vec<i16> = (0..(ny * nx))
         .map(|i| {
             if i % 23 == 0 {
@@ -5464,16 +5180,7 @@ fn streamed_tile_dest_rects_skip_empty_tiles_and_match_reference_render() {
         is_full_dataset: true,
     };
 
-    let semi_major = 6_378_137.0;
-    let semi_minor = 6_356_752.314_14;
-    let geom = ProjectionGeom {
-        e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
-        ratio_sq: (semi_minor / semi_major).powi(2),
-        inv_ratio_sq: (semi_major / semi_minor).powi(2),
-        semi_minor,
-        r_sat: semi_major + 35_786_023.0,
-        sweep_y: false,
-    };
+    let geom = goes_projection();
     let x_lookup = AxisLookup::new(&x_axis, false);
     let y_lookup = AxisLookup::new(&y_axis, true);
     let width = 48_usize;
@@ -5614,6 +5321,40 @@ fn streamed_tile_dest_rects_skip_empty_tiles_and_match_reference_render() {
     );
 }
 
+fn double_szip_dqf(x: &[f64], y: &[f64], cmi: &[i16], dqf: &[u8]) -> Vec<u8> {
+    use hdf5_reader::messages::filter_pipeline::FILTER_SZIP;
+
+    let szip_twice: &[(u16, &[u32])] = &[
+        (FILTER_SZIP, &[128 | 8, 16, 8, 16]),
+        (FILTER_SZIP, &[128 | 8, 2, 8, 2]),
+    ];
+    build_filtered_goes_hdf5(
+        x,
+        y,
+        TestCmiSpec::I16Implicit {
+            values: cmi,
+            chunk_dims: (16, 16),
+            scale: 0.001,
+            offset: 0.0,
+        },
+        Some(TestChunkedU8Dataset {
+            chunk_dims: (16, 16),
+            filters: szip_twice,
+            chunks: pack_u8_btree_chunks(dqf, y.len(), x.len(), 16, 16, 255, |_, _, raw| {
+                let inner = encode_szip_8bit_raw_blocks(&raw, 16, 16);
+                let outer = encode_szip_8bit_raw_blocks(&inner, 2, 2);
+                (0, outer)
+            }),
+            use_single_chunk_layout: false,
+            index_layout: None,
+            fill: 255,
+            scale: 1.0,
+            offset: 0.0,
+        }),
+        -75.0,
+    )
+}
+
 fn encode_szip_8bit_raw_blocks(raw: &[u8], pixels_per_block: usize, scanline: usize) -> Vec<u8> {
     assert_eq!(raw.len() % scanline, 0);
     let mut bits = Vec::<u8>::new();
@@ -5707,12 +5448,7 @@ fn szip_before_fletcher32_dqf_bounds_scratch_and_masks_rejected_pixels() {
     //    cells with `DQF = 2` MUST render transparent (`alpha == 0`), matching an unfiltered `DQF`.
     let ny = 64;
     let nx = 64;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let cmi_vals: Vec<i16> = (0..(ny * nx))
         .map(|i| 250 + ((i * 29 + 7) % 850) as i16)
         .collect();
@@ -6031,12 +5767,7 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
     //     tight-budget streamed tile renders.
     let ny = 520_usize;
     let nx = 520_usize;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let cmi_u8: Vec<u8> = (0..(ny * nx))
         .map(|i| 40 + (((i / 2) * 13 + (i / (2 * nx)) * 7) % 180) as u8)
         .collect();
@@ -6203,16 +5934,7 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
             max_peak_bytes: 290_000,
         };
         let (stream_w, stream_h) = render_dimensions(stream_bounds, 2.0, 1024);
-        let semi_major = 6_378_137.0_f64;
-        let semi_minor = 6_356_752.314_14_f64;
-        let geom = ProjectionGeom {
-            e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
-            ratio_sq: (semi_minor / semi_major).powi(2),
-            inv_ratio_sq: (semi_major / semi_minor).powi(2),
-            semi_minor,
-            r_sat: semi_major + 35_786_023.0,
-            sweep_y: false,
-        };
+        let geom = goes_projection();
         let x_lk = AxisLookup::new_without_table(&x_axis, false);
         let y_lk = AxisLookup::new_without_table(&y_axis, true);
         let stream_lons: Vec<_> = (0..stream_w)
@@ -6364,12 +6086,7 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
     //      drop `DQF` to return unscreened pixels!
     let bt_ny = 64_usize;
     let bt_nx = 520_usize;
-    let bt_x: Vec<f64> = (0..bt_nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((bt_nx - 1) as f64))
-        .collect();
-    let bt_y: Vec<f64> = (0..bt_ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((bt_ny - 1) as f64))
-        .collect();
+    let (bt_x, bt_y) = goes_axes(bt_nx, bt_ny);
     let bt_cmi = vec![600_i16; bt_ny * bt_nx];
     let bt_dqf_all_rejected = vec![2_u8; bt_ny * bt_nx];
     let h5_oversized_btree_dqf = build_filtered_goes_hdf5(
@@ -6434,9 +6151,7 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
     let bt_dqf_alternating: Vec<u8> = (0..(bt_ny * bt_nx))
         .map(|i| if (i % bt_nx).is_multiple_of(2) { 0 } else { 2 })
         .collect();
-    let h5_bt_unmasked_ref = build_filtered_goes_hdf5(
-        &bt_x,
-        &bt_y,
+    let reference_cmi = || {
         TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
             chunk_dims: (64, 65),
             filters: &[],
@@ -6448,25 +6163,13 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
             fill: 255,
             scale: 0.005,
             offset: 0.0,
-        }),
-        None,
-        -75.0,
-    );
+        })
+    };
+    let h5_bt_unmasked_ref = build_filtered_goes_hdf5(&bt_x, &bt_y, reference_cmi(), None, -75.0);
     let h5_bt_masked_ref = build_filtered_goes_hdf5(
         &bt_x,
         &bt_y,
-        TestCmiSpec::U8Filtered(TestChunkedU8Dataset {
-            chunk_dims: (64, 65),
-            filters: &[],
-            chunks: pack_u8_btree_chunks(&bt_cmi_u8, bt_ny, bt_nx, 64, 65, 255, |_, _, raw| {
-                (0, raw)
-            }),
-            use_single_chunk_layout: false,
-            index_layout: None,
-            fill: 255,
-            scale: 0.005,
-            offset: 0.0,
-        }),
+        reference_cmi(),
         Some(TestChunkedU8Dataset {
             chunk_dims: (64, 65),
             filters: &[],
@@ -6614,8 +6317,7 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
     //      `ReaderDecodableUnbounded` `DQF`).
     let szip_deflate: &[(u16, &[u32])] =
         &[(FILTER_SZIP, &[128 | 8, 16, 8, 16]), (FILTER_DEFLATE, &[6])];
-    let small_x: Vec<f64> = (0..64).map(|i| -0.14 + 0.28 * (i as f64) / 63.0).collect();
-    let small_y: Vec<f64> = (0..64).map(|i| 0.14 - 0.28 * (i as f64) / 63.0).collect();
+    let (small_x, small_y) = goes_axes(64, 64);
     let small_cmi: Vec<i16> = (0..(64 * 64))
         .map(|i| 300 + ((i * 23 + 9) % 700) as i16)
         .collect();
@@ -6752,36 +6454,7 @@ fn large_fixed_array_direct_inspection_applies_skipped_filter_dqf_while_unverifi
     // `hdf5-reader` 0.13.0 decodes it cleanly at runtime, while outer `SZIP` declares its output
     // length inside the compressed header without any input-size bound below 4 GiB): fails closed
     // with an explicit `DQF` quality-mask admission refusal error!
-    let szip_twice: &[(u16, &[u32])] = &[
-        (FILTER_SZIP, &[128 | 8, 16, 8, 16]),
-        (FILTER_SZIP, &[128 | 8, 2, 8, 2]),
-    ];
-    let h5_szip_twice_dqf = build_filtered_goes_hdf5(
-        &small_x,
-        &small_y,
-        TestCmiSpec::I16Implicit {
-            values: &small_cmi,
-            chunk_dims: (16, 16),
-            scale: 0.001,
-            offset: 0.0,
-        },
-        Some(TestChunkedU8Dataset {
-            chunk_dims: (16, 16),
-            filters: szip_twice,
-            chunks: pack_u8_btree_chunks(&small_dqf_alt, 64, 64, 16, 16, 255, |_, _, raw| {
-                let inner = encode_szip_8bit_raw_blocks(&raw, 16, 16);
-                assert_eq!(inner.len() % 2, 0);
-                let outer = encode_szip_8bit_raw_blocks(&inner, 2, 2);
-                (0, outer)
-            }),
-            use_single_chunk_layout: false,
-            index_layout: None,
-            fill: 255,
-            scale: 1.0,
-            offset: 0.0,
-        }),
-        -75.0,
-    );
+    let h5_szip_twice_dqf = double_szip_dqf(&small_x, &small_y, &small_cmi, &small_dqf_alt);
     let parsed_ss =
         Hdf5File::from_bytes_with_options(&h5_szip_twice_dqf, hdf5_open_options()).unwrap();
     let dqf_ss_ds = parsed_ss.dataset("DQF").unwrap();
@@ -6804,12 +6477,7 @@ fn large_fixed_array_input_sized_filters_keep_inspection_cap_and_verify_tiles() 
 
     let ny = 520_usize;
     let nx = 520_usize;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let cmi_vals: Vec<i16> = (0..(ny * nx))
         .map(|i| 300 + ((i * 19 + 5) % 700) as i16)
         .collect();
@@ -6961,12 +6629,7 @@ fn large_fixed_array_input_sized_filters_keep_inspection_cap_and_verify_tiles() 
 fn compact_and_streamed_dqf_bitmask_allocation_failure_propagates_error() {
     let ny = 64_usize;
     let nx = 64_usize;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let cmi_vals: Vec<i16> = (0..(ny * nx))
         .map(|i| 300 + ((i * 31 + 7) % 800) as i16)
         .collect();
@@ -7252,12 +6915,7 @@ fn ordinary_schedule_admitted_dqf_read_errors_fail_closed() {
     //    closed across ordinary schedules instead of emitting an unscreened frame.
     let ny = 64;
     let nx = 64;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let cmi_vals: Vec<i16> = (0..(ny * nx))
         .map(|i| 400 + ((i * 19 + 3) % 500) as i16)
         .collect();
@@ -7351,7 +7009,6 @@ fn ordinary_schedule_admitted_dqf_read_errors_fail_closed() {
 
 #[test]
 fn fetch_selects_in_tolerance_runner_up_on_dqf_admission_refusal_without_mislabeling() {
-    use hdf5_reader::messages::filter_pipeline::FILTER_SZIP;
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
@@ -7436,12 +7093,7 @@ fn fetch_selects_in_tolerance_runner_up_on_dqf_admission_refusal_without_mislabe
 
     let ny = 64_usize;
     let nx = 64_usize;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let cmi_vals: Vec<i16> = (0..(ny * nx))
         .map(|i| 300 + ((i * 23 + 9) % 700) as i16)
         .collect();
@@ -7456,35 +7108,7 @@ fn fetch_selects_in_tolerance_runner_up_on_dqf_admission_refusal_without_mislabe
     };
 
     // Payload A: [SZIP, SZIP] DQF -> rejected with DQF_ADMISSION_REFUSED_PREFIX.
-    let szip_twice: &[(u16, &[u32])] = &[
-        (FILTER_SZIP, &[128 | 8, 16, 8, 16]),
-        (FILTER_SZIP, &[128 | 8, 2, 8, 2]),
-    ];
-    let h5_dqf_refused = Arc::new(build_filtered_goes_hdf5(
-        &x_axis,
-        &y_axis,
-        TestCmiSpec::I16Implicit {
-            values: &cmi_vals,
-            chunk_dims: (16, 16),
-            scale: 0.001,
-            offset: 0.0,
-        },
-        Some(TestChunkedU8Dataset {
-            chunk_dims: (16, 16),
-            filters: szip_twice,
-            chunks: pack_u8_btree_chunks(&dqf_alt, ny, nx, 16, 16, 255, |_, _, raw| {
-                let inner = encode_szip_8bit_raw_blocks(&raw, 16, 16);
-                let outer = encode_szip_8bit_raw_blocks(&inner, 2, 2);
-                (0, outer)
-            }),
-            use_single_chunk_layout: false,
-            index_layout: None,
-            fill: 255,
-            scale: 1.0,
-            offset: 0.0,
-        }),
-        -75.0,
-    ));
+    let h5_dqf_refused = Arc::new(double_szip_dqf(&x_axis, &y_axis, &cmi_vals, &dqf_alt));
 
     // Payload B: valid bounded DQF frame with alternating 0/2 columns.
     let h5_dqf_valid = Arc::new(build_filtered_goes_hdf5(
@@ -7572,23 +7196,28 @@ fn fetch_selects_in_tolerance_runner_up_on_dqf_admission_refusal_without_mislabe
     //    labels valid_time & source_url from 11:55.
     let key_1200 = key_for("1200");
     let key_1155 = key_for("1155");
-    let (k_1200, k_1155) = (key_1200.clone(), key_1155.clone());
-    let (p_bad, p_good) = (h5_dqf_refused.clone(), h5_dqf_valid.clone());
-    let server1 = TestHttpServer::start(move |path| {
-        if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F11%2F") {
-            (200, xml_listing(&[(&k_1155, p_good.len())]))
-        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F12%2F") {
-            (200, xml_listing(&[(&k_1200, p_bad.len())]))
-        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F13%2F") {
-            (200, xml_listing(&[]))
-        } else if path == format!("/{k_1200}") {
-            (200, (*p_bad).clone())
-        } else if path == format!("/{k_1155}") {
-            (200, (*p_good).clone())
-        } else {
-            (404, Vec::new())
-        }
-    });
+    let two_candidates = |alternate: &str, nearest: &Arc<Vec<u8>>| {
+        let k_1200 = key_1200.clone();
+        let other_key = alternate.to_owned();
+        let p_bad = Arc::clone(nearest);
+        let p_good = Arc::clone(&h5_dqf_valid);
+        TestHttpServer::start(move |path| {
+            if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F11%2F") {
+                (200, xml_listing(&[(&other_key, p_good.len())]))
+            } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F12%2F") {
+                (200, xml_listing(&[(&k_1200, p_bad.len())]))
+            } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F13%2F") {
+                (200, xml_listing(&[]))
+            } else if path == format!("/{k_1200}") {
+                (200, (*p_bad).clone())
+            } else if path == format!("/{other_key}") {
+                (200, (*p_good).clone())
+            } else {
+                (404, Vec::new())
+            }
+        })
+    };
+    let server1 = two_candidates(&key_1155, &h5_dqf_refused);
     let frame = rt
         .block_on(test_client.fetch_with_base_url(
             requested,
@@ -7611,23 +7240,7 @@ fn fetch_selects_in_tolerance_runner_up_on_dqf_admission_refusal_without_mislabe
     // 2. Nearest (12:00) refused on DQF while only alternate (11:35, 25 min away) exceeds
     //    DEFAULT_TIME_TOLERANCE -> must fail with DQF_ADMISSION_REFUSED_PREFIX without fetching 11:35.
     let key_1135 = key_for("1135");
-    let (k_1200, k_1135) = (key_1200.clone(), key_1135.clone());
-    let (p_bad, p_good) = (h5_dqf_refused.clone(), h5_dqf_valid.clone());
-    let server2 = TestHttpServer::start(move |path| {
-        if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F11%2F") {
-            (200, xml_listing(&[(&k_1135, p_good.len())]))
-        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F12%2F") {
-            (200, xml_listing(&[(&k_1200, p_bad.len())]))
-        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F13%2F") {
-            (200, xml_listing(&[]))
-        } else if path == format!("/{k_1200}") {
-            (200, (*p_bad).clone())
-        } else if path == format!("/{k_1135}") {
-            (200, (*p_good).clone())
-        } else {
-            (404, Vec::new())
-        }
-    });
+    let server2 = two_candidates(&key_1135, &h5_dqf_refused);
     let err_tol = match rt.block_on(test_client.fetch_with_base_url(
         requested,
         bounds,
@@ -7652,23 +7265,7 @@ fn fetch_selects_in_tolerance_runner_up_on_dqf_admission_refusal_without_mislabe
     );
 
     // 3. Nearest (12:00) fails with non-DQF error -> must NOT fall back to 11:55 runner-up.
-    let (k_1200, k_1155) = (key_1200.clone(), key_1155.clone());
-    let (p_cmi_bad, p_good) = (h5_cmi_bad_filter.clone(), h5_dqf_valid.clone());
-    let server3 = TestHttpServer::start(move |path| {
-        if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F11%2F") {
-            (200, xml_listing(&[(&k_1155, p_good.len())]))
-        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F12%2F") {
-            (200, xml_listing(&[(&k_1200, p_cmi_bad.len())]))
-        } else if path.contains("prefix=ABI-L2-CMIPC%2F2026%2F121%2F13%2F") {
-            (200, xml_listing(&[]))
-        } else if path == format!("/{k_1200}") {
-            (200, (*p_cmi_bad).clone())
-        } else if path == format!("/{k_1155}") {
-            (200, (*p_good).clone())
-        } else {
-            (404, Vec::new())
-        }
-    });
+    let server3 = two_candidates(&key_1155, &h5_cmi_bad_filter);
     let err_non_dqf = match rt.block_on(test_client.fetch_with_base_url(
         requested,
         bounds,
@@ -7776,97 +7373,6 @@ struct EdgeCmiSpec {
 }
 
 fn build_edge_case_goes_hdf5(x: EdgeAxisSpec, y: EdgeAxisSpec, cmi: EdgeCmiSpec) -> Vec<u8> {
-    use hdf5_reader::checksum::jenkins_lookup3;
-    use hdf5_reader::superblock::HDF5_MAGIC;
-
-    let pad8 = |bytes: &[u8]| -> Vec<u8> {
-        let mut out = bytes.to_vec();
-        out.resize((bytes.len() + 7) & !7, 0);
-        out
-    };
-    let ohdr_msg = |msg_type: u8, payload: &[u8]| -> Vec<u8> {
-        let mut m = Vec::with_capacity(4 + payload.len());
-        m.push(msg_type);
-        m.extend_from_slice(&(payload.len() as u16).to_le_bytes());
-        m.push(0);
-        m.extend_from_slice(payload);
-        m
-    };
-    let build_ohdr = |msgs: &[Vec<u8>]| -> Vec<u8> {
-        let body_len: usize = msgs.iter().map(Vec::len).sum();
-        let mut out = Vec::with_capacity(10 + body_len + 4);
-        out.extend_from_slice(b"OHDR");
-        out.push(2);
-        out.push(0x02);
-        out.extend_from_slice(&(body_len as u32).to_le_bytes());
-        for m in msgs {
-            out.extend_from_slice(m);
-        }
-        let csum = jenkins_lookup3(&out);
-        out.extend_from_slice(&csum.to_le_bytes());
-        out
-    };
-    let ds_bytes = |dims: &[u64]| -> Vec<u8> {
-        let mut b = vec![1, dims.len() as u8, 0, 0, 0, 0, 0, 0];
-        for &d in dims {
-            b.extend_from_slice(&d.to_le_bytes());
-        }
-        b
-    };
-    let dt_f64 = || -> Vec<u8> {
-        let mut b = Vec::with_capacity(20);
-        b.extend_from_slice(&(1_u32 | (1 << 4) | (0x20 << 8)).to_le_bytes());
-        b.extend_from_slice(&8_u32.to_le_bytes());
-        b.extend_from_slice(&0_u16.to_le_bytes());
-        b.extend_from_slice(&64_u16.to_le_bytes());
-        b.extend_from_slice(&[52, 11, 0, 52]);
-        b.extend_from_slice(&1023_u32.to_le_bytes());
-        b
-    };
-    let dt_int = |size: u8, signed: bool| -> Vec<u8> {
-        let mut b = Vec::with_capacity(12);
-        let flags = if signed { 0x08_u32 } else { 0 };
-        b.extend_from_slice(&((1 << 4) | (flags << 8)).to_le_bytes());
-        b.extend_from_slice(&(size as u32).to_le_bytes());
-        b.extend_from_slice(&0_u16.to_le_bytes());
-        b.extend_from_slice(&((size as u16) * 8).to_le_bytes());
-        b
-    };
-    let dt_str = |len: usize| -> Vec<u8> {
-        let mut b = Vec::with_capacity(8);
-        b.extend_from_slice(&(3_u32 | (1 << 4)).to_le_bytes());
-        b.extend_from_slice(&(len as u32).to_le_bytes());
-        b
-    };
-    let attr_msg = |name: &str, dt: &[u8], raw_val: &[u8]| -> Vec<u8> {
-        let ds = ds_bytes(&[]);
-        let mut p = Vec::new();
-        p.push(1);
-        p.push(0);
-        p.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        p.extend_from_slice(&(dt.len() as u16).to_le_bytes());
-        p.extend_from_slice(&(ds.len() as u16).to_le_bytes());
-        p.extend_from_slice(&pad8(name.as_bytes()));
-        p.extend_from_slice(&pad8(dt));
-        p.extend_from_slice(&pad8(&ds));
-        p.extend_from_slice(raw_val);
-        ohdr_msg(0x0C, &p)
-    };
-    let link_msg = |name: &str, addr: u64| -> Vec<u8> {
-        let mut p = Vec::with_capacity(3 + name.len() + 8);
-        p.push(1);
-        p.push(0);
-        p.push(name.len() as u8);
-        p.extend_from_slice(name.as_bytes());
-        p.extend_from_slice(&addr.to_le_bytes());
-        ohdr_msg(0x06, &p)
-    };
-    let layout_contig = |addr: u64, size: usize| -> Vec<u8> {
-        let mut p = vec![4, 1];
-        p.extend_from_slice(&addr.to_le_bytes());
-        p.extend_from_slice(&(size as u64).to_le_bytes());
-        ohdr_msg(0x08, &p)
-    };
     let filter_pipeline_msg = |filters: &[(u16, Vec<u32>)]| -> Vec<u8> {
         let mut p = vec![2_u8, filters.len() as u8];
         for (id, cd) in filters {
@@ -7884,12 +7390,6 @@ fn build_edge_case_goes_hdf5(x: EdgeAxisSpec, y: EdgeAxisSpec, cmi: EdgeCmiSpec)
     };
 
     let mut file = vec![0_u8; 48];
-    let push_blob = |buf: &mut Vec<u8>, bytes: &[u8]| -> u64 {
-        buf.resize((buf.len() + 7) & !7, 0);
-        let addr = buf.len() as u64;
-        buf.extend_from_slice(bytes);
-        addr
-    };
 
     let build_axis_ohdr = |buf: &mut Vec<u8>, spec: &EdgeAxisSpec| -> u64 {
         let mut msgs = vec![
@@ -8165,18 +7665,7 @@ fn build_edge_case_goes_hdf5(x: EdgeAxisSpec, y: EdgeAxisSpec, cmi: EdgeCmiSpec)
     ]);
     let root_addr = push_blob(&mut file, &root_ohdr);
 
-    let total_len = file.len() as u64;
-    let mut sb = Vec::with_capacity(48);
-    sb.extend_from_slice(&HDF5_MAGIC);
-    sb.extend_from_slice(&[2, 8, 8, 0]);
-    sb.extend_from_slice(&0_u64.to_le_bytes());
-    sb.extend_from_slice(&u64::MAX.to_le_bytes());
-    sb.extend_from_slice(&total_len.to_le_bytes());
-    sb.extend_from_slice(&root_addr.to_le_bytes());
-    let sb_csum = jenkins_lookup3(&sb);
-    sb.extend_from_slice(&sb_csum.to_le_bytes());
-    file[..48].copy_from_slice(&sb);
-    file
+    finish_goes_hdf5(file, root_addr)
 }
 
 fn test_f64_dt_le() -> Vec<u8> {
@@ -8204,14 +7693,7 @@ fn test_int_dt_le(size: u8, signed: bool) -> Vec<u8> {
 fn unsigned_cmi_fill_value_renders_transparent_without_dqf() {
     let ny = 32_usize;
     let nx = 32_usize;
-    let x_raw: Vec<u8> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .flat_map(f64::to_le_bytes)
-        .collect();
-    let y_raw: Vec<u8> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .flat_map(f64::to_le_bytes)
-        .collect();
+    let (x_raw, y_raw) = goes_axis_bytes(nx, ny);
     let bounds = Bounds {
         west: -78.0,
         east: -72.0,
@@ -8456,46 +7938,40 @@ fn chunked_1d_axis_with_szip_deflate_chain_rejected_before_read() {
     );
 }
 
-#[test]
-fn large_goes_file_with_shuffled_1d_axes_renders_cleanly() {
+fn shuffle_and_deflate(raw: &[u8], elem_size: usize) -> Vec<u8> {
     use flate2::{write::ZlibEncoder, Compression};
-    use hdf5_reader::checksum::jenkins_lookup3;
-    use hdf5_reader::messages::filter_pipeline::{FILTER_DEFLATE, FILTER_SHUFFLE};
     use std::io::Write;
 
-    let shuffle_and_deflate = |raw: &[u8], elem_size: usize| -> Vec<u8> {
-        let n_elems = raw.len() / elem_size;
-        let mut shuffled = vec![0_u8; raw.len()];
-        for byte_idx in 0..elem_size {
-            let dst = byte_idx * n_elems;
-            for elem in 0..n_elems {
-                shuffled[dst + elem] = raw[elem * elem_size + byte_idx];
-            }
+    let n_elems = raw.len() / elem_size;
+    let mut shuffled = vec![0_u8; raw.len()];
+    for byte_idx in 0..elem_size {
+        let dst = byte_idx * n_elems;
+        for elem in 0..n_elems {
+            shuffled[dst + elem] = raw[elem * elem_size + byte_idx];
         }
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&shuffled).unwrap();
-        encoder.finish().unwrap()
-    };
-    let pad_hdf5_eof = |h5: &mut Vec<u8>, target_len: usize| {
-        if h5.len() < target_len {
-            h5.resize(target_len, 0);
-            let eof = h5.len() as u64;
-            h5[28..36].copy_from_slice(&eof.to_le_bytes());
-            let csum = jenkins_lookup3(&h5[..44]);
-            h5[44..48].copy_from_slice(&csum.to_le_bytes());
-        }
-    };
+    }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&shuffled).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn pad_hdf5_eof(h5: &mut Vec<u8>, target_len: usize) {
+    if h5.len() < target_len {
+        h5.resize(target_len, 0);
+        let eof = h5.len() as u64;
+        h5[28..36].copy_from_slice(&eof.to_le_bytes());
+        let csum = jenkins_lookup3(&h5[..44]);
+        h5[44..48].copy_from_slice(&csum.to_le_bytes());
+    }
+}
+
+#[test]
+fn large_goes_file_with_shuffled_1d_axes_renders_cleanly() {
+    use hdf5_reader::messages::filter_pipeline::{FILTER_DEFLATE, FILTER_SHUFFLE};
 
     let ny = 32_usize;
     let nx = 32_usize;
-    let x_raw: Vec<u8> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .flat_map(f64::to_le_bytes)
-        .collect();
-    let y_raw: Vec<u8> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .flat_map(f64::to_le_bytes)
-        .collect();
+    let (x_raw, y_raw) = goes_axis_bytes(nx, ny);
     let x_z = shuffle_and_deflate(&x_raw, 8);
     let y_z = shuffle_and_deflate(&y_raw, 8);
     let filters = vec![(FILTER_SHUFFLE, vec![8]), (FILTER_DEFLATE, vec![6])];
@@ -8612,46 +8088,13 @@ fn large_goes_file_with_shuffled_1d_axes_renders_cleanly() {
 
 #[test]
 fn chunked_1d_axes_fixed_array_extensible_array_and_btree_v2_are_verified() {
-    use flate2::{write::ZlibEncoder, Compression};
-    use hdf5_reader::checksum::jenkins_lookup3;
     use hdf5_reader::messages::filter_pipeline::{
         FILTER_DEFLATE, FILTER_NBIT, FILTER_SHUFFLE, FILTER_SZIP,
-    };
-    use std::io::Write;
-
-    let shuffle_and_deflate = |raw: &[u8], elem_size: usize| -> Vec<u8> {
-        let n_elems = raw.len() / elem_size;
-        let mut shuffled = vec![0_u8; raw.len()];
-        for byte_idx in 0..elem_size {
-            let dst = byte_idx * n_elems;
-            for elem in 0..n_elems {
-                shuffled[dst + elem] = raw[elem * elem_size + byte_idx];
-            }
-        }
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&shuffled).unwrap();
-        encoder.finish().unwrap()
-    };
-    let pad_hdf5_eof = |h5: &mut Vec<u8>, target_len: usize| {
-        if h5.len() < target_len {
-            h5.resize(target_len, 0);
-            let eof = h5.len() as u64;
-            h5[28..36].copy_from_slice(&eof.to_le_bytes());
-            let csum = jenkins_lookup3(&h5[..44]);
-            h5[44..48].copy_from_slice(&csum.to_le_bytes());
-        }
     };
 
     let ny = 32_usize;
     let nx = 32_usize;
-    let x_raw: Vec<u8> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .flat_map(f64::to_le_bytes)
-        .collect();
-    let y_raw: Vec<u8> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .flat_map(f64::to_le_bytes)
-        .collect();
+    let (x_raw, y_raw) = goes_axis_bytes(nx, ny);
     let x_z = shuffle_and_deflate(&x_raw, 8);
     let y_z = shuffle_and_deflate(&y_raw, 8);
     let filters = vec![(FILTER_SHUFFLE, vec![8]), (FILTER_DEFLATE, vec![6])];
@@ -8836,12 +8279,7 @@ fn fixed_array_mismatched_num_entries_enforces_2d_budgets_dqf_and_unfiltered_1d_
 
     let ny = 32_usize;
     let nx = 32_usize;
-    let x_axis: Vec<f64> = (0..nx)
-        .map(|i| -0.14 + 0.28 * (i as f64) / ((nx - 1) as f64))
-        .collect();
-    let y_axis: Vec<f64> = (0..ny)
-        .map(|i| 0.14 - 0.28 * (i as f64) / ((ny - 1) as f64))
-        .collect();
+    let (x_axis, y_axis) = goes_axes(nx, ny);
     let x_raw: Vec<u8> = x_axis.iter().flat_map(|v| v.to_le_bytes()).collect();
     let y_raw: Vec<u8> = y_axis.iter().flat_map(|v| v.to_le_bytes()).collect();
     let bounds = Bounds {
@@ -9143,16 +8581,10 @@ fn fixed_array_mismatched_num_entries_enforces_2d_budgets_dqf_and_unfiltered_1d_
     // 5b. Path B1: `client_id = 1`, `entry_size = 8`, `num_entries = 0 != expected_entries = 1` with
     //     valid `FADB` decodes in `hdf5-reader` via `read_raw_bytes` (`read_entries` count=0 is a
     //     no-op) and must fail closed with `DQF_ADMISSION_REFUSED_PREFIX`.
-    let dqf_fill_z = dqf_empty_z;
-    let dqf_fill_raw_deflate = {
-        let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
-        e.write_all(&vec![0_u8; ny * nx]).unwrap();
-        e.finish().unwrap()
-    };
     for (dqf_filters, dqf_payload) in [
         (&[][..], vec![0_u8; ny * nx]),
-        (&[(FILTER_DEFLATE, &[6][..])][..], dqf_fill_raw_deflate),
-        (shuffle_deflate, dqf_fill_z),
+        (&[(FILTER_DEFLATE, &[6][..])][..], dqf_empty_z.clone()),
+        (shuffle_deflate, dqf_empty_z),
     ] {
         let mut h5_pb1 = build_filtered_goes_hdf5(
             &x_axis,
@@ -9250,4 +8682,37 @@ fn fixed_array_mismatched_num_entries_enforces_2d_budgets_dqf_and_unfiltered_1d_
         render_goes_frame(&h5_pb2, bounds, "visible", 256).unwrap_err(),
         "the selected GOES sector does not cover this map view"
     );
+}
+
+#[test]
+fn horizon_rejects_points_behind_the_limb_in_both_sweeps() {
+    let axis: Vec<f64> = (-2712..=2712).map(|i| f64::from(i) * 56e-6).collect();
+    for sweep_y in [false, true] {
+        let geom = ProjectionGeom {
+            e2: 0.,
+            ratio_sq: 1.,
+            inv_ratio_sq: 1.,
+            semi_minor: 6378137.,
+            r_sat: 42164160.,
+            sweep_y,
+        };
+        let x = AxisLookup::new(&axis, sweep_y);
+        let y = AxisLookup::new(&axis, !sweep_y);
+        for lon in [-81.4_f64, -81., 81., 81.4] {
+            let (sin, cos) = lon.to_radians().sin_cos();
+            let pixel = geom.project_cell(
+                geom.semi_minor,
+                0.,
+                0.,
+                0.,
+                sin,
+                cos,
+                &x,
+                &y,
+                &mut AxisCursor::new(),
+                &mut AxisCursor::new(),
+            );
+            assert_eq!(pixel.is_some(), lon.abs() == 81.);
+        }
+    }
 }

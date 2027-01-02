@@ -31,9 +31,7 @@ import sys
 
 from PyInstaller.utils.hooks import (
     collect_all,
-    collect_data_files,
     collect_dynamic_libs,
-    collect_submodules,
     copy_metadata,
 )
 
@@ -65,7 +63,6 @@ if RELEASE_BUILD and WINDOWS:
         system_root=_SYSTEM_ROOT,
     )
     print("Using hermetic Windows release DLL search path: " + os.environ["PATH"])
-_SOURCE_VERSION = _CONTRACT["read_source_version"](_REPO)
 _METADATA_REPORT = _CONTRACT["validate_installed_sharpmod"](
     _REPO,
     require_dist_info=RELEASE_BUILD,
@@ -94,7 +91,7 @@ if RELEASE_BUILD and not _metadata_destination.lower().endswith(".dist-info"):
     )
 print(
     "Validated frozen release metadata: "
-    f"version={_SOURCE_VERSION}, path={_metadata_source}"
+    f"version={_METADATA_REPORT['source_version']}, path={_metadata_source}"
 )
 
 datas = []
@@ -155,6 +152,11 @@ for pkg in (
             ],
         )
         if pkg == "sharpmod":
+            # sharpmod extends __path__ with _compat, so discovery reports each
+            # shim twice. Freeze its real module and keep the runtime alias.
+            aliases = {name.replace("sharpmod._compat.", "sharpmod.", 1)
+                       for name in h if name.startswith("sharpmod._compat.")}
+            h = [name for name in h if name not in aliases]
             # ``collect_all`` copies distribution metadata as a side effect.
             # Discard it and add only the exact metadata validated above so an
             # alternate egg-info/dist-info directory cannot enter the bundle.

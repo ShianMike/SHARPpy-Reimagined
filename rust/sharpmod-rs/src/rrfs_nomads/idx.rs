@@ -71,13 +71,8 @@ pub(crate) fn parse_idx_rows(
     let mut rows: Vec<(u64, i64, &str, &str, &str, &str)> = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
-        if line.is_empty() {
-            continue;
-        }
         let mut parts = line.split(':');
-        let Some(num_str) = parts.next() else {
-            continue;
-        };
+        let num_str = parts.next().unwrap_or_default();
         if num_str.is_empty() || !num_str.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
@@ -123,9 +118,6 @@ pub(crate) fn parse_idx_rows(
         }
         let next_start = if j < rows.len() { rows[j].0 } else { total };
         for &(row_start, number, variable, level, forecast, line) in &rows[i..j] {
-            if next_start == 0 {
-                return Err(IdxParseError::UnusableRecordRange(number));
-            }
             let end = next_start - 1;
             if end < row_start || end >= total {
                 return Err(IdxParseError::UnusableRecordRange(number));

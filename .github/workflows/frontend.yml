@@ -24,7 +24,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
+          # PR checkouts are merge commits. Their parents include the base.
+          fetch-depth: 2
           persist-credentials: false
       - name: Select dependency and desktop checks
         id: changes
@@ -38,29 +39,39 @@ jobs:
             echo "desktop=true" >> "$GITHUB_OUTPUT"
             echo "cargo=true" >> "$GITHUB_OUTPUT"
           else
-            paths=$(git diff --name-only "$BASE" HEAD)
+            # Check both sides of renames. Unknown paths, including bridge code,
+            # basemap resources and contract fixtures, still run the UI suite.
+            paths=$(git diff --no-renames --name-only "$BASE" HEAD)
+            if [[ -n "$paths" ]] && ! grep -Evq '^(rust/sharpmod-rs/.*|constraints/release\.txt|pyproject\.toml|\.github/workflows/(release|tests|unix-desktop)\.yml|CHANGELOG\.md)$' <<< "$paths"; then
+              echo "skip_ui=true" >> "$GITHUB_OUTPUT"
+            fi
             if grep -Eq '^(frontend/package(-lock)?\.json|\.github/workflows/frontend.yml)$' <<< "$paths"; then
               echo "npm=true" >> "$GITHUB_OUTPUT"
             fi
             if grep -Eq '^(src-tauri/|packaging/installer_cleanup[./]|rust/weather-core/|\.github/workflows/frontend\.yml$)' <<< "$paths"; then
               echo "desktop=true" >> "$GITHUB_OUTPUT"
             fi
-            if grep -Eq '^(src-tauri|rust/(sharpmod-rs|weather-core))/Cargo\.(lock|toml)$' <<< "$paths"; then
+            if grep -Eq '^(src-tauri|rust/(sharpmod-rs|weather-core|sharppy-edge))/Cargo\.(lock|toml)$' <<< "$paths"; then
               echo "cargo=true" >> "$GITHUB_OUTPUT"
             fi
           fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.changes.outputs.skip_ui != 'true'
         with:
           node-version: "24.12.0"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+        if: steps.changes.outputs.skip_ui != 'true'
       - run: npm run typecheck
+        if: steps.changes.outputs.skip_ui != 'true'
       - run: npm run lint
+        if: steps.changes.outputs.skip_ui != 'true'
       - name: Audit changed frontend dependencies
         if: steps.changes.outputs.npm == 'true'
-        run: npm audit --omit=dev
+        run: npm audit --include=dev
       - name: Check frontend contracts and forecast and sounding regressions
+        if: steps.changes.outputs.skip_ui != 'true'
         run: >-
           npm exec -- vitest run
           src/lib/contracts
@@ -78,7 +89,9 @@ jobs:
           src/map/mapQueries.test.tsx
           src/stores/logStore.test.ts
       - run: npm run build:fixture
+        if: steps.changes.outputs.skip_ui != 'true'
       - name: Boot the app, render a sounding, and check reduced rendering
+        if: steps.changes.outputs.skip_ui != 'true'
         run: npm run e2e
         env:
           E2E_SWIFTSHADER: "1"
@@ -133,7 +146,7 @@ jobs:
             cargo install cargo-audit --version 0.22.2 --locked
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          foreach ($lock in @('src-tauri/Cargo.lock', 'rust/sharpmod-rs/Cargo.lock', 'rust/weather-core/Cargo.lock')) {
+          foreach ($lock in @('src-tauri/Cargo.lock', 'rust/sharpmod-rs/Cargo.lock', 'rust/weather-core/Cargo.lock', 'rust/sharppy-edge/Cargo.lock')) {
             cargo audit --file $lock
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

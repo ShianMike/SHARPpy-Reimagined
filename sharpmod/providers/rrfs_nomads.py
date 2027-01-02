@@ -39,6 +39,7 @@ from pathlib import Path
 from sharpmod.models.model_fields import (
     NOAA_SURFACE_SEARCH,
 )
+from sharpmod.models.model_sources import NOMADS_ORIGIN
 from sharpmod.models.model_transport import (
     DownloadCancelled,
     RangeTransferMetrics,
@@ -52,7 +53,7 @@ from sharpmod.models.model_transport import (
 
 _LOGGER = logging.getLogger(__name__)
 
-NOMADS_ROOT = "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs"
+NOMADS_ROOT = f"{NOMADS_ORIGIN}/pub/data/nccf/com/rrfs"
 
 #: Release directories tried in order. ``prod`` is the operational path RRFS
 #: occupies from its 12Z 6 October 2026 implementation and answers HTTP 403

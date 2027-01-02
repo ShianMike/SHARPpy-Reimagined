@@ -5,6 +5,7 @@
 //! skipped or overwritten JSON values via `ValidatedSkipSeed`.
 
 use super::{StrField, StrFieldSeed};
+use crate::geojson_stream::scalar_fallback;
 use crate::geojson_stream::skip::{
     deserialize_raw_seed, drain_map, drain_seq, enter_depth, validate_raw_value, ValidatedSkipSeed,
 };
@@ -17,9 +18,8 @@ pub(super) type Ring = Vec<[f64; 2]>;
 pub(super) type Polygon = Vec<Ring>;
 pub(super) type Polygons = Vec<Polygon>;
 
-// A nationwide watch/warning snapshot can exceed 250k vertices in the zone
-// layer alone. Preserve the provider's boundaries within a bounded budget.
-pub const MAX_ALERT_POINTS: usize = 400_000;
+// Shared by both layers and the desktop DTO. Keep the browser contract in sync.
+pub const MAX_ALERT_POINTS: usize = 1_000_000;
 
 pub(in crate::alerts) enum BoundedGeomOutcome {
     Valid(Polygons),
@@ -116,36 +116,7 @@ impl<'de> DeserializeSeed<'de> for StrictPairSeed {
                 }
                 Ok(StrictPair::Ok([lon, lat]))
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(StrictPair::Invalid)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(StrictPair::Invalid)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(StrictPair::Invalid)
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if v.is_finite() {
-                    Ok(StrictPair::Invalid)
-                } else {
-                    Err(E::custom("number out of range"))
-                }
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(StrictPair::Invalid)
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(StrictPair::Invalid)
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(StrictPair::Invalid)
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let child = enter_depth(self.0)?;
-                drain_map(&mut map, child)?;
-                Ok(StrictPair::Invalid)
-            }
+            scalar_fallback!(StrictPair::Invalid, drain_map: 0);
         }
         deserializer.deserialize_any(V(self.0))
     }
@@ -181,7 +152,6 @@ impl<'de> DeserializeSeed<'de> for AlertRingSeed {
                             }
                         }
                         StrictPair::Invalid => {
-                            ring.clear();
                             drain_seq(&mut seq, child)?;
                             return Ok(None);
                         }
@@ -189,36 +159,7 @@ impl<'de> DeserializeSeed<'de> for AlertRingSeed {
                 }
                 Ok(Some(ring))
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if v.is_finite() {
-                    Ok(None)
-                } else {
-                    Err(E::custom("number out of range"))
-                }
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let child = enter_depth(self.remaining_depth)?;
-                drain_map(&mut map, child)?;
-                Ok(None)
-            }
+            scalar_fallback!(None, drain_map: remaining_depth);
         }
         deserializer.deserialize_any(V {
             remaining_depth: self.remaining_depth,
@@ -274,36 +215,7 @@ impl<'de> DeserializeSeed<'de> for AlertPolygonSeed<'_> {
                 }
                 Ok(Some(polygon))
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if v.is_finite() {
-                    Ok(None)
-                } else {
-                    Err(E::custom("number out of range"))
-                }
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let child = enter_depth(self.remaining_depth)?;
-                drain_map(&mut map, child)?;
-                Ok(None)
-            }
+            scalar_fallback!(None, drain_map: remaining_depth);
         }
         deserializer.deserialize_any(V {
             remaining_depth: self.remaining_depth,
@@ -359,36 +271,7 @@ impl<'de> DeserializeSeed<'de> for AlertMultiPolygonSeed {
                 }
                 Ok(BoundedGeomOutcome::Valid(polygons))
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if v.is_finite() {
-                    Ok(BoundedGeomOutcome::Invalid)
-                } else {
-                    Err(E::custom("number out of range"))
-                }
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let child = enter_depth(self.remaining_depth)?;
-                drain_map(&mut map, child)?;
-                Ok(BoundedGeomOutcome::Invalid)
-            }
+            scalar_fallback!(BoundedGeomOutcome::Invalid, drain_map: remaining_depth);
         }
         deserializer.deserialize_any(V {
             remaining_depth: self.remaining_depth,
@@ -470,31 +353,7 @@ impl<'de> DeserializeSeed<'de> for AlertGeometrySeed {
                     }
                 }
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                if v.is_finite() {
-                    Ok(BoundedGeomOutcome::Invalid)
-                } else {
-                    Err(E::custom("number out of range"))
-                }
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(BoundedGeomOutcome::Invalid)
-            }
+            scalar_fallback!(BoundedGeomOutcome::Invalid);
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let child = enter_depth(self.remaining_depth)?;
                 drain_seq(&mut seq, child)?;

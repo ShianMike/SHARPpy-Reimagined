@@ -219,9 +219,7 @@ def _build_columns(ds, index_tuple, latitude=None):
                 np.asarray([surface_q]),
                 np.asarray([surface_pressure]),
             )[0])
-        elif surface_dewpoint is not None:
-            pass
-        elif surface_rh is not None:
+        elif surface_dewpoint is None and surface_rh is not None:
             surface_dewpoint = float(_api.dewpoint_from_rh(
                 np.asarray([surface_temperature]),
                 np.asarray([surface_rh]),
@@ -376,7 +374,6 @@ def _retrieve_dataset(lat, lon, valid_time, progress_callback=None,
         )
         _api._check_cancelled(cancelled)
         _api._emit_progress(progress_callback, "decoding")
-        source_datasets = []
         for path in temporary_paths:
             with xarray_new_combine_defaults():
                 source_datasets.extend(cfgrib.open_datasets(
@@ -446,8 +443,7 @@ def _merge_datasets(ds_list):  # pragma: no cover - optional dependency path
             continue
         if "z" in dataset.data_vars:
             dataset = dataset.rename({"z": "surface_geopotential"})
-        if not surface_names.isdisjoint(dataset.data_vars) \
-                or "surface_geopotential" in dataset.data_vars:
+        if not surface_names.isdisjoint(dataset.data_vars):
             surface_sources.append(dataset)
     sources = tuple(pressure_sources + surface_sources)
     try:

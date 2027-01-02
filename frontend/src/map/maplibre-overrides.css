@@ -31,7 +31,9 @@
 
 .maplibregl-ctrl.maplibregl-ctrl-attrib {
   border-radius: var(--radius-sm);
-  background: var(--surface-1);
+  background: var(--glass-sheen), var(--glass-fill);
+  text-shadow: var(--glass-text-shadow);
+  box-shadow: var(--glass-shadow);
   color: var(--text-secondary);
   font-size: var(--font-size-caption);
 }

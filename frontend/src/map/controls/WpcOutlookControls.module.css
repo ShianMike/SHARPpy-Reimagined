@@ -21,3 +21,17 @@
 .modes button:hover { background: var(--fill-hover); color: var(--text-primary); }
 .modes button[aria-pressed="true"] { background: var(--accent-subtle); color: var(--accent-bright); font-weight: var(--font-weight-semibold); }
 .modes button:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: calc(-1 * var(--focus-ring-width)); }
+
+@media (max-width: 700px), (max-width: 960px) and (max-height: 500px) {
+  .row { gap: var(--space-1) var(--space-2); }
+  .modes { flex: 1 1 16rem; min-width: 0; background: transparent; }
+  .modes button {
+    flex: 1 0 auto;
+    min-height: var(--control-h-sm);
+    padding-inline: var(--space-1);
+    border-radius: var(--space-1);
+  }
+}
+@container layer-panel (width < 18rem) {
+  .modes:has(> :nth-child(5)) button { flex-basis: 28%; }
+}

@@ -30,11 +30,12 @@ export function ModelRunFields({ model, run, onChange }: {
       <IconAction icon={CaretRightIcon} size="sm" label="Next run date" disabled={!scheduled || date >= newestDate}
         onClick={() => { chooseDate(addHours(run, 24).slice(0, 10)); }} />
     </div>
-    <SourceSelect label="Cycle (UTC)" inlineLabel="Cycle (UTC)" value={run} popup="grid" disabled={!scheduled}
+    <SourceSelect label="Cycle (UTC)" inlineLabel="Cycle (UTC)" value={run} popup="cycles" disabled={!scheduled}
       options={(scheduled ? runs : [run]).map((candidate) => {
         const limit = model.maxForecastHours[new Date(candidate).getUTCHours()] ?? 0;
         return { value: candidate, label: `${candidate.slice(11, 13)}Z`, group: `${date} · UTC`,
-          detail: `${candidate > model.suggestedRun ? "Pending · " : candidate === model.suggestedRun ? "Latest · " : ""}${forecastLabel(limit)}` };
+          cycle: candidate > model.suggestedRun ? "Pending" : candidate === model.suggestedRun ? "Latest" : undefined,
+          detail: forecastLabel(limit) };
       })} onChange={onChange} />
   </>;
 }

@@ -78,6 +78,20 @@ it("recovers original sources, completed edits and undo history with new backend
   next.stop();
 });
 
+it("restores a profile without replacing newer workspace controls with an older session's choices", async () => {
+  const disk = storage(), client = backend();
+  const previous = captureRecoverySession({ ...useSoundingStore.getState(), mode: "winter", choice: "SFC", open: [summary] });
+  await disk.repository.save(previous, [await client.getSoundingSnapshot(summary.soundingId)]);
+  const service = createSoundingRecovery(client, disk.repository);
+  await service.start();
+  useSoundingStore.getState().setMode("severe");
+  useSoundingStore.getState().setChoice("EFF");
+  await useSoundingRecoveryStore.getState().restore();
+  await service.flush();
+  expect(disk.current()).toMatchObject({ activeId: "restoredid", mode: "severe", choice: "EFF" });
+  service.stop();
+});
+
 it("keeps the previous complete checkpoint when saving fails and supports retry", async () => {
   const disk = storage(), client = backend(), service = createSoundingRecovery(client, disk.repository);
   await service.start();

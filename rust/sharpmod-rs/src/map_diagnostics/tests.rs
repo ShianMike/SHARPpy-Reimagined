@@ -151,6 +151,24 @@ fn thetae_reuses_bolton_liquid_water_physics_and_requires_actual_surface_pressur
 }
 
 #[test]
+fn single_rate_uses_the_original_double_flag_even_at_a_chunk_boundary() {
+    let mut flags = vec![1.0; 4098];
+    flags[4095] = 1.0 + f64::EPSILON;
+    flags[4096] = f64::MIN_POSITIVE;
+    flags[4097] = 0.0;
+    let views = [BufferView::Single(&[0.5]), BufferView::Double(&flags)];
+    let OutputBuffer::Single(rates) =
+        evaluate_views(Diagnostic::PrecipitationType, &views, flags.len(), true)
+    else {
+        panic!("rate precision must determine the output type");
+    };
+    assert_eq!(rates[4094], 1800.0);
+    assert!(rates[4095].is_nan());
+    assert!(rates[4096].is_nan());
+    assert_eq!(rates[4097], 0.0);
+}
+
+#[test]
 fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
     use crate::numeric_grid::{BufferView, OutputBuffer};
 
@@ -215,25 +233,28 @@ fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
                 .map(|k| BufferView::Single(&f32_cols[k]))
                 .collect(),
         };
-        let OutputBuffer::Single(got_f32) = evaluate_views(kind, &views_f32, n, true) else {
-            panic!("expected Single output");
-        };
-        for (i, &actual) in got_f32.iter().enumerate() {
-            let expected = if matches!(kind, Diagnostic::PrecipitationType) {
-                precipitation_type(views_f32[0].value(i) as f32, views_f32[1].value(i))
-            } else {
-                let mut v = [0.0f32; 7];
-                for (slot, view) in v.iter_mut().zip(&views_f32) {
-                    *slot = view.value(i) as f32;
-                }
-                evaluate(kind, &v)
+        let check_single = |views: &[BufferView<'_>]| {
+            let OutputBuffer::Single(actual_values) = evaluate_views(kind, views, n, true) else {
+                panic!("expected Single output");
             };
-            assert_eq!(actual.is_nan(), expected.is_nan());
-            if !expected.is_nan() {
-                assert_eq!(actual.to_bits(), expected.to_bits());
+            for (i, &actual) in actual_values.iter().enumerate() {
+                let expected = if matches!(kind, Diagnostic::PrecipitationType) {
+                    precipitation_type(views[0].value(i) as f32, views[1].value(i))
+                } else {
+                    let mut v = [0.0f32; 7];
+                    for (slot, view) in v.iter_mut().zip(views) {
+                        *slot = view.value(i) as f32;
+                    }
+                    evaluate(kind, &v)
+                };
+                assert_eq!(actual.is_nan(), expected.is_nan());
+                if !expected.is_nan() {
+                    assert_eq!(actual.to_bits(), expected.to_bits());
+                }
             }
-        }
-        assert!(got_f32.iter().any(|v| v.is_finite()));
+            assert!(actual_values.iter().any(|v| v.is_finite()));
+        };
+        check_single(&views_f32);
 
         // 2. Scalar-broadcast f32 (or mixed single rate + f64 flag for PrecipitationType)
         let scalar_flag = [1.0_f64];
@@ -244,25 +265,7 @@ fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
         } else {
             BufferView::Single(&scalar_val)
         };
-        let OutputBuffer::Single(got_mixed) = evaluate_views(kind, &mixed_views, n, true) else {
-            panic!("expected Single output");
-        };
-        for (i, &actual) in got_mixed.iter().enumerate() {
-            let expected = if matches!(kind, Diagnostic::PrecipitationType) {
-                precipitation_type(mixed_views[0].value(i) as f32, mixed_views[1].value(i))
-            } else {
-                let mut v = [0.0f32; 7];
-                for (slot, view) in v.iter_mut().zip(&mixed_views) {
-                    *slot = view.value(i) as f32;
-                }
-                evaluate(kind, &v)
-            };
-            assert_eq!(actual.is_nan(), expected.is_nan());
-            if !expected.is_nan() {
-                assert_eq!(actual.to_bits(), expected.to_bits());
-            }
-        }
-        assert!(got_mixed.iter().any(|v| v.is_finite()));
+        check_single(&mixed_views);
 
         // 3. Double precision path
         let views_f64: Vec<BufferView<'_>> = match kind {
@@ -279,24 +282,34 @@ fn specialized_evaluate_views_matches_scalar_reference_bit_for_bit() {
                 .map(|k| BufferView::Double(&f64_cols[k]))
                 .collect(),
         };
-        let OutputBuffer::Double(got_f64) = evaluate_views(kind, &views_f64, n, false) else {
-            panic!("expected Double output");
-        };
-        for (i, &actual) in got_f64.iter().enumerate() {
-            let expected = if matches!(kind, Diagnostic::PrecipitationType) {
-                precipitation_type(views_f64[0].value(i), views_f64[1].value(i))
-            } else {
-                let mut v = [0.0f64; 7];
-                for (slot, view) in v.iter_mut().zip(&views_f64) {
-                    *slot = view.value(i);
-                }
-                evaluate(kind, &v)
+        let check_double = |views: &[BufferView<'_>]| {
+            let OutputBuffer::Double(got_f64) = evaluate_views(kind, views, n, false) else {
+                panic!("expected Double output");
             };
-            assert_eq!(actual.is_nan(), expected.is_nan());
-            if !expected.is_nan() {
-                assert_eq!(actual.to_bits(), expected.to_bits());
+            for (i, &actual) in got_f64.iter().enumerate() {
+                let expected = if matches!(kind, Diagnostic::PrecipitationType) {
+                    precipitation_type(views[0].value(i), views[1].value(i))
+                } else {
+                    let mut v = [0.0f64; 7];
+                    for (slot, view) in v.iter_mut().zip(views) {
+                        *slot = view.value(i);
+                    }
+                    evaluate(kind, &v)
+                };
+                assert_eq!(actual.is_nan(), expected.is_nan());
+                if !expected.is_nan() {
+                    assert_eq!(actual.to_bits(), expected.to_bits());
+                }
             }
-        }
-        assert!(got_f64.iter().any(|v| v.is_finite()));
+            assert!(got_f64.iter().any(|v| v.is_finite()));
+        };
+        check_double(&views_f64);
+        let mut mixed = views_f64;
+        mixed[1] = if matches!(kind, Diagnostic::PrecipitationType) {
+            BufferView::Single(&[1.0])
+        } else {
+            BufferView::Single(&scalar_val)
+        };
+        check_double(&mixed);
     }
 }

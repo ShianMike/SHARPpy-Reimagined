@@ -60,7 +60,7 @@ fn nomads_models_download_reuse_and_route_failures_with_real_python_adapter() {
                 .extract::<(PathBuf, u64, String)>()?;
             assert_eq!(path, output);
             assert_eq!(bytes, payload.len() as u64);
-            assert!(url.contains(&format!("/cgi-bin/{endpoint}?")));
+            assert!(url.starts_with(&format!("{}/cgi-bin/{endpoint}?", *crate::nomads::ORIGIN)));
             assert_eq!(fs::read(&path).unwrap(), payload);
 
             get.call_method0("reset_mock")?;

@@ -170,11 +170,7 @@ fn push_py_round_int(out: &mut String, x: f64) {
             let _ = write!(out, "{rounded}");
         }
         ScaledRound::Native => {
-            if x.is_sign_negative() {
-                let _ = write!(out, "-{:.0}", x.abs());
-            } else {
-                let _ = write!(out, "{x:.0}");
-            }
+            let _ = write!(out, "{x:.0}");
         }
     }
 }
@@ -199,7 +195,7 @@ fn py_round_i64(x: f64) -> i64 {
 }
 
 /// `"%03d/%02d" % (int(round(d)) % 360, int(round(s)))`.
-fn dirspd_text(direction: f64, speed: f64) -> String {
+pub(crate) fn dirspd_text(direction: f64, speed: f64) -> String {
     let dir = py_round_i64(direction).rem_euclid(360);
     let spd = py_round_i64(speed);
     let mut out = String::with_capacity(8);
@@ -211,7 +207,7 @@ fn dirspd_text(direction: f64, speed: f64) -> String {
 ///
 /// The `factor` converts the magnitude to the wind display unit (applied
 /// after the `hypot`, mirroring `IndexBoard._wind_speed(math.hypot(...))`).
-fn uv_dirspd_text(u: f64, w: f64, factor: f64) -> String {
+pub(crate) fn uv_dirspd_text(u: f64, w: f64, factor: f64) -> String {
     let angle = (270.0 - w.atan2(u).to_degrees()).rem_euclid(360.0);
     dirspd_text(angle, u.hypot(w) * factor)
 }
@@ -433,7 +429,7 @@ fn custom_format_number_core(value: Option<f64>, param: Option<&str>) -> String 
 
 /// Class-name probe for the NumPy masked constant without importing numpy,
 /// matching the `viz_colors` helper.
-fn masked_constant(value: &Bound<'_, PyAny>) -> bool {
+pub(crate) fn masked_constant(value: &Bound<'_, PyAny>) -> bool {
     value
         .getattr("__class__")
         .and_then(|class| class.getattr("__name__"))
@@ -442,7 +438,7 @@ fn masked_constant(value: &Bound<'_, PyAny>) -> bool {
 }
 
 /// Builtins `float`, imported lazily like the `viz_colors` boundary helper.
-fn builtin_float(py: Python<'_>) -> Option<Bound<'_, PyAny>> {
+pub(crate) fn builtin_float(py: Python<'_>) -> Option<Bound<'_, PyAny>> {
     py.import("builtins").ok()?.getattr("float").ok()
 }
 
@@ -814,8 +810,6 @@ mod tests {
         assert_eq!(uv_dirspd_text(0.0, 0.0, 1.0), "270/00");
         // knots -> m/s conversion applies to the magnitude only.
         let kt_ms = uv_dirspd_text(3.0, 4.0, KT_TO_MS);
-        let expected = format!("217/{:02}", py_round_i64(5.0 * KT_TO_MS));
-        assert_eq!(kt_ms, expected);
         // 5 kt is 2.57222 m/s, which rounds to 3.
         assert_eq!(py_round_i64(5.0 * KT_TO_MS), 3);
         assert_eq!(kt_ms, "217/03");

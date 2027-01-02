@@ -111,7 +111,6 @@ impl BoxMetadata {
         for level in &self.coverage {
             if !level.pressure_hpa.is_finite()
                 || level.pressure_hpa <= 0.0
-                || !level.fraction.is_finite()
                 || !(0.0..=1.0).contains(&level.fraction)
                 || level.valid_columns > self.valid_columns
             {

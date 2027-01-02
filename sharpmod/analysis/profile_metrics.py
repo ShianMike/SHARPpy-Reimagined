@@ -467,17 +467,11 @@ def export_ensemble_csv(
                         "record_type": "diagnostic",
                         "metric": metric,
                         "diagnostic_usable_count": distribution.count,
-                        "minimum": ""
-                        if distribution.minimum is None
-                        else distribution.minimum,
-                        "p10": "" if distribution.p10 is None else distribution.p10,
-                        "median": ""
-                        if distribution.median is None
-                        else distribution.median,
-                        "p90": "" if distribution.p90 is None else distribution.p90,
-                        "maximum": ""
-                        if distribution.maximum is None
-                        else distribution.maximum,
+                        "minimum": distribution.minimum,
+                        "p10": distribution.p10,
+                        "median": distribution.median,
+                        "p90": distribution.p90,
+                        "maximum": distribution.maximum,
                     }
                 )
             for member in requested:

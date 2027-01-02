@@ -17,7 +17,9 @@ import { AvailabilityControl } from "./AvailabilityControl";
 import { FieldControls } from "./FieldControls";
 import { LayerRow } from "./LayerRow";
 import { WeatherLegend } from "./WeatherLegend";
-import { DomainStatus, OutlookStatus, PlaceStatus, RadarControls, SatelliteControls } from "./OverlayControls";
+import { DomainStatus, OutlookStatus, PlaceStatus, RadarControls } from "./OverlayControls";
+import { SatelliteControls } from "./SatelliteControls";
+import type { RegionBounds } from "../runtime/camera";
 import { WpcOutlookControls } from "./WpcOutlookControls";
 import { ReportControls } from "./ReportControls";
 import { SurfacePlotControls } from "./SurfacePlotControls";
@@ -28,6 +30,7 @@ import styles from "./LayerPanel.module.css";
 
 export interface LayerPanelProps {
   availabilities: ReadonlySet<StationAvailability>;
+  onRegionChange?: ((bounds: RegionBounds) => void) | undefined;
 }
 
 const ORDERABLE = new Set<string>(ORDERABLE_LAYER_IDS);
@@ -42,8 +45,8 @@ const PROJECTIONS = [
 ] as const;
 const descriptor = (id: string): LayerDescriptor | undefined => LAYER_REGISTRY.find((item) => item.id === id);
 const MAP_GROUPS = [
-  { title: "Map features", ids: ["basemap", "roads", "rivers", "model-domain"] },
-  { title: "Labels and stations", ids: ["place-labels", "stations", "station-labels", "radar-site-labels"] },
+  { title: "Map Features", ids: ["basemap", "roads", "rivers", "model-domain"] },
+  { title: "Labels and Stations", ids: ["place-labels", "stations", "station-labels", "radar-site-labels"] },
 ] as const;
 
 /** The map layers' own controls and status, shown while the layer is on. */
@@ -52,7 +55,7 @@ const MAP_EXTRA: Readonly<Partial<Record<string, ReactNode>>> = {
   "model-domain": <DomainStatus />,
 };
 
-function WeatherExtra({ id, panel }: { id: OrderableLayerId; panel: number }): ReactNode {
+function WeatherExtra({ id, panel, onRegionChange }: { id: OrderableLayerId; panel: number; onRegionChange: LayerPanelProps["onRegionChange"] }): ReactNode {
   switch (id) {
     case "warnings":
     case "watches":
@@ -62,7 +65,7 @@ function WeatherExtra({ id, panel }: { id: OrderableLayerId; panel: number }): R
     case "isobars":
       return <p className={styles.hint}>Mean sea-level pressure · 4 hPa intervals. Follows the selected model, run and forecast hour.</p>;
     case "satellite":
-      return <SatelliteControls />;
+      return <SatelliteControls onRegionChange={onRegionChange} />;
     case "radar":
       return <RadarControls />;
     case "storm-reports":
@@ -80,7 +83,7 @@ function WeatherExtra({ id, panel }: { id: OrderableLayerId; panel: number }): R
   }
 }
 
-export function LayerPanel({ availabilities }: LayerPanelProps): ReactNode {
+export function LayerPanel({ availabilities, onRegionChange }: LayerPanelProps): ReactNode {
   const [expandedWeather, setExpandedWeather] = useState<{ panel: number; id: OrderableLayerId } | null>(null);
   const root = useRef<HTMLElement>(null);
   const focusAfterEdit = useRef<"heading" | OrderableLayerId | null>(null);
@@ -111,7 +114,7 @@ export function LayerPanel({ availabilities }: LayerPanelProps): ReactNode {
     if (focus === null) return;
     focusAfterEdit.current = null;
     // On compact layouts the other view only becomes focusable after the swap.
-    if (focus === "heading") document.getElementById(`${editorId}-heading`)?.focus({ preventScroll: true });
+    if (focus === "heading") document.getElementById(`${editorId}-heading`)?.focus();
     else root.current?.querySelector<HTMLElement>(`[data-testid="layer-row-${focus}"] [aria-expanded]`)?.focus();
   });
 
@@ -124,12 +127,12 @@ export function LayerPanel({ availabilities }: LayerPanelProps): ReactNode {
     <section ref={root} aria-label={layout === 1 ? "Layers" : `Layers, panel ${String(panel + 1)}`} className={styles.panel} data-layer-group={group} data-testid="layer-panel">
       <div className={styles.context}>
         <div className={styles.contextHeading}>
-          <strong>{live ? "Live Tracking" : context === null ? "Weather overlays" : `${context.model.label} ${forecastLabel(context.hour)}`}</strong>
+          <strong>{live ? "Live Tracking" : context === null ? "Weather Overlays" : `${context.model.label} ${forecastLabel(context.hour)}`}</strong>
           <span className={styles.dataMode} data-fixture={import.meta.env.MODE === "fixture"} data-testid="layer-data-mode">
             {import.meta.env.MODE === "fixture" ? "Test data · synthetic weather layers" : "Live providers"}
           </span>
         </div>
-        {live ? <span className={styles.hint}>Viewing · {formatUtc(validTime)} UTC</span> : context === null ? null : <span className={styles.hint}>Forecast valid · {compactUtc(context.validTime)} UTC</span>}
+        {live ? <span className={styles.hint}>Viewing · {formatUtc(validTime)}</span> : context === null ? null : <span className={styles.hint}>Forecast valid · {compactUtc(context.validTime)}</span>}
         {isobarsUnavailable ? <span className={styles.hint}>Isobars are unavailable for this model and forecast time.</span> : null}
       </div>
       <div className={styles.categories}>
@@ -152,7 +155,7 @@ export function LayerPanel({ availabilities }: LayerPanelProps): ReactNode {
           <div className={styles.layerStack}>
             <section className={styles.layerColumn} aria-label="Active weather layers">
               <div className={styles.stackHeading}>
-                <h3 className={styles.group}>On map <span>{active.length}{active.length > 1 ? " · top first" : ""}</span></h3>
+                <h3 className={styles.group}>On Map <span>{active.length}{active.length > 1 ? " · top first" : ""}</span></h3>
                 <IconAction icon={EyeSlashIcon} size="sm" label="Hide all weather layers" disabled={active.length === 0}
                   onClick={() => { setExpandedWeather(null); for (const id of active) useMapStore.getState().setLayerVisible(id, false); }} />
               </div>
@@ -172,7 +175,7 @@ export function LayerPanel({ availabilities }: LayerPanelProps): ReactNode {
               </div>
             </section>
             <section className={styles.layerColumn} aria-label="Available weather layers">
-              <h3 className={styles.group}>Add layers <span>{available.length} available</span></h3>
+              <h3 className={styles.group}>Add Layers <span>{available.length} available</span></h3>
               <div className={styles.layerList}>{available.map((id) => {
                 const layer = descriptor(id);
                 return layer === undefined ? null : <LayerRow key={id} variant="stack" layer={layer} state={states[id]} />;
@@ -182,13 +185,13 @@ export function LayerPanel({ availabilities }: LayerPanelProps): ReactNode {
           <section id={editorId} className={styles.layerEditor} aria-label="Layer settings" hidden={selectedId === null}>
             {selectedLayer === undefined || selectedId === null ? null : <div key={selectedId} className={styles.editorContent} data-motion="enter">
               <header className={styles.editorHeading}>
-                <Action className={styles.editorBack} onClick={() => { closeEditor(selectedId); }}><ArrowLeftIcon className="icon-sm" aria-hidden="true" />Layers</Action>
+                <Action className={styles.editorBack} aria-label="Back to layers" onClick={() => { closeEditor(selectedId); }}><ArrowLeftIcon className="icon-sm" aria-hidden="true" />Back</Action>
                 <h3 id={`${editorId}-heading`} tabIndex={-1}>{selectedLayer.label}</h3>
                 <IconAction className={styles.editorClose} icon={XIcon} size="sm" label="Close layer settings" onClick={() => { closeEditor(selectedId); }} />
               </header>
               <div className={styles.editorBody} data-testid={`layer-settings-${selectedId}`}>
                 {selectedLayer.opacityControl ? <OpacityControl label={`${selectedLayer.label} opacity`} value={states[selectedId].opacity} onChange={(opacity) => { useMapStore.getState().setLayerOpacity(selectedId, opacity); }} /> : null}
-                <WeatherExtra id={selectedId} panel={panel} />
+                <WeatherExtra id={selectedId} panel={panel} onRegionChange={onRegionChange} />
               </div>
             </div>}
           </section>
@@ -220,7 +223,7 @@ export function LayerPanel({ availabilities }: LayerPanelProps): ReactNode {
       <footer className={styles.footer}>
         <span role="status" aria-label="Layer settings status"><CheckIcon className="icon-sm" aria-hidden="true" />{reset ? live ? "Live layers reset" : "Layers reset · all panels" : "Saves automatically"}</span>
         <Action title={live ? "Reset live layers and weather options." : "Reset layers, projection and weather options in all panels. Keep the layout, parameters and map location."}
-          onClick={() => { setExpandedWeather(null); resetLayerSettings(); setReset(true); }}><ArrowCounterClockwiseIcon className="icon-sm" aria-hidden="true" />Reset layers</Action>
+          onClick={() => { setExpandedWeather(null); resetLayerSettings(); setReset(true); }}><ArrowCounterClockwiseIcon className="icon-sm" aria-hidden="true" />Reset Layers</Action>
       </footer>
     </section>
   );

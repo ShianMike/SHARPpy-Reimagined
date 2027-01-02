@@ -27,6 +27,7 @@
 //! prefix ``hashlib`` produced.  Hazard metadata, the CSV parser,
 //! downloads, and the caches live elsewhere; every rule here is pure.
 
+use crate::profile_and_progress_rules::format_g;
 use pyo3::prelude::*;
 use ring::digest::{digest, SHA256};
 use std::f64::consts::PI;
@@ -82,53 +83,6 @@ fn report_filter_label(key: &str) -> Option<&'static str> {
 // ---------------------------------------------------------------------------
 // shared helpers
 // ---------------------------------------------------------------------------
-
-/// Python's ``f"{value:g}"`` (C ``%g``, six significant digits): plain
-/// decimal notation from ``1e-4`` up to ``1e6``, scientific notation with a
-/// two-digit exponent outside that band, and trailing zeros stripped.
-fn format_g(value: f64) -> String {
-    if value == 0.0 {
-        return if value.is_sign_negative() {
-            "-0".to_string()
-        } else {
-            "0".to_string()
-        };
-    }
-    let negative = value < 0.0;
-    let magnitude = value.abs();
-    let scientific = format!("{magnitude:.5e}");
-    let (mantissa, exponent_text) = match scientific.split_once('e') {
-        Some(parts) => parts,
-        None => return scientific,
-    };
-    let exponent: i32 = match exponent_text.parse() {
-        Ok(exponent) => exponent,
-        Err(_) => return scientific,
-    };
-    let body = if !(-4..6).contains(&exponent) {
-        let trimmed = mantissa.trim_end_matches('0').trim_end_matches('.');
-        let sign = if exponent < 0 { '-' } else { '+' };
-        format!("{trimmed}e{sign}{:02}", exponent.abs())
-    } else {
-        let decimals = (5 - exponent).max(0) as usize;
-        let plain = format!("{magnitude:.decimals$}");
-        if plain.contains('.') {
-            plain
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_string()
-        } else {
-            // An integer rendering keeps its trailing zeros: 123450 is
-            // already the shortest %g form.
-            plain
-        }
-    };
-    if negative {
-        format!("-{body}")
-    } else {
-        body
-    }
-}
 
 /// The bounded query span behind ``build_url`` and ``window_is_settled``:
 /// ``max(timedelta(minutes=15), window)``.  A non-finite window cannot be
@@ -739,29 +693,10 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 mod tests {
     use super::*;
 
-    /// ``Month`` from its one-based index.
-    fn month_from_index(month: u8) -> Option<time::Month> {
-        match month {
-            1 => Some(time::Month::January),
-            2 => Some(time::Month::February),
-            3 => Some(time::Month::March),
-            4 => Some(time::Month::April),
-            5 => Some(time::Month::May),
-            6 => Some(time::Month::June),
-            7 => Some(time::Month::July),
-            8 => Some(time::Month::August),
-            9 => Some(time::Month::September),
-            10 => Some(time::Month::October),
-            11 => Some(time::Month::November),
-            12 => Some(time::Month::December),
-            _ => None,
-        }
-    }
-
     /// Epoch seconds for one UTC wall-clock moment.
     fn utc(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> f64 {
-        let date =
-            time::Date::from_calendar_date(year, month_from_index(month).unwrap(), day).unwrap();
+        let date = time::Date::from_calendar_date(year, time::Month::try_from(month).unwrap(), day)
+            .unwrap();
         let clock = time::Time::from_hms(hour, minute, 0).unwrap();
         time::PrimitiveDateTime::new(date, clock)
             .assume_utc()
@@ -1189,6 +1124,8 @@ mod tests {
         assert_eq!(format_g(0.25), "0.25");
         assert_eq!(format_g(4.0), "4");
         assert_eq!(format_g(0.0), "0");
+        assert_eq!(format_g(-0.0), "-0");
+        assert_eq!(format_g(1e-5), "1e-05");
     }
 
     #[test]

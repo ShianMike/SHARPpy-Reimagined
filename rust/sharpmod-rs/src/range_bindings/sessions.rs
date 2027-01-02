@@ -29,6 +29,16 @@ pub(super) struct Sessions {
 }
 
 impl Sessions {
+    fn worker_sessions(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        self.shared
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .map(|session| session.clone_ref(py))
+            .collect()
+    }
+
     pub fn new(
         session: Py<PyAny>,
         factory: Option<Py<PyAny>>,
@@ -219,14 +229,7 @@ impl Transport for Sessions {
                 .values()
                 .map(|response| response.clone_ref(py))
                 .collect();
-            let sessions: Vec<_> = self
-                .shared
-                .sessions
-                .lock()
-                .unwrap()
-                .values()
-                .map(|session| session.clone_ref(py))
-                .collect();
+            let sessions = self.worker_sessions(py);
             let close_name = pyo3::intern!(py, "close");
             for value in responses
                 .into_iter()
@@ -244,14 +247,7 @@ impl Transport for Sessions {
 impl Drop for Sessions {
     fn drop(&mut self) {
         Python::attach(|py| {
-            let sessions: Vec<_> = self
-                .shared
-                .sessions
-                .lock()
-                .unwrap()
-                .values()
-                .map(|session| session.clone_ref(py))
-                .collect();
+            let sessions = self.worker_sessions(py);
             let close_name = pyo3::intern!(py, "close");
             for session in sessions {
                 if let Ok(close) = session.bind(py).getattr(close_name) {

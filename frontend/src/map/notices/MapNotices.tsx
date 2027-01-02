@@ -39,7 +39,7 @@ export function MapNotices(): ReactNode {
   return (
     <div className={styles.notices}>
       <Surface className={styles.notice} elevation="chrome" data-motion="enter"
-        data-tone={contextLost ? "danger" : "warning"} role={contextLost ? "alert" : "status"}
+        data-feedback={contextLost ? "danger" : "warning"} data-tone={contextLost ? "danger" : "warning"} role={contextLost ? "alert" : "status"}
         aria-labelledby={`${id}-title`} data-testid={contextLost ? "map-context-lost" : "map-layers-notice"}>
         <div className={styles.content}>
           <MapTrifoldIcon className={styles.icon} aria-hidden="true" />

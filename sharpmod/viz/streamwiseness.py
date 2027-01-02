@@ -132,7 +132,6 @@ class plotStreamwiseness(QtWidgets.QFrame):
             QtWidgets.QSizePolicy.Policy.Expanding,
             QtWidgets.QSizePolicy.Policy.Expanding,
         )
-        self.plotBitMap = QtGui.QPixmap(max(1, self.width()), max(1, self.height()))
         self._redraw()
 
     # ------------------------------------------------------------------

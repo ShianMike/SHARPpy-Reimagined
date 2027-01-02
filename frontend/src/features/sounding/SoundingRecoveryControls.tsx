@@ -61,10 +61,10 @@ function RecoveryDialog({ session }: { session: RecoverySession }): ReactNode {
           {profiles.filter((_, index) => index !== activeIndex)}
         </div>
       </details>}
+      {status === "error" ? <Notice tone="danger" role="alert" title="Couldn’t update the saved session" message={message ?? "Your saved copy is still available. Try again."} /> : null}
+      {busy ? <p className={styles.detail} role="status" data-feedback="loading">{message ?? (restoring ? "Restoring saved profiles…" : "Updating the saved copy…")}</p> : null}
     </div>
     <footer className={styles.footer}>
-      {status === "error" ? <Notice tone="danger" role="alert" title="Couldn’t update the saved session" message={message ?? "Your saved copy is still available. Try again."} /> : null}
-      {busy ? <p className={styles.detail} role="status">{message ?? (restoring ? "Restoring saved profiles…" : "Updating the saved copy…")}</p> : null}
       <div className={styles.actions}>
         <Action className={styles.discard} disabled={busy} onClick={() => { void discard(); }} aria-description="Delete the saved copy from this device">Discard copy</Action>
         <div className={styles.primaryActions}>
@@ -91,7 +91,7 @@ export function SoundingRecoveryStatus(): ReactNode {
     </Action>}
     {status === "error" || status === "unavailable" ? <Notice tone="danger" title="Recovery copy unavailable" message={message ?? "Keep this app open and retry saving your session."}
       actions={status === "error" && retrySave !== null ? <Action onClick={retrySave}>Retry recovery save</Action> : undefined} />
-      : previous !== null && status === "idle" ? null : <p className={styles.saveDetail} role="status">
+      : previous !== null && status === "idle" ? null : <p className={styles.saveDetail} role="status" data-feedback={status === "starting" || status === "saving" || status === "restoring" ? "loading" : undefined}>
         {status === "saved" && previous !== null ? "Current session saved" : RECOVERY_STATUS[status]}
       </p>}
   </div>;

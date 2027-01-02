@@ -53,6 +53,7 @@ fn ordered_pairs_apply_both_masks_without_sorting_or_filling() {
 #[test]
 #[ignore = "requires the pinned SHARPpy and NumPy environment"]
 fn native_pressure_interpolation_matches_the_installed_reference() {
+    let _guard = crate::lock_python_backend_test();
     Python::initialize();
     Python::attach(|py| -> PyResult<()> {
         let original =
@@ -75,7 +76,10 @@ fn native_pressure_interpolation_matches_the_installed_reference() {
             let target = native.float64.bind(py).call1((target,))?;
             assert!(native.interpolate(&target, &coordinates, &values).is_some());
             let actual = native.__call__(&target, &coordinates, &values)?;
-            let reference = original.call1((&target, &coordinates, &values))?;
+            let reference = {
+                let _numerics = crate::profile_input::SharppyNumerics::enter(py)?;
+                original.call1((&target, &coordinates, &values))?
+            };
             assert!(actual.get_type().is(reference.get_type()));
             if reference.is(native.masked.bind(py)) {
                 assert!(actual.is(&reference));
@@ -102,7 +106,10 @@ fn native_pressure_interpolation_matches_the_installed_reference() {
                 fast
             );
             let actual = native.__call__(&targets, &coordinates, &values)?;
-            let reference = original.call1((&targets, &coordinates, &values))?;
+            let reference = {
+                let _numerics = crate::profile_input::SharppyNumerics::enter(py)?;
+                original.call1((&targets, &coordinates, &values))?
+            };
             assert!(actual.get_type().is(reference.get_type()));
             for attr in ["data", "mask"] {
                 assert_equal.call1((actual.getattr(attr)?, reference.getattr(attr)?))?;

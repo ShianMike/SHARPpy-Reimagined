@@ -2,11 +2,12 @@ import { create } from "zustand";
 
 export const LIVE_MINUTE = 60_000;
 export const LIVE_HISTORY_MINUTES = 60;
+export const LIVE_STEP_MINUTES = 5;
 export const liveTimestamp = (time: number): string => new Date(time).toISOString().replace(".000Z", "Z");
 
 /** Stable five-minute addresses keep a loaded hour reusable as the live clock advances. */
 export function liveHistoryTimes(now: number): number[] {
-  const step = 5 * LIVE_MINUTE;
+  const step = LIVE_STEP_MINUTES * LIVE_MINUTE;
   const first = Math.ceil((now - LIVE_HISTORY_MINUTES * LIVE_MINUTE) / step) * step;
   const times = Array.from({ length: Math.floor((now - first) / step) + 1 }, (_, index) => first + index * step);
   if (times.at(-1) !== now) times.push(now);

@@ -1,15 +1,13 @@
 // @vitest-environment jsdom
 import modelCatalog from "@contracts/public/soundings/models.catalog.json";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createTransport } from "../../lib/backend/fixtureTransport";
-import type { Transport } from "../../lib/backend/transport";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAppStore } from "../../stores/appStore";
 import { useForecastStore } from "../../stores/forecastStore";
 import { useSoundingStore } from "../../stores/soundingStore";
-import { renderWithBackend } from "../../test/backendHarness";
-import { ModelForm, parseCoordinate } from "./ModelForm";
+import { createTransport } from "../../lib/backend/fixtureTransport";
+import { setupModelForm } from "../../test/modelFormHarness";
+import { parseCoordinate } from "./ModelForm";
 
 beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
@@ -17,17 +15,6 @@ beforeEach(() => {
   useSoundingStore.getState().setModel({ modelKey: "hrrr" });
 });
 afterEach(cleanup);
-
-async function setup(catalog = modelCatalog) {
-  const base = createTransport();
-  const call = vi.fn<Transport["call"]>((command, args) => command === "get_model_catalog" ? Promise.resolve(catalog) : base.call(command, args));
-  renderWithBackend(<ModelForm />, { ...base, call });
-  const form = await screen.findByRole("form", { name: "Model sounding" });
-  return { user: userEvent.setup(), call, form,
-    latitude: screen.getByRole<HTMLInputElement>("textbox", { name: "Latitude" }),
-    longitude: screen.getByRole<HTMLInputElement>("textbox", { name: "Longitude" }),
-    submit: screen.getByRole<HTMLButtonElement>("button", { name: "Open sounding" }) };
-}
 
 it.each([" ", "0x10", "1e2", "91"])("rejects invalid latitude %j", (text) => {
   expect(parseCoordinate(text, 90)).toBeNull();
@@ -38,7 +25,7 @@ it.each([[" 35.2 ", 90, 35.2], ["-180", 180, -180], [".5", 90, 0.5]] as const)("
 });
 
 it("explains missing and invalid coordinates, links errors, and blocks invalid submission", async () => {
-  const { user, form, latitude, longitude, submit, call } = await setup();
+  const { user, form, latitude, longitude, submit, call } = await setupModelForm(createTransport());
   expect(submit.disabled).toBe(true);
   expect(screen.queryByRole("alert")).toBeNull();
   await user.click(latitude); await user.tab();
@@ -58,7 +45,7 @@ it("explains missing and invalid coordinates, links errors, and blocks invalid s
 });
 
 it("rejects points beyond the selected model bounds before requesting a download", async () => {
-  const { user, form, latitude, longitude, submit, call } = await setup();
+  const { user, form, latitude, longitude, submit, call } = await setupModelForm(createTransport());
   await user.type(latitude, "0"); await user.type(longitude, "0");
   expect(screen.getByRole("alert").textContent).toContain("HRRR covers CONUS");
   expect(submit.disabled).toBe(true);
@@ -71,7 +58,7 @@ it("validates bounds that cross the date line without rejecting their western ha
   const hrrr = catalog.models.find((model) => model.key === "hrrr");
   if (hrrr === undefined) throw new Error("Missing HRRR fixture");
   hrrr.bounds = { west: 170, east: -170, south: -30, north: 30 };
-  const { user, latitude, longitude, submit } = await setup(catalog);
+  const { user, latitude, longitude, submit } = await setupModelForm(createTransport(), catalog);
   await user.type(latitude, "10"); await user.type(longitude, "-175");
   expect(submit.disabled).toBe(false);
   await user.clear(longitude); await user.type(longitude, "175");
@@ -88,7 +75,7 @@ it("falls back to an offered hour when the default exceeds the selected cycle's 
   hrrr.forecastHours = [0, 1, 2]; hrrr.defaultForecastHour = 2;
   hrrr.maxForecastHours = Array.from({ length: 24 }, () => 1);
   useSoundingStore.getState().setModel({ forecastHour: 2 });
-  const { user, latitude, longitude, submit, call } = await setup(catalog);
+  const { user, latitude, longitude, submit, call } = await setupModelForm(createTransport(), catalog);
   expect(screen.queryByRole("switch")).toBeNull();
   expect(screen.getByRole("combobox", { name: "Forecast" }).textContent).toContain("F000");
   await user.click(screen.getByRole("combobox", { name: "Forecast" }));
@@ -105,7 +92,7 @@ it("falls back to an offered hour when the default exceeds the selected cycle's 
 });
 
 it("searches sounding models without changing the selected value or the map forecast", async () => {
-  const { user } = await setup({ ...modelCatalog, models: modelCatalog.models.filter((model) => ["hrrr", "rap", "aigfs"].includes(model.key)) });
+  const { user } = await setupModelForm(createTransport(), { ...modelCatalog, models: modelCatalog.models.filter((model) => ["hrrr", "rap", "aigfs"].includes(model.key)) });
   const mapForecast = useForecastStore.getState();
   const trigger = screen.getByRole("combobox", { name: "Model" });
   await user.click(trigger);
@@ -133,7 +120,7 @@ it("searches sounding models without changing the selected value or the map fore
 it("keeps exact run timestamps behind the compact UTC cycle tiles", async () => {
   const run = modelCatalog.models.find((model) => model.key === "hrrr")?.recentRuns[1];
   if (run === undefined) throw new Error("Missing HRRR run fixture");
-  const { user } = await setup();
+  const { user } = await setupModelForm(createTransport());
   const trigger = screen.getByRole("combobox", { name: "Cycle (UTC)" });
   await user.click(trigger);
   const popup = screen.getByRole("dialog", { name: "Cycle (UTC)" });
@@ -149,7 +136,7 @@ it("keeps exact run timestamps behind the compact UTC cycle tiles", async () => 
 it("chooses a historical leap day in the custom calendar and sends its exact UTC cycle", async () => {
   useSoundingStore.getState().setModel({ runTime: "2024-03-31T12:00:00Z", forecastHour: 0 });
   const mapForecast = useForecastStore.getState();
-  const { user, latitude, longitude, submit, call } = await setup();
+  const { user, latitude, longitude, submit, call } = await setupModelForm(createTransport());
   const date = screen.getByRole("button", { name: "Run date (UTC)" });
   await user.click(date);
   expect(screen.getByRole("dialog", { name: "Run date (UTC)" })).toBeTruthy();
@@ -168,7 +155,7 @@ it("chooses a historical leap day in the custom calendar and sends its exact UTC
 
 it("limits the newest UTC day to occurred cycles and clamps a later archived cycle", async () => {
   useSoundingStore.getState().setModel({ runTime: "2026-10-03T23:00:00Z" });
-  const { user } = await setup();
+  const { user } = await setupModelForm(createTransport());
   await user.click(screen.getByRole("button", { name: "Next run date" }));
   expect(useSoundingStore.getState().model.runTime).toBe("2026-10-04T18:00:00Z");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Next run date" }).disabled).toBe(true);
@@ -183,7 +170,7 @@ it("limits the newest UTC day to occurred cycles and clamps a later archived cyc
 
 it("can jump through months and years, cancel without changing the run, and return to the latest date", async () => {
   useSoundingStore.getState().setModel({ runTime: "2024-02-29T12:00:00Z" });
-  const { user } = await setup();
+  const { user } = await setupModelForm(createTransport());
   const trigger = screen.getByRole("button", { name: "Run date (UTC)" });
   await user.click(trigger);
   await user.click(screen.getByRole("button", { name: "Choose month and year" }));
@@ -201,7 +188,7 @@ it("can jump through months and years, cancel without changing the run, and retu
 
 it("uses the selected model's date and cycle schedule after changing models", async () => {
   useSoundingStore.getState().setModel({ runTime: "2024-02-29T23:00:00Z" });
-  const { user } = await setup();
+  const { user } = await setupModelForm(createTransport());
   await user.click(screen.getByRole("combobox", { name: "Model" }));
   await user.type(screen.getByRole("searchbox", { name: "Search models" }), "GFS");
   await user.click(screen.getByRole("option", { name: "GFS" }));
@@ -214,7 +201,7 @@ it("uses the selected model's date and cycle schedule after changing models", as
 
 it("recomputes forecast-hour choices when a selected cycle has a shorter range", async () => {
   useSoundingStore.getState().setModel({ runTime: "2026-10-03T12:00:00Z", forecastHour: 47 });
-  const { user } = await setup();
+  const { user } = await setupModelForm(createTransport());
   expect(screen.getByRole("combobox", { name: "Forecast" }).textContent).toBe("F047");
   await user.click(screen.getByRole("combobox", { name: "Cycle (UTC)" }));
   await user.click(screen.getByRole("option", { name: "13Z" }));
@@ -227,7 +214,7 @@ it("recomputes forecast-hour choices when a selected cycle has a shorter range",
 
 it("preserves signed map longitude while requesting the same geographic point", async () => {
   useSoundingStore.getState().setModel({ latitude: "32.9604", longitude: "-96.6463" });
-  const { user, longitude, submit, call } = await setup();
+  const { user, longitude, submit, call } = await setupModelForm(createTransport());
   expect(longitude.value).toBe("-96.6463");
   expect(screen.getByText("°W")).toBeTruthy();
   expect(screen.getByText("Negative = south / west")).toBeTruthy();
@@ -237,7 +224,7 @@ it("preserves signed map longitude while requesting the same geographic point", 
 });
 
 it("keeps coordinate signs as entered and follows both hemispheres in the labels", async () => {
-  const { user, latitude, longitude, submit } = await setup();
+  const { user, latitude, longitude, submit } = await setupModelForm(createTransport());
   await user.type(latitude, "35.2"); await user.type(longitude, "97.4");
   expect(latitude.value).toBe("35.2"); expect(longitude.value).toBe("97.4");
   expect(screen.getByText("°N")).toBeTruthy(); expect(screen.getByText("°E")).toBeTruthy();
@@ -254,7 +241,7 @@ it("keeps coordinate signs as entered and follows both hemispheres in the labels
 
 it("accepts positive eastern longitude on global grids without fixing malformed signs into valid requests", async () => {
   useSoundingStore.getState().setModel({ modelKey: "gfs" });
-  const { user, form, latitude, longitude, submit, call } = await setup();
+  const { user, form, latitude, longitude, submit, call } = await setupModelForm(createTransport());
   await user.type(latitude, "35"); await user.type(longitude, "151.5");
   expect(longitude.value).toBe("151.5");
   expect(screen.getByText("°E")).toBeTruthy();

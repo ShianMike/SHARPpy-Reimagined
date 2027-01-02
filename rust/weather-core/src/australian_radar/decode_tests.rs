@@ -437,30 +437,39 @@ fn compression_crc_lengths_trailing_data_and_byte_limit_are_enforced() {
 }
 
 #[test]
-#[ignore = "opt-in: set MRRL_AR2V_SAMPLE to a downloaded ABRD_20261029_113000.ar2v"]
+#[ignore = "set MRRL_AR2V_SAMPLE to ABRD_20261029_113000.ar2v or ABRD_20261228_092000.bz2"]
 fn real_abrd_archive_ii_sample() {
     let path = std::env::var_os("MRRL_AR2V_SAMPLE")
         .expect("MRRL_AR2V_SAMPLE must name the real ABRD sample");
     let bytes = std::fs::read(path).unwrap();
-    assert_eq!(bytes.len(), 840_218);
+    // MRRL rotates its public feed. Pin both the original and the newer
+    // transport sample against independently read Archive II records.
+    let (first_ray, reflectivity_count) = match bytes.len() {
+        840_218 => ("2026-10-29T11:34:24.042Z", 51),
+        622_695 => ("2026-12-28T09:24:22.042Z", 59),
+        size => panic!("unexpected ABRD sample ({size} bytes)"),
+    };
     let start = std::time::Instant::now();
     let sweep = decode(&bytes, "reflectivity").unwrap();
     assert_eq!(sweep.site_id, "ABRD");
-    assert_eq!(sweep.valid_time, "2026-10-29T11:34:24.042Z");
+    assert_eq!(sweep.valid_time, first_ray);
     assert_eq!(sweep.elevation_angle, 0.5);
     assert_eq!(sweep.radials.len(), 360);
     assert!(sweep.radials.iter().all(|ray| ray.values.len() == 1284
         && ray.first_gate_m == 1125.0
         && ray.gate_spacing_m == 250.0
         && ray.width == 1.0));
-    let unique: std::collections::BTreeSet<_> = sweep
-        .radials
-        .iter()
-        .flat_map(|ray| &ray.values)
-        .filter(|value| value.is_finite())
-        .map(|value| value.to_bits())
-        .collect();
-    assert_eq!(unique.len(), 51);
+    let finite_values = |sweep: &Sweep| {
+        sweep
+            .radials
+            .iter()
+            .flat_map(|ray| &ray.values)
+            .filter(|value| value.is_finite())
+            .map(|value| value.to_bits())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let unique = finite_values(&sweep);
+    assert_eq!(unique.len(), reflectivity_count);
     let decode_elapsed = start.elapsed();
     let velocity_start = std::time::Instant::now();
     let velocity = decode(&bytes, "velocity").unwrap();
@@ -473,13 +482,7 @@ fn real_abrd_archive_ii_sample() {
         && ray.first_gate_m == 1125.0
         && ray.gate_spacing_m == 250.0
         && ray.width == 1.0));
-    let velocity_values: std::collections::BTreeSet<_> = velocity
-        .radials
-        .iter()
-        .flat_map(|ray| &ray.values)
-        .filter(|value| value.is_finite())
-        .map(|value| value.to_bits())
-        .collect();
+    let velocity_values = finite_values(&velocity);
     assert!(velocity_values.len() <= 254);
     let raw = unpack(&bytes[24..], MAX_DECOMPRESSED_BYTES).unwrap();
     let mut frame_offset = 0;

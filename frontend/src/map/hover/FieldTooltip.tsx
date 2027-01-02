@@ -4,6 +4,7 @@ import { convertUnit, displayUnit } from "../../lib/displayUnits";
 import { useUiStore } from "../../stores/uiStore";
 import { Surface } from "../../ui/Surface";
 import { decodePtypeValue, drawnRangeNote, formatValue, sampleAt } from "../field/colourize";
+import { PEARP_TYPE, pearpType } from "../field/pearpTypes";
 import type { PanelField } from "../panelField";
 import { useHoverStore, type PointerPosition } from "./hoverStore";
 import styles from "./StationTooltip.module.css";
@@ -45,18 +46,22 @@ export function FieldTooltip({ panel, field }: { panel: number; field: PanelFiel
   const source = frame?.units ?? "";
   const unit = displayUnit(source, units, palette?.display);
   const suffix = [decoded?.ptypeLabel, note === "" ? null : note].filter((part): part is string => part != null && part !== "").join(", ");
-  const text = decoded === null ? "No data here" : `${formatValue(convertUnit(decoded.amount, source, unit, palette?.display))} ${unit}${suffix === "" ? "" : ` (${suffix})`}`;
+  const text = decoded === null ? "No data here" : source === PEARP_TYPE ? pearpType(decoded.amount) : `${formatValue(convertUnit(decoded.amount, source, unit, palette?.display))} ${unit}${suffix === "" ? "" : ` (${suffix})`}`;
   const label = pointer === null ? undefined : `${coord(pointer.latitude)}, ${coord(pointer.longitude)}`;
   return <PointerValue pointer={visible ? pointer : null} label={label} text={text} />;
 }
 
-export function PointerValue({ pointer, label, text }: { pointer: PointerPosition | null; label: string | undefined; text: string }): ReactNode {
+export function PointerValue({ pointer, label, text, radarProduct }: {
+  pointer: PointerPosition | null; label: string | undefined; text: string; radarProduct?: string;
+}): ReactNode {
   const ref = useRef<HTMLElement | null>(null);
   const visible = pointer !== null;
   useTooltipSize(ref, visible);
   if (!visible) return null;
-  return <Surface ref={ref} elevation="popover" role="tooltip" className={cx(styles.tooltip, styles.field)} data-testid="pointer-value"
+  return <Surface ref={ref} elevation="popover" role="tooltip" aria-description={radarProduct} data-testid="pointer-value"
+    className={cx(styles.tooltip, styles.field, radarProduct !== undefined && styles.radar)}
     style={{ "--tooltip-x": `${String(pointer.x)}px`, "--tooltip-y": `${String(pointer.y)}px` } as CSSProperties}>
-    <span className={cx(styles.meta, "tabular")}>{label}</span><strong className="tabular">{text}</strong>
+    <strong className="tabular">{text}</strong>
+    <span className={cx(styles.meta, "tabular")}>{label}</span>
   </Surface>;
 }

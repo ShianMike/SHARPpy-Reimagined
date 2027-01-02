@@ -15,6 +15,7 @@ import type { RadarSite } from "../../types/map";
 import { IconAction } from "../../ui/Controls";
 import { SoundingErrorNotice } from "../sounding/SoundingErrorNotice";
 import picker from "../toolbar/ForecastControls.module.css";
+import { LoadingStatus } from "../../ui/LoadingStatus";
 import styles from "./StationSearch.module.css";
 
 export const STATION_SEARCH_INPUT_ID = "station-search";
@@ -108,7 +109,7 @@ export function StationSearch(): ReactNode {
       <div className={styles.sections} role="group" aria-label="Search categories">
         <button type="button" aria-pressed={section === "stations"} onClick={() => { setSection("stations"); setQuery(""); setActive(-1); }}><MapPinIcon className="icon-sm" aria-hidden="true" />Stations</button>
         <button type="button" aria-pressed={section === "radar"} disabled={!live} title={live ? undefined : "Radar sites are available in Live Tracking."}
-          onClick={() => { setSection("radar"); setQuery(""); setActive(-1); }}><CrosshairIcon className="icon-sm" aria-hidden="true" />Radar sites</button>
+          onClick={() => { setSection("radar"); setQuery(""); setActive(-1); }}><CrosshairIcon className="icon-sm" aria-hidden="true" />Radar Sites</button>
       </div>
       <div className={styles.field} data-disabled={disabled}>
         <MagnifyingGlassIcon className={cx("icon icon-sm", styles.icon)} aria-hidden="true" />
@@ -119,7 +120,7 @@ export function StationSearch(): ReactNode {
           onChange={(event) => { setQuery(event.target.value); setActive(-1); }} onKeyDown={onKeyDown} />
         {query === "" ? null : <IconAction icon={XIcon} size="sm" label="Clear search" onClick={() => { setQuery(""); setActive(-1); input.current?.focus(); }} />}
       </div>
-      <div className={styles.listHeading}><span>{section === "stations" ? "Sounding stations" : "Radar sites"}</span><span>{results.length} shown</span></div>
+      <div className={styles.listHeading}><span>{section === "stations" ? "Sounding Stations" : "Radar Sites"}</span><span>{results.length} shown</span></div>
       {showList ? <div role="listbox" aria-label={section === "stations" ? "Station results" : "Radar site results"} id={listId} className={styles.results} data-testid="station-results">
         {results.length === 0 ? <div className={styles.empty} role="option" aria-selected="false" aria-disabled="true">
           {trimmed === "" ? `No ${section === "stations" ? "stations" : "radar sites"} available` : `No ${section === "stations" ? "stations" : "radar sites"} match "${trimmed}"`}
@@ -139,7 +140,7 @@ export function StationSearch(): ReactNode {
         })}
       </div> : source.isError ? <SoundingErrorNotice error={source.error} operation={section === "stations" ? "get_station_catalog" : "get_radar_sites"}
         onRetry={() => { void source.refetch(); }} busy={source.isFetching} testId="search-error" />
-        : <div className={styles.empty} role="status"><p>{placeholder}</p></div>}
+        : <div className={styles.empty}><LoadingStatus>{placeholder}</LoadingStatus></div>}
       <footer className={styles.footer}><span>{section === "stations" ? `${String(stations.length)} stations · select to inspect` : `${String(sites.length)} radar sites · select to view`}</span><span>↑ ↓ Browse · Enter Select</span></footer>
     </Popover>
   </>;

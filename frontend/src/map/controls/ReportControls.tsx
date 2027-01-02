@@ -42,7 +42,7 @@ export function ReportControls(): ReactNode {
           testId="reports-error"
         />
       ) : reports.data === undefined ? (
-        <p className={styles.hint}>Loading storm reports</p>
+        <p className={styles.hint} data-feedback="loading">Loading storm reports</p>
       ) : (
         <p className={styles.hint} data-testid="reports-shown">
           {`${reports.data.shownCount === 0 ? "No matching storm reports" : `${String(reports.data.shownCount)} of ${String(reports.data.totalCount)} reports`}, ${compactUtc(reports.data.validTime)} ${

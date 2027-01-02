@@ -3,9 +3,8 @@ import { at, ContractError, expectArray, expectExactKeys, expectFiniteNumber, ex
 import { parsePng } from "./soundings";
 
 const text = (value: unknown, path: string): string => expectString(value, path, { minLength: 1, maxLength: 300 });
-const number = (value: unknown, path: string): number => expectFiniteNumber(value, path);
 const coordinate = (value: unknown, path: string): number => expectFiniteNumber(value, path, { min: 0, max: 1 });
-const nullableNumber = (value: unknown, path: string): number | null => value === null ? null : number(value, path);
+const nullableNumber = (value: unknown, path: string): number | null => value === null ? null : expectFiniteNumber(value, path);
 
 function parseInspection(value: unknown): SoundingView["inspection"] {
   const obj = expectObject(value, "inspection");
@@ -34,9 +33,10 @@ export function parseViewEdits(value: unknown, path: string): ViewEdit[] {
   return expectArray(value, path, (value, path) => {
     const edit = expectObject(value, path);
     expectExactKeys(edit, path, ["index", "values"]);
-    const fields = expectObject(edit.values, at(path, "values"));
+    const valuesPath = at(path, "values");
+    const fields = expectObject(edit.values, valuesPath);
     return { index: expectInteger(edit.index, at(path, "index"), { min: -2, max: 10000 }),
-      values: Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, number(value, at(path, key))])) };
+      values: Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, expectFiniteNumber(value, at(valuesPath, key))])) };
   });
 }
 
@@ -78,8 +78,8 @@ export function parseSoundingView(value: unknown): SoundingView {
         values: expectArray(point.values, at(path, "values"), (value, path) => {
           const field = expectObject(value, path);
           return { key: text(field.key, at(path, "key")), label: text(field.label, at(path, "label")),
-            value: number(field.value, path), original: nullableNumber(field.original, at(path, "original")),
-            min: number(field.min, path), max: number(field.max, path), unit: text(field.unit, path) };
+            value: expectFiniteNumber(field.value, path), original: nullableNumber(field.original, at(path, "original")),
+            min: expectFiniteNumber(field.min, path), max: expectFiniteNumber(field.max, path), unit: text(field.unit, path) };
         }) };
     }),
     options: expectArray(obj.options, "options", (value, path) => {

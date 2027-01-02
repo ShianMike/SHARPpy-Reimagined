@@ -22,7 +22,7 @@ pub(crate) struct Request {
     pub ttl: f64,
 }
 
-type Key = (String, String, Vec<Source>);
+type Key = (String, String, Vec<Source>, String);
 
 #[derive(Clone)]
 struct Cached {
@@ -106,7 +106,17 @@ impl Router {
     ) -> Option<usize> {
         let mut identity = request.sources.clone();
         identity.sort();
-        let key = (request.model.clone(), request.product.clone(), identity);
+        let reference = request
+            .sources
+            .iter()
+            .find(|s| Some(&s.url) == request.reference.as_ref())
+            .or_else(|| request.sources.first())?;
+        let key = (
+            request.model.clone(),
+            request.product.clone(),
+            identity,
+            reference.url.clone(),
+        );
         let cached = {
             let mut cache = self.cache.lock().unwrap();
             cache.retain(|_, entry| entry.expires > now);

@@ -218,15 +218,16 @@ impl ThresholdMember {
         check_text_fast("stateLabel", &self.state_label, 1, 80)?;
         check_opt_text_fast("reason", self.reason.as_ref(), 300)?;
         let verdict = match self.state.as_str() {
-            "qualifying" | "nonqualifying" => true,
-            "unusable" | "no_profile" | "failed" | "not_loaded" | "not_evaluated" => false,
+            "qualifying" => Some(true),
+            "nonqualifying" => Some(false),
+            "unusable" | "no_profile" | "failed" | "not_loaded" | "not_evaluated" => None,
             _ => return Err("state must be one of the seven member states".into()),
         };
-        if self.usable != verdict {
+        if self.usable != verdict.is_some() {
             return Err("only a qualifying or nonqualifying member is usable".into());
         }
-        if self.satisfied.is_some() != self.usable {
-            return Err("a member reports a verdict exactly when it is usable".into());
+        if self.satisfied != verdict {
+            return Err("the verdict must match the member state".into());
         }
         if self.state == "not_loaded" && (self.loaded || self.usable) {
             return Err("a member that never loaded reports neither".into());
@@ -328,9 +329,6 @@ impl ThresholdEvaluation {
         {
             return Err("a reported count disagrees with the member rows".into());
         }
-        if qualifying + nonqualifying != usable {
-            return Err("the usable members split into qualifying and nonqualifying".into());
-        }
         if usable + loaded_unusable != loaded {
             return Err("the loaded members split into usable and unusable".into());
         }
@@ -338,28 +336,24 @@ impl ThresholdEvaluation {
         {
             return Err("the four terminal groups must partition the request".into());
         }
-        if self.resolved_member_count + not_evaluated != self.requested_member_count {
+        if self.resolved_member_count != self.requested_member_count - not_evaluated {
             return Err("resolved and not-evaluated must partition the request".into());
         }
-        // Every ratio names its denominator: present exactly when that
-        // denominator is, and within [0, 1].
-        if self.agreement_fraction.is_some() != (usable > 0) {
-            return Err("an agreement fraction exists exactly when usable members do".into());
-        }
-        if self
-            .agreement_fraction
-            .is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
-        {
-            return Err("an agreement fraction must lie within [0, 1]".into());
-        }
-        if self.requested_coverage.is_some() != (self.requested_member_count > 0) {
-            return Err("a coverage exists exactly when members were requested".into());
-        }
-        if self
-            .requested_coverage
-            .is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
-        {
-            return Err("a coverage must lie within [0, 1]".into());
+        for (ratio, numerator, denominator) in [
+            (self.agreement_fraction, qualifying, usable),
+            (self.requested_coverage, usable, self.requested_member_count),
+        ] {
+            let matches = match (ratio, denominator) {
+                (None, 0) => true,
+                (Some(value), n) if n > 0 => {
+                    let expected = f64::from(numerator) / f64::from(n);
+                    (0.0..=1.0).contains(&value) && (value - expected).abs() <= f64::EPSILON
+                }
+                _ => false,
+            };
+            if !matches {
+                return Err("the fraction must match the member counts".into());
+            }
         }
         // Each member reports the definition's diagnostics and nothing else.
         let mut buf = [""; MAX_CONDITIONS];

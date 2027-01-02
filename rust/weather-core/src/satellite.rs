@@ -1,7 +1,11 @@
-//! GOES ABI-L2-CMIPC S3 discovery, NetCDF4/HDF5 decoding, and fixed-grid PNG rendering.
+//! GOES ABI-L2-CMIPC and CMIPF S3 discovery, NetCDF4/HDF5 decoding, and fixed-grid PNG rendering.
 
+mod catalog;
 mod decode;
 mod hdf5_inspect;
+mod scan_cache;
+
+pub use catalog::{map_bounds, map_channels};
 
 use crate::format_rfc3339_utc;
 use crate::polar_radar::Bounds;
@@ -23,6 +27,10 @@ pub const FRAME_BOUNDS: Bounds = Bounds {
     north: 53.0,
 };
 pub const MAX_OUTPUT_PIXELS: usize = 4_000_000;
+/// Enough for a full 4 MP RGBA buffer, scanline filters and PNG framing.
+pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Only the browser bridge's live cache carries the image as base64.
+pub const MAX_RESPONSE_BYTES: usize = 24 * 1024 * 1024;
 pub const MAX_SOURCE_BYTES: usize = 96 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 160 * 1024 * 1024;
 const MAX_CHUNK_BYTES: usize = 32 * 1024 * 1024;
@@ -48,6 +56,7 @@ pub struct SatelliteCandidate {
     pub(crate) scan_dt: Option<OffsetDateTime>,
 }
 
+#[derive(Clone)]
 pub struct SatelliteFrame {
     pub product: String,
     pub satellite: String,
@@ -68,14 +77,6 @@ fn bucket_url(satellite: &str) -> Option<&'static str> {
     match satellite {
         "G18" => Some("https://noaa-goes18.s3.amazonaws.com"),
         "G19" => Some("https://noaa-goes19.s3.amazonaws.com"),
-        _ => None,
-    }
-}
-
-fn channel_spec(channel: &str) -> Option<(u8, &'static str, f64)> {
-    match channel {
-        "visible" => Some((2, "Visible (0.64 µm)", 0.5)),
-        "infrared" => Some((13, "Clean IR (10.3 µm)", 2.0)),
         _ => None,
     }
 }
@@ -125,9 +126,7 @@ fn parse_abi_channel(key: &str) -> Option<u8> {
                 && bytes[j + 1].is_ascii_digit()
                 && bytes[j + 2].is_ascii_digit()
             {
-                if let Ok(ch) = key[j + 1..j + 3].parse::<u8>() {
-                    return Some(ch);
-                }
+                return Some((bytes[j + 1] - b'0') * 10 + (bytes[j + 2] - b'0'));
             }
         }
     }
@@ -167,8 +166,11 @@ fn parse_listing_with_base_url(
     base: &str,
     channel: &str,
 ) -> Result<Vec<SatelliteCandidate>, String> {
-    let (wanted_channel, _, _) =
-        channel_spec(channel).ok_or("unknown GOES satellite or channel")?;
+    let (region, band) = catalog::resolve(channel).ok_or("unknown GOES satellite or channel")?;
+    if channel.contains(':') && region.satellite != satellite {
+        return Err("GOES region belongs to a different satellite".into());
+    }
+    let prefix = format!("ABI-L2-{}/", region.sector);
     let text = std::str::from_utf8(payload)
         .map_err(|error| format!("GOES listing is not valid XML: {error}"))?;
     if contains_xml_decl(text) || !text.contains("<ListBucketResult") {
@@ -183,10 +185,10 @@ fn parse_listing_with_base_url(
         let Some(key) = xml_tag(body, "<Key>", "</Key>") else {
             continue;
         };
-        if !key.ends_with(".nc") || !key.contains(&marker) {
+        if !key.starts_with(&prefix) || !key.ends_with(".nc") || !key.contains(&marker) {
             continue;
         }
-        if parse_abi_channel(key) != Some(wanted_channel) {
+        if parse_abi_channel(key) != Some(band.number) {
             continue;
         }
         let Some(scan) = parse_abi_scan_start(key) else {
@@ -304,9 +306,7 @@ impl<'a> AxisLookup<'a> {
         {
             return;
         }
-        let Some(cap) = n.checked_add(1) else {
-            return;
-        };
+        let cap = n + 1;
         let mut edges = Vec::new();
         if edges.try_reserve_exact(cap).is_err() {
             return;
@@ -539,7 +539,7 @@ impl ProjectionGeom {
         let sx = self.r_sat - r_xy * cos_lam;
         let sy = -r_xy * sin_lam;
         let sy2 = sy * sy;
-        if self.r_sat * (self.r_sat - sx) < sy2 + sz2_scaled {
+        if sx * (self.r_sat - sx) < sy2 + sz2_scaled {
             return None;
         }
         if self.sweep_y {
@@ -1025,10 +1025,6 @@ fn compute_stream_tile_dest_rects(
         ranges.push((r0, r1));
         r0 = r1;
     }
-    if ranges.len() <= 1 {
-        scan_rows(0, grid.height_px, &mut rects);
-        return Ok((!out_of_window.load(Ordering::Relaxed)).then_some(rects));
-    }
     let extra_workers = ranges.len() - 1;
     let mut worker_slots = Vec::with_capacity(extra_workers);
     for _ in 0..extra_workers {
@@ -1260,8 +1256,8 @@ fn validate_render_inputs(
     bounds: Bounds,
     channel: &str,
 ) -> Result<f64, String> {
-    let (_, _, source_resolution) =
-        channel_spec(channel).ok_or_else(|| format!("unsupported imagery choice {channel:?}"))?;
+    let (_, band) = catalog::resolve(channel)
+        .ok_or_else(|| format!("unsupported imagery choice {channel:?}"))?;
     if !bounds.west.is_finite()
         || !bounds.east.is_finite()
         || !bounds.south.is_finite()
@@ -1278,10 +1274,10 @@ fn validate_render_inputs(
     if payload_len == 0 || payload_len > MAX_SOURCE_BYTES {
         return Err("GOES source payload is empty or too large".into());
     }
-    Ok(source_resolution)
+    Ok(band.km)
 }
 
-/// Decode a GOES ABI-L2-CMIPC NetCDF4/HDF5 payload and render the requested lon/lat bounds as PNG.
+/// Decode a GOES ABI-L2-CMIPC or CMIPF NetCDF4/HDF5 payload and render the requested lon/lat bounds as PNG.
 ///
 /// Safety and decode memory limits:
 /// - Source payload size: up to [`MAX_SOURCE_BYTES`] (`96 MiB`).
@@ -1492,7 +1488,8 @@ fn render_goes_frame_file(
     let (width, height_px) = render_dimensions(bounds, source_resolution, max_output_pixels);
     let total_pixels = width * height_px;
     let sweep_y = sweep.eq_ignore_ascii_case("y");
-    let visible = channel == "visible";
+    // ABI bands 1–6 are reflectance factors. The other bands are brightness temperatures.
+    let visible = catalog::resolve(channel).expect("validated band").1.number <= 6;
     let geom = ProjectionGeom {
         e2: (semi_major * semi_major - semi_minor * semi_minor) / (semi_major * semi_major),
         ratio_sq: (semi_minor / semi_major).powi(2),
@@ -1510,11 +1507,8 @@ fn render_goes_frame_file(
     };
     let longitude: Vec<_> = (0..width)
         .map(|col| {
-            let lon = if width > 1 {
-                bounds.west + (bounds.east - bounds.west) * (col as f64) / ((width - 1) as f64)
-            } else {
-                bounds.west
-            };
+            let lon =
+                bounds.west + (bounds.east - bounds.west) * (col as f64) / ((width - 1) as f64);
             let lam = (lon - lon_origin).to_radians();
             (lam.sin(), lam.cos())
         })
@@ -2034,7 +2028,7 @@ impl Default for SatelliteClient {
 }
 
 impl SatelliteClient {
-    /// Discover and render the GOES ABI-L2-CMIPC sector frame nearest `when`, enforcing
+    /// Discover and render the GOES imagery frame nearest `when`, enforcing
     /// [`render_goes_frame_owned`]'s bounded decode memory and fail-closed `DQF` quality-mask
     /// admission limits.
     ///
@@ -2051,7 +2045,14 @@ impl SatelliteClient {
         channel: &str,
         now: OffsetDateTime,
     ) -> Result<SatelliteFrame, String> {
-        let satellite = choose_satellite(bounds);
+        let (region, _) = catalog::resolve(channel)
+            .ok_or_else(|| format!("unsupported imagery choice {channel:?}"))?;
+        // Preserve automatic selection for callers rendering custom, unqualified bounds.
+        let satellite = if channel.contains(':') {
+            &region.satellite
+        } else {
+            choose_satellite(bounds)
+        };
         let base_url = bucket_url(satellite).expect("known satellite");
         self.fetch_with_base_url(when, bounds, satellite, base_url, channel, now)
             .await
@@ -2066,8 +2067,9 @@ impl SatelliteClient {
         channel: &str,
         now: OffsetDateTime,
     ) -> Result<SatelliteFrame, String> {
-        let (_, channel_title, _) = channel_spec(channel)
+        let (region, band) = catalog::resolve(channel)
             .ok_or_else(|| format!("unsupported imagery choice {channel:?}"))?;
+        let sector = &region.sector;
         let requested = when.to_offset(UtcOffset::UTC);
         let base_hour = requested
             .replace_minute(0)
@@ -2077,8 +2079,14 @@ impl SatelliteClient {
         let client = self.client.as_ref().map_err(Clone::clone)?;
         let fetch_hour = |offset: i64| async move {
             let hour = base_hour + time::Duration::hours(offset);
+            if hour > requested + DEFAULT_TIME_TOLERANCE
+                || hour + time::Duration::hours(1) <= requested - DEFAULT_TIME_TOLERANCE
+                || hour > now
+            {
+                return Ok(Vec::new());
+            }
             let prefix = format!(
-                "ABI-L2-CMIPC/{:04}/{:03}/{:02}/OR_ABI-L2-CMIPC-M",
+                "ABI-L2-{sector}/{:04}/{:03}/{:02}/OR_ABI-L2-{sector}-M",
                 hour.year(),
                 hour.ordinal(),
                 hour.hour()
@@ -2098,14 +2106,23 @@ impl SatelliteClient {
             let bytes = crate::http::body(resp, MAX_LISTING_BYTES).await?;
             parse_listing_with_base_url(&bytes, satellite, base_url, channel)
         };
-        let (prev, curr, next) = tokio::try_join!(fetch_hour(-1), fetch_hour(0), fetch_hour(1))?;
+        let (prev, curr, next) = tokio::join!(fetch_hour(-1), fetch_hour(0), fetch_hour(1));
         let mut found: HashMap<String, SatelliteCandidate> = HashMap::new();
-        for candidate in prev.into_iter().chain(curr).chain(next) {
-            found.insert(candidate.key.clone(), candidate);
+        let mut listing_error = None;
+        for result in [prev, curr, next] {
+            match result {
+                Ok(items) => {
+                    for candidate in items {
+                        found.insert(candidate.key.clone(), candidate);
+                    }
+                }
+                Err(error) => listing_error = Some(error),
+            }
         }
         let mut candidates: Vec<SatelliteCandidate> = found.into_values().collect();
         if candidates.is_empty() {
-            return Err("no GOES frame was published near this time".to_owned());
+            return Err(listing_error
+                .unwrap_or_else(|| "no GOES frame was published near this time".to_owned()));
         }
         candidates.sort_by_key(|item| {
             let dt = item.scan_dt.expect("parsed scan_dt");
@@ -2113,6 +2130,9 @@ impl SatelliteClient {
         });
         let nearest_delta = (candidates[0].scan_dt.expect("parsed scan_dt") - requested).abs();
         if nearest_delta > DEFAULT_TIME_TOLERANCE {
+            if let Some(error) = listing_error {
+                return Err(error);
+            }
             return Err(format!(
                 "nearest GOES frame is {:.0} minutes away; the allowed mismatch is {:.0} minutes",
                 nearest_delta.as_seconds_f64() / 60.0,
@@ -2132,6 +2152,10 @@ impl SatelliteClient {
                     continue;
                 }
                 return Err("GOES source object exceeds the safety limit".into());
+            }
+            if let Some(mut frame) = scan_cache::find(&candidate.url, bounds, channel) {
+                frame.requested_time = format_rfc3339_utc(requested);
+                return Ok(frame);
             }
             attempts += 1;
             let payload = match async {
@@ -2157,21 +2181,26 @@ impl SatelliteClient {
             .map_err(|e| e.to_string())?;
             match render_result {
                 Ok((png_bytes, coverage_fraction, native_resolution_km)) => {
-                    return Ok(SatelliteFrame {
+                    let frame = SatelliteFrame {
                         product: channel.to_owned(),
                         satellite: candidate.satellite,
-                        label: format!("{satellite} {channel_title}"),
+                        label: format!(
+                            "{satellite} {} ({} µm) · {}",
+                            band.name, band.microns, region.name
+                        ),
                         bounds,
                         requested_time: format_rfc3339_utc(requested),
                         retrieved_at: format_rfc3339_utc(now),
                         valid_time: format_rfc3339_utc(selected),
-                        update_interval_s: 300.0,
+                        update_interval_s: if sector == "CMIPC" { 300.0 } else { 600.0 },
                         coverage_fraction,
                         native_resolution_km,
                         attribution: ATTRIBUTION.to_owned(),
                         source_url: candidate.url,
                         png_bytes,
-                    });
+                    };
+                    scan_cache::remember(&frame);
+                    return Ok(frame);
                 }
                 Err(err)
                     if err.starts_with(DQF_ADMISSION_REFUSED_PREFIX)

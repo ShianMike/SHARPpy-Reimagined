@@ -1,21 +1,56 @@
 // @vitest-environment jsdom
 import viewExample from "@contracts/public/soundings/view.example.json";
+import plotExample from "@contracts/public/soundings/plot.example.json";
 import summaryExample from "@contracts/public/soundings/summary.example.json";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { BackendClient } from "../../lib/backend/client";
 import { BackendProvider } from "../../lib/backend/BackendProvider";
 import { createTransport } from "../../lib/backend/fixtureTransport";
 import { createQueryClient } from "../../lib/backend/queryOptions";
 import { parseSoundingSummary } from "../../lib/contracts/soundings";
+import { parseSoundingPlot } from "../../lib/contracts/soundingPlot";
+import { DEFAULT_UNITS } from "../../lib/displayUnits";
 import { useSoundingStore } from "../../stores/soundingStore";
 import { useUiStore } from "../../stores/uiStore";
 import { useSoundingView } from "./useSoundingView";
 import { INITIAL_VIEW } from "./viewHistory";
 
-afterEach(() => { cleanup(); useSoundingStore.setState(useSoundingStore.getInitialState(), true); useUiStore.setState({ soundingColorStyle: "standard" }); });
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  useSoundingStore.setState(useSoundingStore.getInitialState(), true);
+  useUiStore.setState({ soundingColorStyle: "standard", soundingLayout: "classic", units: DEFAULT_UNITS });
+});
+
+it("redraws Beta temperatures from the cached profile and restores the original image on reset", async () => {
+  useSoundingStore.getState().add({ ...parseSoundingSummary(summaryExample), soundingId: "profile" });
+  useUiStore.setState({ soundingLayout: "beta", units: DEFAULT_UNITS });
+  const cache = createQueryClient();
+  const client = new BackendClient(createTransport());
+  const fetch = vi.spyOn(client, "getSoundingPlot").mockResolvedValue(parseSoundingPlot(plotExample));
+  const beta = await import("./beta/render");
+  const draw = vi.spyOn(beta, "renderBeta").mockImplementation((_data, options) => Promise.resolve({
+    ...viewExample, width: 4096, height: 2880, image: new Blob([options.temperature]), edits: [], options: [],
+  }));
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={cache}><BackendProvider client={client}>{children}</BackendProvider></QueryClientProvider>;
+  const hook = renderHook(() => useSoundingView("profile", "MU", "hd"), { wrapper });
+  await waitFor(() => { expect(hook.result.current.ready).toBe(true); });
+  const original = hook.result.current.image.data?.image;
+  act(() => { useUiStore.getState().setUnits({ ...DEFAULT_UNITS, temperature: "°F" }); });
+  await waitFor(() => {
+    expect(hook.result.current.ready).toBe(true);
+    expect(hook.result.current.image.data?.image).not.toBe(original);
+  });
+  act(() => { useUiStore.getState().setUnits(DEFAULT_UNITS); });
+  await waitFor(() => { expect(hook.result.current.image.data?.image).toBe(original); });
+  expect(draw.mock.calls.map(([, options]) => options.temperature)).toEqual(["source", "°F"]);
+  expect(fetch).toHaveBeenCalledOnce();
+  hook.unmount();
+  cache.clear();
+});
 
 it("requests a separate winter image while retaining edits, selected panels and time", async () => {
   const store = useSoundingStore.getState();
@@ -70,7 +105,8 @@ it("redraws each palette and keeps an in-flight edit with the palette it request
   act(() => { finish({ ...viewExample, width: 3260, height: 2198, edits, image: png }); });
   await waitFor(() => { expect(hook.result.current.ready).toBe(true); expect(calls.at(-1)).toEqual({ colorStyle: "protanopia", edits }); });
   expect(useSoundingStore.getState().views.profile?.history.at(-1)).toEqual(edits);
-  expect(cache.getQueryData(["soundings", "profile", "view", 0, "MU", "uhd", "inverted", { edits }])).toBeDefined();
+  expect(cache.getQueryData(["soundings", "profile", "view", 0, "MU", "uhd", "inverted", { edits }, "classic"])).toBeDefined();
+  expect(cache.getQueryData(["soundings", "profile", "view", 0, "MU", "uhd", "inverted", { edits }, "beta"])).toBeUndefined();
   hook.unmount(); cache.clear();
 });
 

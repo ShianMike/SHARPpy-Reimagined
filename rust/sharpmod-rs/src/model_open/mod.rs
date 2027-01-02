@@ -1,5 +1,6 @@
 //! Open transactions own cache outputs until summary registration succeeds.
 use pyo3::{prelude::*, types::PyDict};
+mod ensemble;
 mod forecast;
 mod local;
 

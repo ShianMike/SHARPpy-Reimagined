@@ -6,7 +6,8 @@ pub use detail::{AlertDetail, INVALID_ALERT_ID};
 pub use parse::geometry::MAX_ALERT_POINTS;
 pub use parse::{Alert, Snapshot};
 
-use reqwest::{Client, Url};
+use crate::bridge_cache::{decompress_gzip_bounded, BridgeCacheError};
+use reqwest::{header, Client, Url};
 use serde_json::Value;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -16,6 +17,9 @@ const BASE: &str =
     "https://mapservices.weather.noaa.gov/eventdriven/rest/services/WWA/watch_warn_adv/MapServer";
 const CAP: &str = "https://api.weather.gov/alerts/active";
 const MAX_BYTES: usize = 12 * 1024 * 1024;
+// A nationwide zone layer alone reached 13 MiB at 556k vertices. Allow
+// six-decimal coordinate pairs plus properties up to the snapshot point cap.
+pub const MAX_ALERT_BYTES: usize = 32 * 1024 * 1024;
 pub const HISTORY_UNAVAILABLE: &str =
     "Warning and watch history is available only for snapshots cached during this session";
 
@@ -31,7 +35,8 @@ impl Default for AlertsClient {
         let _ = rustls::crypto::ring::default_provider().install_default();
         Self {
             client: Client::builder()
-                .timeout(Duration::from_secs(25))
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(45))
                 .user_agent("SHARPpy-Reimagined (https://github.com/ShianMike/SHARPpy-Reimagined)")
                 .build()
                 .map_err(|error| error.to_string()),
@@ -107,7 +112,7 @@ impl AlertsClient {
             url.query_pairs_mut()
                 .append_pair("maxAllowableOffset", "0.001");
         }
-        self.bytes(url, MAX_BYTES).await
+        self.bytes(url, MAX_ALERT_BYTES).await
     }
 
     async fn bytes(&self, url: Url, limit: usize) -> Result<Vec<u8>, String> {
@@ -124,12 +129,15 @@ impl AlertsClient {
             .map_err(Clone::clone)?
             .get(url)
             .header("Accept", "application/geo+json, application/json")
+            .header(header::ACCEPT_ENCODING, "gzip")
             .send()
             .await
             .map_err(|error| format!("NWS alerts could not be read: {error}"))?
             .error_for_status()
             .map_err(|error| format!("NWS alerts could not be read: {error}"))?;
-        crate::http::body(response, limit).await
+        let encoding = response.headers().get(header::CONTENT_ENCODING).cloned();
+        let body = crate::http::body(response, limit).await?;
+        decode_body(encoding.as_ref(), body, limit)
     }
 
     async fn json(&self, url: Url) -> Result<Value, String> {
@@ -140,6 +148,25 @@ impl AlertsClient {
             return Err("NWS did not return a usable alert collection".into());
         }
         Ok(payload)
+    }
+}
+
+// A compressed response must meet the same budget on the wire and in memory.
+fn decode_body(
+    encoding: Option<&header::HeaderValue>,
+    body: Vec<u8>,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    match encoding.map(header::HeaderValue::as_bytes) {
+        None => Ok(body),
+        Some(value) if value.eq_ignore_ascii_case(b"identity") => Ok(body),
+        Some(value) if value.eq_ignore_ascii_case(b"gzip") => {
+            decompress_gzip_bounded(body.as_slice(), limit).map_err(|error| match error {
+                BridgeCacheError::TooLarge => "NWS response exceeded its byte budget".into(),
+                _ => "NWS returned an invalid gzip response".into(),
+            })
+        }
+        _ => Err("NWS returned an unsupported content encoding".into()),
     }
 }
 

@@ -1,0 +1,141 @@
+.hoursSection { min-width: 0; min-height: 0; padding: 0; border: 0; margin: 0; }
+.hoursSection legend {
+  width: 100%;
+  padding: 0;
+  font-size: var(--font-size-subhead);
+  font-weight: var(--font-weight-semibold);
+}
+.hoursSection legend span {
+  float: right;
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--font-weight-medium);
+}
+.hourActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  margin-block: var(--space-2);
+}
+.hourActions button {
+  min-height: var(--control-h-sm);
+  padding: var(--space-1) var(--space-2);
+  border: none;
+  border-radius: var(--space-1);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+.hourActions button:is(:hover, :focus-visible):enabled { background: var(--control-fill); color: var(--accent-bright); }
+.hourActions button:disabled { color: var(--text-disabled); }
+.schedule {
+  overflow: auto;
+  max-height: min(calc(8 * var(--control-h-lg)), 45dvh);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding-block: var(--space-1);
+}
+.schedule section + section { margin-top: var(--space-4); }
+.day {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: var(--control-h-sm);
+  margin-bottom: var(--space-1);
+  border-top: var(--hairline) solid var(--border-subtle);
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+}
+.day time { font-weight: var(--font-weight-semibold); }
+.hours {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  row-gap: var(--space-1);
+}
+.hours label { position: relative; min-width: 0; }
+.hours input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.hours label > span {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) 0;
+  font-size: var(--font-size-small);
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--line-height-tight);
+  text-align: center;
+  border-bottom: var(--focus-ring-width) solid var(--border-subtle);
+}
+.hours strong { font-weight: var(--font-weight-medium); }
+.hours time { font-size: var(--font-size-caption); color: var(--text-secondary); }
+.hours input:checked + span {
+  color: var(--accent-bright);
+  border-color: currentColor;
+  background-color: color-mix(in srgb, var(--accent-subtle) 76%, transparent);
+}
+.hours input:checked + span strong { font-weight: var(--font-weight-semibold); }
+.hours input:enabled:hover + span { background: var(--control-fill); }
+.hours input:checked:enabled:hover + span { background: var(--fill-pressed); }
+.hours input:focus-visible + span { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: calc(-1 * var(--focus-ring-width)); }
+.hours input:disabled { cursor: default; }
+.hourHint, .schedule > p {
+  font-size: var(--font-size-caption);
+  margin: var(--space-3) 0 0;
+  color: var(--text-secondary);
+  line-height: var(--line-height-body);
+}
+@media (max-width: 700px), (max-width: 960px) and (max-height: 500px) {
+  .hoursSection { container: export-hours / inline-size; }
+  .hoursSection legend { font-size: var(--font-size-body); line-height: var(--line-height-tight); }
+  .hourActions {
+    display: grid;
+    grid-template-columns: auto auto repeat(3, minmax(0, 1fr));
+    gap: var(--space-0-5);
+    margin-block: var(--space-1);
+  }
+  .hourActions button {
+    min-height: var(--phone-touch);
+    min-width: var(--control-h-sm);
+    padding-inline: var(--space-1);
+    line-height: var(--line-height-tight);
+    white-space: normal;
+  }
+  .schedule { max-height: min(55dvh, calc(8 * var(--phone-touch))); overscroll-behavior: auto; }
+  .schedule section + section { margin-top: var(--space-2); }
+  .day { min-height: var(--control-h-xs); margin: 0; }
+  .hours { row-gap: var(--space-0-5); }
+  .hours label > span {
+    align-content: center;
+    min-height: var(--phone-touch);
+    padding-block: var(--space-1);
+    gap: 0;
+  }
+  .hourHint { margin-top: var(--space-2); }
+
+  /* In the single-column dialog the body scrolls through all dates. */
+  @container forecast-export (width < 480px) {
+    .schedule { max-height: none; overflow: visible; }
+  }
+  @container export-hours (width < 18.5rem) or (width < 232px) {
+    .hourActions { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .hourActions button { grid-column: span 2; }
+    .hourActions button:nth-child(-n + 2) { grid-column: span 3; }
+    .hours { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  @container export-hours (width < 11rem) {
+    .hours { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+}
+@media (pointer: coarse) { .hourHint { display: none; } }

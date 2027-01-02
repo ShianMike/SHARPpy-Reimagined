@@ -671,11 +671,7 @@ def test_wind_stencils_use_each_points_above_ground_level(tmp_path, monkeypatch,
                     eccodes.codes_release(message)
         if extra_levels:
             for name, level in (("t", 875), ("v", 900)):
-                message = _message_handle(eccodes, name, level, 1.0)
-                try:
-                    eccodes.codes_write(message, output)
-                finally:
-                    eccodes.codes_release(message)
+                _write_message(eccodes, output, name, level, 1.0)
         message = _message_handle(eccodes, "u", 1000, 0)
         try:
             eccodes.codes_set(message, "typeOfLevel", "surface")

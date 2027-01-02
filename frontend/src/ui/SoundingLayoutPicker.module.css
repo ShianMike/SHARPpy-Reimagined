@@ -1,0 +1,42 @@
+.picker {
+  display: grid;
+  grid-template-columns: auto repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: 0 var(--space-3);
+  padding-inline-start: var(--space-3);
+  min-width: 0;
+  font-size: var(--font-size-body);
+  color: var(--text-secondary);
+  container-type: inline-size;
+}
+.picker > span { padding-inline-end: var(--space-2); }
+.picker > button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: var(--font-weight-semibold);
+  padding: var(--space-2);
+  color: inherit;
+  border: 0;
+  background: transparent;
+  min-height: var(--control-h-lg);
+  cursor: pointer;
+  position: relative;
+}
+.picker > button::after {
+  content: "";
+  position: absolute;
+  inset: auto var(--space-2) 0;
+  background: var(--border-subtle);
+  height: var(--hairline);
+}
+.picker > button:hover { color: var(--text-primary); background: var(--fill-hover); }
+.picker > button[aria-pressed="true"] { color: var(--accent-bright); }
+.picker > button[aria-pressed="true"]::after { background: currentColor; height: var(--focus-ring-width); }
+.picker svg { width: var(--control-h-xs); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+@container (max-width: 16rem) {
+  .picker > button { font-size: var(--font-size-small); padding-inline: var(--space-1); }
+  .picker svg { width: var(--space-4); }
+}

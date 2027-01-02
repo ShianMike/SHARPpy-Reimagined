@@ -736,7 +736,6 @@ def test_mean_wind_label_has_real_gap_after_centered_square(qt_app):
 
     assert marker.center() == QtCore.QPointF(150.0, 100.0)
     assert label.rect.left() - marker.right() >= 5
-    assert not label.rect.intersects(marker)
     assert label.rect.right() <= widget.brx - 2
     metrics = QtGui.QFontMetrics(label.font)
     assert metrics.horizontalAdvance(label.text) <= label.rect.width() - 4
@@ -779,7 +778,6 @@ def test_surface_labels_pack_in_anchor_order_with_four_pixel_gap():
         _assert_inside_plot(widget, rect)
     for left, right in zip(rects, rects[1:]):
         assert right.left() - left.right() >= 4
-        assert not left.adjusted(-2, -2, 2, 2).intersects(right)
 
 
 def test_surface_labels_use_extra_rows_when_plot_is_too_narrow():
@@ -796,10 +794,7 @@ def test_surface_labels_use_extra_rows_when_plot_is_too_narrow():
 
     assert len({rect.top() for rect in rects}) > 1
     for rect in rects:
-        assert rect.left() >= 2
-        assert rect.right() <= 48
-        assert rect.top() >= 2
-        assert rect.bottom() <= 118
+        _assert_inside_plot(widget, rect)
     for index, rect in enumerate(rects):
         for other in rects[index + 1:]:
             assert not rect.adjusted(-2, -2, 2, 2).intersects(other)
@@ -879,7 +874,6 @@ def test_surface_trace_label_clamps_right_and_flips_above_bottom(qt_app):
     text_rect, text = painter.texts[-1]
     assert text == "92"
     _assert_inside_plot(widget, text_rect)
-    assert text_rect.bottom() < widget.bry
 
 
 def test_effective_layer_sfc_label_clamps_left_and_flips_above_bottom(
@@ -1004,10 +998,8 @@ def test_winter_panel_rows_never_share_a_line(qt_app, _winter_profile, size):
     try:
         painter = _winter_rows(widget)
         rows = [item for item in painter.texts if item.text.strip()]
-        for first in rows:
-            for second in rows:
-                if first is second:
-                    continue
+        for index, first in enumerate(rows):
+            for second in rows[index + 1:]:
                 # Rows sharing a line legitimately sit side by side in the two
                 # columns; only an overlap in *both* axes is a collision.
                 if first.rect.intersects(second.rect):

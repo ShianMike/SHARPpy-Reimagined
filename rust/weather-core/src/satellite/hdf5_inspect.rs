@@ -325,57 +325,23 @@ fn inspect_fixed_array_2d(
     length_size: u8,
     dataset_chunks: usize,
 ) -> ChunkIndexProfile {
-    let off_len = usize::from(offset_size);
-    let len_len = usize::from(length_size);
-    if !matches!(off_len, 1 | 2 | 4 | 8) || !matches!(len_len, 1 | 2 | 4 | 8) {
-        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
-    }
-    let header_len = 8 + len_len + off_len + 4;
-    let Ok(hdr) = storage.read_range(address, header_len) else {
-        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
+    let header = match parse_fixed_array_header(storage, address, offset_size, length_size) {
+        Ok(Some(header)) => header,
+        Ok(None) => {
+            return ChunkIndexProfile::Direct {
+                dataset_chunks: 0,
+                call_fixed_bytes: 0,
+                raw_full_extra_bytes: 0,
+            }
+        }
+        Err(_) => return ChunkIndexProfile::UnboundedLayout { dataset_chunks },
     };
-    let bytes = hdr.as_ref();
-    if &bytes[0..4] != b"FAHD" || bytes[4] != 0 {
-        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
-    }
-    let csum_off = 8 + len_len + off_len;
-    let stored_csum = u32::from_le_bytes([
-        bytes[csum_off],
-        bytes[csum_off + 1],
-        bytes[csum_off + 2],
-        bytes[csum_off + 3],
-    ]);
-    if hdf5_reader::checksum::jenkins_lookup3(&bytes[..csum_off]) != stored_csum {
-        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
-    }
-    let entry_size = usize::from(bytes[6]);
-    let page_bits = bytes[7];
-    let Some(num_entries_u64) = read_le_uint(&bytes[8..8 + len_len]) else {
-        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
-    };
-    let Some(dblk_addr) = read_le_uint(&bytes[8 + len_len..8 + len_len + off_len]) else {
-        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
-    };
-    if is_undefined_hdf5_offset(dblk_addr, offset_size) {
-        return ChunkIndexProfile::Direct {
-            dataset_chunks: 0,
-            call_fixed_bytes: 0,
-            raw_full_extra_bytes: 0,
-        };
-    }
-    if entry_size < off_len {
-        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
-    }
-    let Ok(num_entries) = usize::try_from(num_entries_u64) else {
-        return ChunkIndexProfile::UnboundedLayout { dataset_chunks };
-    };
-    let entries_per_page = if page_bits == 0 {
-        None
-    } else {
-        1_usize
-            .checked_shl(u32::from(page_bits))
-            .filter(|&per_page| num_entries > per_page)
-    };
+    let FixedArrayHeader {
+        entry_size,
+        entries_per_page,
+        num_entries,
+        ..
+    } = header;
     let num_pages = entries_per_page.map_or(0, |per_page| num_entries.div_ceil(per_page));
     let bitmap_bytes = num_pages.div_ceil(8);
     let call_fixed_bytes = num_pages
@@ -517,11 +483,7 @@ pub(super) fn dataset_chunk_index_profile(
 
     let sb = file.superblock();
     if is_undefined_hdf5_offset(*address, sb.offset_size) {
-        return ChunkIndexProfile::Direct {
-            dataset_chunks: 0,
-            call_fixed_bytes: 0,
-            raw_full_extra_bytes: 0,
-        };
+        return ChunkIndexProfile::direct();
     }
 
     match chunk_indexing {
@@ -724,6 +686,21 @@ fn filter_stage_scratch_model(filter: &FilterDescription) -> Option<StageScratch
     }
 }
 
+fn inspect_chunk_filter(
+    filters: &[FilterDescription],
+    filter_mask: u32,
+    chunk_bytes: usize,
+    stored_bytes: usize,
+) -> RegionFilterInspection {
+    match classify_chunk_filter_scratch(filters, filter_mask, chunk_bytes, Some(stored_bytes)) {
+        ChunkMaskClassification::Bounded(scratch) => RegionFilterInspection::Verified(scratch),
+        ChunkMaskClassification::ReaderUnsupported => RegionFilterInspection::ReaderUnsupported,
+        ChunkMaskClassification::ReaderDecodableUnbounded => {
+            RegionFilterInspection::ReaderDecodableUnbounded
+        }
+    }
+}
+
 fn classify_chunk_filter_scratch(
     filters: &[FilterDescription],
     filter_mask: u32,
@@ -919,9 +896,68 @@ struct ParsedFixedArray {
     is_filtered: bool,
     entry_size: usize,
     chunk_size_len: Option<usize>,
-    page_bits: u8,
+    entries_per_page: Option<usize>,
     num_entries: usize,
     after_fadb_hdr: u64,
+}
+
+struct FixedArrayHeader {
+    is_filtered: bool,
+    entry_size: usize,
+    entries_per_page: Option<usize>,
+    num_entries: usize,
+    dblk_addr: u64,
+}
+
+fn parse_fixed_array_header(
+    storage: &dyn hdf5_reader::Storage,
+    address: u64,
+    offset_size: u8,
+    length_size: u8,
+) -> Result<Option<FixedArrayHeader>, RegionFilterInspection> {
+    use RegionFilterInspection::ReaderUnsupported;
+    let off_len = usize::from(offset_size);
+    let len_len = usize::from(length_size);
+    if !matches!(off_len, 1 | 2 | 4 | 8) || !matches!(len_len, 1 | 2 | 4 | 8) {
+        return Err(ReaderUnsupported);
+    }
+    let csum_off = 8 + len_len + off_len;
+    let hdr = storage
+        .read_range(address, csum_off + 4)
+        .map_err(|_| ReaderUnsupported)?;
+    let bytes = hdr.as_ref();
+    if bytes.len() < csum_off + 4 || &bytes[..5] != b"FAHD\0" {
+        return Err(ReaderUnsupported);
+    }
+    let checksum = hdf5_reader::checksum::jenkins_lookup3(&bytes[..csum_off]);
+    if bytes[csum_off..csum_off + 4] != checksum.to_le_bytes() {
+        return Err(ReaderUnsupported);
+    }
+    let dblk_addr = read_le_uint(&bytes[8 + len_len..csum_off]).ok_or(ReaderUnsupported)?;
+    if is_undefined_hdf5_offset(dblk_addr, offset_size) {
+        return Ok(None);
+    }
+    let entry_size = usize::from(bytes[6]);
+    if entry_size < off_len {
+        return Err(ReaderUnsupported);
+    }
+    let entries = read_le_uint(&bytes[8..8 + len_len]).ok_or(ReaderUnsupported)?;
+    let num_entries = usize::try_from(entries).map_err(|_| ReaderUnsupported)?;
+    let page_bits = bytes[7];
+    let entries_per_page = if page_bits == 0 {
+        None
+    } else {
+        1_usize
+            .checked_shl(u32::from(page_bits))
+            .filter(|&per_page| num_entries > per_page)
+    };
+    Ok(Some(FixedArrayHeader {
+        is_filtered: bytes[5] == 1,
+        entry_size,
+        entries_per_page,
+        num_entries,
+        dblk_addr,
+    }))
 }
 
 fn parse_fixed_array_index(
@@ -930,47 +966,17 @@ fn parse_fixed_array_index(
     offset_size: u8,
     length_size: u8,
 ) -> Result<Option<ParsedFixedArray>, RegionFilterInspection> {
-    let off_len = usize::from(offset_size);
-    let len_len = usize::from(length_size);
-    if !matches!(off_len, 1 | 2 | 4 | 8) || !matches!(len_len, 1 | 2 | 4 | 8) {
-        return Err(RegionFilterInspection::ReaderUnsupported);
-    }
-    let header_len = 8 + len_len + off_len + 4;
-    let Ok(hdr) = storage.read_range(address, header_len) else {
-        return Err(RegionFilterInspection::ReaderUnsupported);
-    };
-    let bytes = hdr.as_ref();
-    if &bytes[0..4] != b"FAHD" || bytes[4] != 0 {
-        return Err(RegionFilterInspection::ReaderUnsupported);
-    }
-    let csum_off = 8 + len_len + off_len;
-    let stored_csum = u32::from_le_bytes([
-        bytes[csum_off],
-        bytes[csum_off + 1],
-        bytes[csum_off + 2],
-        bytes[csum_off + 3],
-    ]);
-    if hdf5_reader::checksum::jenkins_lookup3(&bytes[..csum_off]) != stored_csum {
-        return Err(RegionFilterInspection::ReaderUnsupported);
-    }
-    let is_filtered = bytes[5] == 1;
-    let entry_size = usize::from(bytes[6]);
-    let page_bits = bytes[7];
-    let Some(num_entries_u64) = read_le_uint(&bytes[8..8 + len_len]) else {
-        return Err(RegionFilterInspection::ReaderUnsupported);
-    };
-    let Some(dblk_addr) = read_le_uint(&bytes[8 + len_len..csum_off]) else {
-        return Err(RegionFilterInspection::ReaderUnsupported);
-    };
-    if is_undefined_hdf5_offset(dblk_addr, offset_size) {
+    let Some(FixedArrayHeader {
+        is_filtered,
+        entry_size,
+        entries_per_page,
+        num_entries,
+        dblk_addr,
+    }) = parse_fixed_array_header(storage, address, offset_size, length_size)?
+    else {
         return Ok(None);
-    }
-    if entry_size < off_len {
-        return Err(RegionFilterInspection::ReaderUnsupported);
-    }
-    let Ok(num_entries) = usize::try_from(num_entries_u64) else {
-        return Err(RegionFilterInspection::ReaderUnsupported);
     };
+    let off_len = usize::from(offset_size);
     let chunk_size_len = is_filtered
         .then(|| {
             entry_size
@@ -985,7 +991,7 @@ fn parse_fixed_array_index(
         return Err(RegionFilterInspection::ReaderUnsupported);
     };
     let fadb_bytes = fadb_hdr.as_ref();
-    if &fadb_bytes[0..4] != b"FADB" || fadb_bytes[4] != 0 {
+    if fadb_bytes.len() < block_header_len || &fadb_bytes[0..4] != b"FADB" || fadb_bytes[4] != 0 {
         return Err(RegionFilterInspection::ReaderUnsupported);
     }
     let Some(after_fadb_hdr) = dblk_addr.checked_add(block_header_len as u64) else {
@@ -998,7 +1004,7 @@ fn parse_fixed_array_index(
         is_filtered,
         entry_size,
         chunk_size_len,
-        page_bits,
+        entries_per_page,
         num_entries,
         after_fadb_hdr,
     }))
@@ -1055,15 +1061,7 @@ fn scan_fixed_array_linear_range(
         .checked_add(count)
         .filter(|&e| e <= fa.num_entries)
         .ok_or(())?;
-    let entries_per_page = if fa.page_bits == 0 {
-        None
-    } else {
-        1_usize
-            .checked_shl(u32::from(fa.page_bits))
-            .filter(|&per_page| fa.num_entries > per_page)
-    };
-
-    if let Some(per_page) = entries_per_page {
+    if let Some(per_page) = fa.entries_per_page {
         let num_pages = fa.num_entries.div_ceil(per_page);
         let bitmap_bytes = num_pages.div_ceil(8);
         let bitmap_end = u64::try_from(bitmap_bytes)
@@ -1589,8 +1587,7 @@ fn walk_btree_v2_chunks(
             {
                 return Err(RegionFilterInspection::ReaderUnsupported);
             }
-            let child_entry_len =
-                off_len + nrec_bytes + if depth > 1 { total_nrec_bytes } else { 0 };
+            let child_entry_len = off_len + nrec_bytes + total_nrec_bytes;
             let num_children = num_rec_usize + 1;
             let Some(end) = num_children
                 .checked_mul(child_entry_len)
@@ -1928,36 +1925,9 @@ pub(super) fn inspect_dataset_region_chunk_filter_scratch(
                 };
                 sz
             };
-            match classify_chunk_filter_scratch(
-                filters,
-                *filter_mask,
-                chunk_bytes,
-                Some(stored_bytes),
-            ) {
-                ChunkMaskClassification::Bounded(scratch) => {
-                    RegionFilterInspection::Verified(scratch)
-                }
-                ChunkMaskClassification::ReaderUnsupported => {
-                    RegionFilterInspection::ReaderUnsupported
-                }
-                ChunkMaskClassification::ReaderDecodableUnbounded => {
-                    RegionFilterInspection::ReaderDecodableUnbounded
-                }
-            }
+            inspect_chunk_filter(filters, *filter_mask, chunk_bytes, stored_bytes)
         }
-        Some(ChunkIndexing::Implicit) => {
-            match classify_chunk_filter_scratch(filters, 0, chunk_bytes, Some(chunk_bytes)) {
-                ChunkMaskClassification::Bounded(scratch) => {
-                    RegionFilterInspection::Verified(scratch)
-                }
-                ChunkMaskClassification::ReaderUnsupported => {
-                    RegionFilterInspection::ReaderUnsupported
-                }
-                ChunkMaskClassification::ReaderDecodableUnbounded => {
-                    RegionFilterInspection::ReaderDecodableUnbounded
-                }
-            }
-        }
+        Some(ChunkIndexing::Implicit) => inspect_chunk_filter(filters, 0, chunk_bytes, chunk_bytes),
         Some(ChunkIndexing::FixedArray { .. }) => {
             if region_chunks_u64 > MAX_INSPECTED_CHUNK_RECORDS as u64 {
                 RegionFilterInspection::InspectionCapExceeded
@@ -2276,11 +2246,7 @@ pub(super) fn verify_btree_dataset_regions_for_render(
         return Some((
             RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer),
             RegionFilterInspection::Verified(ChunkFilterScratch::SingleBuffer),
-            Some(ChunkIndexProfile::Direct {
-                dataset_chunks: 0,
-                call_fixed_bytes: 0,
-                raw_full_extra_bytes: 0,
-            }),
+            Some(ChunkIndexProfile::direct()),
         ));
     }
 
@@ -2483,36 +2449,9 @@ pub(super) fn verify_1d_axis_filters(
                         .to_owned()
                 })?
             };
-            match classify_chunk_filter_scratch(
-                filters,
-                *filter_mask,
-                chunk_bytes,
-                Some(stored_bytes),
-            ) {
-                ChunkMaskClassification::Bounded(scratch) => {
-                    RegionFilterInspection::Verified(scratch)
-                }
-                ChunkMaskClassification::ReaderUnsupported => {
-                    RegionFilterInspection::ReaderUnsupported
-                }
-                ChunkMaskClassification::ReaderDecodableUnbounded => {
-                    RegionFilterInspection::ReaderDecodableUnbounded
-                }
-            }
+            inspect_chunk_filter(filters, *filter_mask, chunk_bytes, stored_bytes)
         }
-        Some(ChunkIndexing::Implicit) => {
-            match classify_chunk_filter_scratch(filters, 0, chunk_bytes, Some(chunk_bytes)) {
-                ChunkMaskClassification::Bounded(scratch) => {
-                    RegionFilterInspection::Verified(scratch)
-                }
-                ChunkMaskClassification::ReaderUnsupported => {
-                    RegionFilterInspection::ReaderUnsupported
-                }
-                ChunkMaskClassification::ReaderDecodableUnbounded => {
-                    RegionFilterInspection::ReaderDecodableUnbounded
-                }
-            }
-        }
+        Some(ChunkIndexing::Implicit) => inspect_chunk_filter(filters, 0, chunk_bytes, chunk_bytes),
         Some(ChunkIndexing::FixedArray { .. }) => inspect_fixed_array_filter_scratch_1d(
             file.storage(),
             *address,

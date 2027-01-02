@@ -184,7 +184,7 @@ def test_model_catalogues_reuse_scales_and_only_offer_published_products(model):
 
     catalog = fields.catalog({"model": model})
     assert catalog["field_model"] == model
-    assert len(catalog["products"]) == {"hrrr": 49, "rrfs-a": 47, "nam-3km-conus": 44}.get(model, 39)
+    assert len(catalog["products"]) == {"hrrr": 49, "rrfs-a": 47, "nam-3km-conus": 44}.get(model, 148)
     assert any(item["key"] == "ltng" for item in catalog["products"]) == (model != "nam-3km-conus")
     if model == "nam-3km-conus":
         with pytest.raises(BridgeError, match="not a nam-3km-conus field product"):
@@ -211,6 +211,8 @@ def test_model_catalogues_reuse_scales_and_only_offer_published_products(model):
                 assert (product.palette.minimum, product.palette.maximum, product.palette.units) == (0.0, 10000.0, "m")
                 assert product.palette.stepped
                 assert len(product.palette.tick_values()) == 16
+            elif model.startswith("refs-m"):
+                assert product.palette.units and product.palette.minimum < product.palette.maximum
             else:
                 assert product.key == "cape-0-3km"
         for spec in product.all_fields:
@@ -689,7 +691,6 @@ def test_the_map_handlers_load_no_qt_module():
 def test_refs_sbcape_variants_share_contours_and_cache_each_statistic(offline, monkeypatch):
     import sharpmod_rs
     from sharpmod.bridge import contours, frame_cache
-    from sharpmod.bridge.errors import BridgeError
     from sharpmod.providers import hrrr_field
 
     calls = []

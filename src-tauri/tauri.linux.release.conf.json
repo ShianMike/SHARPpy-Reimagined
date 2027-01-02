@@ -2,7 +2,7 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": false,
-    "targets": ["deb"],
+    "targets": ["deb", "appimage"],
     "category": "Weather",
     "shortDescription": "Forecast maps and atmospheric soundings",
     "linux": {

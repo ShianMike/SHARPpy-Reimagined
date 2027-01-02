@@ -88,7 +88,7 @@ describe("Sounding local work protection", () => {
     expect(useSoundingStore.getState().views[summary.soundingId]).toBe(edited);
     await userEvent.click(close);
     await userEvent.click(screen.getByRole("button", { name: "Discard & close" }));
-    expect(screen.getByText("No sounding open")).toBeTruthy();
+    expect(screen.getByText("No Sounding Open")).toBeTruthy();
     expect(useSoundingStore.getState().views[summary.soundingId]).toBeUndefined();
     await waitFor(() => { expect(document.activeElement).toBe(screen.getByTestId("sounding-workspace")); });
   });

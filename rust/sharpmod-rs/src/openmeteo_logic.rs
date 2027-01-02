@@ -125,11 +125,7 @@ fn is_apikey_value_char(value: char) -> bool {
 
 #[inline]
 fn is_ascii_apikey_value_byte(byte: u8) -> bool {
-    byte != b'&'
-        && byte != b'"'
-        && byte != b'\''
-        && !(byte as char).is_whitespace()
-        && !(0x1c..=0x1f).contains(&byte)
+    is_apikey_value_char(char::from(byte))
 }
 
 /// Port of ``openmeteo_access.redact``: every ``apikey=`` query value becomes
@@ -775,7 +771,6 @@ fn cycle_epoch(day_start: i64, cycle: i64) -> Result<i64, String> {
 pub(crate) fn floor_cycle_epoch_core(epoch_seconds: i64, cycles: &[i64]) -> Result<i64, String> {
     let mut ordered: Vec<i64> = cycles.to_vec();
     ordered.sort_unstable();
-    ordered.dedup();
     let Some(&latest) = ordered.last() else {
         return Err("model publishes no cycles".to_string());
     };
@@ -1111,7 +1106,6 @@ mod tests {
         assert_eq!(redact_core("apikey=a'b"), "apikey=<redacted>'b");
         assert_eq!(redact_core("apikey=a b"), "apikey=<redacted> b");
         assert_eq!(redact_core("apikey=a\nb"), "apikey=<redacted>\nb");
-        // The value may contain '=' but cannot span '&' or a second marker.
         assert_eq!(redact_core("apikey=a=b&c=d"), "apikey=<redacted>&c=d");
         assert_eq!(redact_core("apikey=oneapikey=two"), "apikey=<redacted>");
         // The C0 unit separators count as whitespace for re's \s class.
@@ -1289,7 +1283,6 @@ mod tests {
             Err("'12345::' does not appear to be an IPv4 or IPv6 address".to_string())
         );
         let quoted = normalise_base_url_core("http://[1:2::3:4:5:6:7:8:9]/x");
-        assert!(quoted.is_err());
         assert!(quoted
             .unwrap_err()
             .contains("does not appear to be an IPv4 or IPv6 address"));
@@ -1510,7 +1503,6 @@ mod tests {
             ),
             Ok(0)
         );
-        // Unusable items are skipped; the first target wins.
         assert_eq!(
             select_time_index_core(&epochs, 200, "ICON Global 11 km", "r", "v"),
             Ok(1)

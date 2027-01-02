@@ -36,6 +36,17 @@ describe("parsePreferences", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+it("loads regional GOES settings and rejects unsupported full-disk bands", () => {
+  const saved = (satelliteChannel: string) => parsePreferences(JSON.stringify({
+    ...DEFAULT_PREFERENCES, satelliteChannel, livePanels: [{ satelliteChannel }],
+  }));
+  expect(saved("west:visible").satelliteChannel).toBe("west:visible");
+  expect(saved("alaska:lower").livePanels[0]?.satelliteChannel).toBe("alaska:lower");
+  expect(saved("east:visible").satelliteChannel).toBe("infrared");
+  expect(saved("alaska:blue").livePanels[0]?.satelliteChannel).toBe("infrared");
+  expect(saved("visible").satelliteChannel).toBe("visible");
+});
+
   it("restores the legend category with the existing layer preferences", () => {
     useMapStore.getState().setLayerPanelGroup("legend");
     const saved = JSON.stringify(currentPreferences());

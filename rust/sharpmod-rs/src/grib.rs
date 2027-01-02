@@ -19,6 +19,8 @@ use std::ptr::{self, NonNull};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 pub mod area;
+pub(crate) mod ensemble_grid;
+pub(crate) mod ensemble_profile;
 pub(crate) mod gdps_grid;
 pub(crate) mod grefs_grid;
 mod grid_points;
@@ -743,11 +745,8 @@ impl EccodesApi {
             (self.handle_new_from_multi_message)(ptr::null_mut(), cursor, remaining, &mut error)
         };
         let Some(pointer) = NonNull::new(pointer) else {
-            if error == 0 {
-                return Ok(None);
-            }
             self.check(error, "codes_grib_handle_new_from_multi_message")?;
-            unreachable!("a nonzero ecCodes error cannot pass check")
+            return Ok(None);
         };
         Ok(Some(CodesHandle {
             api: self,
@@ -1333,11 +1332,8 @@ impl RecordAssembler {
                 )
             });
         let height_m = |record: &LevelRecord| {
-            if self.saw_geopotential_height {
-                usable(record.geopotential_height, missing)
-            } else {
-                usable(record.geopotential, missing).map(|value| value / G0)
-            }
+            usable(record.geopotential_height, missing)
+                .or_else(|| usable(record.geopotential, missing).map(|value| value / G0))
         };
         let original_level_count = self.levels.len();
         if let Some(ground) = surface {
@@ -1363,30 +1359,16 @@ impl RecordAssembler {
         // the 2 m/10 m merge, but the pressure-level vorticity is still the
         // closest valid atmospheric diagnostic.
         let surface_relative_vorticity = if self.saw_vorticity {
+            let atmospheric = self.levels.iter().filter(|record| {
+                surface_pressure.is_none_or(|pressure| record.pressure <= pressure)
+            });
             first_usable(
-                self.levels
-                    .iter()
-                    .filter(|record| {
-                        surface_pressure
-                            .map(|pressure| record.pressure <= pressure)
-                            .unwrap_or(true)
-                    })
-                    .map(|record| record.relative_vorticity),
+                atmospheric.clone().map(|record| record.relative_vorticity),
                 missing,
             )
             .or_else(|| {
-                first_usable(
-                    self.levels
-                        .iter()
-                        .filter(|record| {
-                            surface_pressure
-                                .map(|pressure| record.pressure <= pressure)
-                                .unwrap_or(true)
-                        })
-                        .map(|record| record.absolute_vorticity),
-                    missing,
-                )
-                .map(|absolute| absolute - coriolis_parameter(selected.latitude))
+                first_usable(atmospheric.map(|record| record.absolute_vorticity), missing)
+                    .map(|absolute| absolute - coriolis_parameter(selected.latitude))
             })
         } else {
             None
@@ -1918,6 +1900,16 @@ pub fn decode_grib_points(
             .map_err(|_| GribError::new("ecCodes call lock was poisoned"))?
     };
     let api = EccodesApi::cached(eccodes_library_path)?;
+    let scan = |boundaries: &[MessageBoundary],
+                identity: Option<FileIdentity>|
+     -> Result<_, GribError> {
+        let (inventory, states) =
+            scan_inventory_and_decode(api, &mapping, boundaries, &coordinates, missing, content)?;
+        if let Some(identity) = identity {
+            inventory_cache().insert(identity, inventory);
+        }
+        Ok(states)
+    };
     let states = if let Some(inventory) = cached_inventory {
         let lookup = point_key.as_ref().zip(generation);
         match decode_from_inventory(api, &mapping, &inventory, &coordinates, missing, lookup) {
@@ -1929,28 +1921,12 @@ pub fn decode_grib_points(
                     inventory_cache().invalidate(identity);
                 }
                 let boundaries = scan_message_boundaries(&mapping)?;
-                let (inventory, states) = scan_inventory_and_decode(
-                    api,
-                    &mapping,
-                    &boundaries,
-                    &coordinates,
-                    missing,
-                    content,
-                )?;
-                if let Some(identity) = identity.clone() {
-                    inventory_cache().insert(identity, inventory);
-                }
-                states
+                scan(&boundaries, identity)?
             }
         }
     } else {
         let boundaries = cold_boundaries.expect("a cold decode scanned GRIB boundaries");
-        let (inventory, states) =
-            scan_inventory_and_decode(api, &mapping, &boundaries, &coordinates, missing, content)?;
-        if let Some(identity) = identity {
-            inventory_cache().insert(identity, inventory);
-        }
-        states
+        scan(&boundaries, identity)?
     };
     drop(guard);
     let selected = states.first().and_then(|state| {
@@ -2319,18 +2295,22 @@ mod tests {
     }
 
     #[test]
-    fn moisture_is_resolved_per_pressure_level() {
+    fn height_and_moisture_are_resolved_per_pressure_level() {
         let mut assembler = RecordAssembler::default();
         for pressure in [850., 700., 500.] {
             for (kind, value) in [
                 (FieldKind::Temperature, 285.),
-                (FieldKind::GeopotentialHeight, 10000. - pressure * 10.),
                 (FieldKind::UWind, 3.),
                 (FieldKind::VWind, 4.),
             ] {
                 assembler.insert(pressure, kind, value, 0);
             }
         }
+        assembler.insert(850., FieldKind::GeopotentialHeight, 1500., 0);
+        assembler.insert(850., FieldKind::Geopotential, 1550. * G0, 0);
+        assembler.insert(700., FieldKind::Geopotential, 3000. * G0, 0);
+        assembler.insert(500., FieldKind::GeopotentialHeight, -9999., 0);
+        assembler.insert(500., FieldKind::Geopotential, 5500. * G0, 0);
         assembler.insert(850., FieldKind::RelativeHumidity, 75., 0);
         assembler.insert(850., FieldKind::SpecificHumidity, 0.001, 0);
         assembler.insert(700., FieldKind::RelativeHumidity, -9999., 0);
@@ -2345,6 +2325,9 @@ mod tests {
                 Some(-9999.),
             )
             .unwrap();
+        for (height, expected) in decoded.matrix[3..6].iter().zip([1500., 3000., 5500.]) {
+            assert!((height - expected).abs() < 1e-8);
+        }
         assert!((decoded.matrix[9] - dewpoint_from_rh(285. - KELVIN_OFFSET, 75.)).abs() < 1e-8);
         assert!((decoded.matrix[10] - dewpoint_from_specific_humidity(0.003, 700.)).abs() < 1e-8);
         assert_eq!(decoded.matrix[11], -9999.);

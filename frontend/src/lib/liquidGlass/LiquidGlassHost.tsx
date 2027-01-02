@@ -123,10 +123,7 @@ export function LiquidGlassHost(): ReactNode {
       rafId = 0;
       if (disposed) return;
       if (renderer.isContextLost()) {
-        lastCollected = null; renderer.clearOverlay(overlayRef.current);
-        surfacesDirty = true;
-        drawnElements.clear();
-        clearAllLiquidSurfaceMarkers();
+        onContextLost();
         return;
       }
       if (!renderer.hasReadyBackdrop()) {
@@ -229,7 +226,6 @@ export function LiquidGlassHost(): ReactNode {
       drawnElements.clear();
       clearAllLiquidSurfaceMarkers();
     };
-    const onContextRestored = (): void => { syncTopology(); };
 
     const themeObserver = new MutationObserver(() => { mapBgRgb = readMapBackgroundRgb(); scheduleImmediate(); });
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
@@ -257,11 +253,10 @@ export function LiquidGlassHost(): ReactNode {
     };
     const unsubBackdrop = subscribeBackdropFrames(onBackdropFrame, syncTopology);
 
-    const onMotion = (e: Event) => { onMotionEvent(e); };
-    for (const name of MOTION_EVENTS) document.addEventListener(name, onMotion, { capture: true, passive: true });
+    for (const name of MOTION_EVENTS) document.addEventListener(name, onMotionEvent, { capture: true, passive: true });
     window.addEventListener("resize", onResize);
     baseCanvas.addEventListener("webglcontextlost", onContextLost);
-    baseCanvas.addEventListener("webglcontextrestored", onContextRestored);
+    baseCanvas.addEventListener("webglcontextrestored", syncTopology);
 
     syncTopology();
     renderNow();
@@ -269,10 +264,10 @@ export function LiquidGlassHost(): ReactNode {
     return () => {
       disposed = true; scheduleImmediateRef.current = null;
       if (rafId !== 0) cancelAnimationFrame(rafId);
-      for (const name of MOTION_EVENTS) document.removeEventListener(name, onMotion, { capture: true });
+      for (const name of MOTION_EVENTS) document.removeEventListener(name, onMotionEvent, { capture: true });
       window.removeEventListener("resize", onResize);
       baseCanvas.removeEventListener("webglcontextlost", onContextLost);
-      baseCanvas.removeEventListener("webglcontextrestored", onContextRestored);
+      baseCanvas.removeEventListener("webglcontextrestored", syncTopology);
       themeObserver.disconnect();
       bodyObserver.disconnect();
       unsubSurfaces();

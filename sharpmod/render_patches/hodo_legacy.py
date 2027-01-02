@@ -39,78 +39,75 @@ def _install_hodo_zoom():
     ``plotHodo.setPreferences`` (units / preference changes) so the zoom
     survives both. Falls back to the vendored behavior on any error. Idempotent.
     """
-    try:
-        import sharppy.viz.hodo as _hodo_mod
-        import sharppy.sharptab as _tab
-        import numpy as _np
+    import sharppy.viz.hodo as _hodo_mod
+    import sharppy.sharptab as _tab
+    import numpy as _np
 
-        _bg = _hodo_mod.backgroundHodo
-        _plot = _hodo_mod.plotHodo
-        if getattr(_bg, "_sharpmod_zoom", False):
-            return
+    _bg = _hodo_mod.backgroundHodo
+    _plot = _hodo_mod.plotHodo
+    if getattr(_bg, "_sharpmod_zoom", False):
+        return
 
-        _kts = float(HODO_ZOOM_KTS)
-        # Metric equivalent, rounded to the vendored 5 m/s ring increment and
-        # clamped to the vendored metric max_zoom (100 m/s).
-        _ms = min(round(_tab.utils.KTS2MS(_kts) / 5.0) * 5.0, 100.0)
+    _kts = float(HODO_ZOOM_KTS)
+    # Metric equivalent, rounded to the vendored 5 m/s ring increment and
+    # clamped to the vendored metric max_zoom (100 m/s).
+    _ms = min(round(_tab.utils.KTS2MS(_kts) / 5.0) * 5.0, 100.0)
 
-        def _apply_zoom(self):
-            """Override hodomag for the active units and recompute scale/rings."""
+    def _apply_zoom(self):
+        """Override hodomag for the active units and recompute scale/rings."""
+        try:
+            if getattr(self, "wind_units", "knots") == "m/s":
+                self.hodomag = _ms
+                self.max_zoom = max(getattr(self, "max_zoom", 0.0), _ms)
+                conv = _tab.utils.KTS2MS
+            else:
+                self.hodomag = _kts
+                self.max_zoom = max(getattr(self, "max_zoom", 0.0), _kts)
+                conv = lambda s: s
+            self.scale = (self.brx - self.tlx) / self.hodomag
+            max_uv = int(conv(_np.hypot(*self.pix_to_uv(self.brx, self.bry))))
+            self.rings = range(self.ring_increment,
+                               max_uv + self.ring_increment,
+                               self.ring_increment)
+        except Exception:
+            pass
+
+    _orig_init = _bg.__init__
+
+    def __init__(self, **kwargs):
+        _orig_init(self, **kwargs)
+        _apply_zoom(self)
+        # Rebuild the background pixmap with the zoomed-out scale.
+        try:
+            self.plotBitMap.fill(self.bg_color)
+            self.plotBackground()
+            self.backgroundBitMap = self.plotBitMap.copy()
+        except Exception:
+            pass
+
+    _orig_prefs = _plot.setPreferences
+
+    def setPreferences(self, update_gui=True, **kwargs):
+        _orig_prefs(self, update_gui=False, **kwargs)
+        _apply_zoom(self)
+        try:
+            self.plotBitMap.fill(self.bg_color)
+            self.plotBackground()
+            self.backgroundBitMap = self.plotBitMap.copy()
+        except Exception:
+            pass
+        if update_gui:
             try:
-                if getattr(self, "wind_units", "knots") == "m/s":
-                    self.hodomag = _ms
-                    self.max_zoom = max(getattr(self, "max_zoom", 0.0), _ms)
-                    conv = _tab.utils.KTS2MS
-                else:
-                    self.hodomag = _kts
-                    self.max_zoom = max(getattr(self, "max_zoom", 0.0), _kts)
-                    conv = lambda s: s
-                self.scale = (self.brx - self.tlx) / self.hodomag
-                max_uv = int(conv(_np.hypot(*self.pix_to_uv(self.brx, self.bry))))
-                self.rings = range(self.ring_increment,
-                                   max_uv + self.ring_increment,
-                                   self.ring_increment)
+                self.clearData()
+                self.plotData()
+                self.update()
+                self.parentWidget().setFocus()
             except Exception:
                 pass
 
-        _orig_init = _bg.__init__
-
-        def __init__(self, **kwargs):
-            _orig_init(self, **kwargs)
-            _apply_zoom(self)
-            # Rebuild the background pixmap with the zoomed-out scale.
-            try:
-                self.plotBitMap.fill(self.bg_color)
-                self.plotBackground()
-                self.backgroundBitMap = self.plotBitMap.copy()
-            except Exception:
-                pass
-
-        _orig_prefs = _plot.setPreferences
-
-        def setPreferences(self, update_gui=True, **kwargs):
-            _orig_prefs(self, update_gui=False, **kwargs)
-            _apply_zoom(self)
-            try:
-                self.plotBitMap.fill(self.bg_color)
-                self.plotBackground()
-                self.backgroundBitMap = self.plotBitMap.copy()
-            except Exception:
-                pass
-            if update_gui:
-                try:
-                    self.clearData()
-                    self.plotData()
-                    self.update()
-                    self.parentWidget().setFocus()
-                except Exception:
-                    pass
-
-        _bg.__init__ = __init__
-        _plot.setPreferences = setPreferences
-        _bg._sharpmod_zoom = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    _bg.__init__ = __init__
+    _plot.setPreferences = setPreferences
+    _bg._sharpmod_zoom = True
 
 
 def _install_hodo_mean_wind_center():
@@ -128,116 +125,113 @@ def _install_hodo_mean_wind_center():
     automatic mean-wind recentering, while ``Storm Relative`` continues to use
     the active profile's right-moving storm vector.
     """
-    try:
-        import sharppy.sharptab as _tab
-        import sharppy.viz.hodo as _hodo_mod
+    import sharppy.sharptab as _tab
+    import sharppy.viz.hodo as _hodo_mod
 
-        _plot = _hodo_mod.plotHodo
-        if getattr(_plot, "_sharpmod_mean_wind_default", False):
-            return
+    _plot = _hodo_mod.plotHodo
+    if getattr(_plot, "_sharpmod_mean_wind_default", False):
+        return
 
-        def _checked_mode(self):
-            modes = {
-                "centered": "Normal",
-                "stormrelative": "Storm Relative",
-                "meanwind": "Mean Wind",
-            }
-            selected = modes.get(getattr(self, "center_loc", ""))
-            try:
-                for action in self.popupmenu.actions():
-                    if action.text() in modes.values():
-                        action.setChecked(action.text() == selected)
-            except Exception:
-                pass
+    def _checked_mode(self):
+        modes = {
+            "centered": "Normal",
+            "stormrelative": "Storm Relative",
+            "meanwind": "Mean Wind",
+        }
+        selected = modes.get(getattr(self, "center_loc", ""))
+        try:
+            for action in self.popupmenu.actions():
+                if action.text() in modes.values():
+                    action.setChecked(action.text() == selected)
+        except Exception:
+            pass
 
-        def _valid_vector(vector):
-            try:
-                return (
-                    vector is not None
-                    and len(vector) >= 2
-                    and _tab.utils.QC(vector[0])
-                    and _tab.utils.QC(vector[1])
-                )
-            except Exception:
-                return False
+    def _valid_vector(vector):
+        try:
+            return (
+                vector is not None
+                and len(vector) >= 2
+                and _tab.utils.QC(vector[0])
+                and _tab.utils.QC(vector[1])
+            )
+        except Exception:
+            return False
 
-        def _selected_vector(self):
-            mode = getattr(self, "center_loc", "centered")
-            if mode == "meanwind":
-                return getattr(self, "mean_lcl_el", None)
-            if mode == "stormrelative":
-                storm_motion = getattr(self, "srwind", None)
-                if storm_motion is not None and len(storm_motion) >= 2:
-                    return storm_motion[:2]
-            return None
+    def _selected_vector(self):
+        mode = getattr(self, "center_loc", "centered")
+        if mode == "meanwind":
+            return getattr(self, "mean_lcl_el", None)
+        if mode == "stormrelative":
+            storm_motion = getattr(self, "srwind", None)
+            if storm_motion is not None and len(storm_motion) >= 2:
+                return storm_motion[:2]
+        return None
 
-        def _apply_selected_center(self):
-            vector = _selected_vector(self)
-            if not _valid_vector(vector):
-                _checked_mode(self)
-                return False
-
-            # Rebase first so center_hodo never applies a new scale/size to an
-            # offset retained from the previous profile or widget geometry.
-            self.centerx = self.wid / 2.0
-            self.centery = self.hgt / 2.0
-            self.point = (0, 0)
-            self.centered = (vector[0], vector[1])
-            self.clearData()
-            self.center_hodo(self.centered)
-            try:
-                self.updateDraggables()
-            except Exception:
-                pass
-            self.plotData()
-            self.update()
+    def _apply_selected_center(self):
+        vector = _selected_vector(self)
+        if not _valid_vector(vector):
             _checked_mode(self)
-            return True
+            return False
 
-        _orig_init = _plot.__init__
+        # Rebase first so center_hodo never applies a new scale/size to an
+        # offset retained from the previous profile or widget geometry.
+        self.centerx = self.wid / 2.0
+        self.centery = self.hgt / 2.0
+        self.point = (0, 0)
+        self.centered = (vector[0], vector[1])
+        self.clearData()
+        self.center_hodo(self.centered)
+        try:
+            self.updateDraggables()
+        except Exception:
+            pass
+        self.plotData()
+        self.update()
+        _checked_mode(self)
+        return True
 
-        def __init__(self, **kwargs):
-            _orig_init(self, **kwargs)
-            self.centered = (0, 0)
-            self.center_loc = "meanwind"
-            _checked_mode(self)
+    _orig_init = _plot.__init__
 
-        _orig_set_active = _plot.setActiveCollection
+    def __init__(self, **kwargs):
+        _orig_init(self, **kwargs)
+        self.centered = (0, 0)
+        self.center_loc = "meanwind"
+        _checked_mode(self)
 
-        def setActiveCollection(self, pc_idx, **kwargs):
-            result = _orig_set_active(self, pc_idx, **kwargs)
-            _apply_selected_center(self)
-            return result
+    _orig_set_active = _plot.setActiveCollection
 
-        _orig_resize = _plot.resizeEvent
+    def setActiveCollection(self, pc_idx, **kwargs):
+        result = _orig_set_active(self, pc_idx, **kwargs)
+        _apply_selected_center(self)
+        return result
 
-        def resizeEvent(self, event):
-            result = _orig_resize(self, event)
-            _apply_selected_center(self)
-            return result
+    _orig_resize = _plot.resizeEvent
 
-        _orig_prefs = _plot.setPreferences
+    def resizeEvent(self, event):
+        result = _orig_resize(self, event)
+        _apply_selected_center(self)
+        return result
 
-        def setPreferences(self, update_gui=True, **kwargs):
-            result = _orig_prefs(self, update_gui=update_gui, **kwargs)
-            _apply_selected_center(self)
-            return result
+    _orig_prefs = _plot.setPreferences
 
-        _orig_wheel = _plot.wheelEvent
+    def setPreferences(self, update_gui=True, **kwargs):
+        result = _orig_prefs(self, update_gui=update_gui, **kwargs)
+        _apply_selected_center(self)
+        return result
 
-        def wheelEvent(self, event):
-            result = _orig_wheel(self, event)
-            _apply_selected_center(self)
-            return result
+    _orig_wheel = _plot.wheelEvent
 
-        _plot.__init__ = __init__
-        _plot.setActiveCollection = setActiveCollection
-        _plot.resizeEvent = resizeEvent
-        _plot.setPreferences = setPreferences
-        _plot.wheelEvent = wheelEvent
-        _plot._sharpmod_mean_wind_default = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    def wheelEvent(self, event):
+        result = _orig_wheel(self, event)
+        _apply_selected_center(self)
+        return result
+
+    _plot.__init__ = __init__
+    _plot.setActiveCollection = setActiveCollection
+    _plot.resizeEvent = resizeEvent
+    _plot.setPreferences = setPreferences
+    _plot.wheelEvent = wheelEvent
+    _plot._sharpmod_mean_wind_default = True
 
 
 def _install_hodo_interpolation_menu():
@@ -250,102 +244,99 @@ def _install_hodo_interpolation_menu():
     the owning ``SPCWindow``. Calling the window-level methods keeps the main
     Profiles menu visibility in sync with the current interpolation state.
     """
-    try:
-        import sharppy.viz.hodo as _hodo_mod
+    import sharppy.viz.hodo as _hodo_mod
 
-        _plot = _hodo_mod.plotHodo
-        if getattr(_plot, "_sharpmod_interp_menu", False):
+    _plot = _hodo_mod.plotHodo
+    if getattr(_plot, "_sharpmod_interp_menu", False):
+        return
+
+    _QtWidgets = _hodo_mod.QtWidgets
+
+    def _owner(widget):
+        candidates = []
+        try:
+            candidates.append(widget.window())
+        except Exception:
+            pass
+
+        cur = widget
+        for _ in range(12):
+            if cur is None:
+                break
+            candidates.append(cur)
+            try:
+                cur = cur.parentWidget()
+            except Exception:
+                break
+
+        for candidate in candidates:
+            if candidate is None:
+                continue
+            if (hasattr(candidate, "interpProf")
+                    and hasattr(candidate, "resetProf")
+                    and hasattr(candidate, "spc_widget")):
+                return candidate
+        return None
+
+    def _is_interpolated(widget):
+        win = _owner(widget)
+        try:
+            return bool(win.spc_widget.isInterpolated())
+        except Exception:
+            return False
+
+    def _interpolate(widget):
+        win = _owner(widget)
+        if win is not None:
+            win.interpProf()
+
+    def _reset(widget):
+        win = _owner(widget)
+        if win is not None:
+            win.resetProf()
+
+    def _sync(widget):
+        try:
+            interp = _is_interpolated(widget)
+            widget.sharpmod_hodo_interp_action.setVisible(not interp)
+            widget.sharpmod_hodo_reset_interp_action.setVisible(interp)
+        except Exception:
+            pass
+
+    _orig_init = _plot.__init__
+
+    def __init__(self, **kwargs):
+        _orig_init(self, **kwargs)
+        if hasattr(self, "sharpmod_hodo_interp_action"):
             return
 
-        _QtWidgets = _hodo_mod.QtWidgets
+        try:
+            self.popupmenu.addSeparator()
 
-        def _owner(widget):
-            candidates = []
-            try:
-                candidates.append(widget.window())
-            except Exception:
-                pass
+            interp_action = _QtWidgets.QAction(
+                "Interpolate Focused Profile", self)
+            interp_action.triggered.connect(lambda: _interpolate(self))
+            self.popupmenu.addAction(interp_action)
 
-            cur = widget
-            for _ in range(12):
-                if cur is None:
-                    break
-                candidates.append(cur)
-                try:
-                    cur = cur.parentWidget()
-                except Exception:
-                    break
+            reset_action = _QtWidgets.QAction("Reset Interpolation", self)
+            reset_action.triggered.connect(lambda: _reset(self))
+            reset_action.setVisible(False)
+            self.popupmenu.addAction(reset_action)
 
-            for candidate in candidates:
-                if candidate is None:
-                    continue
-                if (hasattr(candidate, "interpProf")
-                        and hasattr(candidate, "resetProf")
-                        and hasattr(candidate, "spc_widget")):
-                    return candidate
-            return None
+            self.sharpmod_hodo_interp_action = interp_action
+            self.sharpmod_hodo_reset_interp_action = reset_action
+        except Exception:
+            pass
 
-        def _is_interpolated(widget):
-            win = _owner(widget)
-            try:
-                return bool(win.spc_widget.isInterpolated())
-            except Exception:
-                return False
+    _orig_show = _plot.showCursorMenu
 
-        def _interpolate(widget):
-            win = _owner(widget)
-            if win is not None:
-                win.interpProf()
+    def showCursorMenu(self, pos):
+        _sync(self)
+        return _orig_show(self, pos)
 
-        def _reset(widget):
-            win = _owner(widget)
-            if win is not None:
-                win.resetProf()
-
-        def _sync(widget):
-            try:
-                interp = _is_interpolated(widget)
-                widget.sharpmod_hodo_interp_action.setVisible(not interp)
-                widget.sharpmod_hodo_reset_interp_action.setVisible(interp)
-            except Exception:
-                pass
-
-        _orig_init = _plot.__init__
-
-        def __init__(self, **kwargs):
-            _orig_init(self, **kwargs)
-            if hasattr(self, "sharpmod_hodo_interp_action"):
-                return
-
-            try:
-                self.popupmenu.addSeparator()
-
-                interp_action = _QtWidgets.QAction(
-                    "Interpolate Focused Profile", self)
-                interp_action.triggered.connect(lambda: _interpolate(self))
-                self.popupmenu.addAction(interp_action)
-
-                reset_action = _QtWidgets.QAction("Reset Interpolation", self)
-                reset_action.triggered.connect(lambda: _reset(self))
-                reset_action.setVisible(False)
-                self.popupmenu.addAction(reset_action)
-
-                self.sharpmod_hodo_interp_action = interp_action
-                self.sharpmod_hodo_reset_interp_action = reset_action
-            except Exception:
-                pass
-
-        _orig_show = _plot.showCursorMenu
-
-        def showCursorMenu(self, pos):
-            _sync(self)
-            return _orig_show(self, pos)
-
-        _plot.__init__ = __init__
-        _plot.showCursorMenu = showCursorMenu
-        _plot._sharpmod_interp_menu = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    _plot.__init__ = __init__
+    _plot.showCursorMenu = showCursorMenu
+    _plot._sharpmod_interp_menu = True
 
 
 def _fit_rect_to_hodo(widget, qtcore, rect, pad=2):

@@ -96,34 +96,26 @@ fn choice<'a>(
     let Some(value) = params.get_item(key)? else {
         return Ok(choices[0]);
     };
+    let invalid_choice = || {
+        invalid(
+            py,
+            &format!(
+                "{} must be one of {}",
+                key.to_str().unwrap_or(""),
+                choices.join(", ")
+            ),
+        )
+    };
     let text = value
         .cast::<PyString>()
         .ok()
         .and_then(|s| s.to_str().ok())
-        .ok_or_else(|| {
-            invalid(
-                py,
-                &format!(
-                    "{} must be one of {}",
-                    key.to_str().unwrap_or(""),
-                    choices.join(", ")
-                ),
-            )
-        })?;
+        .ok_or_else(invalid_choice)?;
     choices
         .iter()
         .copied()
         .find(|&candidate| candidate == text)
-        .ok_or_else(|| {
-            invalid(
-                py,
-                &format!(
-                    "{} must be one of {}",
-                    key.to_str().unwrap_or(""),
-                    choices.join(", ")
-                ),
-            )
-        })
+        .ok_or_else(invalid_choice)
 }
 
 #[pyfunction]
@@ -143,6 +135,7 @@ pub(crate) fn validate_sounding_view<'py>(
     let panel_key = pyo3::intern!(py, "panel");
     let time_index_key = pyo3::intern!(py, "timeIndex");
     let measure_wind_key = pyo3::intern!(py, "measureWind");
+    let profile_data_key = pyo3::intern!(py, "profileData");
     let animation_range_key = pyo3::intern!(py, "animationRange");
     let drag_key = pyo3::intern!(py, "drag");
     let edits_key = pyo3::intern!(py, "edits");
@@ -161,6 +154,7 @@ pub(crate) fn validate_sounding_view<'py>(
             "mode",
             "animationRange",
             "measureWind",
+            "profileData",
             "hodograph",
             "parcelColumns",
             "reserveLocator",
@@ -242,6 +236,26 @@ pub(crate) fn validate_sounding_view<'py>(
     } else {
         false
     };
+    if let Some(value) = input.get_item(profile_data_key)? {
+        if value
+            .cast::<PyBool>()
+            .map_err(|_| invalid(py, "profileData must be a boolean"))?
+            .is_true()
+        {
+            if measure_wind
+                || input.contains(animation_range_key)?
+                || input
+                    .get_item(drag_key)?
+                    .is_some_and(|drag| !drag.is_none())
+            {
+                return Err(invalid(
+                    py,
+                    "profileData accepts edits without image coordinates or wind measurements",
+                ));
+            }
+            view.set_item(profile_data_key, true)?;
+        }
+    }
     if measure_wind {
         if input.contains(animation_range_key)?
             || input

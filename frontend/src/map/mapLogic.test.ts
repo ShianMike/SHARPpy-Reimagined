@@ -7,6 +7,7 @@ import { resolveForecast } from "../features/forecast/useForecast";
 import { parseMapCatalog } from "../lib/contracts/map";
 import { parseModelCatalog } from "../lib/contracts/soundings";
 import type { FieldFrame, SpcOutlook } from "../types/map";
+import { ensembleMemberKey, nameMapParameter, parameterChoice } from "./mapParameters";
 import { trimFieldCache } from "./mapQueries";
 import { defaultProductFor, productOf, selectedVariant, variantKeyOf } from "./panelField";
 import { hourAfter } from "./usePlayback";
@@ -71,6 +72,73 @@ describe("the forecast context", () => {
 });
 
 describe("panel products", () => {
+  it("pairs ensemble means with spread and keeps an explicit member selection", () => {
+    for (const fixture of [perModelFixtures.gefs, perModelFixtures.aigefs, perModelFixtures["icon-d2-eps"], perModelFixtures.naefs]) {
+      const ensemble = parseMapCatalog(fixture);
+      expect([0, 1, 2, 3].map((panel) => productOf(ensemble, null, panel)?.key))
+        .toEqual(["tmp-2m", "temp-spread", "wind-10m", "mslp"]);
+    }
+    const key = "tmp-2m-member-30";
+    const member = productOf(parseMapCatalog(perModelFixtures.aigefs), key, 1);
+    expect(selectedVariant(member, key)?.key).toBe(key);
+    const wind = productOf(parseMapCatalog(perModelFixtures.aigefs), "hgt-wind-500", 0);
+    const pressure = productOf(parseMapCatalog(perModelFixtures.naefs), "mslp", 0);
+    if (wind === null || pressure === null) throw new Error("Missing wind or pressure fixture");
+    expect(parameterChoice(wind, key)).toBe("hgt-wind-500-member-30");
+    expect(ensembleMemberKey("mslp", key)).toBe("mslp-member-30");
+    expect(ensembleMemberKey("mslp", "prate-snow")).toBe("mslp");
+    expect(parameterChoice(pressure, key)).toBe("mslp-member-30");
+    const humidity = productOf(parseMapCatalog(perModelFixtures.naefs), "rh-2m", 0);
+    if (humidity === null) throw new Error("Missing humidity fixture");
+    expect(parameterChoice(humidity, "tmp-2m-member-31")).toBe("rh-2m");
+  });
+
+  it("resolves GEFS precipitation by published interval for control and perturbed members", () => {
+    const gefs = parseMapCatalog(perModelFixtures.gefs);
+    const choice = { ...none, modelKey: "gefs", forecastHour: 384 };
+    const short = resolveForecast(models, gefs, choice, ["qpf-3h-member-30"]);
+    expect(short?.hours.slice(0, 3)).toEqual([3, 9, 15]);
+    expect(short?.hour).toBe(237);
+    const long = resolveForecast(models, gefs, choice, ["qpf-6h-member-00"]);
+    expect(long?.hours.slice(0, 3)).toEqual([6, 12, 18]);
+    expect(long?.hour).toBe(384);
+  });
+
+  it("keeps a shared parameter when a new model lacks the selected member", () => {
+    const selected = "hgt-wind-500-member-30";
+    for (const fixture of [perModelFixtures.gfs, perModelFixtures["ecmwf-ifs-9km"],
+      perModelFixtures["openmeteo-ecmwf-ifs025"], perModelFixtures["icon-d2-eps"], perModelFixtures.reps]) {
+      const product = productOf(parseMapCatalog(fixture), selected, 0);
+      expect(product?.key).toBe("hgt-wind-500");
+      if (product === null) throw new Error("Missing 500 mb wind");
+      expect(variantKeyOf(product, selected)).toBe("hgt-wind-500");
+    }
+    const uk = parseMapCatalog(perModelFixtures["mogreps-uk"]);
+    expect(resolveForecast(models, uk, { ...none, forecastHour: 0 }, [selected])?.hour).toBe(1);
+    const global = parseMapCatalog(perModelFixtures["mogreps-g"]);
+    expect(resolveForecast(models, global, { ...none, forecastHour: 192 }, ["qpf-1h-member-30"])?.hour).toBe(132);
+  });
+
+  it("respects screen heights and the published precipitation intervals for members", () => {
+    const uk = parseMapCatalog(perModelFixtures["mogreps-uk"]);
+    const temperature = productOf(uk, "tmp-2m", 0);
+    if (temperature === null) throw new Error("Missing UK temperature fixture");
+    expect(nameMapParameter(temperature, uk.fieldModel).label).toContain("1.5 m");
+    const global = parseMapCatalog(perModelFixtures["mogreps-g"]);
+    const choice = { modelKey: global.fieldModel, runTime: "2026-12-30T00:00:00Z", forecastHour: 240 };
+    const ctx = resolveForecast(models, global, choice, ["qpf-1h-member-18"]);
+    expect(ctx?.hours[0]).toBe(1);
+    expect(ctx?.hours.at(-1)).toBe(132);
+    expect(ctx?.hour).toBe(132);
+    const late = resolveForecast(models, global, { ...choice, forecastHour: 132 }, ["qpf-3h-member-18"]);
+    expect(late?.hour).toBe(132);
+    expect(late?.hours).toEqual([
+      ...Array.from({ length: 130 }, (_, i) => 3 + i),
+      ...Array.from({ length: 36 }, (_, i) => 135 + 3 * i),
+    ]);
+    expect(resolveForecast(models, global, choice, ["wind-10m-member-18"])?.hour).toBe(240);
+  });
+
   it("replaces a removed product selection with each panel's default", () => {
     for (const panel of [0, 1, 2, 3]) {
       expect(productOf(catalog, "4lftx", panel)).toBe(defaultProductFor(catalog, panel));

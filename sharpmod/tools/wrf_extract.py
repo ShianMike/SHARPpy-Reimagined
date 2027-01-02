@@ -57,9 +57,7 @@ from sharpmod.tools.era5_extract import (
     _atomic_write_sounding_pair,
     _check_cancelled,
     _emit_progress,
-    great_circle_distance_km,
     select_nearest_grid_point,
-    uv_to_dir_spd,
 )
 
 __all__ = [
@@ -137,39 +135,6 @@ def _open_wrf_dataset(wrfout_path):
         ) from exc
     engine = _preferred_netcdf_engine(xr)
     return xr.open_dataset(wrfout_path, engine=engine)
-
-
-# ---------------------------------------------------------------------------
-# Thermodynamics
-# ---------------------------------------------------------------------------
-
-def _dewpoint_from_mixing_ratio(qv, pres_hpa):
-    """Dewpoint (deg C) from water-vapor mixing ratio (kg/kg) and pressure hPa.
-
-    Vapor pressure from mixing ratio is ``e = w*p/(eps + w)`` (Magnus inverse
-    then gives the dewpoint). NaNs propagate so the level can be marked missing.
-    """
-    qv = np.clip(np.asarray(qv, dtype=float), 0.0, None)
-    p = np.asarray(pres_hpa, dtype=float)
-    e = (qv * p) / (EPS + qv)
-    e = np.clip(e, 1e-6, None)
-    a, b = 17.625, 243.04
-    ln = np.log(e / 6.112)
-    return (b * ln) / (a - ln)
-
-
-# ---------------------------------------------------------------------------
-# Destaggering helpers
-# ---------------------------------------------------------------------------
-
-def _destagger(arr, axis):
-    """Average adjacent points along ``axis`` to move off a staggered grid."""
-    arr = np.asarray(arr, dtype=float)
-    slc1 = [slice(None)] * arr.ndim
-    slc2 = [slice(None)] * arr.ndim
-    slc1[axis] = slice(0, -1)
-    slc2[axis] = slice(1, None)
-    return 0.5 * (arr[tuple(slc1)] + arr[tuple(slc2)])
 
 
 def _var(ds, name):
@@ -459,8 +424,9 @@ def extract(wrfout_path, lat, lon, out_path, valid_time=None,
     omeg = np.full(n, MISSING)
 
     sel_valid = sel["valid"]
-    run_str = sel_valid.strftime("%Y-%m-%d %H:%M") if sel_valid else \
-        datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    if sel_valid is None:
+        raise RetrievalError("The selected WRF record has no valid time in Times or XTIME.")
+    run_str = sel_valid.strftime("%Y-%m-%d %H:%M")
 
     arrays = {
         "pres": cols["pres"], "hght": cols["hght"], "tmpc": cols["tmpc"],

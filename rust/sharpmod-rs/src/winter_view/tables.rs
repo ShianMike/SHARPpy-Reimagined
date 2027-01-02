@@ -1,7 +1,7 @@
 //! The winter replacement for the severe-weather diagnostic bank.
 use super::value_colors::{Scale, ValueColors};
 use super::{panels::*, *};
-use crate::winter::{diagnostics::WinterDiagnostics, wind_chill, Layer, Level};
+use crate::winter::{diagnostics::WinterDiagnostics, Layer, Level};
 use pyo3::intern;
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
@@ -618,16 +618,13 @@ pub(super) fn diagnostics(
     );
 
     let wind10 = d.wind10.map_or_else(|| "N/A".into(), |l| wind(l.u, l.v));
-    let chill_value = d
-        .wind10
-        .and_then(|l| wind_chill(sfc.t, l.speed()))
-        .unwrap_or(f64::NAN);
+    let chill_value = d.chill.unwrap_or(f64::NAN);
     let chill = if chill_value.is_finite() {
         format!("{:.0} °F / {chill_value:.1} °C", chill_value * 1.8 + 32.)
     } else {
         "N/A".into()
     };
-    let lapse = d.pbl.map_or(f64::NAN, |l| (sfc.t - l.t) / l.z * 1000.);
+    let lapse = d.pbl_lapse;
     write_split_row(
         &mut svg,
         [PBL_LEFT, 840., 56.],
@@ -1161,16 +1158,13 @@ mod tests {
             &value_renderer,
         )?;
         let wind10 = d.wind10.map_or_else(|| "N/A".into(), |l| wind(l.u, l.v));
-        let chill_value = d
-            .wind10
-            .and_then(|l| wind_chill(sfc.t, l.speed()))
-            .unwrap_or(f64::NAN);
+        let chill_value = d.chill.unwrap_or(f64::NAN);
         let chill = if chill_value.is_finite() {
             format!("{:.0} °F / {chill_value:.1} °C", chill_value * 1.8 + 32.)
         } else {
             "N/A".into()
         };
-        let lapse = d.pbl.map_or(f64::NAN, |l| (sfc.t - l.t) / l.z * 1000.);
+        let lapse = d.pbl_lapse;
         ref_split_row(
             &mut svg,
             [PBL_LEFT, 840., 56.],

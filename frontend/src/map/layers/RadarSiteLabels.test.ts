@@ -30,6 +30,7 @@ it("positions site codes, avoids overlap and respects visibility with either sav
     getCanvas: () => ({ clientWidth: 800, clientHeight: 600 }),
     getZoom: () => 5, getBearing: () => 0, getPitch: () => 0,
     project: ([lon, lat]: [number, number]) => ({ x: (lon + 110) * 40, y: (45 - lat) * 40 }),
+    unproject: ([x, y]: [number, number]) => ({ lng: x / 40 - 110, lat: 45 - y / 40 }),
   } as unknown as MapLibreMap;
   useAppStore.getState().setActiveWorkspace("live");
   scene.setData({ radarSites: [site, near, outside] });
@@ -43,6 +44,8 @@ it("positions site codes, avoids overlap and respects visibility with either sav
     expect(layer?.props.data).toEqual([site]);
     expect(layer?.props.visible).toBe(true);
     expect(layer?.props.pickable).toBe(true);
+    // Clickable radar text has no hover content. The radar value uses coordinates directly.
+    expect(scene.needsGpuHoverPick(map, 508, 375, 6)).toBe(false);
     expect(layer?.props.background).toBe(true);
     expect(layer?.props.getBackgroundColor).toEqual(readCanvasTokens(read).colours.stationLabelFill);
     const station = submit.mock.lastCall?.[0].layers.find(

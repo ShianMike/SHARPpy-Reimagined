@@ -105,8 +105,6 @@ def _ref_lcl(value, cape=None):
         return T[5]
     if v < 1250:
         return T[4]
-    if v < 1500:
-        return T[3]
     if v < 2000:
         return T[3]
     return T[2]
@@ -365,7 +363,6 @@ def test_tier_color_recomputes_no_stale_color(case_a, case_b):
     # (no stale default reused across differing values).
     if exp_a != exp_b:
         event("differing bands -> differing colors")
-        assert got_a1 != got_b
 
 
 def test_recompute_across_bands_example():

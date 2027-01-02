@@ -9,7 +9,6 @@ use pyo3::types::{PyBool, PyInt, PyString};
 use std::fmt::Write as _;
 use std::sync::Mutex;
 
-const NOMADS_ROOT: &str = "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs";
 const RELEASE_PATHS: [&str; 3] = ["prod", "para", "v1.0"];
 
 static RELEASE_CACHE: Mutex<Option<String>> = Mutex::new(None);
@@ -112,7 +111,6 @@ pub(crate) fn lookup_domain(raw: &str) -> Option<RrfsDomainSpec> {
             .find_map(|(key, spec)| (*key == key_str).then_some(*spec));
     }
     let normalized = raw
-        .trim()
         .to_lowercase()
         .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
         .filter(|part| !part.is_empty())
@@ -258,15 +256,17 @@ fn rrfs_build_url(
     };
 
     let mut url = String::with_capacity(144);
+    url.push_str(*crate::nomads::ORIGIN);
+    url.push_str("/pub/data/nccf/com/rrfs/");
     if let Some(m) = member_num {
         let _ = write!(
             url,
-            "{NOMADS_ROOT}/{release}/rrfsens.{year:04}{month:02}{day:02}/{hour:02}/m{m:03}/rrfs.t{hour:02}z.m{m:03}.{product}nomads.{resolution}.f{fxx_val:03}.{tag}.grib2"
+            "{release}/rrfsens.{year:04}{month:02}{day:02}/{hour:02}/m{m:03}/rrfs.t{hour:02}z.m{m:03}.{product}nomads.{resolution}.f{fxx_val:03}.{tag}.grib2"
         );
     } else {
         let _ = write!(
             url,
-            "{NOMADS_ROOT}/{release}/rrfs.{year:04}{month:02}{day:02}/{hour:02}/rrfs.t{hour:02}z.{product}.{resolution}.f{fxx_val:03}.{tag}.grib2"
+            "{release}/rrfs.{year:04}{month:02}{day:02}/{hour:02}/rrfs.t{hour:02}z.{product}.{resolution}.f{fxx_val:03}.{tag}.grib2"
         );
     }
     Ok(url)

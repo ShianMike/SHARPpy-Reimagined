@@ -84,7 +84,7 @@ export function GitHubStarNotice({ mapDetailsOpen = false }: { mapDetailsOpen?: 
           <p className={styles.title}>Enjoying SHARPpy Reimagined?</p>
           <p className={styles.message}>Star the project on GitHub to support development.</p>
           {errorMessage === null ? null : <>
-            <p className={styles.errorText}>{errorMessage}</p>
+            <p className={styles.errorText} data-feedback="warning">{errorMessage}</p>
             <a className={styles.fallbackLink} href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer">
               Open {GITHUB_REPO_URL.replace("https://", "")}
             </a>
@@ -94,7 +94,7 @@ export function GitHubStarNotice({ mapDetailsOpen = false }: { mapDetailsOpen?: 
       </div>
       <div className={styles.actions}>
         <Action disabled={busy} onClick={handleNotNow}>Not Now</Action>
-        <Action tone="accent" disabled={busy} onClick={() => { void handleStar(); }}>
+        <Action tone="accent" aria-busy={busy} disabled={busy} onClick={() => { void handleStar(); }}>
           {busy ? <CircleNotchIcon className="icon-sm" data-loading="true" aria-hidden="true" /> : <StarIcon className="icon-sm" aria-hidden="true" />}
           {busy ? "Starring…" : "Star on GitHub"}
         </Action>

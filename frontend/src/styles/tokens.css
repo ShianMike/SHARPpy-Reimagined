@@ -5,16 +5,12 @@
  */
 :root {
   --brand-orange: #ff821a;
-  --brand-orbit-stroke: 2.2;
-  --brand-profile-stroke: 2.6;
+  --brand-orbit-stroke: 2.2; --brand-profile-stroke: 2.6;
   --brand-orange-soft: #3a1f0b;
   --link: var(--workspace-orange-text);
-  --rail-collapsed-w: 52.2px;
-  --dialog-w: 792px;
-  --dialog-nav-w: 158.4px;
-  --forecast-strip-h: 48.6px;
-  --scrim: rgb(13 17 22 / 0.6);
-  --popover-focus-filter: blur(1.5px);
+  --dialog-w: 55rem;
+  --dialog-nav-w: 11rem;
+  --scrim: rgb(0 0 0 / 0.04);
   color-scheme: dark;
   /* Surfaces (surface, surface_raised, surface_overlay, surface_sunken) */
   --surface-0: #141516;
@@ -41,62 +37,59 @@
   /* Focus */
   --focus-ring: var(--workspace-orange-text);
   --focus-ring-width: 2px;
-  --focus-ring-offset: 1.8px;
+  --focus-ring-offset: 0.125rem;
   /* State fills: translucent, so they read on glass and on opaque surfaces */
   --fill-hover: var(--workspace-orange-subtle); --fill-pressed: var(--workspace-orange-subtle); --fill-selected: var(--workspace-orange-subtle);
   --selection-indicator: var(--brand-orange);
-  /* Interface lengths use 90% of the original design; canvas geometry stays separate. Spacing */
-  --space-0-5: 1.8px;
-  --space-1: 3.6px;
-  --space-2: 7.2px;
-  --space-3: 10.8px;
-  --space-4: 14.4px;
-  --space-5: 18px;
-  --space-6: 21.6px;
-  --space-8: 28.8px;
-  /* Control heights; the smallest target remains above 24px. */
-  --control-h-xs: 25.2px;
-  --control-h-sm: 32.4px;
-  --control-h-md: 36px;
-  --control-h-lg: 39.6px;
+  /* Interface lengths follow the root type scale. Map geometry stays in CSS pixels. */
+  --space-0-5: 0.125rem;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  /* Control heights keep a minimum target of 24px. */
+  --control-h-xs: max(24px, 1.75rem);
+  --control-h-sm: 2.25rem;
+  --control-h-md: 2.5rem;
+  --control-h-lg: 2.75rem;
   /* Layout (web layout, not Qt widths; shrink rules in DESIGN-frontend F8) */
-  --toolbar-h: 50.4px;
-  --rail-w: 208.8px;
-  --inspector-w: 306px;
+  --toolbar-h: 3.5rem;
+  --rail-w: 14.5rem;
+  --inspector-w: 21.25rem;
   --layer-panel-w: var(--inspector-w);
-  --search-w: 216px;
-  --search-min-w: 158.4px;
-  --chip-min-w: 108px;
-  --chip-max-w: 252px;
-  --notice-max-w: 432px;
-  --popover-w: 288px;
-  --timeline-h: 52.2px;
-  --chrome-gap: 7.2px;
+  --search-w: 15rem;
+  --search-min-w: 11rem;
+  --chip-min-w: 7.5rem;
+  --notice-max-w: 30rem;
+  --popover-w: 20rem;
+  --timeline-h: 3.625rem;
+  --chrome-gap: 0.5rem;
   --hairline: 1px;
-  --selection-indicator-w: 1.8px;
-  --status-dot-size: 7.2px;
+  --selection-indicator-w: 0.125rem;
+  --status-dot-size: 0.5rem;
 
   /* Component dimensions (added as components are built) */
-  --switch-track-w: 32.4px;
-  --switch-track-h: 19.8px;
-  --switch-thumb-size: 14.4px;
-  --slider-w: 100.8px;
+  --switch-track-w: 2.25rem; --switch-track-h: 1.375rem;
+  --switch-thumb-size: 1rem;
   /* The layer panel's sliders: its body may carry a scrollbar */
-  --layer-slider-w: 86.4px;
-  --slider-value-w: 32.4px;
-  --rail-item-h: 32.4px;
-  --empty-icon-size: 57.6px;
-  --brand-icon-size: 28.8px;
+  --layer-slider-w: 6rem;
+  --empty-icon-size: 4rem;
+  --brand-icon-size: 2rem;
   /* Sounding and responsive viewer dimensions */
-  --sounding-side-w: 252px;
-  --sounding-name-on-light: #111111;
-  --sounding-name-on-dark: #f5f5f5;
-  --field-label-w: 75.6px;
-  --side-panel-min-h: 198px;
-  --workspace-min-h: 324px;
+  --sounding-side-w: 17.5rem;
+  --sounding-name-on-light: #111111; --sounding-name-on-dark: #f5f5f5;
+  --plot-dark-rh: #c28250 #d09561 #dfab70 #e4bf81 #d1c986 #aecb80 #87cc88 #66cf96 #48d78f #39df98 #5ef2b3;
+  --plot-light-rh: #783c18 #86491d #975b24 #986c29 #8a792e #687c2d #44803a #2b8047 #147447 #006941 #005032;
+  --plot-dark-paper: #0c0d0e; --plot-dark-plot: #18191b; --plot-dark-ink: #f6f6f6; --plot-dark-label: #c2c5c8; --plot-dark-grid: #51545a;
+  --plot-dark-temp: #ff695c; --plot-dark-dew: #54dd9e; --plot-dark-lift: #ffb561; --plot-dark-water: #70caff; --plot-dark-high: #b494ff; --plot-dark-descent: #ff75c4; --plot-dark-inflow: #55e2de;
+  --plot-light-paper: #f3f4f1; --plot-light-plot: #f9faf7; --plot-light-ink: #162d40; --plot-light-label: #455968; --plot-light-grid: #a7b8be; --plot-light-accent: #a4420d;
+  --plot-light-temp: #bf3127; --plot-light-dew: #00694e; --plot-light-lift: #935407; --plot-light-water: #0d609c; --plot-light-high: #6440a5; --plot-light-descent: #ab2167; --plot-light-inflow: #006375;
+  --field-label-w: 5.25rem;
   /* Icons: Lucide's 24px default is too large for 28 to 32px controls */
-  --icon-size-sm: 12.6px;
-  --icon-size-md: 18px;
+  --icon-size-sm: 0.875rem; --icon-size-md: 1.25rem;
 
   /* Type: locally bundled Inter with platform fallbacks; no CDN */
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI Variable Text", "Segoe UI",
@@ -116,47 +109,48 @@
   --line-height-body: 1.5;
 
   /* Rounded surfaces and inset controls share a consistent curvature. */
-  --radius-sm: 9px;
-  --radius-md: 14.4px;
-  --radius-lg: 21.6px;
-  --radius-xl: 27px;
+  --radius-sm: 0.625rem;
+  --radius-md: 1rem;
+  --radius-lg: 1.5rem;
+  --radius-xl: 1.875rem;
   --radius-pill: 999px;
   --radius-round: 50%;
   /* Elevation */
-  --shadow-chrome: 0 3.6px 18px rgb(8 18 34 / 0.12);
-  --shadow-floating: 0 10.8px 36px rgb(8 18 34 / 0.18), 0 1.8px 5.4px rgb(8 18 34 / 0.08);
-  --shadow-popover: 0 21.6px 64.8px rgb(8 18 34 / 0.28), 0 3.6px 10.8px rgb(8 18 34 / 0.12);
+  --shadow-chrome: 0 3.2px 16px rgb(8 18 34 / 0.12);
+  --glass-shadow: 0 6px 18px rgb(0 0 0 / 0.04);
 
-  /* Glass: fill and filter live only in the profile blocks and overrides below */
+  /* Clear glass uses one fill per floating surface. */
   --glass-tint: 18 22 30;
-  /* Inset panels share the sheet's blur instead of stacking more filters. */
   --glass-inset-fill: var(--surface-1);
-  --tooltip-glass-fill: var(--surface-1);
-  --glass-border: rgb(255 255 255 / 0.24);
+  --glass-border: rgb(255 255 255 / 0.32);
   --glass-highlight: inset 0 1px 0.5px rgb(255 255 255 / 0.36), inset 1px 0 0 rgb(255 255 255 / 0.14), inset 0 -1px 1px rgb(255 255 255 / 0.12), inset 0 0 14px rgb(255 255 255 / 0.04);
   --glass-sheen: linear-gradient(135deg, rgb(255 255 255 / 0.16), rgb(255 255 255 / 0.03) 34%, transparent 58%, rgb(255 255 255 / 0.07));
   --glass-text-primary: rgb(255 255 255 / 0.98); --glass-text-secondary: rgb(255 255 255 / 0.88); --glass-text-tertiary: rgb(255 255 255 / 0.72); --glass-divider: rgb(255 255 255 / 0.18); --glass-text-disabled: rgb(255 255 255 / 0.40);
-  --glass-text-shadow: 0 1px 2px rgb(0 0 0 / 0.65), 0 0 10px rgb(0 0 0 / 0.35); --glass-icon-shadow: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.34)); --glass-icon-opacity: 0.78; --glass-icon-active-opacity: 0.96;
+  --glass-text-shadow: 0 1px 2px rgb(0 0 0 / 0.85), 0 0 4px rgb(0 0 0 / 0.7); --glass-icon-shadow: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.34)); --glass-icon-opacity: 0.78; --glass-icon-active-opacity: 0.96;
   --glass-ramp-opacity: 0.88; --glass-ramp-sheen: linear-gradient(90deg, rgb(255 255 255 / 0.46) 0%, rgb(255 255 255 / 0.14) 26%, transparent 52%, rgb(0 0 0 / 0.16) 82%, rgb(255 255 255 / 0.24) 100%); --glass-ramp-highlight: inset 0 1px 1px rgb(255 255 255 / 0.65), inset 1px 0 1px rgb(255 255 255 / 0.34), inset 0 -1px 1px rgb(255 255 255 / 0.20), inset -1px 0 1px rgb(255 255 255 / 0.16);
   --control-fill: rgb(255 255 255 / 0.11);
   --control-selected: rgb(255 255 255 / 0.16);
-  --chrome-inset: 18px;
-  --dock-w: 50.4px;
-  --dock-offset: 79.2px;
-  --forecast-top: 77.4px;
-  --forecast-w: 684px;
-  --player-w: 900px;
-  --player-h: 52.2px;
-  --floating-panel-top: 181.8px;
-  --floating-panel-h: 504px;
-  --picker-w: 396px;
-  --hour-picker-w: 432px;
-  --parameter-picker-w: 684px;
-  --parameter-scale-w: 43.2px;
-  --parameter-scale-h: 324px;
-  --parameter-ramp-w: 10.8px;
+  --chrome-inset: 1.25rem;
+  --dock-w: 3.5rem;
+  --dock-offset: 5.5rem;
+  --phone-inset: clamp(10px, 3.125vw, 14px);
+  --phone-touch: clamp(34px, 2.625rem, 44px);
+  --mobile-nav-height: clamp(42px, 3.25rem, 50px);
+  --mobile-nav-icon: clamp(17px, 1.3125rem, 22px);
+  --forecast-top: 5.375rem;
+  --forecast-w: 47.5rem;
+  --player-w: 62.5rem;
+  --player-h: 3.625rem;
+  --floating-panel-top: 12.625rem;
+  --floating-panel-h: 35rem;
+  --picker-w: 27.5rem;
+  --hour-picker-w: 30rem;
+  --parameter-picker-w: 47.5rem;
+  --parameter-scale-w: 3rem;
+  --parameter-scale-h: 22.5rem;
+  --parameter-ramp-w: 0.75rem;
   --scale-label-w: var(--control-h-lg);
-  --attribution-size: 18px;
+  --attribution-size: 1.25rem;
   /* Match the categorical contour fills in weather-core's SPC outlook palette. */
   --spc-thunderstorms-fill: #C1E9C1;
   --spc-marginal-fill: #66A366;
@@ -168,25 +162,27 @@
   --spc-60-percent-fill: #D633FF;
   --spc-75-percent-fill: #C04DFF;
   --spc-90-percent-fill: #A366FF;
-  --track-h: 4.5px;
+  --track-h: 0.3125rem;
   --track-fill: rgb(255 255 255 / 0.22);
   --slider-thumb: #ffffff;
-  --thumb-size: 14.4px;
-  --control-shadow: 0 1.8px 7.2px rgb(0 0 0 / 0.12);
+  --thumb-size: 1rem;
+  --control-shadow: 0 1.6px 6.4px rgb(0 0 0 / 0.12);
   --workspace-background: var(--surface-0);
-  --theme-preview-light: #f6f8fb;
-  --theme-preview-dark: #252c38;
-  --overview-h: 810px;
-  --overview-w: 1080px;
+  --theme-preview-light: #f6f8fb; --theme-preview-dark: #252c38;
+  --sounding-preview-dark: #000000; --sounding-preview-light: #ffffff;
+  --sounding-preview-temp: #ff0000; --sounding-preview-dewpoint: #00ff00; --sounding-preview-protanopia-dewpoint: #00ffff;
+  --sounding-preview-inverted-temp: #dd0000; --sounding-preview-inverted-dewpoint: #008a00;
+  --overview-h: 56.25rem;
+  --overview-w: 75rem;
   --workspace-orange: #e8640c; --workspace-orange-hover: #f2721b; --workspace-orange-pressed: #cc5205;
   --workspace-orange-text: #ffbe78;
   --workspace-orange-subtle: rgb(232 100 12 / 0.18);
   --accent-glass-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.10), rgb(255 255 255 / 0.01));
-  --accent-glass-border: rgb(255 164 88 / 0.34); --accent-glass-filter: blur(0.5px) saturate(135%);
+  --accent-glass-border: rgb(255 164 88 / 0.34);
   --accent-glass-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), inset 0 0 0 1px rgb(255 164 88 / 0.26), 0 1px 2px rgb(0 0 0 / 0.22);
   --accent-solid-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.14), rgb(0 0 0 / 0.06));
   --accent-solid-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 1px 3px rgb(0 0 0 / 0.26);
-  --scrollbar-size: 9px;
+  --scrollbar-size: 0.625rem;
   --scrollbar-thumb: color-mix(in srgb, var(--text-secondary) 48%, transparent);
   --scrollbar-thumb-hover: var(--workspace-orange-text);
 
@@ -293,44 +289,32 @@
   --map-place-label-size: 12px;
 
   /* Map workspace: the forecast fields, the field legend, and the 2- and 4-panel layouts */
-  --model-select-w: 129.6px;
-  --legend-ramp-h: 9px;
-  --radar-legend-w: 486px;
-  --panel-chip-max-w: 288px;
+  --model-select-w: 9rem;
+  --legend-ramp-h: 0.625rem;
+  --radar-legend-w: 33.75rem;
+  --panel-chip-max-w: 20rem;
 }
 
-/* Light diffusion retains the backdrop's detail; low and accessibility profiles stay opaque. */
-[data-graphics-profile="high"] {
-  --glass-fill: rgb(var(--glass-tint) / 0.62);
-  --glass-inset-fill: var(--glass-sheen), rgb(var(--glass-tint) / 0.44);
-  --tooltip-glass-fill: rgb(var(--glass-tint) / 0.54);
-  --glass-filter: blur(2.5px) saturate(155%) brightness(1.02);
-}
-[data-graphics-profile="balanced"] {
-  --glass-fill: rgb(var(--glass-tint) / 0.68);
-  --glass-inset-fill: var(--glass-sheen), rgb(var(--glass-tint) / 0.48);
-  --tooltip-glass-fill: rgb(var(--glass-tint) / 0.60);
-  --glass-filter: blur(2px) saturate(135%);
+[data-graphics-profile="high"], [data-graphics-profile="balanced"] {
+  --glass-fill: rgb(var(--glass-tint) / 0.43);
+  --glass-lens-fill: rgb(var(--glass-tint) / 0.10);
+  --glass-stacked-fill: rgb(var(--glass-tint) / 0.94);
+  --glass-inset-fill: var(--control-fill);
 }
 [data-graphics-profile="low"] {
   --glass-fill: rgb(var(--glass-tint) / 0.97);
   --glass-inset-fill: var(--surface-1);
-  --tooltip-glass-fill: rgb(var(--glass-tint) / 0.97);
-  --glass-filter: none;
-  --popover-focus-filter: none;
   --glass-text-shadow: none; --glass-icon-shadow: none; --glass-icon-opacity: 1; --glass-icon-active-opacity: 1; --glass-ramp-opacity: 1; --glass-ramp-sheen: none; --glass-ramp-highlight: none;
-  --accent-glass-sheen: none; --accent-solid-sheen: none; --accent-glass-border: var(--accent); --accent-glass-shadow: inset 0 0 0 var(--hairline) var(--accent); --accent-solid-shadow: none; --accent-glass-filter: none;
+  --accent-glass-sheen: none; --accent-solid-sheen: none; --accent-glass-border: var(--accent); --accent-glass-shadow: inset 0 0 0 var(--hairline) var(--accent); --accent-solid-shadow: none;
 }
 /* Reduced transparency: opaque glass under every profile. (0,2,0) beats the blocks above. */
 @media (prefers-reduced-transparency: reduce) {
   :root[data-graphics-profile] {
     --glass-fill: var(--surface-1);
+    --glass-stacked-fill: var(--surface-1);
     --glass-inset-fill: var(--surface-1);
-    --tooltip-glass-fill: var(--surface-1);
-    --glass-filter: none;
-    --popover-focus-filter: none;
     --glass-text-shadow: none; --glass-icon-shadow: none; --glass-icon-opacity: 1; --glass-icon-active-opacity: 1; --glass-ramp-opacity: 1; --glass-ramp-sheen: none; --glass-ramp-highlight: none;
-    --accent-glass-sheen: none; --accent-solid-sheen: none; --accent-glass-border: var(--accent); --accent-glass-shadow: inset 0 0 0 var(--hairline) var(--accent); --accent-solid-shadow: none; --accent-glass-filter: none;
+    --accent-glass-sheen: none; --accent-solid-sheen: none; --accent-glass-border: var(--accent); --accent-glass-shadow: inset 0 0 0 var(--hairline) var(--accent); --accent-solid-shadow: none;
   }
 }
 /* Reduced motion: every duration, the camera included, takes a single frame. */
@@ -371,7 +355,6 @@
   --accent-glass-shadow: inset 0 1px 0 rgb(255 255 255 / 0.72), inset 0 0 0 1px rgb(216 92 10 / 0.22), 0 1px 2px rgb(0 0 0 / 0.08);
   --accent-solid-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.18), rgb(0 0 0 / 0.05));
   --accent-solid-shadow: inset 0 1px 0 rgb(255 255 255 / 0.30), 0 1px 2px rgb(0 0 0 / 0.14);
-  --accent-glass-filter: blur(0.5px) saturate(130%);
   --surface-0: #f6f6f7; --surface-1: #ffffff; --surface-2: #ffffff; --surface-sunken: #f7f7f8;
   --text-primary: #1d1d1f;
   --text-secondary: #4e5155;
@@ -388,11 +371,30 @@
   --glass-highlight: inset 0 1px 0.5px rgb(255 255 255 / 0.92), inset 1px 0 0 rgb(255 255 255 / 0.55), inset 0 -1px 1px rgb(20 23 31 / 0.08), inset 0 0 14px rgb(255 255 255 / 0.22);
   --glass-sheen: linear-gradient(135deg, rgb(255 255 255 / 0.24), rgb(255 255 255 / 0.05) 38%, transparent 62%, rgb(255 255 255 / 0.10));
   --glass-text-primary: rgb(14 18 26 / 0.96); --glass-text-secondary: rgb(14 18 26 / 0.82); --glass-text-tertiary: rgb(14 18 26 / 0.66); --glass-divider: rgb(14 18 26 / 0.16); --glass-text-disabled: rgb(14 18 26 / 0.38);
-  --glass-text-shadow: 0 1px 2px rgb(255 255 255 / 0.78), 0 0 10px rgb(255 255 255 / 0.50); --glass-icon-shadow: drop-shadow(0 1px 1.5px rgb(255 255 255 / 0.44)); --glass-icon-opacity: 0.78; --glass-icon-active-opacity: 0.95;
+  --glass-text-shadow: 0 1px 2px rgb(255 255 255 / 0.90), 0 0 4px rgb(255 255 255 / 0.82); --glass-icon-shadow: drop-shadow(0 1px 1.5px rgb(255 255 255 / 0.44)); --glass-icon-opacity: 0.78; --glass-icon-active-opacity: 0.95;
   --glass-ramp-opacity: 0.90; --glass-ramp-sheen: linear-gradient(90deg, rgb(255 255 255 / 0.64) 0%, rgb(255 255 255 / 0.22) 28%, transparent 54%, rgb(14 18 26 / 0.10) 84%, rgb(255 255 255 / 0.36) 100%); --glass-ramp-highlight: inset 0 1px 1px rgb(255 255 255 / 0.88), inset 1px 0 1px rgb(255 255 255 / 0.56), inset 0 -1px 1px rgb(14 18 26 / 0.14), inset -1px 0 1px rgb(255 255 255 / 0.42);
   --control-fill: rgb(255 255 255 / 0.24);
   --control-selected: rgb(255 255 255 / 0.38);
   --track-fill: rgb(30 45 60 / 0.2);
   --border-subtle: rgb(30 45 60 / 0.16);
 }
-:root[data-graphics-profile="balanced"] { --accent-glass-filter: none; --popover-focus-filter: none; --glass-icon-shadow: none; }
+:root[data-graphics-profile="balanced"] { --glass-icon-shadow: none; }
+
+/* Keep text and touch targets usable on smaller screens at low interface scales. */
+@media (max-width: 700px), (max-height: 500px) and (max-width: 960px) {
+  :root {
+    --chrome-inset: var(--phone-inset);
+    --dock-w: calc(var(--phone-touch) + 2 * var(--space-1) + 2 * var(--hairline));
+    --dock-offset: calc(var(--dock-w) + max(var(--chrome-inset), env(safe-area-inset-left)) + var(--chrome-inset));
+    --toolbar-h: 3rem;
+    --control-h-sm: clamp(30px, 2.25rem, 42px);
+    --control-h-md: clamp(34px, 2.5rem, 44px);
+    --control-h-lg: var(--phone-touch);
+    --font-size-caption: max(10px, 0.75rem);
+    --font-size-small: max(11px, 0.8125rem);
+    --font-size-body: max(12px, 0.875rem);
+    --font-size-subhead: max(13px, 0.9375rem);
+    --font-size-title: max(16px, 1.125rem);
+    --icon-size-md: clamp(16px, 1.25rem, 22px);
+  }
+}

@@ -18,11 +18,11 @@ Both paths use the same forced Rust backend and installed release extension.
 | Unweighted mean wind | 239.79 us | 104.44 us | 2.30x |
 | Custom-layer storm-relative helicity | 364.27 us | 87.06 us | 4.18x |
 
-Environment: SHARPpyBuilder WSL Docker, four-CPU/six-GiB container, CPython
-3.11.18, NumPy 2.4.6, on an Intel Core i5-1235U host. Inputs and commands remain local. The driver validates
-paired numerical output before timing and alternates path order between repeats.
-No build or other test run was started concurrently; the user's existing
-previews remained running. Host background load was not otherwise controlled.
+The Docker container ran under WSL on an Intel Core i5-1235U host with a
+four-CPU quota, a 6 GiB memory limit, CPython 3.11.18 and NumPy 2.4.6.
+The driver validates paired numerical output before timing and alternates
+path order between repeats. No other tests or builds ran concurrently.
+Previews remained active and host background load was uncontrolled.
 
 These are warm, operation-level measurements. They do not establish a startup,
 whole-render, provider-download, standard cached-layer or Windows speedup.

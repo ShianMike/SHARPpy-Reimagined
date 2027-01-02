@@ -1,8 +1,6 @@
 /* Positioned from --tooltip-x/-y (the pointer) and --tooltip-w/-h (this box),
    set before paint; the clamps keep it inside the map container. */
 .tooltip {
-  --glass-fill: var(--tooltip-glass-fill);
-  --glass-elevation: var(--shadow-chrome);
   position: absolute;
   z-index: var(--z-tooltip);
   contain: layout style;
@@ -21,7 +19,7 @@
   gap: var(--space-0-5);
   max-width: var(--popover-w);
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   pointer-events: none;
   font-size: var(--font-size-small);
   line-height: var(--line-height-tight);
@@ -43,7 +41,26 @@
   color: var(--text-secondary);
 }
 
-.field { top: clamp(var(--chrome-gap), calc(var(--tooltip-y) - var(--tooltip-h) - var(--space-3)), calc(100% - var(--tooltip-h) - var(--chrome-gap))); }
+.field {
+  border-radius: var(--space-3);
+  top: clamp(var(--chrome-gap), calc(var(--tooltip-y) - var(--tooltip-h) - var(--space-3)), calc(100% - var(--tooltip-h) - var(--chrome-gap)));
+  width: max-content;
+  max-width: min(var(--popover-w), calc(100% - 2 * var(--chrome-gap)));
+  padding: var(--space-2) var(--space-3);
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.field strong {
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-semibold);
+}
+.field .meta {
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-secondary);
+}
+.field:not(.radar) .meta { font-family: var(--font-mono); }
+.radar { gap: var(--space-0-5); }
 
 .report {
   width: var(--inspector-w);

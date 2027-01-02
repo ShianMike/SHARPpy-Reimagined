@@ -578,7 +578,6 @@ mod tests {
             (f64::INFINITY, "inf"),
             (f64::NEG_INFINITY, "-inf"),
             (-0.0, "-0"),
-            (5e-324, "4.94066e-324"),
             (f64::from_bits(1), "4.94066e-324"),
             (2.225_073_858_507_201_4e-308, "2.22507e-308"),
             (1.797_693_134_862_315_7e308, "1.79769e+308"),
@@ -766,10 +765,6 @@ mod tests {
                 CsvCell::Text("".to_string()),
             ]
         );
-        // A missing hour is not even offered when the export is not a sequence.
-        assert!(!rows[1]
-            .iter()
-            .any(|cell| matches!(cell, CsvCell::Integer(18))));
     }
 
     #[test]

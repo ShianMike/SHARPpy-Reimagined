@@ -64,7 +64,7 @@ describe("zoom-aware model wind barbs", () => {
     const project = map.project.bind(map);
     map.project = vi.fn((position: Parameters<MapLibreMap["project"]>[0]) => {
       const point = project(position);
-      return point.x < 0 ? { x: NaN, y: NaN } as ReturnType<typeof project> : point;
+      return point.x < 0 ? project([NaN, NaN]) : point;
     });
     expect(selectWindBarbs(grid, map).length).toBeGreaterThan(20);
   });
@@ -77,6 +77,48 @@ describe("zoom-aware model wind barbs", () => {
     const offDomain = view(24, [20, 40]);
     expect(selectWindBarbs(grid, offDomain)).toEqual([]);
     expect(offDomain.project).not.toHaveBeenCalled();
+  });
+
+  it("includes both sides of a viewport crossing the international date line", () => {
+    const map = view(10, [180, 0], 200, 100);
+    const flat = map.project;
+    map.project = vi.fn((position: Parameters<MapLibreMap["project"]>[0]) => {
+      const [x, y] = position as [number, number];
+      return flat([x < 0 ? x + 360 : x, y]);
+    });
+    const world = { width: 360, height: 2, bounds: { west: -180, east: 180, south: -1, north: 1 }, data: new Uint16Array(720) };
+    for (const east of [190, -170]) {
+      const bounds = map.getBounds();
+      bounds.getEast = () => east;
+      map.getBounds = () => bounds;
+      const barbs = selectWindBarbs(world, map, 10);
+      expect(barbs.some((b) => b.position[0] < -170)).toBe(true);
+      expect(barbs.some((b) => b.position[0] > 170)).toBe(true);
+      expect(barbs).toHaveLength(40);
+    }
+  });
+
+  it("aligns globe barbs with local north and rejects anchors behind the horizon", () => {
+    const map = view(10);
+    const rotated = {
+      ...map,
+      project: (position: [number, number] | { lng: number; lat: number }) => {
+        const [lon, lat] = Array.isArray(position) ? position : [position.lng, position.lat];
+        return { x: 400 + lat, y: 300 + lon };
+      },
+      unproject: (pixel: [number, number] | { x: number; y: number }) => {
+        const [x, y] = Array.isArray(pixel) ? pixel : [pixel.x, pixel.y];
+        return { lng: y - 300, lat: y < 205 ? 0 : Math.min(70, x - 400) };
+      },
+    } as unknown as MapLibreMap;
+    const pair = { width: 2, height: 1, bounds: { west: -110, east: -80, south: 30, north: 40 }, data: new Uint16Array(2).fill(10 << 9) };
+    const values = selectWindBarbs(pair, rotated, 5, { lng: -95, lat: 35 });
+    expect(values).toHaveLength(1);
+    expect(values[0]).toMatchObject({ position: [-87.5, 35], direction: 0, speed: 50 });
+    expect(values[0]?.screenDirection).toBeCloseTo(90);
+    // The anchor remains visible but this longer staff would cross the limb.
+    pair.data.fill(250 / 5 << 9);
+    expect(selectWindBarbs(pair, rotated, 5, { lng: -95, lat: 35 })).toEqual([]);
   });
 
   it("recovers from NaN sample projections and wrapped Mercator viewport bounds", () => {
@@ -93,7 +135,7 @@ describe("zoom-aware model wind barbs", () => {
     let call = 0;
     partialGlobe.project = vi.fn((position: Parameters<MapLibreMap["project"]>[0]) => {
       call += 1;
-      return call <= 3 ? { x: Number.NaN, y: Number.NaN } as ReturnType<typeof baseProject> : baseProject(position);
+      return baseProject(call <= 3 ? [NaN, NaN] : position);
     });
     expect(selectWindBarbs(grid, partialGlobe).length).toBeGreaterThan(0);
   });

@@ -12,6 +12,7 @@ it("draws the map with an outside frame, marker and place name", async () => {
   const bitmap = vi.fn().mockResolvedValueOnce(sounding).mockResolvedValueOnce(map);
   vi.stubGlobal("createImageBitmap", bitmap);
   const context = { drawImage: vi.fn(), fillText: vi.fn<CanvasRenderingContext2D["fillText"]>(), strokeText: vi.fn(),
+    canvas: sounding, save: vi.fn(), restore: vi.fn(), scale: vi.fn(), fillRect: vi.fn(),
     beginPath: vi.fn(), arc: vi.fn(), stroke: vi.fn(), fill: vi.fn(), strokeRect: vi.fn(),
     getImageData: vi.fn(() => ({ data: [0, 0, 0, 255] })) };
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
@@ -50,4 +51,18 @@ it("draws the map with an outside frame, marker and place name", async () => {
   const bare = await composeSoundingLocator(view, { ...snapshot, model: null, product: null, frame: null }, "Nowata, Oklahoma");
   expect(bare.image.type).toBe("image/png");
   expect(context.fillText.mock.calls.map(([label]) => label)).toEqual(["Nowata, Oklahoma"]);
+  for (const matchedForecast of [true, false]) {
+    context.fillText.mockClear();
+    context.fillRect.mockClear();
+    bitmap.mockResolvedValueOnce(sounding).mockResolvedValueOnce(map);
+    const beta = { matchedForecast, degreesPerX: 100, knotsPerX: 100, knotsPerY: -100 };
+    const example = matchedForecast ? snapshot : { ...snapshot, point: { x: 0.4, y: 0.95 },
+      basemapAttribution: "OpenFreeMap © OpenMapTiles Data from OpenStreetMap" };
+    await composeSoundingLocator({ ...view, beta }, example, "Nowata, Oklahoma");
+    expect(context.fillRect.mock.calls).toEqual([[1588, matchedForecast ? 297 : 111, 428, 22]]);
+    expect(context.fillText.mock.calls.map(([text]) => text)).toEqual([
+      matchedForecast ? "Temp" : "HRRR · Temp · 2026-11-15 02Z",
+      "NOAA · © OpenMapTiles · © OpenStreetMap",
+    ]);
+  }
 });

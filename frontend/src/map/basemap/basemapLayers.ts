@@ -5,6 +5,7 @@
 import type { ExpressionFilterSpecification, LayerSpecification, LineLayerSpecification, Map as MapLibreMap } from "maplibre-gl";
 import { documentTokenReader, parseLength, type CanvasTokens, type Rgba } from "../canvasTokens";
 import type { LayerState } from "../layers/registry";
+import { CONUS_BOUNDS, MIN_ZOOM } from "../runtime/camera";
 
 /** Drawn bottom to top. */
 export const BASEMAP_FAMILIES = ["states", "countries", "lakes", "coastline"] as const;
@@ -89,12 +90,30 @@ export function prepareBasemap(map: MapLibreMap): string | undefined {
     map.moveLayer(halo.id);
     beforeId ??= halo.id;
     map.moveLayer(layer.id);
-    beforeId ??= layer.id;
   }
   for (const layer of layers) if (layer.type === "symbol") map.moveLayer(layer.id);
   riverFilterState.delete(map);
   nativeStyles.set(map, { layers: map.getStyle().layers, opacity: undefined });
+  updateCountryLabelZoom(map);
   return beforeId;
+}
+
+/** Let MapLibre handle zooming. Only a new style or panel size changes the cutoff. */
+export function updateCountryLabelZoom(map: MapLibreMap): void {
+  const countries = nativeStyles.get(map)?.layers.filter((layer) =>
+    layer.type === "symbol" && layer.source === "openmaptiles" && layer["source-layer"] === "place"
+    && (layer.id.startsWith("label_country_") || layer.id.startsWith("place_country_")));
+  if (!countries?.length) return;
+  const zoom = map.cameraForBounds(CONUS_BOUNDS)?.zoom;
+  if (zoom === undefined) return;
+  // On the globe, the fit can legitimately fall below the flat map's minimum.
+  const defaultZoom = map.getProjection().type === "globe" ? zoom : Math.max(MIN_ZOOM, zoom);
+  // maxzoom is exclusive. Allow for rounding and a one-pixel difference between linked panels.
+  const cutoff = defaultZoom + 0.01;
+  for (const layer of countries) {
+    const min = layer.minzoom ?? 0;
+    map.setLayerZoomRange(layer.id, min, Math.max(min, Math.min(layer.maxzoom ?? Infinity, cutoff)));
+  }
 }
 
 function scaledPaint(value: unknown, factor: number): unknown {

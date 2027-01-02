@@ -45,7 +45,6 @@ from sharpmod.tools.era5_extract import (
     _build_columns,
     _coord_values,
     _select_time,
-    great_circle_distance_km,
     select_nearest_grid_point,
     _LAT_COORDS,
     _LON_COORDS,

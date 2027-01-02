@@ -190,7 +190,10 @@ impl RenderPressureInterpolation {
                     constructor.call1((values.into_pyarray(py),))
                 }
             }
-            None => self.original.bind(py).call1((p, pres, field)),
+            None => {
+                let _numerics = crate::profile_input::SharppyNumerics::enter(py)?;
+                self.original.bind(py).call1((p, pres, field))
+            }
         }
     }
 }

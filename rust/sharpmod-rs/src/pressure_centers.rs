@@ -232,9 +232,7 @@ pub fn detect(
         local
     };
     let mut candidates = if scan_rows.len() >= 32 && values.len() >= 16_384 {
-        let num_bands = (rayon::current_num_threads() * 2)
-            .min(scan_rows.len() / 16)
-            .max(1);
+        let num_bands = (rayon::current_num_threads() * 2).min(scan_rows.len() / 16);
         let chunk = scan_rows.len().div_ceil(num_bands);
         (0..num_bands)
             .into_par_iter()
@@ -295,12 +293,30 @@ fn cell_radius(degrees: f64, spacing: f64) -> usize {
         .clamp(MIN_RADIUS_CELLS, MAX_RADIUS_CELLS) as usize
 }
 
-/// One finite-aware 3x3 box pass directly from `&[f32]` into `Vec<f64>`.
 fn box_smooth_f32(field: &[f32], height: usize, columns: &ColumnWindows) -> Vec<f64> {
+    // Nine finite f32 samples always fit in the f64 accumulator.
+    smooth_rows(field, height, columns, f32::is_finite)
+}
+
+fn box_smooth(field: &[f64], height: usize, columns: &ColumnWindows) -> Vec<f64> {
+    smooth_rows(field, height, columns, |v| v.abs() < 1.0e300)
+}
+
+/// Average the finite samples of each 3x3 window in row order, preserving missing centers.
+/// Only use the branch-free interior loop when all three rows are safe to sum.
+fn smooth_rows<T: Copy + Sync>(
+    field: &[T],
+    height: usize,
+    columns: &ColumnWindows,
+    safe: impl Fn(T) -> bool + Sync,
+) -> Vec<f64>
+where
+    f64: From<T>,
+{
     let width = columns.width;
-    let row_finite: Vec<bool> = field
+    let row_safe: Vec<bool> = field
         .par_chunks_exact(width)
-        .map(|row| row.iter().all(|v| v.is_finite()))
+        .map(|row| row.iter().copied().all(&safe))
         .collect();
     let mut out = vec![0.0; field.len()];
     let smooth_edge = |row: usize, col: usize| -> f64 {
@@ -342,8 +358,7 @@ fn box_smooth_f32(field: &[f32], height: usize, columns: &ColumnWindows) -> Vec<
                 let prev = &field[(row - 1) * width..row * width];
                 let curr = &field[row * width..(row + 1) * width];
                 let next = &field[(row + 1) * width..(row + 2) * width];
-                if row_finite[row - 1] && row_finite[row] && row_finite[row + 1] {
-                    // Finite `f32` values cannot overflow an `f64` sum of 9 elements.
+                if row_safe[row - 1] && row_safe[row] && row_safe[row + 1] {
                     let n = width - 2;
                     let dst = &mut dst_row[1..1 + n];
                     let (p0, p1, p2) = (&prev[..n], &prev[1..1 + n], &prev[2..2 + n]);
@@ -379,103 +394,6 @@ fn box_smooth_f32(field: &[f32], height: usize, columns: &ColumnWindows) -> Vec<
                         sum += f64::from(next[col - 1]);
                         sum += f64::from(next[col]);
                         sum += f64::from(next[col + 1]);
-                        if sum.is_finite() {
-                            dst_row[col] = sum / 9.0;
-                        } else {
-                            dst_row[col] = smooth_edge(row, col);
-                        }
-                    }
-                }
-            }
-        });
-    out
-}
-
-/// One finite-aware 3x3 box pass. A finite cell averages the finite samples of
-/// its window, including itself. Non-finite cells preserve the field's mask.
-fn box_smooth(field: &[f64], height: usize, columns: &ColumnWindows) -> Vec<f64> {
-    let width = columns.width;
-    // Bounded magnitude guarantees a 9-element `f64` sum stays finite without branching.
-    let row_safe: Vec<bool> = field
-        .par_chunks_exact(width)
-        .map(|row| row.iter().all(|v| v.abs() < 1.0e300))
-        .collect();
-    let mut out = vec![0.0; field.len()];
-    let smooth_edge = |row: usize, col: usize| -> f64 {
-        let value = field[row * width + col];
-        if !value.is_finite() {
-            return f64::NAN;
-        }
-        let (top, bottom) = (row.saturating_sub(1), (row + 1).min(height - 1));
-        let neighbors = columns.neighbors(col, 1);
-        let mut sum = 0.0;
-        let mut count = 0usize;
-        for r in top..=bottom {
-            let row_slice = &field[r * width..(r + 1) * width];
-            for &c in neighbors {
-                let v = row_slice[c];
-                if v.is_finite() {
-                    sum += v;
-                    count += 1;
-                }
-            }
-        }
-        sum / count as f64
-    };
-    const BAND_ROWS: usize = 16;
-    out.par_chunks_mut(width * BAND_ROWS.min(height))
-        .enumerate()
-        .for_each(|(band, dst_band)| {
-            let first_row = band * BAND_ROWS;
-            for (offset, dst_row) in dst_band.chunks_exact_mut(width).enumerate() {
-                let row = first_row + offset;
-                if row == 0 || row + 1 == height || width < 3 {
-                    for (col, dst) in dst_row.iter_mut().enumerate() {
-                        *dst = smooth_edge(row, col);
-                    }
-                    continue;
-                }
-                dst_row[0] = smooth_edge(row, 0);
-                dst_row[width - 1] = smooth_edge(row, width - 1);
-                let prev = &field[(row - 1) * width..row * width];
-                let curr = &field[row * width..(row + 1) * width];
-                let next = &field[(row + 1) * width..(row + 2) * width];
-                if row_safe[row - 1] && row_safe[row] && row_safe[row + 1] {
-                    let n = width - 2;
-                    let dst = &mut dst_row[1..1 + n];
-                    let (p0, p1, p2) = (&prev[..n], &prev[1..1 + n], &prev[2..2 + n]);
-                    let (c0, c1, c2) = (&curr[..n], &curr[1..1 + n], &curr[2..2 + n]);
-                    let (n0, n1, n2) = (&next[..n], &next[1..1 + n], &next[2..2 + n]);
-                    for i in 0..n {
-                        let mut sum = 0.0;
-                        sum += p0[i];
-                        sum += p1[i];
-                        sum += p2[i];
-                        sum += c0[i];
-                        sum += c1[i];
-                        sum += c2[i];
-                        sum += n0[i];
-                        sum += n1[i];
-                        sum += n2[i];
-                        dst[i] = sum / 9.0;
-                    }
-                } else {
-                    for col in 1..width - 1 {
-                        let center = curr[col];
-                        if !center.is_finite() {
-                            dst_row[col] = f64::NAN;
-                            continue;
-                        }
-                        let mut sum = 0.0;
-                        sum += prev[col - 1];
-                        sum += prev[col];
-                        sum += prev[col + 1];
-                        sum += curr[col - 1];
-                        sum += center;
-                        sum += curr[col + 1];
-                        sum += next[col - 1];
-                        sum += next[col];
-                        sum += next[col + 1];
                         if sum.is_finite() {
                             dst_row[col] = sum / 9.0;
                         } else {
@@ -989,6 +907,23 @@ mod tests {
         };
 
         for wraps in [false, true] {
+            for width in 1..=3 {
+                let columns = ColumnWindows::new(width, 4, wraps);
+                let samples: Vec<_> = (0..17 * width)
+                    .map(|i| if i == 15 * width { f32::NAN } else { i as f32 })
+                    .collect();
+                let widened: Vec<_> = samples.iter().copied().map(f64::from).collect();
+                let expected = ref_box_smooth(&widened, 17, &columns);
+                for result in [
+                    box_smooth_f32(&samples, 17, &columns),
+                    box_smooth(&widened, 17, &columns),
+                ] {
+                    assert_eq!(
+                        result.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                        expected.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+                    );
+                }
+            }
             let (height, width) = (132, 160);
             let mut raw = gaussian_field(
                 height,

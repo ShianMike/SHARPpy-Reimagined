@@ -1,6 +1,7 @@
 //! NSSL MPAS archive maps using the shared HRRR product and overlay definitions.
 
 use crate::{
+    bridge_protocol_rules::bridge_format_iso_utc,
     grib::nssl_mpas_grid,
     model_http_bindings::{cancelled, field_error},
     nssl_mpas_archive as archive,
@@ -12,7 +13,7 @@ use pyo3::{
 };
 use sharpmod_weather::model_http::{Error, ModelClient};
 use std::{path::Path, time::Duration};
-use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
+use time::{OffsetDateTime, UtcOffset};
 
 #[derive(Clone, Copy)]
 struct Schedule {
@@ -205,19 +206,31 @@ fn nssl_mpas_model_status(
         ),
     };
     let row = PyDict::new(py);
-    let format = |value: OffsetDateTime| {
-        value
-            .format(&Rfc3339)
-            .map_err(|error| field_error(py, Error::Invalid(error.to_string())))
-    };
     row.set_item("model", model)?;
     row.set_item("provider", "NOAA/NSSL THREDDS")?;
-    row.set_item("run_time", format(run)?)?;
+    row.set_item("run_time", bridge_format_iso_utc(run.unix_timestamp())?)?;
     row.set_item("forecast_hour", hour)?;
     row.set_item("state", state)?;
     row.set_item("message", message)?;
-    row.set_item("checked_at", format(now)?)?;
+    row.set_item("checked_at", bridge_format_iso_utc(now.unix_timestamp())?)?;
     Ok(row.unbind())
+}
+
+// The catalogue can still list a missing archive. Probe at most one older run.
+fn published_runs(
+    mut runs: Vec<OffsetDateTime>,
+    mut check: impl FnMut(OffsetDateTime) -> Result<(), Error>,
+) -> Option<Vec<OffsetDateTime>> {
+    for _ in 0..2 {
+        match check(*runs.first()?) {
+            Ok(()) => return Some(runs),
+            Err(Error::Unavailable(404 | 410)) => {
+                runs.remove(0);
+            }
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 #[pyfunction]
@@ -232,23 +245,13 @@ fn nssl_mpas_forecast_models(
     let ready = py.detach(|| {
         let mut ready = Vec::new();
         for model in MODELS {
-            let Ok(mut runs) = archive::recent_runs(model.key, now, Duration::from_secs(8)) else {
+            let Ok(runs) = archive::recent_runs(model.key, now, Duration::from_secs(8)) else {
                 break; // Both models share the same catalogue.
             };
-            // A listing can appear before its download is ready. Try the
-            // previous listed run when the latest object has not published yet.
-            for _ in 0..2 {
-                let Some(&run) = runs.first() else { break };
-                match published_archive(runtime, model.key, run, 3.0) {
-                    Ok(()) => {
-                        ready.push((model, runs));
-                        break;
-                    }
-                    Err(Error::Unavailable(404)) => {
-                        runs.remove(0);
-                    }
-                    Err(_) => break,
-                }
+            if let Some(runs) =
+                published_runs(runs, |run| published_archive(runtime, model.key, run, 3.0))
+            {
+                ready.push((model, runs));
             }
         }
         ready
@@ -259,9 +262,8 @@ fn nssl_mpas_forecast_models(
             let runs = runs
                 .into_iter()
                 .take(count.max(1))
-                .map(|run| run.format(&Rfc3339))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| field_error(py, Error::Invalid(error.to_string())))?;
+                .map(|run| bridge_format_iso_utc(run.unix_timestamp()))
+                .collect::<PyResult<Vec<_>>>()?;
             let row = PyDict::new(py);
             row.set_item(pyo3::intern!(py, "key"), model.key)?;
             row.set_item(pyo3::intern!(py, "label"), model.label)?;
@@ -298,4 +300,72 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(nssl_mpas_model_status, module)?)?;
     module.add_function(wrap_pyfunction!(nssl_mpas_forecast_models, module)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_converts_fractional_check_times_to_whole_utc_seconds() {
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let run = OffsetDateTime::UNIX_EPOCH;
+            let now = (run + time::Duration::microseconds(1_987_654))
+                .to_offset(UtcOffset::from_hms(8, 0, 0).unwrap());
+            for model in MODELS {
+                // An unpublished hour exercises the real status response without HTTP.
+                let row = nssl_mpas_model_status(py, model.key, run, model.limit + 1, now)?;
+                let row = row.bind(py);
+                assert_eq!(
+                    row.get_item("checked_at")?.unwrap().extract::<String>()?,
+                    "1970-01-01T00:00:01Z"
+                );
+                assert_eq!(
+                    row.get_item("run_time")?.unwrap().extract::<String>()?,
+                    "1970-01-01T00:00:00Z"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn catalogue_skips_missing_and_gone_archives_without_advertising_them() {
+        let newest = OffsetDateTime::UNIX_EPOCH;
+        let previous = newest - time::Duration::hours(12);
+        let older = previous - time::Duration::hours(12);
+        for status in [404, 410] {
+            let mut checked = Vec::new();
+            let ready = published_runs(vec![newest, previous, older], |run| {
+                checked.push(run);
+                if run == newest {
+                    Err(Error::Unavailable(status))
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(ready, Some(vec![previous, older]), "HTTP {status}");
+            assert_eq!(checked, [newest, previous]);
+        }
+    }
+
+    #[test]
+    fn catalogue_limits_probes_and_stops_on_access_or_transport_errors() {
+        let runs = vec![OffsetDateTime::UNIX_EPOCH; 3];
+        for (error, expected) in [
+            (Error::Unavailable(410), 2),
+            (Error::Unavailable(403), 1),
+            (Error::Offline("timeout".into()), 1),
+        ] {
+            let mut calls = 0;
+            assert!(published_runs(runs.clone(), |_| {
+                calls += 1;
+                Err(error.clone())
+            })
+            .is_none());
+            assert_eq!(calls, expected);
+        }
+    }
 }

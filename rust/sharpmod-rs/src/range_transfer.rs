@@ -141,13 +141,6 @@ fn build_parallel_pool() -> Result<ThreadPool, String> {
 
 fn acquire_parallel_pool_for_pid(current_pid: u32) -> Result<ParallelPool, Error> {
     static POOL: OnceLock<(u32, Result<ThreadPool, String>)> = OnceLock::new();
-    if let Some((owner_pid, _)) = POOL.get() {
-        if current_pid != *owner_pid {
-            return build_parallel_pool()
-                .map(ParallelPool::Owned)
-                .map_err(Error::Unavailable);
-        }
-    }
     let (owner_pid, cached) = POOL.get_or_init(|| (std::process::id(), build_parallel_pool()));
     if current_pid != *owner_pid {
         return build_parallel_pool()

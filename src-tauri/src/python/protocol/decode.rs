@@ -92,19 +92,7 @@ impl<'de> Visitor<'de> for ValidatedJsonSkip {
         Ok(())
     }
 
-    fn visit_borrowed_str<E: de::Error>(self, _: &'de str) -> Result<(), E> {
-        Ok(())
-    }
-
     fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_string<E: de::Error>(self, _: String) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_none<E: de::Error>(self) -> Result<(), E> {
         Ok(())
     }
 

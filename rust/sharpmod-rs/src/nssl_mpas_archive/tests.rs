@@ -380,7 +380,6 @@ fn parity_catalog_and_archive_urls_match_verbatim_reference() {
             &ref_stamp[2..],
             r.model.tag()
         );
-        assert_eq!(r.archive_path(), ref_path);
         assert_eq!(r.archive_url(), format!("{HOST}/fileServer/{ref_path}"));
     }
 }

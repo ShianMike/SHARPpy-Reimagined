@@ -43,9 +43,6 @@ impl<'de> Deserialize<'de> for ValidatedJsonSkip {
             fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
                 Ok(ValidatedJsonSkip)
             }
-            fn visit_borrowed_str<E>(self, _: &'de str) -> Result<Self::Value, E> {
-                Ok(ValidatedJsonSkip)
-            }
             fn visit_none<E>(self) -> Result<Self::Value, E> {
                 Ok(ValidatedJsonSkip)
             }
@@ -121,64 +118,6 @@ impl<'de> Deserialize<'de> for ParamField<'de> {
                     .is_some()
                 {}
                 Ok(ParamField::Container)
-            }
-        }
-        deserializer.deserialize_any(V)
-    }
-}
-
-enum LevTypeField<'a> {
-    Str(Cow<'a, str>),
-    Other,
-}
-
-impl<'de> Deserialize<'de> for LevTypeField<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = LevTypeField<'de>;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
-
-            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(LevTypeField::Other)
-            }
-            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(LevTypeField::Other)
-            }
-            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(LevTypeField::Other)
-            }
-            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(LevTypeField::Other)
-            }
-            fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
-                Ok(LevTypeField::Str(Cow::Borrowed(v)))
-            }
-            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(LevTypeField::Str(Cow::Owned(v.to_owned())))
-            }
-            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
-                Ok(LevTypeField::Str(Cow::Owned(v)))
-            }
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(LevTypeField::Other)
-            }
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(LevTypeField::Other)
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<ValidatedJsonSkip>()?.is_some() {}
-                Ok(LevTypeField::Other)
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map
-                    .next_entry::<ValidatedJsonSkip, ValidatedJsonSkip>()?
-                    .is_some()
-                {}
-                Ok(LevTypeField::Other)
             }
         }
         deserializer.deserialize_any(V)
@@ -278,7 +217,7 @@ impl<'de> Deserialize<'de> for IntField<'de> {
 
 struct RawInventoryRecord<'a> {
     param: Option<ParamField<'a>>,
-    levtype: Option<LevTypeField<'a>>,
+    levtype: Option<ParamField<'a>>,
     levelist: Option<IntField<'a>>,
     offset: Option<IntField<'a>>,
     length: Option<IntField<'a>>,
@@ -305,7 +244,7 @@ impl<'de> Deserialize<'de> for RawInventoryRecord<'de> {
                 while let Some(key) = map.next_key::<Cow<'de, str>>()? {
                     match key.as_ref() {
                         "param" => param = Some(map.next_value::<ParamField<'de>>()?),
-                        "levtype" => levtype = Some(map.next_value::<LevTypeField<'de>>()?),
+                        "levtype" => levtype = Some(map.next_value::<ParamField<'de>>()?),
                         "levelist" => levelist = Some(map.next_value::<IntField<'de>>()?),
                         "_offset" => offset = Some(map.next_value::<IntField<'de>>()?),
                         "_length" => length = Some(map.next_value::<IntField<'de>>()?),
@@ -336,7 +275,7 @@ fn process_line(index: usize, line: &str, rows: &mut Vec<InventoryRow>) -> Resul
     let item: RawInventoryRecord<'_> = serde_json::from_str(line).map_err(|_| ())?;
     let param = item.param.ok_or(())?;
     let level_type = item.levtype.ok_or(())?;
-    let LevTypeField::Str(lt) = level_type else {
+    let ParamField::Str(lt) = level_type else {
         return Ok(());
     };
     if !matches!(lt.as_ref(), "sfc" | "pl") {

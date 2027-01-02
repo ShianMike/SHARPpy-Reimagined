@@ -24,7 +24,7 @@ export default defineConfig(({ command, isPreview, mode }) => ({
     host: "127.0.0.1",
     port: 5173,
     strictPort: true,
-    fs: { allow: [frontendRoot, contractsDir] },
+    fs: { allow: [frontendRoot, contractsDir, resolve(frontendRoot, "../rust/weather-core/resources/goes.json")] },
   },
   preview: {
     host: "127.0.0.1",

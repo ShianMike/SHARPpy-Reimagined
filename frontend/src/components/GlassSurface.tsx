@@ -1,7 +1,6 @@
 // The only component that applies the glass classes (DESIGN-frontend F7,
 // boundary rule 4). Glass is never nested: a surface inside another renders
-// flat. A portalled popover floats as
-// its own surface, so it starts a new context with <GlassContextBoundary>.
+// flat. A portalled popover starts a new context with <GlassContextBoundary>.
 
 import {
   createContext,
@@ -46,7 +45,7 @@ export function GlassSurface({
       return;
     }
     return registerGlassSurface(element, elevation);
-  }, [nested, elevation]);
+  }, [nested, elevation, as]);
 
   const classes = nested ? [className] : ["glass", `glass--${elevation}`, className];
   return (

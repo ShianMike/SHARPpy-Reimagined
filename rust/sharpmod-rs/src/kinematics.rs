@@ -456,16 +456,8 @@ pub fn profile_kinematics(
         };
         let [srh_total, srh_positive, srh_negative] =
             helicity(pres, u, v, &prepared, &basics, rstu, rstv, missing);
-        let storm_relative_mean_u = if basics.mean_u.is_finite() && rstu.is_finite() {
-            basics.mean_u - rstu
-        } else {
-            f64::NAN
-        };
-        let storm_relative_mean_v = if basics.mean_v.is_finite() && rstv.is_finite() {
-            basics.mean_v - rstv
-        } else {
-            f64::NAN
-        };
+        let storm_relative_mean_u = difference(basics.mean_u, rstu);
+        let storm_relative_mean_v = difference(basics.mean_v, rstv);
         layers.push([
             basics.top_agl,
             basics.top_pressure,

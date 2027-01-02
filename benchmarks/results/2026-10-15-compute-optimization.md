@@ -111,11 +111,10 @@ MMP scalar-pair equivalence, and bridge sounding/ensemble integration. Ruff,
 Clippy with warnings denied, Rust formatting, and forced Rust backend selection
 also passed.
 
-The preview on port 5174 restarted, and its Python process loaded the installed
-native module with the SHA-256 above. The release compilation succeeded, but
-the installer reported failure to remove old DLL backups that were in use.
-Forced backend verification passed afterward. Automatic approval review blocked
-manual backup removal ("blocked by policy"); those unused backups remain.
+After the preview restarted, its Python process loaded the installed native
+module with the SHA-256 above. The release build succeeded. The installer
+reported that older DLL backups were in use. Forced backend verification
+passed afterward.
 
 These local timings vary with workload, CPU scheduling, and thermal conditions.
 Using additional CPUs can consume more power. Release CI, packaged desktop

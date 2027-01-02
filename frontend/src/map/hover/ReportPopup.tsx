@@ -91,7 +91,7 @@ export function ReportPopup() {
     </div>}
     <p className={styles.coordinates}>{formatCoordinates(report)}</p>
     {observation?.rawMetar === undefined ? null : <section className={styles.original}>
-      <h3>Original report</h3>
+      <h3>Original Report</h3>
       <p>{observation.rawMetar}</p>
     </section>}
     {attribution.length === 0 ? null : <footer className={styles.source}>

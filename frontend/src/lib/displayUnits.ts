@@ -46,10 +46,10 @@ export function convertUnit(value: number, source: string, target: string, displ
 
 /** Only explicit numeric unit tokens change; timestamps, directions, missing values and narrative stay intact. */
 export function displayReading(text: string, preferences: UnitPreferences): string {
-  return text.replace(/(?<![\w.+-])([+-]?\d+(?:\.\d+)?) (°C|°F|kt|km\/h|mph|m\/s)(?![\w/])/gu, (token: string, raw: string, source: string) => {
+  return text.replace(/(?<![\w.+−-])([+−-]?\d+(?:\.\d+)?) (°C|°F|kt|km\/h|mph|m\/s)(?![\w/])/gu, (token: string, raw: string, source: string) => {
     const target = displayUnit(source, preferences);
     if (target === source) return token;
-    const converted = Number(convertUnit(Number(raw), source, target).toFixed(1));
+    const converted = Number(convertUnit(Number(raw.replace("−", "-")), source, target).toFixed(1));
     return `${raw.startsWith("+") && converted > 0 ? "+" : ""}${String(converted)} ${target}`;
   });
 }

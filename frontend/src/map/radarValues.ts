@@ -5,7 +5,7 @@ import type { Bounds } from "../types/soundings";
 export interface RadarValues {
   width: number;
   height: number;
-  /** Unfiltered indexed PNG rows, each still preceded by its filter byte. */
+  /** Unfiltered rows with a leading filter byte, empty when cells supplies the samples. */
   rows: Uint8Array;
   /** Optional 16-bit gate codes for sweeps with more than 254 distinct values. */
   cells?: Uint16Array;
@@ -14,29 +14,25 @@ export interface RadarValues {
   lowerBounds: ReadonlySet<number>;
 }
 
-async function inflate(chunks: Uint8Array<ArrayBuffer>[], maxBytes: number, exactBytes?: number): Promise<Uint8Array> {
+async function inflate(
+  chunks: Uint8Array<ArrayBuffer>[],
+  maxBytes: number,
+  consume: (chunk: Uint8Array, offset: number) => void,
+): Promise<number> {
   const reader = new Blob(chunks).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
-  const parts: Uint8Array[] = [];
   let filled = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       if (filled + value.length > maxBytes) throw new Error("Radar pixels exceed their dimensions");
-      parts.push(value);
+      consume(value, filled);
       filled += value.length;
     }
   } finally {
     await reader.cancel();
   }
-  if (exactBytes !== undefined && filled !== exactBytes) throw new Error("Truncated radar pixels");
-  const out = new Uint8Array(filled);
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
+  return filled;
 }
 
 const CHUNK_IDAT = 0x49444154;
@@ -94,8 +90,12 @@ export async function decodeRadarValues(png: Blob): Promise<RadarValues | null> 
     offset += length + 12;
   }
   if (metadata === undefined && compressedMetadata !== undefined) {
-    decoder ??= new TextDecoder();
-    metadata = JSON.parse(decoder.decode(await inflate([compressedMetadata], 8 * 1024 * 1024)));
+    const text = new TextDecoder();
+    let json = "";
+    await inflate([compressedMetadata], 8 * 1024 * 1024, (chunk) => {
+      json += text.decode(chunk, { stream: true });
+    });
+    metadata = JSON.parse(json + text.decode());
   }
   if (metadata === undefined) return null;
   if (!ended || chunks.length === 0) throw new Error("Incomplete radar PNG");
@@ -121,7 +121,28 @@ export async function decodeRadarValues(png: Blob): Promise<RadarValues | null> 
   if (!Array.isArray(object.lowerBounds) || object.lowerBounds.length > 256) throw new Error("Invalid radar height flags");
   const lowerBounds = new Set(expectArray(object.lowerBounds, "radar.lowerBounds", code));
   const stride = width + 1;
-  const rows = await inflate(chunks, stride * height, stride * height);
+  const expected = stride * height;
+  const rows = new Uint8Array(wide ? 0 : expected);
+  const filled = await inflate(chunks, expected, (chunk, offset) => {
+    if (!wide) {
+      rows.set(chunk, offset);
+      return;
+    }
+    // Wide sweeps use the native codes for sampling. Validate the display PNG
+    // even when a decompressed chunk starts partway through a scanline.
+    const firstFilter = (stride - offset % stride) % stride;
+    for (let i = firstFilter; i < chunk.length; i += stride) {
+      if ((chunk[i] ?? 0) > 4) throw new Error("Unsupported radar PNG filter");
+    }
+  });
+  if (filled !== expected) throw new Error("Truncated radar pixels");
+  if (wide) {
+    if (typeof object.codes !== "string") throw new Error("Invalid radar gate codes");
+    const cells = decodePackedGrid(object.codes, width * height, { max: values.length - 1 });
+    if (cells === "size") throw new Error("Radar gate codes do not match dimensions");
+    if (cells === "value") throw new Error("Radar gate code out of range");
+    return { width, height, rows, cells, values, folded, lowerBounds };
+  }
   for (let row = 0; row < height; row += 1) {
     const first = row * stride + 1;
     const filter = rows[first - 1] ?? 0;
@@ -167,13 +188,6 @@ export async function decodeRadarValues(png: Blob): Promise<RadarValues | null> 
     } else {
       throw new Error("Unsupported radar PNG filter");
     }
-  }
-  if (wide) {
-    if (typeof object.codes !== "string") throw new Error("Invalid radar gate codes");
-    const cells = decodePackedGrid(object.codes, width * height, { max: values.length - 1 });
-    if (cells === "size") throw new Error("Radar gate codes do not match dimensions");
-    if (cells === "value") throw new Error("Radar gate code out of range");
-    return { width, height, rows, cells, values, folded, lowerBounds };
   }
   return { width, height, rows, values, folded, lowerBounds };
 }

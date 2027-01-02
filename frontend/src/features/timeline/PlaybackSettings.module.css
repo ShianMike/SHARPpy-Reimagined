@@ -1,0 +1,25 @@
+@media (max-width: 700px), (max-width: 960px) and (max-height: 500px) {
+  .panel[data-popover][role="dialog"] {
+    --settings-width: calc(6.5 * var(--phone-touch));
+    container: playback-settings / inline-size;
+    width: min(var(--settings-width), var(--popup-width));
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--font-size-small);
+  }
+  .panel[data-popover] h3 {
+    padding: var(--space-1) var(--space-2) var(--space-2);
+    font-size: var(--font-size-body);
+  }
+  .panel [role="radiogroup"] { padding-bottom: var(--space-1); }
+  .switches { display: grid; padding-top: var(--space-1); }
+  .switches button[role="switch"] { min-width: 0; gap: var(--space-2); line-height: var(--line-height-tight); }
+}
+
+/* Use the extra width beside the rail to leave more of the map visible. */
+@media (min-width: 501px) and (max-width: 960px) and (max-height: 500px) {
+  .panel[data-popover][role="dialog"] { --settings-width: calc(11 * var(--phone-touch)); }
+  @container playback-settings (width >= 290px) and (width >= 21rem) {
+    .panel [role="radiogroup"] { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+    .switches:has(> :nth-child(2)) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  }
+}

@@ -13,9 +13,7 @@ import { renderWithBackend, scriptedTransport } from "../../test/backendHarness"
 import { HealthIndicator } from "./HealthIndicator";
 import { HEALTH_LABELS, healthView } from "./healthStatus";
 
-afterEach(() => {
-  cleanup();
-});
+afterEach(cleanup);
 
 const UP = { status: "up", protocolVersion: 1, pid: 7, since: "2026-10-04T01:03:00Z", restarts: 1 };
 const unavailableHealth = {
@@ -27,7 +25,7 @@ const unavailableHealth = {
 
 async function openIndicator(transport: Transport, status: string | null = null) {
   const user = userEvent.setup();
-  const harness = renderWithBackend(<HealthIndicator />, transport);
+  const harness = renderWithBackend(<section data-workspace="overview"><HealthIndicator /></section>, transport);
   // A generous wait: the first query of a file runs while parallel workers are still starting.
   const indicator = screen.getByRole("button", { name: "Backend info" });
   await waitFor(() => { expect(indicator.getAttribute("aria-description")).toBe(status); }, { timeout: 5000 });
@@ -42,6 +40,8 @@ async function openIndicator(transport: Transport, status: string | null = null)
 describe("HealthIndicator and HealthPopover (DR6-5)", () => {
   it("opens a non-modal dialog that takes focus, and Esc returns focus to the indicator", async () => {
     const { user, indicator, dialog } = await openIndicator(createTransport("python-unavailable"), "Backend unavailable");
+    expect(dialog.hasAttribute("data-over-workspace")).toBe(true);
+    expect(dialog.dataset.nested).toBe("false");
     expect(dialog.getAttribute("aria-modal")).toBeNull();
     // PYTHON_NOT_FOUND needs a configuration change, so there is no button: the dialog takes focus.
     expect(screen.queryByRole("button", { name: "Restart service" })).toBeNull();
@@ -84,7 +84,6 @@ describe("HealthIndicator and HealthPopover (DR6-5)", () => {
     const text = dialog.textContent;
     expect(text).toContain(`SHARPpy Reimagined ${version}`);
     expect(text).toContain("3.11.14");
-    expect(text).toContain(version);
     expect(text).toContain("Python");
     expect(text).toContain("sharpmod_rs is not installed");
     expect(text).not.toContain("Backend restarts this session");

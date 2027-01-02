@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import catalog from "@contracts/public/map/catalog.json";
+import modelCatalogs from "@contracts/public/map/catalog.models.json";
+import { backendWrapper } from "../test/backendHarness";
 import models from "@contracts/public/soundings/models.catalog.json";
 import field from "@contracts/public/map/field.shrf?url&inline";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -26,6 +28,33 @@ import { FRAME_INTERVAL_MS, usePlayback } from "./usePlayback";
 const savedApp = useAppStore.getState(), savedMap = useMapStore.getState(), savedForecast = useForecastStore.getState();
 const savedGraphics = useGraphicsStore.getState(), savedUi = useUiStore.getState();
 afterEach(() => { cleanup(); useGraphicsStore.setState(savedGraphics); useUiStore.setState(savedUi); vi.restoreAllMocks(); vi.unstubAllGlobals(); useAppStore.setState(savedApp); useMapStore.setState(savedMap); useForecastStore.setState(savedForecast); vi.useRealTimers(); });
+
+it.each(["tmp-2m", "temp-spread"])("only requests the next PEARP %s aggregate during playback", async (productKey) => {
+  vi.useFakeTimers();
+  useAppStore.setState({ activeWorkspace: "map" });
+  const runTime = "2026-10-04T12:00:00Z";
+  const layers = defaultLayerStates();
+  layers["model-field"].visible = true;
+  useMapStore.setState({ panelLayout: 1, productKey, layers });
+  useForecastStore.setState({ modelKey: "pearp", runTime, forecastHour: 6, playing: false });
+  useGraphicsStore.setState({ effective: { ...savedGraphics.effective, profile: "high" } });
+  const mapCatalog = parseMapCatalog(modelCatalogs.pearp);
+  const client = new BackendClient(createTransport());
+  const fetchFrame = vi.spyOn(client, "getWeatherField").mockImplementation(() => new Promise(() => undefined));
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(QUERY_KEYS.models, parseModelCatalog(models));
+  queryClient.setQueryData(mapKeys.catalog("pearp"), mapCatalog);
+  queryClient.setQueryData(mapKeys.field(productKey, runTime, 6, "pearp"), parseFieldFrame(Uint8Array.from(atob(field.split(",")[1] ?? ""), (c) => c.charCodeAt(0)).buffer));
+  const hook = renderHook(usePlayback, { wrapper: backendWrapper(queryClient, client) });
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(fetchFrame).not.toHaveBeenCalled();
+    act(() => { useForecastStore.getState().setPlaying(true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(fetchFrame).toHaveBeenCalledTimes(1);
+    expect(fetchFrame.mock.calls[0]?.slice(0, 4)).toEqual([productKey, runTime, 9, "pearp"]);
+  } finally { hook.unmount(); queryClient.clear(); }
+});
 
 it.each(["overview", "live", "sounding", "status", "settings"] as const)("does not fetch or advance forecast frames while %s is active", async (workspace) => {
   vi.useFakeTimers();

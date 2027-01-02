@@ -26,6 +26,12 @@ function Picker() {
   return <><RadarTiltSelect label="Site Tilt" site={radarSite} product={radarProduct ?? "reflectivity"} tilt={radarTilt} /><RadarTiltSelect label="Tilt" site={radarSite} product={radarProduct ?? "reflectivity"} tilt={radarTilt} /></>;
 }
 
+function Imagery() {
+  const { site, product, tilt } = usePanelRadar();
+  useRadarSiteFrame(product, site, true, "2026-10-17T08:00:00Z", tilt);
+  return null;
+}
+
 it("shares one check across both menus, omits unverified cuts and switches safely between sites and products", async () => {
   const transport = createTransport(), original = transport.call.bind(transport), calls: Record<string, unknown>[] = [];
   transport.call = (command, args) => {
@@ -139,11 +145,6 @@ it.each(["toolbar", "layer"])("filters %s products to Australian capabilities an
     { id: "ABRD", name: "Broadmeadows", country: "AU", products: ["reflectivity"], latitude: -37.85, longitude: 144.75 },
   ] }) : command === "get_radar_site_frame" ? new Promise<unknown>(() => undefined) : original(command, args);
   const call = vi.spyOn(transport, "call");
-  function Imagery() {
-    const { site, product, tilt } = usePanelRadar();
-    useRadarSiteFrame(product, site, true, "2026-10-17T08:00:00Z", tilt);
-    return null;
-  }
   const productLabel = controls === "toolbar" ? "Site Product · 2" : "Product";
   const { view, queryClient } = renderWithBackend(<>{controls === "toolbar" ? <LiveRadarControls /> : <RadarControls />}<Imagery /></>, transport);
   await waitFor(() => { expect(screen.getByRole("combobox", { name: productLabel }).textContent).toContain("Velocity"); });
@@ -256,11 +257,6 @@ it.each(["toolbar", "layer"])("uses MRRL metadata for the %s controls and keeps 
     { id: "MF94", name: "Nouméa", country: "NC", provider: "MRRL", products: ["reflectivity"], latitude: -22.27611, longitude: 166.45278 },
   ] }) : command === "get_radar_site_frame" ? new Promise<unknown>(() => undefined) : original(command, args);
   const call = vi.spyOn(transport, "call");
-  function Imagery() {
-    const { site, product, tilt } = usePanelRadar();
-    useRadarSiteFrame(product, site, true, "2026-10-17T08:00:00Z", tilt);
-    return null;
-  }
   const { view, queryClient } = renderWithBackend(<>{controls === "toolbar" ? <LiveRadarControls /> : <RadarControls />}<Imagery /></>, transport);
   const product = controls === "toolbar" ? "Site Product" : "Product";
   await waitFor(() => { expect(screen.getByRole("combobox", { name: product }).textContent).toContain("Reflectivity"); });
@@ -274,7 +270,9 @@ it.each(["toolbar", "layer"])("uses MRRL metadata for the %s controls and keeps 
   expect(call.mock.calls.some(([command, args]) => command === "get_radar_tilts" && args?.site === "MF94")).toBe(false);
   if (controls === "toolbar") {
     fireEvent.click(screen.getByRole("combobox", { name: "Network" }));
-    expect(screen.getByRole("option", { name: "New Caledonia" }).getAttribute("aria-description")).toBe("New Caledonia · MRRL");
+    const network = screen.getByRole("option", { name: "New Caledonia" });
+    expect(network.getAttribute("aria-description")).toBe("MRRL");
+    expect(network.textContent).toMatch(/^New Caledonia\s*MRRL$/u);
   }
   view.unmount(); queryClient.clear();
 });

@@ -65,6 +65,7 @@ it("names report hazards and significant symbols without listing individual magn
 
 it("collects only enabled layers, deduplicates provider keys, and follows opacity and order changes", async () => {
   useAppStore.getState().setActiveWorkspace("live");
+  useLiveTrackingStore.getState().tick(Date.parse(alerts.validTime));
   const store = useMapStore.getState();
   store.setLayerVisible("warnings", true); store.setLayerVisible("watches", true);
   const transport = createTransport(), original = transport.call.bind(transport);
@@ -76,6 +77,7 @@ it("collects only enabled layers, deduplicates provider keys, and follows opacit
   fireEvent.click(screen.getByRole("button", { name: "Legend" }));
   const legend = within(screen.getByRole("region", { name: "Map legend" }));
   await waitFor(() => { expect(legend.getByText("Tornado Warning")).toBeTruthy(); });
+  expect(calls).toHaveBeenCalledWith("get_weather_alerts", { validTime: alerts.validTime });
   expect(legend.getAllByText("Tornado Warning")).toHaveLength(1);
   expect(legend.getByText("2 active warnings")).toBeTruthy();
   expect(legend.getByText("Tornado Watch")).toBeTruthy();
@@ -165,11 +167,13 @@ it("renders WPC ERO legend keys, empty quiet days, and Auto/Day 1-3 controls wit
   fireEvent.click(within(screen.getByTestId("layer-row-wpc-ero")).getByRole("button", { expanded: false }));
   const editor = within(screen.getByTestId("layer-settings-wpc-ero"));
   expect(within(editor.getByRole("group", { name: "WPC outlook day" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["Auto", "Day 1", "Day 2", "Day 3"]);
-  await waitFor(() => { expect(editor.getByText("Forecast discussion")).toBeTruthy(); });
+  await waitFor(() => { expect(editor.getByText("Forecast Discussion")).toBeTruthy(); });
+  fireEvent.click(editor.getByRole("button", { name: /^Read Full Discussion · \d+ sections?$/, expanded: false }));
+  expect(editor.getByRole("button", { name: "Hide Full Discussion", expanded: true })).toBeTruthy();
   expect(editor.getByText(/Repeated heavy rain bands/)).toBeTruthy();
   fireEvent.click(editor.getByRole("button", { name: "Day 2" }));
   expect(useMapStore.getState().wpcOutlookDay).toBe(2);
   await waitFor(() => { expect(editor.getByTestId("outlook-shown-ero").textContent).toContain("Day 2 ERO"); });
-  expect(editor.getByText("Forecast discussion")).toBeTruthy();
+  expect(editor.getByText("Forecast Discussion")).toBeTruthy();
   view.unmount(); queryClient.clear();
 });

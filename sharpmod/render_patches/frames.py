@@ -165,7 +165,6 @@ class _MatchingFramePainter:
                 self._pixel_center(self._clamp(y2, self._max_y)),
             ))
         except (TypeError, ValueError):
-            # Points rather than four scalars; nothing to clamp.
             return self._qp.drawLine(*args, **kwargs)
 
     def __getattr__(self, name):
@@ -446,29 +445,26 @@ def _install_matching_panel_frames():
     # The combined bottom plot band is a plain QFrame owned by SPCWidget, not a
     # vendored inset class. Its legacy cyan QSS was the most visible colour
     # mismatch in the screenshot, so keep it synchronized on every theme apply.
-    try:
-        import sharppy.viz.SPCWindow as _spc_window
+    import sharppy.viz.SPCWindow as _spc_window
 
-        spc_cls = _spc_window.SPCWidget
-        if not spc_cls.__dict__.get("_sharpmod_matching_frame_config", False):
-            original_update = spc_cls.updateConfig
+    spc_cls = _spc_window.SPCWidget
+    if not spc_cls.__dict__.get("_sharpmod_matching_frame_config", False):
+        original_update = spc_cls.updateConfig
 
-            def updateConfig(self, *args, **kwargs):
-                result = original_update(self, *args, **kwargs)
-                _match_bottom_band_stylesheet(
-                    getattr(self, "text", None),
-                    getattr(self, "fg_color", colors.FG_COLOR),
-                )
-                for frame_cls in tuple(frame_classes):
-                    try:
-                        children = self.findChildren(frame_cls)
-                    except Exception:
-                        continue
-                    for child in children:
-                        _match_panel_stylesheet(child)
-                return result
+        def updateConfig(self, *args, **kwargs):
+            result = original_update(self, *args, **kwargs)
+            _match_bottom_band_stylesheet(
+                getattr(self, "text", None),
+                getattr(self, "fg_color", colors.FG_COLOR),
+            )
+            for frame_cls in tuple(frame_classes):
+                try:
+                    children = self.findChildren(frame_cls)
+                except Exception:
+                    continue
+                for child in children:
+                    _match_panel_stylesheet(child)
+            return result
 
-            spc_cls.updateConfig = updateConfig
-            spc_cls._sharpmod_matching_frame_config = True
-    except Exception:  # noqa: BLE001 - registry reports install failure
-        raise
+        spc_cls.updateConfig = updateConfig
+        spc_cls._sharpmod_matching_frame_config = True

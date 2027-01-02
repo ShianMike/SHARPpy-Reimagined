@@ -17,7 +17,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import math
-import re
 from urllib.parse import quote
 
 from sharpmod.maps.map_overlays import OverlayRaster
@@ -37,11 +36,6 @@ MAX_SOURCE_BYTES = 96 * 1024 * 1024
 MAX_OUTPUT_PIXELS = 4_000_000
 DEFAULT_TIME_TOLERANCE = timedelta(minutes=20)
 
-_SCAN_RE = re.compile(
-    r"_s(?P<year>\d{4})(?P<day>\d{3})(?P<hour>\d{2})"
-    r"(?P<minute>\d{2})(?P<second>\d{2})\d?"
-)
-_CHANNEL_RE = re.compile(r"CMIPC-M\dC(?P<channel>\d{2})_")
 
 
 class SatelliteContextError(RuntimeError):
@@ -304,86 +298,65 @@ def fetch_satellite_overlay(
         )
         selected_time = datetime.fromisoformat(valid_iso.replace("Z", "+00:00"))
         retrieved_at = datetime.fromisoformat(retrieved_iso.replace("Z", "+00:00"))
-        delta_min = (selected_time - requested).total_seconds() / 60.0
-        channel_title = CHANNELS[channel][1]
-        subtitle = (
-            f"{sat_name} {channel_title} · actual "
-            f"{selected_time:%Y-%m-%d %H:%M:%SZ} · "
-            f"{delta_min:+.0f} min from requested · {coverage:.0%} view coverage"
-        )
-        raster = OverlayRaster(
-            key=GOES_OVERLAY_KEY,
-            title="GOES satellite",
-            image_bytes=png,
-            bounds=(lon0, lon1, lat0, lat1),
-            subtitle=subtitle,
-            short_name=channel,
-            valid_time=selected_time,
-            retrieved_at=retrieved_at,
-            update_interval_s=300.0,
-            opacity=0.72,
-            source_url=source_url,
-            attribution=attribution,
-        )
-        return SatelliteOverlay(
-            raster,
+        raster_bounds = (lon0, lon1, lat0, lat1)
+    else:
+        satellite = satellite or choose_satellite(bounds)
+        candidates = list_candidates(
             requested,
-            selected_time,
-            sat_name,
-            channel,
-            coverage,
-            resolution,
+            satellite=satellite,
+            channel=channel,
+            timeout=min(timeout, 20.0),
+            opener=opener,
+            cancel=cancel,
         )
-    satellite = satellite or choose_satellite(bounds)
-    candidates = list_candidates(
-        requested,
-        satellite=satellite,
-        channel=channel,
-        timeout=min(timeout, 20.0),
-        opener=opener,
-        cancel=cancel,
-    )
-    candidate = select_candidate(candidates, requested, tolerance=tolerance)
-    if candidate.size_bytes is not None and candidate.size_bytes > MAX_SOURCE_BYTES:
-        raise SatelliteContextError("GOES source object exceeds the safety limit")
-    payload = _open(
-        candidate.url,
-        timeout=timeout,
-        opener=opener,
-        limit=MAX_SOURCE_BYTES,
-        cancel=cancel,
-    )
-    if _cancelled(cancel):
-        raise SatelliteCancelled("satellite request cancelled")
-    png, coverage, resolution = render_goes_frame(
-        payload, bounds=bounds, channel=channel
-    )
-    delta_min = (candidate.scan_start - requested).total_seconds() / 60.0
+        candidate = select_candidate(candidates, requested, tolerance=tolerance)
+        if candidate.size_bytes is not None and candidate.size_bytes > MAX_SOURCE_BYTES:
+            raise SatelliteContextError("GOES source object exceeds the safety limit")
+        payload = _open(
+            candidate.url,
+            timeout=timeout,
+            opener=opener,
+            limit=MAX_SOURCE_BYTES,
+            cancel=cancel,
+        )
+        if _cancelled(cancel):
+            raise SatelliteCancelled("satellite request cancelled")
+        png, coverage, resolution = render_goes_frame(
+            payload, bounds=bounds, channel=channel
+        )
+        sat_name = candidate.satellite
+        selected_time = candidate.scan_start
+        source_url = candidate.url
+        attribution = ATTRIBUTION
+        raster_bounds = tuple(float(item) for item in bounds)
+        retrieved_at = datetime.now(timezone.utc)
+
+    delta_min = (selected_time - requested).total_seconds() / 60.0
     channel_title = CHANNELS[channel][1]
     subtitle = (
-        f"{candidate.satellite} {channel_title} · actual "
-        f"{candidate.scan_start:%Y-%m-%d %H:%M:%SZ} · "
+        f"{sat_name} {channel_title} · actual "
+        f"{selected_time:%Y-%m-%d %H:%M:%SZ} · "
         f"{delta_min:+.0f} min from requested · {coverage:.0%} view coverage"
     )
     raster = OverlayRaster(
         key=GOES_OVERLAY_KEY,
         title="GOES satellite",
         image_bytes=png,
-        bounds=tuple(float(item) for item in bounds),
+        bounds=raster_bounds,
         subtitle=subtitle,
         short_name=channel,
-        valid_time=candidate.scan_start,
-        retrieved_at=datetime.now(timezone.utc),
+        valid_time=selected_time,
+        retrieved_at=retrieved_at,
         update_interval_s=300.0,
         opacity=0.72,
-        source_url=candidate.url,
-        attribution=ATTRIBUTION,
+        source_url=source_url,
+        attribution=attribution,
     )
     return SatelliteOverlay(
         raster,
         requested,
-        candidate.scan_start,
-        candidate.satellite,
+        selected_time,
+        sat_name,
         channel,
         coverage,
         resolution,

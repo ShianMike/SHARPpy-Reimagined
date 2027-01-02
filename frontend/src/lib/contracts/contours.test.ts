@@ -21,6 +21,8 @@ describe("contour contracts", () => {
 
   it.each([
     { patch: { paths: [[[1, 2], [3, NaN]]] }, error: "paths[0][1][1]: expected a finite number in [-90, 90], got NaN" },
+    { patch: { segments: null }, error: "segments: expected an array, got null" },
+    { patch: { segments: new Array<unknown>(100_001) }, error: "segments: has too many segments" },
     { patch: { segments: [[[1, 2], [181, 4]]] }, error: "segments[0][1][0]: expected a finite number in [-180, 180], got 181" },
     { patch: { labels: [{ value: 540, position: [0] }] }, error: "labels[0].position: expected a [lon, lat] pair" },
     {

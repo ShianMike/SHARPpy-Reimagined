@@ -13,6 +13,7 @@ import { useOpenSounding } from "./soundingQueries";
 import { formatUtc, RELEASE_HOURS, releaseTime } from "./soundingTime";
 import { SourceDate, SourceSelect, StationDetails } from "./SourceFields";
 import panel from "./SourcePanel.module.css";
+import { LoadingStatus } from "../../ui/LoadingStatus";
 import styles from "./Sounding.module.css";
 
 const PROVIDER_LABELS: Readonly<Record<ObservedProvider, string>> = {
@@ -67,7 +68,7 @@ export function ObservedForm(): ReactNode {
       </label>
       <div className={styles.settings}>
         <SourceDate value={inputs.date} onChange={(date) => { edit({ date }); }} />
-        <SourceSelect label="Launch" inlineLabel="Launch" value={inputs.hour} popup="grid" options={RELEASE_HOURS.map((hour) => ({ value: hour, label: `${String(hour).padStart(2, "0")}Z`, group: "UTC" }))} onChange={(hour) => { edit({ hour }); }} />
+        <SourceSelect label="Launch" inlineLabel="Launch" value={inputs.hour} popup="clock" options={RELEASE_HOURS.map((hour) => ({ value: hour, label: `${String(hour).padStart(2, "0")}Z`, group: "UTC" }))} onChange={(hour) => { edit({ hour }); }} />
         <SourceSelect label="Provider" inlineLabel="Provider" value={inputs.provider} options={OBSERVED_PROVIDERS.map((provider) => ({ value: provider, label: PROVIDER_LABELS[provider] }))} onChange={(provider) => { edit({ provider }); }} />
       </div>
       <div className={styles.actions}>
@@ -81,7 +82,7 @@ export function ObservedForm(): ReactNode {
         >
           Open sounding
         </Action>
-        {pendingRequest === null ? null : <span className={styles.busy} role="status">{`Fetching ${pendingRequest.stationId} ${formatUtc(pendingRequest.time)}`}</span>}
+        {pendingRequest === null ? null : <LoadingStatus>{`Fetching ${pendingRequest.stationId} ${formatUtc(pendingRequest.time)}`}</LoadingStatus>}
       </div>
       {open.isError ? (
         <SoundingErrorNotice

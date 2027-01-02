@@ -7,6 +7,7 @@
 import type { FieldFrame, RadarFrame, RadarSiteFrame, SatelliteFrame } from "../../types/map";
 import {
   ContractError,
+  parseByteArray,
   at,
   expectExactKeys,
   expectFiniteNumber,
@@ -53,8 +54,8 @@ function bytesOf(value: unknown, path: string): Uint8Array<ArrayBuffer> {
       ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
       : new Uint8Array(value);
   }
-  if (Array.isArray(value) && value.every((b) => typeof b === "number")) {
-    return Uint8Array.from(value);
+  if (Array.isArray(value)) {
+    return parseByteArray(value, path);
   }
   throw new ContractError(path, "expected an SHRF frame");
 }
@@ -68,13 +69,14 @@ export function parseShrf(value: unknown, path = ""): ShrfFrame {
   if (view.getUint16(4, true) !== 1) {
     throw new ContractError(path, "expected SHRF version 1");
   }
+  if (view.getUint16(6, true) !== 0) throw new ContractError(path, "expected zero SHRF reserved bits");
   const length = view.getUint32(8, true);
   if (FIXED + length > bytes.length) {
     throw new ContractError(path, "the SHRF header runs past the frame");
   }
   let header: unknown;
   try {
-    header = JSON.parse(new TextDecoder().decode(bytes.subarray(FIXED, FIXED + length)));
+    header = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(FIXED, FIXED + length)));
   } catch {
     throw new ContractError(at(path, "header"), "expected JSON");
   }
@@ -171,7 +173,20 @@ function radarLegend(value: unknown, path: string): string | null {
   return `data:image/png;base64,${text}`;
 }
 
-/** get_radar_frame: the header and the PNG as a Blob. */
+function radarImage(h: JsonObject, hp: string, body: Uint8Array<ArrayBuffer>) {
+  return {
+    label: expectString(h.label, at(hp, "label"), { minLength: 1, maxLength: 120 }),
+    units: expectString(h.units, at(hp, "units"), { maxLength: 40 }),
+    bounds: orderedBounds(h.bounds, at(hp, "bounds")),
+    retrievedAt: expectNullable(h.retrievedAt, at(hp, "retrievedAt"), expectTimestamp),
+    validTime: expectNullable(h.validTime, at(hp, "validTime"), expectTimestamp),
+    updateIntervalS: expectFiniteNumber(h.updateIntervalS, at(hp, "updateIntervalS"), { min: 0 }),
+    attribution: expectString(h.attribution, at(hp, "attribution"), { maxLength: 300 }),
+    sourceUrl: expectString(h.sourceUrl, at(hp, "sourceUrl"), { maxLength: 2000 }),
+    png: new Blob([body], { type: "image/png" }),
+  };
+}
+
 export function parseRadarFrame(value: unknown, path = ""): RadarFrame {
   const { header: h, body } = parseShrf(value, path);
   const hp = at(path, "header");
@@ -183,15 +198,7 @@ export function parseRadarFrame(value: unknown, path = ""): RadarFrame {
   return {
     product: expectString(h.product, at(hp, "product"), { minLength: 1, maxLength: 40 }),
     legendPng: radarLegend(h.legendPngBase64, at(hp, "legendPngBase64")),
-    label: expectString(h.label, at(hp, "label"), { minLength: 1, maxLength: 120 }),
-    units: expectString(h.units, at(hp, "units"), { maxLength: 40 }),
-    bounds: orderedBounds(h.bounds, at(hp, "bounds")),
-    retrievedAt: expectNullable(h.retrievedAt, at(hp, "retrievedAt"), expectTimestamp),
-    validTime: expectNullable(h.validTime, at(hp, "validTime"), expectTimestamp),
-    updateIntervalS: expectFiniteNumber(h.updateIntervalS, at(hp, "updateIntervalS"), { min: 0 }),
-    attribution: expectString(h.attribution, at(hp, "attribution"), { maxLength: 300 }),
-    sourceUrl: expectString(h.sourceUrl, at(hp, "sourceUrl"), { maxLength: 2000 }),
-    png: new Blob([body], { type: "image/png" }),
+    ...radarImage(h, hp, body),
   };
 }
 
@@ -210,15 +217,7 @@ export function parseRadarSiteFrame(value: unknown, path = ""): RadarSiteFrame {
     elevationAngle: h.elevationAngle === undefined || h.elevationAngle === null ? null : expectFiniteNumber(h.elevationAngle, at(hp, "elevationAngle"), { min: -1, max: 90 }),
     legendPng: radarLegend(h.legendPngBase64, at(hp, "legendPngBase64")),
     palette: h.palette === undefined ? null : expectNullable(h.palette, at(hp, "palette"), parsePalette),
-    label: expectString(h.label, at(hp, "label"), { minLength: 1, maxLength: 120 }),
-    units: expectString(h.units, at(hp, "units"), { maxLength: 40 }),
-    bounds: orderedBounds(h.bounds, at(hp, "bounds")),
-    retrievedAt: expectNullable(h.retrievedAt, at(hp, "retrievedAt"), expectTimestamp),
-    validTime: expectNullable(h.validTime, at(hp, "validTime"), expectTimestamp),
-    updateIntervalS: expectFiniteNumber(h.updateIntervalS, at(hp, "updateIntervalS"), { min: 0 }),
-    attribution: expectString(h.attribution, at(hp, "attribution"), { maxLength: 300 }),
-    sourceUrl: expectString(h.sourceUrl, at(hp, "sourceUrl"), { maxLength: 2000 }),
-    png: new Blob([body], { type: "image/png" }),
+    ...radarImage(h, hp, body),
   };
 }
 

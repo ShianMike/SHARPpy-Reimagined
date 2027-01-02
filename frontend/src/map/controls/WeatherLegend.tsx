@@ -6,6 +6,7 @@ import { useWeatherTime } from "../../features/tracking/useWeatherTime";
 import { formatUtc } from "../../features/sounding/soundingTime";
 import { panelLayers, panelWeather, panelReports, useMapStore } from "../../stores/mapStore";
 import type { StationAvailability } from "../../types/contracts";
+import { bandDescription, satelliteSelection } from "../../types/satellite";
 import { OUTLOOK_KEYS, type OutlookKey } from "../../types/map";
 import { LAYER_REGISTRY } from "../layers/descriptors";
 import type { OrderableLayerId } from "../layers/registry";
@@ -55,7 +56,7 @@ function AlertKey({ kind }: { kind: "warning" | "watch" }) {
   const label = alerts.length === 1 ? kind : plural;
   return <>
     {query.isError ? <OverlayErrorNotice error={query.error} operation="get_weather_alerts" onRetry={() => { void query.refetch(); }} busy={query.isFetching} testId="legend-alert-error" /> : null}
-    {query.data === undefined && !query.isError ? <p>Loading NWS alerts…</p> : null}
+    {query.data === undefined && !query.isError ? <p data-feedback="loading">Loading NWS alerts…</p> : null}
     {query.data === undefined ? null : <>
       <ColourKeys entries={alerts.map((alert) => ({ label: alert.event, fill: null, stroke: alert.colour }))} />
       <p>{query.isPrevious ? `${String(alerts.length)} ${label} shown · checked ${formatUtc(query.data.fetchedAt)}`
@@ -69,7 +70,7 @@ function OutlookKey({ product }: { product: OutlookKey }) {
   const query = useSpcOutlooks(OUTLOOK_KEYS.map((key) => key === product), time)[OUTLOOK_KEYS.indexOf(product)];
   const outlook = query?.data?.outlook;
   return time === null ? <p>Choose a forecast time to view SPC outlooks.</p> : query?.isError === true ? <SoundingErrorNotice error={query.error} operation="get_spc_outlook" onRetry={() => { void query.refetch(); }} busy={query.isFetching} testId="legend-outlook-error" />
-    : query?.data === undefined ? <p>Loading SPC outlook…</p> : outlook?.covers !== true ? <p>No SPC outlook covers this time.</p> : <>
+    : query?.data === undefined ? <p data-feedback="loading">Loading SPC outlook…</p> : outlook?.covers !== true ? <p>No SPC outlook covers this time.</p> : <>
       <ColourKeys entries={outlook.areas.map(({ label, fill, stroke, hatch }) => ({ label, fill, stroke, hatch }))} />
       <p>{outlook.subtitle}</p>
     </>;
@@ -85,7 +86,7 @@ function WpcOutlookKey({ kind }: { kind: "ero" | "winter" }) {
   const emptyText = kind === "winter" ? "No winter weather impact areas outlined." : "No areas outlined (< 5% risk).";
   return dayMode === "auto" && time === null ? <p>Choose a forecast time to view {label}.</p>
     : query.isError ? <SoundingErrorNotice error={query.error} operation="get_wpc_outlook" onRetry={() => { void query.refetch(); }} busy={query.isFetching} testId={kind === "winter" ? "legend-wpc-winter-error" : "legend-wpc-error"} />
-    : query.data === undefined ? <p>Loading WPC outlook…</p>
+    : query.data === undefined ? <p data-feedback="loading">Loading WPC outlook…</p>
     : outlook == null || (dayMode === "auto" && !outlook.covers) ? <p>No WPC outlook covers this time.</p> : <>
       {outlook.areas.length === 0 ? <p>{emptyText}</p> : <ColourKeys entries={outlook.areas.map(({ label: areaLabel, fill, stroke, hatch }) => ({ label: areaLabel, fill, stroke, hatch }))} />}
       <p>{outlook.subtitle}</p>
@@ -99,7 +100,7 @@ function ReportKey({ panel }: { panel: number }) {
   const query = useStormReports(time, windowS, filter, true);
   const symbols = [...new Map(query.data?.reports.map((report) => [JSON.stringify([report.category, report.symbol, report.fill, report.stroke]), report])).values()];
   return time === null ? <p>Choose a forecast time to view reports.</p> : query.isError ? <SoundingErrorNotice error={query.error} operation="get_storm_reports" onRetry={() => { void query.refetch(); }} busy={query.isFetching} testId="legend-reports-error" />
-    : query.data === undefined ? <p>Loading report symbols…</p> : <>
+    : query.data === undefined ? <p data-feedback="loading">Loading report symbols…</p> : <>
       <ul className={styles.keys}>{symbols.map((report) => {
         const type = REPORT_TYPES.find((item) => report.category === "significant" ? item.symbol === report.symbol : item.category === report.category);
         const label = type === undefined ? report.label : report.significant ? `Significant ${type.label.toLowerCase()}` : type.label;
@@ -117,10 +118,10 @@ function SatelliteKey({ panel }: { panel: number }) {
   const channel = useMapStore((state) => panelWeather(state, panel).satelliteChannel);
   const query = useSatelliteFrame(channel, time, true);
   return time === null ? <p>Choose a time to view GOES imagery.</p> : query.isError ? <SoundingErrorNotice error={query.error} operation="get_satellite_frame" onRetry={() => { void query.refetch(); }} busy={query.isFetching} testId="legend-satellite-error" />
-    : query.data === undefined ? <p>Loading GOES imagery…</p> : <>
+    : query.data === undefined ? <p data-feedback="loading">Loading GOES imagery…</p> : <>
       <strong>{query.data.label}</strong>
-      <p>{channel === "infrared" ? "Colors show cloud-top temperature." : "Brightness shows reflected sunlight."} Uncovered areas are transparent.</p>
-      <p>Scan {formatUtc(query.data.validTime)} UTC</p>
+      <p>{bandDescription(satelliteSelection(channel).band)} Uncovered areas are transparent.</p>
+      <p>Scan {formatUtc(query.data.validTime)}</p>
     </>;
 }
 
@@ -144,7 +145,7 @@ function WeatherKey({ id, panel }: { id: OrderableLayerId; panel: number }): Rea
 export function WeatherLegend({ active, panel, availabilities }: { active: readonly OrderableLayerId[]; panel: number; availabilities: ReadonlySet<StationAvailability> }) {
   const layers = useMapStore((state) => panelLayers(state, panel));
   return <section aria-label="Map legend" className={styles.weather}>
-    <h3>Enabled layers <span>{active.length}{active.length > 1 ? " · top first" : ""}</span></h3>
+    <h3>Enabled Layers <span>{active.length}{active.length > 1 ? " · top first" : ""}</span></h3>
     {active.length === 0 ? <p>No weather layers enabled. Add one in Weather to see its key.</p> : <ol className={styles.stack}>
       {active.map((id, index) => <li key={id} className={styles.layer} data-testid={`legend-${id}`}>
         <h4><span>{index + 1}</span>{LAYER_REGISTRY.find((layer) => layer.id === id)?.label}

@@ -275,8 +275,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn published_profile_layers_match_the_reference_sampling_and_weights() {
+    fn reference_profile() -> (serde_json::Value, WindProfile) {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("wind_layers_reference.json")).unwrap();
         let column = |name: &str| {
@@ -289,6 +288,12 @@ mod tests {
         };
         let columns = ["hght", "logp", "u", "v"].map(column);
         let profile = WindProfile::new(columns, true).unwrap();
+        (fixture, profile)
+    }
+
+    #[test]
+    fn published_profile_layers_match_the_reference_sampling_and_weights() {
+        let (fixture, profile) = reference_profile();
         for row in fixture["layers"].as_array().unwrap() {
             let bounds = row["bounds"].as_array().unwrap();
             let actual = profile
@@ -331,17 +336,7 @@ mod tests {
 
     #[test]
     fn batched_layers_match_single_layer_calls_bit_for_bit() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("wind_layers_reference.json")).unwrap();
-        let column = |name: &str| {
-            fixture[name]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_f64().unwrap_or(f64::NAN))
-                .collect::<Vec<_>>()
-        };
-        let profile = WindProfile::new(["hght", "logp", "u", "v"].map(column), true).unwrap();
+        let (fixture, profile) = reference_profile();
         let mut bounds: Vec<(Option<f64>, Option<f64>)> = fixture["layers"]
             .as_array()
             .unwrap()

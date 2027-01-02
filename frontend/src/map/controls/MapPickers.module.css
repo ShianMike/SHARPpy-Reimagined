@@ -1,0 +1,29 @@
+@media (max-width: 700px), (max-width: 960px) and (max-height: 500px) {
+  /* The desktop dock reserves room for the timeline. Center both fixed pickers in the safe viewport on phones. */
+  .dock[data-popover][data-side="right"] {
+    --popover-left: calc(var(--popup-left) + (var(--popup-width) - var(--popover-measured-w)) / 2);
+    --popover-top: calc(var(--popup-top) + (var(--popup-height) - var(--popover-measured-h)) / 2);
+    max-height: var(--popup-height);
+    transform-origin: center;
+  }
+  .layout[data-popover] {
+    width: min(22rem, var(--popup-width));
+    padding: var(--space-2) var(--chrome-inset);
+  }
+  .layout .choices { width: 100%; }
+  .layout .choices button {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: var(--space-1);
+    padding: var(--space-2) var(--space-1);
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+  .layout .choices svg { width: var(--icon-size-md); height: var(--icon-size-md); }
+  .layout .compare button {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    min-height: var(--phone-touch);
+    padding: var(--space-1) var(--space-2);
+    overflow-wrap: anywhere;
+  }
+}

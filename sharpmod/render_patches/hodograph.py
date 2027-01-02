@@ -34,388 +34,378 @@ def install_hodo_label_fit(
 
     Idempotent + fully guarded.
     """
+    import sharppy.viz.hodo as _hodo_mod
+    import sharppy.sharptab as _tab
+    import numpy as _np
+    import sharpmod_rs
+
+    _bg = _hodo_mod.backgroundHodo
+    _plot = _hodo_mod.plotHodo
+    if getattr(_plot, "_sharpmod_label_fit", False):
+        return
+    _QtGui = _hodo_mod.QtGui
+    _QtCore = _hodo_mod.QtCore
     try:
-        import sharppy.viz.hodo as _hodo_mod
-        import sharppy.sharptab as _tab
-        import numpy as _np
-        import sharpmod_rs
+        from qtpy.QtCore import QPointF as _QPointF
+    except Exception:
+        _QPointF = _QtCore.QPointF
 
-        _bg = _hodo_mod.backgroundHodo
-        _plot = _hodo_mod.plotHodo
-        if getattr(_plot, "_sharpmod_label_fit", False):
-            return
-        _QtGui = _hodo_mod.QtGui
-        _QtCore = _hodo_mod.QtCore
+    label_cap = int(HODO_LABEL_MAX_PT)
+    readout_cap = int(HODO_READOUT_MAX_PT)
+
+    # Keep the full ring range whenever the upstream widget rebuilds its background.
+    _orig_background = _bg.plotBackground
+
+    def plotBackground(self):
+        sharpmod_rs.configure_hodograph_rings(self)
+        return _orig_background(self)
+
+    _bg.plotBackground = plotBackground
+    native_axes = getattr(sharpmod_rs, "draw_hodograph_axes", None)
+    speed_label_pen = getattr(sharpmod_rs, "hodograph_speed_label_pen", None)
+    if native_axes is not None:
+        def draw_axes(self, qp):
+            return native_axes(self, qp)
+
+        _bg.draw_axes = draw_axes
+
+    # --- 1. Cap fonts after initUI (called at construction AND on resize) ---
+    _orig_initUI = _bg.initUI
+
+    def initUI(self):
+        _orig_initUI(self)
         try:
-            from qtpy.QtCore import QPointF as _QPointF
-            from qtpy.QtCore import QPoint as _QPoint
+            if label_cap > 0:
+                pt = self.label_font.pointSize()
+                if pt < 0:
+                    pt = self.label_font.pixelSize()
+                if pt > label_cap:
+                    self.label_font = _QtGui.QFont(
+                        self.label_font.family(), label_cap
+                    )
+                    self.label_font.setBold(True)
+                    self.label_metrics = _QtGui.QFontMetrics(self.label_font)
+                    self.label_height = self.label_metrics.xHeight() + 5
+            if readout_cap > 0:
+                pt = self.readout_font.pointSize()
+                if pt < 0:
+                    pt = self.readout_font.pixelSize()
+                if pt > readout_cap:
+                    self.readout_font = _QtGui.QFont(
+                        self.readout_font.family(), readout_cap
+                    )
+                    self.readout_font.setBold(True)
         except Exception:
-            _QPointF = _QtCore.QPointF
-            _QPoint = _QtCore.QPoint
+            pass
 
-        label_cap = int(HODO_LABEL_MAX_PT)
-        readout_cap = int(HODO_READOUT_MAX_PT)
+    _bg.initUI = initUI
 
-        # Keep the full ring range whenever the upstream widget rebuilds its background.
-        _orig_background = _bg.plotBackground
+    # Reset annotation occupancy once per data pass.  The dynamic label
+    # placers below append their final text/marker rectangles so later
+    # annotations can choose a free side instead of painting on top.
+    _orig_plot_data = _plot.plotData
 
-        def plotBackground(self):
-            sharpmod_rs.configure_hodograph_rings(self)
-            return _orig_background(self)
+    def plotData(self):
+        self._sharpmod_hodo_annotation_rects = []
+        return _orig_plot_data(self)
 
-        _bg.plotBackground = plotBackground
-        native_axes = getattr(sharpmod_rs, "draw_hodograph_axes", None)
-        speed_label_pen = getattr(sharpmod_rs, "hodograph_speed_label_pen", None)
-        if native_axes is not None:
-            def draw_axes(self, qp):
-                return native_axes(self, qp)
+    _plot.plotData = plotData
 
-            _bg.draw_axes = draw_axes
+    # --- 2. Override ring labels to use font-metrics-sized rects ---
+    _orig_ring = _bg.draw_ring
 
-        # --- 1. Cap fonts after initUI (called at construction AND on resize) ---
-        _orig_initUI = _bg.initUI
+    def draw_ring(self, spd, qp):
+        try:
+            color = self.isotach_color
+            _uu, vv = _tab.utils.vec2comp(0, spd)
+            radius = abs(float(vv) * float(self.scale))
+            center = _QtCore.QPointF(self.centerx, self.centery)
 
-        def initUI(self):
-            _orig_initUI(self)
-            try:
-                if label_cap > 0:
-                    pt = self.label_font.pointSize()
-                    if pt < 0:
-                        pt = self.label_font.pixelSize()
-                    if pt > label_cap:
-                        self.label_font = _QtGui.QFont(
-                            self.label_font.family(), label_cap
-                        )
-                        self.label_font.setBold(True)
-                        self.label_metrics = _QtGui.QFontMetrics(self.label_font)
-                        self.label_height = self.label_metrics.xHeight() + 5
-                if readout_cap > 0:
-                    pt = self.readout_font.pointSize()
-                    if pt < 0:
-                        pt = self.readout_font.pixelSize()
-                    if pt > readout_cap:
-                        self.readout_font = _QtGui.QFont(
-                            self.readout_font.family(), readout_cap
-                        )
-                        self.readout_font.setBold(True)
-            except Exception:
-                pass
+            pen = _QtGui.QPen(_QtGui.QColor(color), 1)
+            pen.setStyle(_QtCore.Qt.DashLine)
+            qp.setPen(pen)
+            qp.drawEllipse(center, radius, radius)
 
-        _bg.initUI = initUI
+            label_pen = (speed_label_pen(self, spd) if speed_label_pen is not None
+                         else _QtGui.QPen(self.fg_color))
+            if label_pen is None:
+                return
+            text = _tab.utils.INT2STR(spd)
+            avail_w = max(1, int(float(self.brx) - float(self.tlx) - 4))
+            avail_h = max(1, int(float(self.bry) - float(self.tly) - 4))
+            font = _fit_font_to_rect(
+                _QtGui,
+                self.label_font,
+                text,
+                avail_w,
+                18,
+                max_pt=label_cap,
+                min_pt=5,
+            )
+            qp.setFont(font)
+            fm = _QtGui.QFontMetrics(font)
+            width = min(avail_w, max(15, fm.horizontalAdvance(text) + 6))
+            height = min(avail_h, max(15, fm.height() + 2))
 
-        # Reset annotation occupancy once per data pass.  The dynamic label
-        # placers below append their final text/marker rectangles so later
-        # annotations can choose a free side instead of painting on top.
-        _orig_plot_data = _plot.plotData
+            offset = 5
+            pad = 2.0
+            left_limit = float(getattr(self, "tlx", 0)) + pad
+            right_limit = float(getattr(self, "brx", self.wid)) - pad
+            top_limit = float(getattr(self, "tly", 0)) + pad
+            bottom_limit = float(getattr(self, "bry", self.hgt)) - pad
 
-        def plotData(self):
-            self._sharpmod_hodo_annotation_rects = []
-            return _orig_plot_data(self)
-
-        _plot.plotData = plotData
-
-        # --- 2. Override ring labels to use font-metrics-sized rects ---
-        _orig_ring = _bg.draw_ring
-
-        def draw_ring(self, spd, qp):
-            try:
-                color = self.isotach_color
-                _uu, vv = _tab.utils.vec2comp(0, spd)
-                radius = abs(float(vv) * float(self.scale))
-                center = _QtCore.QPointF(self.centerx, self.centery)
-
-                pen = _QtGui.QPen(_QtGui.QColor(color), 1)
-                pen.setStyle(_QtCore.Qt.DashLine)
-                qp.setPen(pen)
-                qp.drawEllipse(center, radius, radius)
-
-                label_pen = (speed_label_pen(self, spd) if speed_label_pen is not None
-                             else _QtGui.QPen(self.fg_color))
-                if label_pen is None:
-                    return
-                text = _tab.utils.INT2STR(spd)
-                avail_w = max(1, int(float(self.brx) - float(self.tlx) - 4))
-                avail_h = max(1, int(float(self.bry) - float(self.tly) - 4))
-                font = _fit_font_to_rect(
-                    _QtGui,
-                    self.label_font,
-                    text,
-                    avail_w,
-                    18,
-                    max_pt=label_cap,
-                    min_pt=5,
+            # Emit each of the four axis labels ONLY when its natural
+            # position lies fully inside the frame. Clamping an out-of-range
+            # label back onto the frame edge (the previous behavior) piled
+            # every too-large ring's number onto the same spot, so the
+            # numbers merged -- worst on the shorter vertical axis after the
+            # zoom-out. Skipping them instead keeps the labels clean.
+            rects = []
+            top_y = self.centery - radius - offset
+            if top_y >= top_limit:  # above origin
+                rects.append(
+                    _QtCore.QRectF(self.centerx + offset, top_y, width, height)
                 )
-                qp.setFont(font)
-                fm = _QtGui.QFontMetrics(font)
-                width = min(avail_w, max(15, fm.horizontalAdvance(text) + 6))
-                height = min(avail_h, max(15, fm.height() + 2))
+            bot_y = self.centery + radius - offset
+            if bot_y + height <= bottom_limit:  # below origin
+                rects.append(
+                    _QtCore.QRectF(self.centerx + offset, bot_y, width, height)
+                )
+            right_x = self.centerx + radius - offset
+            if right_x + width <= right_limit:  # right of origin
+                rects.append(
+                    _QtCore.QRectF(right_x, self.centery + offset, width, height)
+                )
+            left_x = self.centerx - radius - offset
+            if left_x >= left_limit:  # left of origin
+                rects.append(
+                    _QtCore.QRectF(left_x, self.centery + offset, width, height)
+                )
 
-                offset = 5
-                pad = 2.0
-                left_limit = float(getattr(self, "tlx", 0)) + pad
-                right_limit = float(getattr(self, "brx", self.wid)) - pad
-                top_limit = float(getattr(self, "tly", 0)) + pad
-                bottom_limit = float(getattr(self, "bry", self.hgt)) - pad
+            qp.setPen(label_pen)
+            for rect in rects:
+                qp.drawText(rect, _QtCore.Qt.AlignCenter, text)
+        except Exception:
+            _orig_ring(self, spd, qp)
 
-                # Emit each of the four axis labels ONLY when its natural
-                # position lies fully inside the frame. Clamping an out-of-range
-                # label back onto the frame edge (the previous behavior) piled
-                # every too-large ring's number onto the same spot, so the
-                # numbers merged -- worst on the shorter vertical axis after the
-                # zoom-out. Skipping them instead keeps the labels clean.
-                rects = []
-                top_y = self.centery - radius - offset
-                if top_y >= top_limit:  # above origin
-                    rects.append(
-                        _QtCore.QRectF(self.centerx + offset, top_y, width, height)
-                    )
-                bot_y = self.centery + radius - offset
-                if bot_y + height <= bottom_limit:  # below origin
-                    rects.append(
-                        _QtCore.QRectF(self.centerx + offset, bot_y, width, height)
-                    )
-                right_x = self.centerx + radius - offset
-                if right_x + width <= right_limit:  # right of origin
-                    rects.append(
-                        _QtCore.QRectF(right_x, self.centery + offset, width, height)
-                    )
-                left_x = self.centerx - radius - offset
-                if left_x >= left_limit:  # left of origin
-                    rects.append(
-                        _QtCore.QRectF(left_x, self.centery + offset, width, height)
-                    )
+    _bg.draw_ring = draw_ring
 
-                qp.setPen(label_pen)
-                for rect in rects:
-                    qp.drawText(rect, _QtCore.Qt.AlignCenter, text)
-            except Exception:
-                _orig_ring(self, spd, qp)
+    # --- 3. Apply the selected movers through the native painter ---
+    def drawSMV(self, qp):
+        return sharpmod_rs.draw_hodograph_movers(self, qp)
 
-        _bg.draw_ring = draw_ring
+    _plot.drawSMV = drawSMV
 
-        # --- 3. Apply the selected movers through the native painter ---
-        def drawSMV(self, qp):
-            return sharpmod_rs.draw_hodograph_movers(self, qp)
+    # --- 4. Override paintEvent readout to use font-metrics-sized rect ---
+    _orig_paint = _plot.paintEvent
 
-        _plot.drawSMV = drawSMV
+    def paintEvent(self, e):
+        # The vendored paintEvent draws the cursor readout with a fixed
+        # 55x16 rect. We override it to use font metrics for sizing and
+        # the capped readout_font.
+        try:
 
-        # --- 4. Override paintEvent readout to use font-metrics-sized rect ---
-        _orig_paint = _plot.paintEvent
-
-        def paintEvent(self, e):
-            # The vendored paintEvent draws the cursor readout with a fixed
-            # 55x16 rect. We override it to use font metrics for sizing and
-            # the capped readout_font.
-            try:
+            if self.prof:
+                vis = getattr(self, "readout_visible", False)
+                rh = getattr(self, "readout_hght", -999.0)
+                draw_readout = vis and rh >= 0 and rh <= 12000.0
+            else:
                 draw_readout = False
-                u_interp = 0
-                xx, yy = 0, 0
-                readout = ""
 
-                if self.prof:
-                    vis = getattr(self, "readout_visible", False)
-                    rh = getattr(self, "readout_hght", -999.0)
-                    draw_readout = vis and rh >= 0 and rh <= 12000.0
+            if draw_readout:
+                hght_agl = _tab.interp.to_agl(self.prof, self.hght)
+                u_interp = _tab.interp.generic_interp_hght(
+                    self.readout_hght, hght_agl, self.u
+                )
+                v_interp = _tab.interp.generic_interp_hght(
+                    self.readout_hght, hght_agl, self.v
+                )
+                if _tab.utils.QC(u_interp):
+                    wd_interp, ws_interp = _tab.utils.comp2vec(u_interp, v_interp)
+                    if self.wind_units == "m/s":
+                        ws_interp = _tab.utils.KTS2MS(ws_interp)
+                        units = "m/s"
+                    else:
+                        units = "kts"
+                    xx, yy = self.uv_to_pix(u_interp, v_interp)
+                    readout = "%03d/%02d %s" % (wd_interp, ws_interp, units)
                 else:
                     draw_readout = False
 
-                if draw_readout:
-                    hght_agl = _tab.interp.to_agl(self.prof, self.hght)
-                    u_interp = _tab.interp.generic_interp_hght(
-                        self.readout_hght, hght_agl, self.u
+            # Blit the background pixmap (same as vendored)
+            _bg.paintEvent(self, e)
+            qp = _QtGui.QPainter()
+            qp.begin(self)
+            qp.drawPixmap(0, 0, self.plotBitMap)
+
+            # Scale-aware overlays are painted with this live widget
+            # painter so HD/UHD capture rasterizes their small text at
+            # the final target density. Keep them below the transient
+            # cursor readout, which must remain the topmost annotation.
+            for overlay in tuple(
+                getattr(type(self), "_sharpmod_live_overlays", ())
+            ):
+                try:
+                    overlay(self, qp)
+                except Exception:
+                    _LOGGER.exception(
+                        "hodo_live_overlay.draw_failed",
+                        extra={
+                            "overlay": getattr(overlay, "__name__", repr(overlay))
+                        },
                     )
-                    v_interp = _tab.interp.generic_interp_hght(
-                        self.readout_hght, hght_agl, self.v
-                    )
-                    if _tab.utils.QC(u_interp):
-                        wd_interp, ws_interp = _tab.utils.comp2vec(u_interp, v_interp)
-                        if self.wind_units == "m/s":
-                            ws_interp = _tab.utils.KTS2MS(ws_interp)
-                            units = "m/s"
-                        else:
-                            units = "kts"
-                        xx, yy = self.uv_to_pix(u_interp, v_interp)
-                        readout = "%03d/%02d %s" % (wd_interp, ws_interp, units)
-                    else:
-                        readout = "--/-- %s" % self.wind_units
-                        draw_readout = False
 
-                # Blit the background pixmap (same as vendored)
-                _bg.paintEvent(self, e)
-                qp = _QtGui.QPainter()
-                qp.begin(self)
-                qp.drawPixmap(0, 0, self.plotBitMap)
+            if draw_readout and _tab.utils.QC(u_interp):
+                # Use a fixed small font for the readout, bypassing
+                # self.readout_font which may be rebuilt by other code.
+                _readout_f = _QtGui.QFont("Helvetica", readout_cap)
+                _readout_f.setBold(True)
+                qp.setFont(_readout_f)
+                fm = _QtGui.QFontMetrics(_readout_f)
+                pad = 3
+                tw = fm.horizontalAdvance(readout) + pad * 2
+                th = fm.height() + pad
+                text_rect = _fit_rect_to_hodo(
+                    self, _QtCore, _QtCore.QRectF(xx + 2, yy + 5, tw, th)
+                )
+                qp.setPen(_QtGui.QPen(self.fg_color, 1))
+                qp.drawEllipse(_QPointF(xx, yy), 4, 4)
+                qp.drawText(text_rect, _QtCore.Qt.AlignCenter, readout)
 
-                # Scale-aware overlays are painted with this live widget
-                # painter so HD/UHD capture rasterizes their small text at
-                # the final target density. Keep them below the transient
-                # cursor readout, which must remain the topmost annotation.
-                for overlay in tuple(
-                    getattr(type(self), "_sharpmod_live_overlays", ())
-                ):
-                    try:
-                        overlay(self, qp)
-                    except Exception:
-                        _LOGGER.exception(
-                            "hodo_live_overlay.draw_failed",
-                            extra={
-                                "overlay": getattr(overlay, "__name__", repr(overlay))
-                            },
-                        )
+            qp.end()
+        except Exception:
+            _orig_paint(self, e)
 
-                if draw_readout and _tab.utils.QC(u_interp):
-                    # Use a fixed small font for the readout, bypassing
-                    # self.readout_font which may be rebuilt by other code.
-                    _readout_f = _QtGui.QFont("Helvetica", readout_cap)
-                    _readout_f.setBold(True)
-                    qp.setFont(_readout_f)
-                    fm = _QtGui.QFontMetrics(_readout_f)
-                    pad = 3
-                    tw = fm.horizontalAdvance(readout) + pad * 2
-                    th = fm.height() + pad
-                    text_rect = _fit_rect_to_hodo(
-                        self, _QtCore, _QtCore.QRectF(xx + 2, yy + 5, tw, th)
-                    )
-                    qp.setPen(_QtGui.QPen(self.fg_color, 1))
-                    qp.drawEllipse(_QPointF(xx, yy), 4, 4)
-                    qp.drawText(text_rect, _QtCore.Qt.AlignCenter, readout)
+    _plot.paintEvent = paintEvent
+    _plot._sharpmod_live_overlay_host = True
 
-                qp.end()
-            except Exception:
-                _orig_paint(self, e)
+    # --- 5. Override drawCorfidi to use font-metrics-sized rects ---
+    _orig_corfidi = _plot.drawCorfidi
 
-        _plot.paintEvent = paintEvent
-        _plot._sharpmod_live_overlay_host = True
+    def drawCorfidi(self, qp):
+        if not sharpmod_rs.show_hodograph_extras(self):
+            return
+        try:
+            penwidth = 1
+            corfidi_color = _semantic_qcolor(self, "corfidi")
+            pen = _QtGui.QPen(corfidi_color, penwidth)
+            pen.setStyle(_QtCore.Qt.SolidLine)
+            qp.setPen(pen)
 
-        # --- 5. Override drawCorfidi to use font-metrics-sized rects ---
-        _orig_corfidi = _plot.drawCorfidi
-
-        def drawCorfidi(self, qp):
-            if not sharpmod_rs.show_hodograph_extras(self):
+            if (
+                not _np.isfinite(self.corfidi_up_u)
+                or not _np.isfinite(self.corfidi_up_v)
+                or not _np.isfinite(self.corfidi_dn_u)
+                or not _np.isfinite(self.corfidi_dn_v)
+            ):
                 return
-            try:
-                penwidth = 1
-                corfidi_color = _semantic_qcolor(self, "corfidi")
-                pen = _QtGui.QPen(corfidi_color, penwidth)
-                pen.setStyle(_QtCore.Qt.SolidLine)
-                qp.setPen(pen)
 
-                if (
-                    not _np.isfinite(self.corfidi_up_u)
-                    or not _np.isfinite(self.corfidi_up_v)
-                    or not _np.isfinite(self.corfidi_dn_u)
-                    or not _np.isfinite(self.corfidi_dn_v)
-                ):
-                    return
+            up_u, up_v = self.uv_to_pix(self.corfidi_up_u, self.corfidi_up_v)
+            dn_u, dn_v = self.uv_to_pix(self.corfidi_dn_u, self.corfidi_dn_v)
+            center_up = _QPointF(up_u, up_v)
+            center_dn = _QPointF(dn_u, dn_v)
+            qp.drawEllipse(center_up, 3, 3)
+            qp.drawEllipse(center_dn, 3, 3)
 
-                up_u, up_v = self.uv_to_pix(self.corfidi_up_u, self.corfidi_up_v)
-                dn_u, dn_v = self.uv_to_pix(self.corfidi_dn_u, self.corfidi_dn_v)
-                center_up = _QPointF(up_u, up_v)
-                center_dn = _QPointF(dn_u, dn_v)
-                qp.drawEllipse(center_up, 3, 3)
-                qp.drawEllipse(center_dn, 3, 3)
+            # Labels sized to font metrics
+            qp.setFont(self.label_font)
+            fm = _QtGui.QFontMetrics(self.label_font)
 
-                # Labels sized to font metrics
-                qp.setFont(self.label_font)
-                fm = _QtGui.QFontMetrics(self.label_font)
+            up_spd = self.upshear[1]
+            dn_spd = self.downshear[1]
+            if self.wind_units == "m/s":
+                up_spd = _tab.utils.KTS2MS(up_spd)
+                dn_spd = _tab.utils.KTS2MS(dn_spd)
 
-                up_spd = self.upshear[1]
-                dn_spd = self.downshear[1]
-                if self.wind_units == "m/s":
-                    up_spd = _tab.utils.KTS2MS(up_spd)
-                    dn_spd = _tab.utils.KTS2MS(dn_spd)
+            up_text = (
+                "UP="
+                + _tab.utils.INT2STR(_np.float64(self.upshear[0]))
+                + "/"
+                + _tab.utils.INT2STR(up_spd)
+            )
+            dn_text = (
+                "DN="
+                + _tab.utils.INT2STR(_np.float64(self.downshear[0]))
+                + "/"
+                + _tab.utils.INT2STR(dn_spd)
+            )
 
-                up_text = (
-                    "UP="
-                    + _tab.utils.INT2STR(_np.float64(self.upshear[0]))
-                    + "/"
-                    + _tab.utils.INT2STR(up_spd)
+            occupied = self._sharpmod_hodo_annotation_rects
+            for x, y, text in ((up_u, up_v, up_text), (dn_u, dn_v, dn_text)):
+                marker = _QtCore.QRectF(x - 3, y - 3, 6, 6)
+                rect = _place_hodo_annotation_rect(
+                    self, _QtCore, marker, fm.horizontalAdvance(text) + 4,
+                    fm.height() + 2, occupied=occupied,
                 )
-                dn_text = (
-                    "DN="
-                    + _tab.utils.INT2STR(_np.float64(self.downshear[0]))
-                    + "/"
-                    + _tab.utils.INT2STR(dn_spd)
-                )
+                qp.drawText(rect, _QtCore.Qt.AlignCenter, text)
+                occupied.extend((rect, marker))
+        except Exception:
+            _orig_corfidi(self, qp)
 
-                occupied = self._sharpmod_hodo_annotation_rects
-                for x, y, text in ((up_u, up_v, up_text), (dn_u, dn_v, dn_text)):
-                    marker = _QtCore.QRectF(x - 3, y - 3, 6, 6)
-                    rect = _place_hodo_annotation_rect(
-                        self, _QtCore, marker, fm.horizontalAdvance(text) + 4,
-                        fm.height() + 2, occupied=occupied,
-                    )
-                    qp.drawText(rect, _QtCore.Qt.AlignCenter, text)
-                    occupied.extend((rect, marker))
-            except Exception:
-                _orig_corfidi(self, qp)
+    _plot.drawCorfidi = drawCorfidi
 
-        _plot.drawCorfidi = drawCorfidi
+    # --- 6. Keep the LCL-EL mean-wind value clear of its square marker ---
+    _orig_mean_wind = _plot.drawLCLtoEL_MW
 
-        # --- 6. Keep the LCL-EL mean-wind value clear of its square marker ---
-        _orig_mean_wind = _plot.drawLCLtoEL_MW
-
-        def drawLCLtoEL_MW(self, qp):
-            if not sharpmod_rs.show_hodograph_extras(self):
+    def drawLCLtoEL_MW(self, qp):
+        if not sharpmod_rs.show_hodograph_extras(self):
+            return
+        try:
+            if not _tab.utils.QC(self.mean_lcl_el[0]):
                 return
-            try:
-                if not _tab.utils.QC(self.mean_lcl_el[0]):
-                    return
-                mean_u, mean_v = self.uv_to_pix(
-                    self.mean_lcl_el[0], self.mean_lcl_el[1]
-                )
-                marker_size = 8.0
-                marker_rect = _QtCore.QRectF(
-                    mean_u - marker_size / 2.0,
-                    mean_v - marker_size / 2.0,
-                    marker_size,
-                    marker_size,
-                )
+            mean_u, mean_v = self.uv_to_pix(
+                self.mean_lcl_el[0], self.mean_lcl_el[1]
+            )
+            marker_size = 8.0
+            marker_rect = _QtCore.QRectF(
+                mean_u - marker_size / 2.0,
+                mean_v - marker_size / 2.0,
+                marker_size,
+                marker_size,
+            )
 
-                speed = self.mean_lcl_el_vec[1]
-                if self.wind_units == "m/s":
-                    speed = _tab.utils.KTS2MS(speed)
-                text = (
-                    _tab.utils.INT2STR(_np.float64(self.mean_lcl_el_vec[0]))
-                    + "/"
-                    + _tab.utils.INT2STR(speed)
-                )
+            speed = self.mean_lcl_el_vec[1]
+            if self.wind_units == "m/s":
+                speed = _tab.utils.KTS2MS(speed)
+            text = (
+                _tab.utils.INT2STR(_np.float64(self.mean_lcl_el_vec[0]))
+                + "/"
+                + _tab.utils.INT2STR(speed)
+            )
 
-                qp.setFont(self.label_font)
-                fm = _QtGui.QFontMetrics(self.label_font)
-                text_rect = _place_hodo_annotation_rect(
-                    self,
-                    _QtCore,
-                    marker_rect,
-                    fm.horizontalAdvance(text) + 6,
-                    fm.height() + 2,
-                    occupied=getattr(self, "_sharpmod_hodo_annotation_rects", ()),
-                    gap=5,
-                )
-                mean_color = _semantic_qcolor(self, "orange", override="#B8860B")
+            qp.setFont(self.label_font)
+            fm = _QtGui.QFontMetrics(self.label_font)
+            text_rect = _place_hodo_annotation_rect(
+                self,
+                _QtCore,
+                marker_rect,
+                fm.horizontalAdvance(text) + 6,
+                fm.height() + 2,
+                occupied=getattr(self, "_sharpmod_hodo_annotation_rects", ()),
+                gap=5,
+            )
+            mean_color = _semantic_qcolor(self, "orange", override="#B8860B")
 
-                qp.setBrush(_QtGui.QBrush(_QtCore.Qt.NoBrush))
-                qp.setPen(_QtGui.QPen(mean_color, 2, _QtCore.Qt.SolidLine))
-                qp.drawRect(marker_rect)
-                qp.setPen(_QtGui.QPen(mean_color, 1, _QtCore.Qt.SolidLine))
-                qp.drawText(text_rect, _QtCore.Qt.AlignCenter, text)
+            qp.setBrush(_QtGui.QBrush(_QtCore.Qt.NoBrush))
+            qp.setPen(_QtGui.QPen(mean_color, 2, _QtCore.Qt.SolidLine))
+            qp.drawRect(marker_rect)
+            qp.setPen(_QtGui.QPen(mean_color, 1, _QtCore.Qt.SolidLine))
+            qp.drawText(text_rect, _QtCore.Qt.AlignCenter, text)
 
-                occupied = getattr(self, "_sharpmod_hodo_annotation_rects", None)
-                if isinstance(occupied, list):
-                    occupied.extend(
-                        (
-                            _QtCore.QRectF(marker_rect),
-                            _QtCore.QRectF(text_rect),
-                        )
+            occupied = getattr(self, "_sharpmod_hodo_annotation_rects", None)
+            if isinstance(occupied, list):
+                occupied.extend(
+                    (
+                        _QtCore.QRectF(marker_rect),
+                        _QtCore.QRectF(text_rect),
                     )
-            except Exception:
-                _orig_mean_wind(self, qp)
+                )
+        except Exception:
+            _orig_mean_wind(self, qp)
 
-        _plot.drawLCLtoEL_MW = drawLCLtoEL_MW
+    _plot.drawLCLtoEL_MW = drawLCLtoEL_MW
 
-        _plot._sharpmod_label_fit = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    _plot._sharpmod_label_fit = True
 
 
 __all__ = ["install_hodo_label_fit"]

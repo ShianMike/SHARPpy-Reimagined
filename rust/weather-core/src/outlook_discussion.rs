@@ -184,31 +184,7 @@ fn unwrap_paragraph_slice<S: AsRef<str>>(lines: &[S]) -> String {
         .map(|line| line.as_ref().len() + 1)
         .sum::<usize>()
         .min(65_536);
-    let mut out = String::with_capacity(cap);
-    let mut has_paragraph = false;
-    let mut in_paragraph = false;
-    for line in lines {
-        let mut words = line.as_ref().split_whitespace();
-        if let Some(first_word) = words.next() {
-            if !in_paragraph {
-                if has_paragraph {
-                    out.push_str("\n\n");
-                }
-                in_paragraph = true;
-                has_paragraph = true;
-            } else {
-                out.push(' ');
-            }
-            out.push_str(first_word);
-            for word in words {
-                out.push(' ');
-                out.push_str(word);
-            }
-        } else {
-            in_paragraph = false;
-        }
-    }
-    out
+    unwrap_paragraph_lines(lines.iter().map(AsRef::as_ref), cap)
 }
 
 fn unwrap_paragraph_lines<'a>(lines: impl IntoIterator<Item = &'a str>, cap_hint: usize) -> String {
@@ -241,31 +217,7 @@ fn unwrap_paragraph_lines<'a>(lines: impl IntoIterator<Item = &'a str>, cap_hint
 
 /// Reflow NOAA 68-column hard-wrapped paragraphs into natural prose paragraphs.
 pub fn unwrap_paragraphs(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(65_536));
-    let mut has_paragraph = false;
-    let mut in_paragraph = false;
-    for line in NormalizedLines::new(raw) {
-        let mut words = line.split_whitespace();
-        if let Some(first_word) = words.next() {
-            if !in_paragraph {
-                if has_paragraph {
-                    out.push_str("\n\n");
-                }
-                in_paragraph = true;
-                has_paragraph = true;
-            } else {
-                out.push(' ');
-            }
-            out.push_str(first_word);
-            for word in words {
-                out.push(' ');
-                out.push_str(word);
-            }
-        } else {
-            in_paragraph = false;
-        }
-    }
-    out
+    unwrap_paragraph_lines(NormalizedLines::new(raw), raw.len())
 }
 
 fn is_abbreviation_ending(prefix: &str) -> bool {
@@ -317,15 +269,12 @@ pub fn extract_summary_sentences(text: &str, max_chars: usize) -> String {
     while i < bytes.len() {
         let ch = bytes[i];
         if matches!(ch, b'.' | b'!' | b'?') {
-            let prev_digit = i > 0 && bytes[i - 1].is_ascii_digit();
-            let next_digit = i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit();
-            let decimal_dot = ch == b'.' && prev_digit && next_digit;
             let ellipsis = ch == b'.'
                 && ((i + 1 < bytes.len() && bytes[i + 1] == b'.')
                     || (i > 0 && bytes[i - 1] == b'.'));
             let end_pos = i + 1;
             let at_boundary = end_pos == bytes.len() || bytes[end_pos] == b' ';
-            if !decimal_dot && !ellipsis && at_boundary {
+            if !ellipsis && at_boundary {
                 let prefix = &single_space[..end_pos];
                 if !is_abbreviation_ending(prefix) {
                     sentence_ends[end_count] = end_pos;
@@ -601,6 +550,10 @@ fn push_section(sections: &mut Vec<DiscussionSection>, heading: String, raw_body
         return;
     }
     let body = unwrap_paragraphs(raw_body);
+    push_section_text(sections, heading, body);
+}
+
+fn push_section_text(sections: &mut Vec<DiscussionSection>, heading: String, body: String) {
     let heading = cap_text_owned(heading, MAX_SECTION_HEADING_CHARS);
     if !heading.is_empty() && !body.is_empty() {
         sections.push(DiscussionSection {
@@ -658,9 +611,6 @@ pub fn parse_spc_discussion(
                 }
                 idx += 1;
                 header_parts.push(next_trimmed);
-                if next_trimmed.ends_with("...") {
-                    break;
-                }
             }
             let joined = header_parts.join(" ");
             let label = joined.trim_matches('.').trim();
@@ -805,11 +755,7 @@ fn parse_wpc_day_block(
                 }
             }
             let joined = header_parts.join(" ");
-            let stripped = joined
-                .trim_start_matches('.')
-                .trim_end_matches("...")
-                .trim_end_matches('.')
-                .trim();
+            let stripped = joined.trim_start_matches('.').trim_end_matches('.').trim();
             if headline.is_empty() && looks_like_wpc_risk_headline(stripped) {
                 headline = unwrap_paragraphs(stripped);
             } else {
@@ -1054,15 +1000,11 @@ pub fn parse_wpc_qpfhsd(
                 }
                 idx += 1;
                 parts.push(next_t);
-                if next_t.ends_with("...") {
-                    break;
-                }
             }
             let stripped = unwrap_paragraphs(
                 parts
                     .join(" ")
                     .trim_start_matches('.')
-                    .trim_end_matches("...")
                     .trim_end_matches('.')
                     .trim(),
             );
@@ -1180,13 +1122,7 @@ pub fn parse_wpc_qpfhsd(
                 }),
                 cap_hint,
             );
-            let capped_heading = cap_text_owned(heading, MAX_SECTION_HEADING_CHARS);
-            if !capped_heading.is_empty() && !body.is_empty() {
-                sections.push(DiscussionSection {
-                    heading: capped_heading,
-                    body: cap_text_owned(body, MAX_SECTION_BODY_CHARS),
-                });
-            }
+            push_section_text(&mut sections, heading, body);
         }
     }
     if sections.is_empty() {

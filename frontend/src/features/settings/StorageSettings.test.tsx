@@ -14,8 +14,8 @@ import { StorageSettings } from "./StorageSettings";
 afterEach(cleanup);
 
 it.each([
-  ["radar", "Radar data"], ["satellite", "Satellite imagery"],
-  ["observations", "Surface observations"], ["alerts", "Warnings & watches"],
+  ["radar", "Radar Data"], ["satellite", "Satellite Imagery"],
+  ["observations", "Surface Observations"], ["alerts", "Warnings & Watches"],
 ])("shows and clears the %s session cache independently", async (cache, title) => {
   const transport = createTransport(null);
   const call = vi.spyOn(transport, "call");

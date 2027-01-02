@@ -414,11 +414,7 @@ def test_the_window_is_bounded(window, expected):
 # fetch
 # --------------------------------------------------------------------------- #
 def test_fetching_decodes_and_builds_the_layer():
-    calls = []
-
-    def opener(url, timeout, limit):
-        calls.append(url)
-        return FEED.encode("utf-8")
+    opener, calls = _counting_opener()
 
     layer = sr.fetch_layer(opener=opener, span_deg=6.0)
 

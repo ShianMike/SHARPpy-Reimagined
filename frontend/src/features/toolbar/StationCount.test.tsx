@@ -9,9 +9,7 @@ import { createTransport } from "../../lib/backend/fixtureTransport";
 import { renderWithBackend, scriptedTransport } from "../../test/backendHarness";
 import { StationCount, stationCountText } from "./StationCount";
 
-afterEach(() => {
-  cleanup();
-});
+afterEach(cleanup);
 
 const count = (): HTMLElement | null => screen.queryByTestId("station-count");
 

@@ -1,11 +1,6 @@
-// The deck.gl scene of one map panel (DESIGN-frontend F4, F5): the station
-// array, the scene data WeatherMap hands in (field, radar, outlooks, domain,
-// places), the label subsets chosen on moveend, and the setProps call that
-// hands the registry's layers to the overlay. Data keeps stable references,
-// so a rebuild never re-uploads a buffer that did not change.
+// Keep panel data and layer IDs stable so deck.gl can reuse buffers between frames.
 
 import type { Layer } from "@deck.gl/core";
-import { IconLayer, TextLayer } from "@deck.gl/layers";
 import type { MapLibreOverlay } from "@deck.gl/maplibre";
 import type { Map as MapLibreMap } from "maplibre-gl";
 import { useAppStore } from "../../stores/appStore";
@@ -14,7 +9,7 @@ import { useForecastDrawingStore } from "../../stores/forecastDrawingStore";
 import { mapProjection, panelLayers, panelWeather, useMapStore } from "../../stores/mapStore";
 import { stationIndex } from "../../stations/stationIndex";
 import type { Station } from "../../types/contracts";
-import { OUTLOOK_KEYS, type Place, type RadarSite } from "../../types/map";
+import { OUTLOOK_KEYS, type Place, type RadarSite, type WindBarbGrid } from "../../types/map";
 import type { CanvasTokens } from "../canvasTokens";
 import { declutter } from "../labels/declutter";
 import { declutterCellFor, equivalentSpan, labelTierFor, longitudeSpan } from "../labels/labelPolicy";
@@ -23,10 +18,9 @@ import { projectMapPoint, selectSurfaceDetails, SURFACE_DETAIL_MIN_ZOOM } from "
 import { LAYER_REGISTRY } from "../layers/descriptors";
 import { forecastDrawingLayers } from "../forecastDrawing/forecastDrawingLayers";
 import { buildDeckLayers, layerInView, NO_SCENE_DATA, type LabelSelection, type LayerBuildContext, type LayerId, type LayerState, type SceneData } from "../layers/registry";
-import { SURFACE_LAYER_ID, SURFACE_MARKERS_LAYER_ID, withGlobeHorizon } from "../layers/SurfacePlotLayer";
+import { SURFACE_LAYER_ID, withGlobeHorizon } from "../layers/SurfacePlotLayer";
 import { selectWindBarbs, type WindBarb } from "../layers/WindBarbLayer";
 import { radarSiteCode } from "../panelRadar";
-import type { WindBarbGrid } from "../../types/map";
 import type { SurfacePlot } from "../../types/surface";
 import type { FrameRequest } from "../mapQueries";
 import { flatProjectionKey } from "./camera";
@@ -61,6 +55,7 @@ export class StationScene {
   private labelView = "";
   private labelInputs: readonly unknown[] = [];
   private data: SceneData = NO_SCENE_DATA;
+  private alternateFieldSlot = false;
   /** The view's longitude span from the last moveend; full-world before it. */
   private span = 360;
   private weatherBeforeId: string | undefined;
@@ -68,10 +63,9 @@ export class StationScene {
   /** The ids of the deck layers last submitted visible; the fixture probe reads them. */
   shownLayerIds: readonly string[] = [];
   private renderedLayers: readonly Layer[] = [];
-  private hasComplexPickableLayer = false;
+  private hasOutlookFill = false;
   private stationsPickable = false;
   private stationLabelsVisible = false;
-  private radarLabelsPickable = false;
 
   matchesField(request: FrameRequest): boolean {
     const frame = this.data.field?.frame;
@@ -84,19 +78,21 @@ export class StationScene {
     return this.data.captureReady && this.data.previousField === null && this.renderedLayers.every((layer) => layer.isLoaded);
   }
 
-  /** False only when the pointer cannot be near any pickable station or radar label. */
+  /** Test station bounds before a synchronous GPU read. Click-only overlays never need this pass. */
   needsGpuHoverPick(map: MapLibreMap, x: number, y: number, radius: number): boolean {
-    if (this.hasComplexPickableLayer) return true;
-    if (!this.stationsPickable && !this.radarLabelsPickable) return false;
-    const wide = this.stationLabelsVisible || this.radarLabelsPickable;
-    const padX = wide ? 56 : radius + this.tokens.lengths.stationRadius + 10;
-    const padY = wide ? 40 : radius + this.tokens.lengths.stationRadius + 10;
+    if (this.hasOutlookFill) return true;
+    if (!this.stationsPickable) return false;
+    // Screen corners do not bound the geographic area near a globe's limb.
+    if (mapProjection(useMapStore.getState()) === "globe") return true;
+    const { stationRadius, stationEdge } = this.tokens.lengths;
+    const marker = radius + stationRadius + stationEdge + 1;
+    const padX = this.stationLabelsVisible ? 56 : marker;
+    const padY = this.stationLabelsVisible ? 40 : marker;
     const ne = map.unproject([x + padX, y - padY]);
     const sw = map.unproject([x - padX, y + padY]);
     if (![ne.lng, ne.lat, sw.lng, sw.lat].every(Number.isFinite) || sw.lng > ne.lng) return true;
-    const hit = (lng: number, lat: number): boolean => lng >= sw.lng && lng <= ne.lng && lat >= sw.lat && lat <= ne.lat;
-    return (this.stationsPickable && this.stations.some((station) => hit(station.longitude, station.latitude)))
-      || (this.radarLabelsPickable && this.radarSiteLabels.some((site) => hit(site.longitude, site.latitude)));
+    return this.stations.some(({ longitude, latitude }) =>
+      longitude >= sw.lng && longitude <= ne.lng && latitude >= sw.lat && latitude <= ne.lat);
   }
 
   constructor(
@@ -131,6 +127,9 @@ export class StationScene {
   setData(patch: Partial<SceneData>): (keyof SceneData)[] {
     const changed = (Object.keys(patch) as (keyof SceneData)[]).filter((key) => patch[key] !== this.data[key]);
     if (changed.length > 0) {
+      if (changed.includes("field") && patch.previousField != null && patch.previousField === this.data.field) {
+        this.alternateFieldSlot = !this.alternateFieldSlot;
+      }
       this.data = { ...this.data, ...patch };
     }
     return changed;
@@ -165,19 +164,19 @@ export class StationScene {
     const project = (lon: number, lat: number) => projectMapPoint(map, lon, lat, globe) ?? { x: Number.NaN, y: Number.NaN };
     const wind = this.data.contours?.wind ?? null;
     const zoom = map.getZoom();
+    const globeCenter = globe ? map.getCenter() : null;
     const view = [bounds.getWest(), bounds.getEast(), bounds.getSouth(), bounds.getNorth(), viewport.width, viewport.height,
-      zoom, map.getBearing(), map.getPitch(), profile].join();
+      zoom, map.getBearing(), map.getPitch(), profile, globeCenter?.lng, globeCenter?.lat].join();
     if (wind !== this.windGrid || view !== this.windView) {
       this.windGrid = wind;
       this.windView = view;
-      this.windBarbs = wind === null ? [] : selectWindBarbs(wind, map, profile === "low" ? 88 : 64);
+      this.windBarbs = wind === null ? [] : selectWindBarbs(wind, map, profile === "low" ? 88 : 64, globeCenter);
     }
     const layers = panelLayers(state, this.panel);
     const weather = panelWeather(state, this.panel);
     const plots = this.data.surfacePlots;
-    const globeCenter = globe ? map.getCenter() : null;
     const radarId = weather.radarScope === "site" ? weather.radarSite ?? this.data.selectedRadarSite ?? null : null;
-    const labelView = [view, window.innerWidth, state.view, globe, globeCenter?.lng, globeCenter?.lat, useAppStore.getState().selectedStationId,
+    const labelView = [view, window.innerWidth, state.view, useAppStore.getState().selectedStationId,
       layers.stations.visible, layers["station-labels"].visible, layers["place-labels"].visible, weather.radarScope, this.data.selectedRadarSite, radarId].join();
     const inputs = [this.stations, this.data.radarSites, plots, this.data.places];
     if (labelView === this.labelView && inputs.every((input, index) => input === this.labelInputs[index])) return;
@@ -188,7 +187,7 @@ export class StationScene {
     if (pinned > 0) radarLabels.unshift(...radarLabels.splice(pinned, 1));
     const { labelSize, stationRadius } = this.tokens.lengths;
     const occupied: { x: number; y: number; halfWidth: number }[] = [];
-    this.radarSiteLabels = radarLabels.filter((site) => {
+    const visibleSites = radarLabels.filter((site) => {
       const { x, y } = project(site.longitude, site.latitude);
       if (!(x >= 0 && x <= viewport.width && y >= 0 && y <= viewport.height)) return false;
       const halfWidth = Math.max(2.5, radarSiteCode(site.id).length * 0.35) * labelSize + 2 * stationRadius;
@@ -196,6 +195,9 @@ export class StationScene {
       occupied.push({ x, y, halfWidth });
       return true;
     });
+    if (visibleSites.length !== this.radarSiteLabels.length || visibleSites.some((site, i) => site !== this.radarSiteLabels[i])) {
+      this.radarSiteLabels = visibleSites;
+    }
     const details = plots === null || zoom < SURFACE_DETAIL_MIN_ZOOM
       ? [] : selectSurfaceDetails(plots, map, bounds, viewport, labelSize, globe);
     if (details.length !== this.surfaceDetails.length || details.some(({ plot }, index) => plot !== this.surfaceDetails[index])) {
@@ -208,7 +210,7 @@ export class StationScene {
         x: point.x + 12, y: point.y - 4, width: Math.max(84, plot.id.length * 8 + 40), height: 64,
       })),
     };
-    if (tier === null || this.stations.length === 0) {
+    if (!layers["station-labels"].visible || tier === null || this.stations.length === 0) {
       this.labels = null;
     } else {
       const stations = declutter(this.stations, {
@@ -254,6 +256,7 @@ export class StationScene {
       layers,
       {
         ...this.data,
+        alternateFieldSlot: this.alternateFieldSlot,
         surfacePresentation: {
           details: currentSurfaceLayout ? this.surfaceDetails : NO_SURFACE_DETAILS,
           markers: true,
@@ -277,21 +280,16 @@ export class StationScene {
       mapState.layerOrder,
     );
     if (drawing) built.push(...forecastDrawingLayers(this.tokens, outlookLabelLayout));
-    // Globe geometry can slice through screen-facing marks and hide far-side features unless clipped at the horizon.
-    const rendered = mapProjection(mapState) === "globe"
-      ? built.map((layer): Layer => layer instanceof TextLayer || layer instanceof IconLayer
-        || layer.id === SURFACE_MARKERS_LAYER_ID || layer.id === "stations" || layer.id === "stations-selected"
-        ? withGlobeHorizon(layer) : layer) : built;
+    const rendered = mapProjection(mapState) === "globe" ? built.map(withGlobeHorizon) : built;
     this.overlay.setProps({ layers: rendered });
     this.shownLayerIds = built.filter((layer) => layer.props.visible).map((layer) => layer.id);
     this.renderedLayers = rendered;
     const pickable = rendered.filter((layer) => layer.props.visible && layer.props.pickable);
     const isPickable = (id: string): boolean => pickable.some((layer) => layer.id === id);
     // Reports, observations and alerts are click-only. Only outlook fills need area hover picks.
-    this.hasComplexPickableLayer = pickable.some((layer) => /^(spc|wpc)-.*-fill$/u.test(layer.id));
-    this.stationLabelsVisible = rendered.some((layer) => layer.id === "station-labels" && layer.props.visible);
-    this.stationsPickable = this.stations.length > 0 && (isPickable("stations") || isPickable("station-labels"));
-    this.radarLabelsPickable = this.radarSiteLabels.length > 0 && isPickable("radar-site-labels");
+    this.hasOutlookFill = pickable.some((layer) => /^(spc|wpc)-.*-fill$/u.test(layer.id));
+    this.stationLabelsVisible = isPickable("station-labels");
+    this.stationsPickable = this.stations.length > 0 && (isPickable("stations") || this.stationLabelsVisible);
     this.onSubmitted(!drawing && this.stations.length > 0 && layers.stations.visible);
   }
 }

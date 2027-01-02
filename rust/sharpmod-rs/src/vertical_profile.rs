@@ -234,12 +234,6 @@ pub(crate) fn compute_native_six_km_cape_eligible(
             if !reached_cap {
                 let agl = h - sfc_h;
                 if !agl.is_finite() || agl >= 6000.0 {
-                    if agl == 6000.0 {
-                        if agl - previous > max_gap_m {
-                            gap_failed = true;
-                        }
-                        previous = 6000.0;
-                    }
                     reached_cap = true;
                 } else {
                     if agl - previous > max_gap_m {
@@ -263,11 +257,9 @@ pub(crate) fn compute_native_six_km_cape_eligible(
     }
     levels.push(6000.0);
     levels.sort_by(|a, b| a.total_cmp(b));
-    levels.dedup_by(|a, b| (*a - *b) == 0.0);
-    levels.len() >= 2
-        && levels
-            .windows(2)
-            .all(|window| (window[1] - window[0]) <= max_gap_m)
+    levels
+        .windows(2)
+        .all(|window| (window[1] - window[0]) <= max_gap_m)
 }
 
 /// Pressure (hPa) and height (m MSL) of the first `temp_c` isotherm crossing.

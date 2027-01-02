@@ -34,7 +34,6 @@ from sharpmod.analysis.box_sounding import (
     box_requests,
     box_sequence_requests,
     describe_plan,
-    normalize_hours,
     plan_box_samples,
 )
 

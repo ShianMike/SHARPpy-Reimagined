@@ -9,6 +9,7 @@ import { SoundingErrorNotice } from "./SoundingErrorNotice";
 import { useOpenSounding } from "./soundingQueries";
 import { SourceSelect } from "./SourceFields";
 import { WrfForm } from "./WrfForm";
+import { LoadingStatus } from "../../ui/LoadingStatus";
 import styles from "./Sounding.module.css";
 import panel from "./SourcePanel.module.css";
 
@@ -105,7 +106,7 @@ function ProfileFileForm(): ReactNode {
           <Action tone="accent" disabled={open.isPending || reading} onClick={() => { void submit(); }} data-testid="open-file">
             Open sounding
           </Action>
-          {reading || open.isPending ? <span className={styles.busy} data-motion="fade" role="status">{`Reading ${file.name}`}</span> : null}
+          {reading || open.isPending ? <LoadingStatus>{`Reading ${file.name}`}</LoadingStatus> : null}
         </div>
       )}
       {problem === null ? null : <Notice tone="warning" role="alert" icon={FileArrowUpIcon} title={file?.size === 0 ? "File is empty" : file !== null && file.size > MAX_FILE_BYTES ? "File is too large" : "File could not be read"}

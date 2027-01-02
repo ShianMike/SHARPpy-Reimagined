@@ -206,8 +206,7 @@ def test_failed_extraction_preserves_previous_output_and_cleans_own_partials(
     monkeypatch.setattr(era5_extract.json, "dump", write_json)
     monkeypatch.setattr(era5_extract.os, "replace", publish)
     error = (
-        DownloadCancelled if kind in ("model", "openmeteo", "eccc")
-        else era5_extract.ExtractionCancelled
+        DownloadCancelled
     ) if fault.startswith("cancel_") else (
         ValueError if fault == "invalid_pair" else OSError
     )

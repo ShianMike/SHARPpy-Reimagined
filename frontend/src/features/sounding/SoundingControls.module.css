@@ -103,6 +103,9 @@
 }
 .zoomLabel:hover { background: var(--fill-hover); color: var(--accent-bright); }
 .exportStatus {
+  padding: var(--space-2) var(--space-3);
+  margin: calc(-1 * var(--space-2)) 0 0;
+  border: var(--hairline) solid transparent;
   color: var(--text-secondary);
   font-size: var(--font-size-caption);
   line-height: var(--line-height-tight);
@@ -116,9 +119,10 @@
   font-size: var(--font-size-small);
   font-weight: var(--font-weight-regular);
 }
+.exportStatus[data-feedback] { border-color: var(--border-subtle); }
 .exportStatus[data-ready="true"] .exportState { color: var(--success); }
 .exportStatus[data-error="true"] .exportState { color: var(--danger); }
-.exportDetails { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-3); font-size: var(--font-size-small); }
+.exportDetails { display: flex; flex-wrap: wrap; gap: var(--space-2); padding-top: var(--space-2); font-size: var(--font-size-small); }
 .exportButtons { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .exportButtons > button {
   flex: 1 0 auto;
@@ -128,3 +132,50 @@
   font-size: var(--font-size-body);
 }
 .exportButtons > button[data-tone="quiet"] { background: transparent; border-color: transparent; }
+
+/* Keep every action in the scrolling panel, with the same rows at either end of the scale range. */
+[data-sounding-layout="compact"] .tools[data-docked="true"] {
+  --group-space: var(--space-3);
+  width: min(100%, 35rem);
+  margin-inline: auto;
+  padding-top: var(--space-3);
+}
+[data-sounding-layout="compact"] .toolGroup { gap: var(--space-2); margin-top: var(--space-2); }
+[data-sounding-layout="compact"] .choiceRow {
+  grid-template-columns: 4.25rem minmax(0, 1fr);
+  padding-inline-start: var(--space-2);
+  gap: var(--space-2);
+}
+[data-sounding-layout="compact"] .choiceRow:has([role="group"]) {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+  margin-top: var(--space-1);
+}
+[data-sounding-layout="compact"] .choiceRow:has([role="group"]) > span { padding-inline: var(--space-2); }
+[data-sounding-layout="compact"] .choices[role="group"] {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.25fr 1fr 1fr;
+  gap: var(--space-1);
+}
+[data-sounding-layout="compact"] .choices[role="group"] button { padding-inline: 0; }
+[data-sounding-layout="compact"] .viewActions {
+  grid-template-columns: 1fr 1.25fr repeat(4, 1fr);
+  gap: var(--space-1);
+}
+[data-sounding-layout="compact"] .viewActions > button { min-width: 0; width: 100%; min-height: var(--control-h-sm); padding-inline: 0; }
+[data-sounding-layout="compact"] .exportHeading { padding: 0; flex-wrap: wrap; }
+[data-sounding-layout="compact"] .exportDetails { padding-top: 0; }
+[data-sounding-layout="compact"] .exportButtons button { min-width: 0; max-width: 100%; white-space: normal; }
+@container (max-width: 23rem) {
+  [data-sounding-layout="compact"] :is(.choices, .historyActions) { gap: var(--space-1); }
+  [data-sounding-layout="compact"] :is(.choices, .historyActions) > button { padding-inline: var(--space-1); }
+  [data-sounding-layout="compact"] :is(.choices, .historyActions) > button > svg { display: none; }
+  [data-sounding-layout="compact"] .exportButtons { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
+}
+@container (max-width: 18rem) {
+  [data-sounding-layout="compact"] .choiceRow { grid-template-columns: minmax(0, 1fr); padding: 0; gap: var(--space-1); }
+  [data-sounding-layout="compact"] .choiceRow > span { padding-inline-start: var(--space-2); }
+  [data-sounding-layout="compact"] .choices[role="group"] { gap: 0; font-size: var(--font-size-caption); }
+  [data-sounding-layout="compact"] .choices[role="group"] button { font-size: inherit; }
+  [data-sounding-layout="compact"] .viewActions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

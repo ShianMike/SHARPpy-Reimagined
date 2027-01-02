@@ -291,8 +291,11 @@ def test_models_catalog_lists_every_selectable_model(monkeypatch):
     monkeypatch.setattr("sharpmod_rs.nssl_mpas_forecast_models", lambda *_: ())
     catalog = soundings.models_catalog({})
     models = {m["key"]: m for m in catalog["models"]}
-    assert set(models) == {c.key for c in model_extract.available_models()} | {"aigfs", "refs", "hrdps"}
-    assert {key for key, model in models.items() if not model["soundings_available"]} == {"aigfs", "refs", "hrdps"}
+    map_only = {"aigfs", "refs", "hrdps"}
+    native_ensembles = {"reps", "mogreps-g", "mogreps-uk", "icon-d2-eps", "naefs",
+                        "aigefs", "icon-eps", "icon-eu-eps", "hgefs", "pearp"}
+    assert set(models) == {c.key for c in model_extract.available_models()} | map_only | native_ensembles
+    assert {key for key, model in models.items() if not model["soundings_available"]} == map_only
     assert models["aigfs"]["domain"] == "Global"
     assert models["aigfs"]["forecast_hours"] == list(range(0, 385, 6))
     hrrr = models["hrrr"]
@@ -302,7 +305,7 @@ def test_models_catalog_lists_every_selectable_model(monkeypatch):
     ecmwf = models["openmeteo-ecmwf-ifs025"]
     assert [ecmwf["max_forecast_hours"][h] for h in (0, 6, 12, 18)] == [360, 144, 360, 144]
     high_res = models["ecmwf-ifs-9km"]
-    assert high_res["label"] == "ECMWF 9km"
+    assert high_res["label"] == "ECMWF 0.1°"
     assert [high_res["max_forecast_hours"][h] for h in (0, 6, 12, 18)] == [360, 144, 360, 144]
     assert high_res["suggested_run"] == "2026-10-26T18:00:00Z"
     assert ecmwf["suggested_run"] == "2026-10-27T00:00:00Z"

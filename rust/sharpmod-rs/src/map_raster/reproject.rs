@@ -251,7 +251,7 @@ fn try_separable_runs<'a>(
 }
 
 #[inline]
-fn bilinear_scalar_fallback(inner: [f32; 4], tx: f64, ty: f64) -> f32 {
+pub(crate) fn bilinear_scalar_fallback(inner: [f32; 4], tx: f64, ty: f64) -> f32 {
     let weights = [
         (1.0 - tx) * (1.0 - ty),
         tx * (1.0 - ty),
@@ -677,6 +677,37 @@ fn regular_global_with_budget(
         .map_err(|_| ReprojectError::InvalidInput("invalid map frame dimensions"))
 }
 
+struct RegionalCell {
+    left: usize,
+    top: usize,
+    tx: f64,
+    ty: f64,
+    nearest: (usize, usize),
+}
+
+// The outer half cells belong to the grid when rounding ties to even lands inside it.
+#[inline]
+fn regional_cell(px: f64, py: f64, columns: usize, rows: usize) -> Option<RegionalCell> {
+    let (nearest_x, nearest_y) = (px.round_ties_even(), py.round_ties_even());
+    if !(0.0 <= nearest_x
+        && nearest_x < columns as f64
+        && 0.0 <= nearest_y
+        && nearest_y < rows as f64)
+    {
+        return None;
+    }
+    let px = px.clamp(0.0, (columns - 1) as f64);
+    let py = py.clamp(0.0, (rows - 1) as f64);
+    let (left, top) = (px as usize, py as usize);
+    Some(RegionalCell {
+        left,
+        top,
+        tx: px - left as f64,
+        ty: py - top as f64,
+        nearest: (nearest_x as usize - left, nearest_y as usize - top),
+    })
+}
+
 pub(crate) fn regional(
     field: ArrayView2<'_, f32>,
     x: ArrayView1<'_, f64>,
@@ -691,10 +722,6 @@ pub(crate) fn regional(
         ));
     }
     let mut values = allocate_output_frame(cells)?;
-    let max_col = (columns - 1) as f64;
-    let max_row = (rows - 1) as f64;
-    let cols_f64 = columns as f64;
-    let rows_f64 = rows as f64;
     if let (Some(flat), Some(xs), Some(ys)) = (field.as_slice(), x.as_slice(), y.as_slice()) {
         const CHUNK: usize = 4096;
         values
@@ -703,21 +730,17 @@ pub(crate) fn regional(
             .zip(ys.par_chunks(CHUNK))
             .for_each(|((out_chunk, x_chunk), y_chunk)| {
                 for ((cell, &px), &py) in out_chunk.iter_mut().zip(x_chunk).zip(y_chunk) {
-                    // Match the original projected domain, including the outer half cells.
-                    let (nearest_x, nearest_y) = (px.round_ties_even(), py.round_ties_even());
-                    if !(0.0 <= nearest_x
-                        && nearest_x < cols_f64
-                        && 0.0 <= nearest_y
-                        && nearest_y < rows_f64)
-                    {
+                    let Some(RegionalCell {
+                        left,
+                        top,
+                        tx,
+                        ty,
+                        nearest,
+                    }) = regional_cell(px, py, columns, rows)
+                    else {
                         *cell = f32::NAN;
                         continue;
-                    }
-                    let px = px.clamp(0.0, max_col);
-                    let py = py.clamp(0.0, max_row);
-                    let (left, top) = (px as usize, py as usize);
-                    let (tx, ty) = (px - left as f64, py - top as f64);
-                    let nearest = (nearest_x as usize - left, nearest_y as usize - top);
+                    };
                     if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
                         let base1 = top * columns + (left - 1);
                         let base2 = base1 + columns;
@@ -760,28 +783,24 @@ pub(crate) fn regional(
     } else {
         values.par_iter_mut().enumerate().for_each(|(index, cell)| {
             let (px, py) = (x[index], y[index]);
-            // Match the original projected domain, including the outer half cells.
-            let (nearest_x, nearest_y) = (px.round_ties_even(), py.round_ties_even());
-            if !(0.0 <= nearest_x
-                && nearest_x < cols_f64
-                && 0.0 <= nearest_y
-                && nearest_y < rows_f64)
-            {
+            let Some(RegionalCell {
+                left,
+                top,
+                tx,
+                ty,
+                nearest,
+            }) = regional_cell(px, py, columns, rows)
+            else {
                 *cell = f32::NAN;
                 return;
-            }
-            let px = px.clamp(0.0, max_col);
-            let py = py.clamp(0.0, max_row);
-            let (left, top) = (px as usize, py as usize);
+            };
             let (right, bottom) = ((left + 1).min(columns - 1), (top + 1).min(rows - 1));
-            let (tx, ty) = (px - left as f64, py - top as f64);
             let inner = [
                 field[[top, left]],
                 field[[top, right]],
                 field[[bottom, left]],
                 field[[bottom, right]],
             ];
-            let nearest = (nearest_x as usize - left, nearest_y as usize - top);
             if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
                 *cell = bicubic_scalar(inner, (tx, ty), nearest, |sx, oy| {
                     f64::from(field[[(top as isize + oy) as usize, left - 1 + sx]])
@@ -1068,10 +1087,6 @@ pub(crate) fn regional_ptype(
         ));
     }
     let mut values = allocate_output_frame(cells)?;
-    let max_col = (columns - 1) as f64;
-    let max_row = (rows - 1) as f64;
-    let cols_f64 = columns as f64;
-    let rows_f64 = rows as f64;
     if let (Some(flat), Some(xs), Some(ys)) = (field.as_slice(), x.as_slice(), y.as_slice()) {
         const CHUNK: usize = 4096;
         values
@@ -1080,19 +1095,13 @@ pub(crate) fn regional_ptype(
             .zip(ys.par_chunks(CHUNK))
             .for_each(|((out_chunk, x_chunk), y_chunk)| {
                 for ((cell, &px), &py) in out_chunk.iter_mut().zip(x_chunk).zip(y_chunk) {
-                    let (nearest_x, nearest_y) = (px.round_ties_even(), py.round_ties_even());
-                    if !(0.0 <= nearest_x
-                        && nearest_x < cols_f64
-                        && 0.0 <= nearest_y
-                        && nearest_y < rows_f64)
-                    {
+                    let Some(RegionalCell {
+                        left, top, tx, ty, ..
+                    }) = regional_cell(px, py, columns, rows)
+                    else {
                         *cell = f32::NAN;
                         continue;
-                    }
-                    let px = px.clamp(0.0, max_col);
-                    let py = py.clamp(0.0, max_row);
-                    let (left, top) = (px as usize, py as usize);
-                    let (tx, ty) = (px - left as f64, py - top as f64);
+                    };
                     if left > 0 && top > 0 && left + 2 < columns && top + 2 < rows {
                         let base1 = top * columns + (left - 1);
                         let base2 = base1 + columns;
@@ -1187,20 +1196,14 @@ pub(crate) fn regional_ptype(
     } else {
         values.par_iter_mut().enumerate().for_each(|(index, cell)| {
             let (px, py) = (x[index], y[index]);
-            let (nearest_x, nearest_y) = (px.round_ties_even(), py.round_ties_even());
-            if !(0.0 <= nearest_x
-                && nearest_x < cols_f64
-                && 0.0 <= nearest_y
-                && nearest_y < rows_f64)
-            {
+            let Some(RegionalCell {
+                left, top, tx, ty, ..
+            }) = regional_cell(px, py, columns, rows)
+            else {
                 *cell = f32::NAN;
                 return;
-            }
-            let px = px.clamp(0.0, max_col);
-            let py = py.clamp(0.0, max_row);
-            let (left, top) = (px as usize, py as usize);
+            };
             let (right, bottom) = ((left + 1).min(columns - 1), (top + 1).min(rows - 1));
-            let (tx, ty) = (px - left as f64, py - top as f64);
             let inner = [
                 field[[top, left]],
                 field[[top, right]],

@@ -13,7 +13,6 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from typing import Callable
-from typing import Sequence
 from urllib.error import HTTPError
 from urllib.error import URLError
 from urllib.request import Request
@@ -202,19 +201,6 @@ class IGRA_Decoder:
         except ValueError as exc:
             raise _api.IGRAStationLookupError(str(exc)) from None
         return stations[index]
-
-    @staticmethod
-    def _ambiguous(query: str, matches: Sequence[_api.IGRAStation]) -> str:
-        listed = ", ".join(
-            f"{item.id} ({item.name})" for item in sorted(
-                matches, key=lambda item: item.id
-            )[:8]
-        )
-        suffix = "" if len(matches) <= 8 else f", and {len(matches) - 8} more"
-        return (
-            f"station query {query!r} matched {len(matches)} IGRA stations: "
-            f"{listed}{suffix}"
-        )
 
     # -- archive selection ------------------------------------------------- #
     def _y2d_url(self, station_id: str) -> str | None:

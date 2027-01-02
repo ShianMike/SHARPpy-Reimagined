@@ -14,7 +14,7 @@ function Selection({ offered = hours, current = 5, initial = [0, 1, 2], disabled
   offered?: number[]; current?: number; initial?: number[]; disabled?: boolean;
 }) {
   const [selection, setSelection] = useState(initial);
-  return <ForecastHourSelection hours={offered} currentHour={current} selected={selection} disabled={disabled} onChange={setSelection} />;
+  return <ForecastHourSelection run="2026-12-31T18:00:00Z" hours={offered} currentHour={current} selected={selection} disabled={disabled} onChange={setSelection} />;
 }
 
 it("selects time ranges from the current hour and thins the selection by actual three-hour intervals", () => {
@@ -80,4 +80,17 @@ it("keeps native Space and Shift-Space checkbox interaction available from the k
   checkbox(5).focus();
   await user.keyboard("{Shift>} {/Shift}");
   expect(selected()).toEqual([2, 3, 4, 5]);
+});
+
+it("groups actual valid times by UTC date across the new year and preserves the hour identity", () => {
+  render(<Selection offered={[0, 3, 6, 12]} />);
+  const before = screen.getByRole("region", { name: "2026-12-31" });
+  const after = screen.getByRole("region", { name: "2027-01-01" });
+  expect(before.contains(checkbox(3))).toBe(true);
+  expect(after.contains(checkbox(6))).toBe(true);
+  expect(after.querySelector("time[datetime='2027-01-01T00:00:00Z']")?.textContent).toBe("00Z");
+  expect(screen.getByText("1 of 4")).toBeTruthy();
+  fireEvent.click(checkbox(3));
+  fireEvent.click(checkbox(12), { shiftKey: true });
+  expect(selected()).toEqual([0, 3, 6, 12]);
 });

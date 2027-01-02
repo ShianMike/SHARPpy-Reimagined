@@ -19,7 +19,6 @@ import threading
 from typing import Any
 import zipfile
 
-from sharpmod.viz import colors
 from sharpmod.maps import locator_presentation
 
 
@@ -35,7 +34,6 @@ _COUNTY_ARCHIVE_NAME = "conus-counties.zip"
 _COUNTY_FORMAT_VERSION = 1
 _COUNTY_TILE_DEGREES = 1
 _COUNTY_COORDINATE_PRECISION = 5
-_COUNTY_MAX_QUERY_TILES = 64
 _COUNTY_ARCHIVE_LOCK = threading.RLock()
 #: Overlay fills are a little more opaque here than on the picker maps: the
 #: inset is small, so a wash faint enough to read well at full size disappears.

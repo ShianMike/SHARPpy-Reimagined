@@ -9,6 +9,8 @@ import { useSoundingStore } from "../../stores/soundingStore";
 import { boxCentre, boxDimensions } from "../../map/box/boxGeometry";
 import { useActivePanelForecast, type ForecastContext } from "../forecast/useForecast";
 import type { Bounds } from "../../types/soundings";
+import { hasPointMembers } from "../../lib/ensembleSoundings";
+import { modelDisplay } from "../sounding/modelDisplay";
 import { compactUtc, forecastLabel } from "../sounding/soundingTime";
 import { useOpenSounding } from "../sounding/soundingQueries";
 import { DownloadStatus } from "../sounding/DownloadStatus";
@@ -31,8 +33,8 @@ function BoxRequest({ context, bounds, revision, children }: {
     && summary.box.bounds.west === bounds.west && summary.box.bounds.east === bounds.east
     && summary.box.bounds.south === bounds.south && summary.box.bounds.north === bounds.north));
   const completed = open.data?.box ?? previous?.box;
-  const supported = context.model.soundingsAvailable && !context.model.key.startsWith("openmeteo-")
-    && context.model.key !== "rdps" && context.model.key !== "gdps";
+  const supported = context.model.soundingsAvailable && !hasPointMembers(context.model) && !context.model.key.startsWith("openmeteo-")
+    && context.model.key !== "rdps" && context.model.key !== "gdps" && context.model.key !== "hgefs";
   const submit = (): void => {
     if (!supported || open.isPending) return;
     const [longitude, latitude] = boxCentre(bounds);
@@ -57,7 +59,7 @@ function BoxRequest({ context, bounds, revision, children }: {
     </div>
     {failed ? null : <div className={styles.footer}>
       {open.isPending ? <Action onClick={open.cancel}>Cancel</Action> : <Action tone="accent" disabled={!supported} onClick={submit}>
-        {completed === undefined ? "Generate sounding" : "Regenerate sounding"}
+        {completed === undefined ? "Generate Sounding" : "Regenerate Sounding"}
       </Action>}
     </div>}
   </>;
@@ -80,24 +82,25 @@ export function BoxInspector({ onClose }: { onClose?: () => void }): ReactNode {
   const details = <>
     {dimensions === null ? null : <p className={styles.summary}>
       <strong className="tabular">{dimensions[0].toFixed(1)} × {dimensions[1].toFixed(1)} km</strong>
-      {context === null ? null : <span>{context.model.gridSpacingKm === null ? "Native grid" : `${String(context.model.gridSpacingKm)} km grid`}</span>}
+      {context === null ? null : <span>{modelDisplay(context.model).grid ?? "Native"} grid</span>}
     </p>}
     {context === null ? null : <div className={styles.context}>
       <strong>{context.model.label} <span className="tabular">{forecastLabel(context.hour)}</span></strong>
       <time className="tabular" dateTime={context.validTime}>Valid {compactUtc(context.validTime)}</time>
     </div>}
-    {bounds === null || editing || context === null ? <p role="status" className={styles.explanation}>
+    {bounds === null || editing || context === null ? <p role="status" className={styles.explanation}
+      data-feedback={editing || context !== null ? undefined : forecast.status === "loading" ? "loading" : "warning"}>
       {editing ? "Adjusting box…" : guidance}
     </p> : null}
     <details className={styles.disclosure}>
-      <summary>How it works<CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
+      <summary>How It Works<CaretDownIcon className="chevron icon-sm" aria-hidden="true" /></summary>
       <p>Drag inside the box to move it or drag a corner to resize. Hold Space to pan.</p>
       <p>With the map focused, press Enter to draw a small box. Use the arrow keys on a corner to resize it.</p>
       <p>Thin traces show up to 64 grid columns. The thick trace and diagnostics use the area mean above the contributing terrain.</p>
     </details>
   </>;
-  return <Surface as="aside" aria-label="Box sounding" elevation="floating" className={styles.inspector} data-kind="box" data-testid="box-inspector">
-    <InspectorHeader icon={SelectionIcon} title="Box sounding" onClose={onClose}>
+  return <Surface as="aside" aria-label="Box Sounding" elevation="floating" className={styles.inspector} data-kind="box" data-testid="box-inspector">
+    <InspectorHeader icon={SelectionIcon} title="Box Sounding" onClose={onClose}>
       <IconAction icon={SelectionSlashIcon} size="sm" label="Clear box" disabled={bounds === null} onClick={() => { useBoxSoundingStore.getState().clear(); }} />
     </InspectorHeader>
     {bounds !== null && !editing && context !== null

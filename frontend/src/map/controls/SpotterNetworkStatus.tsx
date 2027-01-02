@@ -24,7 +24,7 @@ export function SpotterNetworkStatus(): ReactNode {
       onRetry={() => { void query.refetch(); }} busy={query.isFetching} testId="spotter-network-error" />;
   }
   if (snapshot === undefined || positions === null) {
-    return <p className={styles.hint} role="status">Checking Spotter Network…</p>;
+    return <p className={styles.hint} role="status" data-feedback="loading">Checking Spotter Network…</p>;
   }
   const chaseCams = positions.filter((position) => position.chaseCam).length;
   return <div className={styles.extra} data-testid="spotter-network-shown">
@@ -38,7 +38,7 @@ export function SpotterNetworkStatus(): ReactNode {
     <p className={styles.hint}>{positions.length === 0
       ? "No positions reported in the last 10 minutes."
       : "Showing positions updated in the last 10 minutes. Click a marker for details."}</p>
-    {snapshot.streamersAvailable ? null : <p className={styles.hint}>Chase-cam feed unavailable.</p>}
-    {query.isRefetchError ? <p className={styles.warning} role="status">Spotter Network refresh failed.</p> : null}
+    {snapshot.streamersAvailable ? null : <p className={styles.hint} data-feedback="warning">Chase-cam feed unavailable.</p>}
+    {query.isRefetchError ? <p className={styles.warning} role="status" data-feedback="warning">Spotter Network refresh failed.</p> : null}
   </div>;
 }

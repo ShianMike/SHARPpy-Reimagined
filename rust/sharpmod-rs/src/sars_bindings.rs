@@ -141,12 +141,16 @@ fn profile_sars<'py>(py: Python<'py>, profile: &Bound<'py, PyAny>) -> PyResult<B
             shear_knots[i] = f64::NAN;
         }
     }
-    let temperature: f64 = interp
-        .call_method1(pyo3::intern!(py, "temp"), (profile, 500.))?
-        .extract()?;
-    let lapse: f64 = params
-        .call_method1(pyo3::intern!(py, "lapse_rate"), (profile, 700., 500., true))?
-        .extract()?;
+    let (temperature, lapse) = {
+        let _numerics = crate::profile_input::SharppyNumerics::enter(py)?;
+        let temperature = interp.call_method1(pyo3::intern!(py, "temp"), (profile, 500.))?;
+        let lapse =
+            params.call_method1(pyo3::intern!(py, "lapse_rate"), (profile, 700., 500., true))?;
+        (
+            crate::profile_input::masked_number(&temperature, &masked)?.unwrap_or(f64::NAN),
+            crate::profile_input::masked_number(&lapse, &masked)?.unwrap_or(f64::NAN),
+        )
+    };
     let mu = profile.getattr(pyo3::intern!(py, "mupcl"))?;
     let ml = profile.getattr(pyo3::intern!(py, "mlpcl"))?;
     let bplus_attr = pyo3::intern!(py, "bplus");
@@ -567,6 +571,25 @@ prof.left_srh1km = (300.0, 0.0, 0.0)
                     .get_item("supercell_matches")?
                     .unwrap()
                     .is(south.get_item("left_supercell_matches")?.unwrap()));
+
+                // Without the 500 hPa temperature, neither catalogue can match.
+                let shallow = py.import("copy")?.call_method1("copy", (&prof,))?;
+                let upper = py
+                    .import("numpy")?
+                    .call_method1("less", (prof.getattr("pres")?, 600.))?;
+                let ma = py.import("numpy.ma")?;
+                for name in ["tmpc", "vtmp"] {
+                    shallow.setattr(
+                        name,
+                        ma.call_method1("masked_where", (&upper, prof.getattr(name)?))?,
+                    )?;
+                }
+                let unmatched = profile_sars(py, &shallow)?;
+                for key in ["right_matches", "right_supercell_matches"] {
+                    let matches = unmatched.get_item(key)?.unwrap();
+                    assert_eq!(matches.get_item(0)?.len()?, 0);
+                    assert_eq!(matches.get_item(2)?.extract::<f64>()?, 0.);
+                }
 
                 sars_mod.setattr("__file__", py.None())?;
                 let empty_res = profile_sars(py, &prof)?;

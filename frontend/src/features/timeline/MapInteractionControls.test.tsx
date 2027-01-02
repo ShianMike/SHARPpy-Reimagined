@@ -59,7 +59,7 @@ it("switches from soundings and playback into Draw Forecast and returns to Inspe
   const noop = () => undefined;
   const { view, queryClient } = renderWithBackend(<>
     <MapInteractionControls />
-    <MapToolbar feedbackTarget={null} onZoomIn={noop} onZoomOut={noop} onResetView={noop} onLayoutChange={noop} />
+    <MapToolbar feedbackTarget={null} onZoomIn={noop} onZoomOut={noop} onRegionChange={noop} onLayoutChange={noop} />
   </>, createTransport());
   try {
     const draw = screen.getByRole("button", { name: "Draw Forecast" });
@@ -91,7 +91,7 @@ it("keeps the Areas disclosure and drawing actions usable during their transitio
   try {
     const risk = screen.getByRole("button", { name: "Forecast risk" });
     await user.click(risk);
-    const picker = within(screen.getByRole("dialog", { name: "Draw forecast" }));
+    const picker = within(screen.getByRole("dialog", { name: "Draw Forecast" }));
     const areas = picker.getByRole("button", { name: "Areas", expanded: false });
     const manager = document.getElementById(areas.getAttribute("aria-controls") ?? "");
     expect(manager?.dataset.motion).toBe("disclosure");
@@ -108,7 +108,7 @@ it("keeps the Areas disclosure and drawing actions usable during their transitio
     expect(manager?.hasAttribute("inert")).toBe(false);
     expect(picker.getByRole("button", { name: "Area 1 · Slight" })).toBe(polygon);
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Draw forecast" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Draw Forecast" })).toBeNull();
     expect(document.activeElement).toBe(risk);
 
     const draw = screen.getByRole("button", { name: "Draw area" });

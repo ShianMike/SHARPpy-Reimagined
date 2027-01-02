@@ -270,3 +270,13 @@ describe("map contracts", () => {
     }))).toThrow(ContractError);
   });
 });
+
+it("rejects invalid SHRF bytes, reserved flags and corrupted header text", () => {
+  const frame = new Uint8Array(encodeShrf({ note: "A" }, new Uint8Array()));
+  expect(() => parseShrf([339, ...frame.slice(1)])).toThrow(ContractError);
+  frame[6] = 1;
+  expect(() => parseShrf(frame)).toThrow(ContractError);
+  frame[6] = 0;
+  frame[frame.indexOf(65, 12)] = 255;
+  expect(() => parseShrf(frame)).toThrow(ContractError);
+});

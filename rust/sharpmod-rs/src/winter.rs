@@ -2,6 +2,9 @@
 //! Wet bulb is the existing SHARPpy profile trace; new layer integration lives here.
 pub(crate) mod diagnostics;
 mod precipitation;
+/// Show near-surface melting layers on both Skew-T layouts, excluding warm layers aloft.
+pub(crate) const WARM_BASE_LIMIT_M: f64 = 5000.;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Level {
     pub p: f64,

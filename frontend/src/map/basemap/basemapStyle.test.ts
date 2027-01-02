@@ -6,8 +6,9 @@ import { cssTokenReader } from "../../test/cssTokens";
 import { readCanvasTokens } from "../canvasTokens";
 import { LAYER_REGISTRY } from "../layers/descriptors";
 import { applyStyleLayers, defaultLayerStates } from "../layers/registry";
-import { applyBasemapLabels, applyBasemapState, applyRoadNetworkState, prepareBasemap } from "./basemapLayers";
+import { applyBasemapLabels, applyBasemapState, applyRoadNetworkState, prepareBasemap, updateCountryLabelZoom } from "./basemapLayers";
 import { basemapSourceUrl, basemapStyle, MAP_STYLE_URLS } from "./basemapStyle";
+import { CONUS_BOUNDS } from "../runtime/camera";
 
 const tokens = readCanvasTokens(cssTokenReader(tokensCss));
 const style = document.createElement("style");
@@ -144,6 +145,37 @@ it.each(["light", "dark"])("keeps political borders over weather and inland wate
   expect(paints.get("road-casing:line-opacity")).toBe(1);
 });
 
+it.each([
+  { id: "label_country_3", type: "mercator", minzoom: 2, tinyLimit: 2 },
+  { id: "place_country_major", type: "mercator", minzoom: 0, tinyLimit: 1.01 },
+  { id: "place_country_major", type: "globe", minzoom: 0, tinyLimit: 0.88 },
+])("limits $id to the $type panel's default view as it resizes", ({ id, type, minzoom, tinyLimit }) => {
+  const country = { id, type: "symbol", source: "openmaptiles", "source-layer": "place", minzoom, maxzoom: 6 };
+  const layers = [country, { ...country, id: "place_city" }, { ...country, id: "label_state" },
+    { ...country, id: "label_other" }, { ...country, id: "place_country_other", source: "weather" }];
+  const cameraForBounds = vi.fn(() => ({ zoom: 4.12 }));
+  const setLayerZoomRange = vi.fn((_id: string, _min: number, max: number) => { country.maxzoom = max; });
+  const map = {
+    getStyle: () => ({ layers: structuredClone(layers) }), getSource: () => undefined, moveLayer: vi.fn(),
+    getProjection: () => ({ type }), cameraForBounds, setLayerZoomRange,
+  } as unknown as MapLibreMap;
+  prepareBasemap(map);
+  expect(cameraForBounds).toHaveBeenCalledWith(CONUS_BOUNDS);
+  expect(setLayerZoomRange).toHaveBeenCalledExactlyOnceWith(id, minzoom, expect.any(Number));
+  expect(country.maxzoom).toBeGreaterThan(4.12);
+  expect(country.maxzoom).toBeLessThan(4.15);
+  cameraForBounds.mockReturnValue({ zoom: 3.12 });
+  updateCountryLabelZoom(map);
+  expect(country.maxzoom).toBeGreaterThan(3.12);
+  expect(country.maxzoom).toBeLessThan(3.15);
+  cameraForBounds.mockReturnValue({ zoom: 0.87 });
+  updateCountryLabelZoom(map);
+  expect(country.maxzoom).toBeCloseTo(tinyLimit);
+  cameraForBounds.mockReturnValue({ zoom: 6.4 });
+  updateCountryLabelZoom(map);
+  expect(country.maxzoom).toBe(6);
+});
+
 it("toggles native labels without changing weather or the style's label opacity", () => {
   const setLayoutProperty = vi.fn();
   const setPaintProperty = vi.fn();
@@ -160,7 +192,6 @@ it("toggles native labels without changing weather or the style's label opacity"
   } as unknown as MapLibreMap;
   applyBasemapLabels(map, { visible: true, opacity: 1 }, true);
   expect(setLayoutProperty).not.toHaveBeenCalled();
-  setLayoutProperty.mockClear();
   applyBasemapLabels(map, { visible: false, opacity: 1 }, true);
   expect(setLayoutProperty.mock.calls).toEqual([["city", "visibility", "none"]]);
   applyBasemapLabels(map, { visible: false, opacity: 0.5 }, true);

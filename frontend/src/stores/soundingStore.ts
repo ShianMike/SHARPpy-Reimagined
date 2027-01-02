@@ -5,6 +5,7 @@
 import { create } from "zustand";
 import { hasLocalWork, type ViewState } from "../features/sounding/viewHistory";
 import { subscribeWithSelector } from "zustand/middleware";
+import { DEFAULT_SOUNDING_PREFERENCES, type SoundingPreferences, type SoundingSection } from "./soundingPreferences";
 import { latestRelease, utcDate } from "../features/sounding/soundingTime";
 import type { ObservedProvider, RenderChoice, SoundingSummary } from "../types/soundings";
 import type { HodographOptions, ParcelColumns, SoundingMode } from "../types/soundingView";
@@ -41,13 +42,14 @@ export interface Era5Inputs {
   longitude: string;
 }
 
-export interface SoundingState {
-  mode: SoundingMode;
+export interface SoundingState extends SoundingPreferences {
+  workspaceControls: boolean;
+  setSectionOpen: (section: SoundingSection, open: boolean) => void;
+  setQuality: (quality: SoundingPreferences["quality"]) => void;
+  setEditing: (editing: boolean) => void;
+  setZoom: (zoom: SoundingPreferences["zoom"]) => void;
   setMode: (mode: SoundingMode) => void;
-  parcelColumns: ParcelColumns;
   setParcelColumns: (columns: ParcelColumns) => void;
-  /** Only choices explicitly made in Controls are stored. */
-  hodograph: HodographOptions | undefined;
   setHodograph: (patch: HodographOptions) => void;
   views: Record<string, ViewState>;
   timeIndices: Record<string, number>;
@@ -55,7 +57,6 @@ export interface SoundingState {
   setView: (id: string, view: ViewState) => void;
   open: SoundingSummary[];
   activeId: string | null;
-  choice: RenderChoice;
   source: SoundingSource;
   observed: ObservedInputs;
   model: ModelInputs;
@@ -124,11 +125,16 @@ function applyChanges(state: SoundingState, changes: SoundingChange[], discard =
 
 export const useSoundingStore = create<SoundingState>()(
   subscribeWithSelector((set) => ({
-    mode: "severe",
-    setMode: (mode) => { set({ mode }); },
-    parcelColumns: "cape",
+    ...DEFAULT_SOUNDING_PREFERENCES,
+    workspaceControls: false,
+    setSectionOpen: (section, open) => { set(state => state.editing
+      ? { editSections: { ...state.editSections, [section]: open } }
+      : { inspectSections: { ...state.inspectSections, [section]: open } }); },
+    setQuality: (quality) => { set({ quality }); },
+    setEditing: (editing) => { set({ editing }); },
+    setZoom: (zoom) => { set({ zoom }); },
+    setMode: (mode) => { set({ mode, workspaceControls: true }); },
     setParcelColumns: (parcelColumns) => { set({ parcelColumns }); },
-    hodograph: undefined,
     setHodograph: (patch) => { set((state) => ({ hodograph: { ...state.hodograph, ...patch } })); },
     open: [],
     views: {},
@@ -137,7 +143,6 @@ export const useSoundingStore = create<SoundingState>()(
       ? { timeIndices: { ...state.timeIndices, [id]: index } } : {}); },
     setView: (id, view) => { set((state) => state.open.some((item) => item.soundingId === id || id.startsWith(`${item.soundingId}:`)) ? { views: { ...state.views, [id]: view } } : {}); },
     activeId: null,
-    choice: "MU",
     source: "observed",
     observed: initialObserved(),
     model: INITIAL_MODEL,
@@ -158,10 +163,10 @@ export const useSoundingStore = create<SoundingState>()(
         ? {} : applyChanges(state, [...state.pendingChanges, { kind: "close", id }]));
     },
     setChoice: (choice) => {
-      set({ choice });
+      set({ choice, workspaceControls: true });
     },
     setSource: (source) => {
-      set({ source });
+      set({ source, sidebarOpen: true, controlsTab: false });
     },
     setObserved: (patch) => {
       set((state) => ({ observed: { ...state.observed, ...patch } }));

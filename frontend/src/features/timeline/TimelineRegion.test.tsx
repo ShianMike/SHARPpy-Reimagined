@@ -14,13 +14,12 @@ import { ForecastControls } from "../toolbar/ForecastControls";
 import { ModelForm } from "../sounding/ModelForm";
 import { TimelineRegion } from "./TimelineRegion";
 
-const initial = useForecastStore.getState();
-const mapInitial = useMapStore.getState();
-const soundingInitial = useSoundingStore.getState();
+// jsdom has no Vite server to fetch the export preview's field from.
+vi.mock("@contracts/public/map/field.shrf?url&no-inline", () => import("@contracts/public/map/field.shrf?url&inline"));
 beforeEach(() => {
-  useForecastStore.setState(initial, true);
-  useMapStore.setState(mapInitial, true);
-  useSoundingStore.setState(soundingInitial, true);
+  useForecastStore.setState(useForecastStore.getInitialState(), true);
+  useMapStore.setState(useMapStore.getInitialState(), true);
+  useSoundingStore.setState(useSoundingStore.getInitialState(), true);
   HTMLElement.prototype.scrollIntoView = vi.fn();
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
@@ -30,19 +29,23 @@ afterEach(cleanup);
 it("supports keyboard navigation across the sounding models", async () => {
   renderWithBackend(<ModelForm />, createTransport());
   const model = await screen.findByRole("combobox", { name: "Model" });
-  const names = ["HRRR", "RAP", "NAM", "NAM 3km CONUS", "RDPS", "RRFS", "REFSm1", "REFSm2", "REFSm3", "REFSm4", "REFSm5", "GFS", "GDPS", "ECMWF", "ECMWF 9km", "ICON"].toSorted();
+  const ensembles = ["AIGEFS", "ARPEGE/PEARP", "GEFS", "HGEFS", "ICON-D2-EPS", "ICON-EPS", "ICON-EU-EPS",
+    "MOGREPS-G", "MOGREPS-UK", "NAEFS", "REFSm1", "REFSm2", "REFSm3", "REFSm4", "REFSm5", "REPS"];
+  const names = ["HRRR", "RAP", "NAM", "NAM 3km CONUS", "RDPS", "RRFS", "GFS", "GDPS", "ECMWF 0.25°", "ECMWF 0.1°", "ICON", ...ensembles].toSorted();
   await userEvent.click(model);
   expect(screen.getAllByRole("option").map((option) => option.getAttribute("aria-label")).toSorted()).toEqual(names);
   const soundingModels = screen.getByRole("listbox", { name: "Model" });
-  expect(within(soundingModels).getByRole("group", { name: "CONUS" }).querySelectorAll('[role="option"]')).toHaveLength(9);
-  expect(within(within(soundingModels).getByRole("group", { name: "Global" })).getAllByRole("option").map((option) => option.getAttribute("aria-label"))).toEqual(["GFS", "ECMWF 9km", "ICON", "ECMWF", "GDPS"]);
+  expect(within(soundingModels).getByRole("group", { name: "CONUS" }).querySelectorAll('[role="option"]')).toHaveLength(4);
+  expect(within(within(soundingModels).getByRole("group", { name: "Global" })).getAllByRole("option").map((option) => option.getAttribute("aria-label"))).toEqual(["GFS", "ECMWF 0.1°", "ICON", "ECMWF 0.25°", "GDPS"]);
   expect(within(within(soundingModels).getByRole("group", { name: "Regional" })).getAllByRole("option").map((option) => option.getAttribute("aria-label"))).toEqual(["RAP", "RDPS"]);
+  const ensembleGroup = within(soundingModels).getByRole("group", { name: "Ensemble" });
+  expect(within(ensembleGroup).getAllByRole("option").map((option) => option.getAttribute("aria-label"))).toEqual(ensembles);
   await userEvent.keyboard("{ArrowDown}{End}");
-  expect(document.activeElement).toBe(screen.getByRole("option", { name: "RDPS" }));
+  expect(document.activeElement).toBe(screen.getByRole("option", { name: "REPS" }));
   await userEvent.keyboard("{ArrowUp}");
-  expect(document.activeElement).toBe(screen.getByRole("option", { name: "RAP" }));
-  await userEvent.keyboard("g");
-  expect(document.activeElement).toBe(screen.getByRole("option", { name: "GFS" }));
+  expect(document.activeElement).toBe(screen.getByRole("option", { name: "REFSm5" }));
+  await userEvent.keyboard("ge");
+  expect(document.activeElement).toBe(screen.getByRole("option", { name: "GEFS" }));
   expect((model as HTMLButtonElement).value).toBe("hrrr");
   await userEvent.keyboard("{Escape}");
 });
@@ -52,21 +55,38 @@ it("lists the supported map models in the forecast picker", async () => {
   const picker = screen.getByRole<HTMLButtonElement>("button", { name: "Choose model" });
   await waitFor(() => { expect(picker.disabled).toBe(false); });
   fireEvent.click(picker);
-  const dialog = screen.getByRole("dialog", { name: "Forecast model" });
+  const dialog = screen.getByRole("dialog", { name: "Forecast Model" });
   expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search models" }));
   expect(within(dialog).getByRole<HTMLInputElement>("radio", { name: "CONUS" }).checked).toBe(true);
   const conusGroup = within(dialog).getByRole("group", { name: "CONUS" });
   expect(within(conusGroup).getAllByRole("button").map((button) => button.getAttribute("aria-label")).toSorted())
     .toEqual(["Choose HRRR", "Choose NAM", "Choose NAM 3km CONUS", "Choose RRFS"]);
-  expect(within(dialog).queryByRole("button", { name: "Choose ECMWF" })).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: "Choose ECMWF 0.25°" })).toBeNull();
   fireEvent.click(within(dialog).getByRole("radio", { name: "Global" }));
-  expect(within(within(dialog).getByRole("group", { name: "Global" })).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Choose GFS", "Choose ECMWF 9km", "Choose ICON", "Choose ECMWF", "Choose GDPS", "Choose AIGFS"]);
+  expect(within(within(dialog).getByRole("group", { name: "Global" })).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Choose GFS", "Choose ECMWF 0.1°", "Choose ICON", "Choose ECMWF 0.25°", "Choose GDPS", "Choose AIGFS"]);
   fireEvent.click(within(dialog).getByRole("radio", { name: "Regional" }));
   expect(within(within(dialog).getByRole("group", { name: "Regional" })).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Choose RAP", "Choose RDPS", "Choose HRDPS"]);
 });
 
-it("falls back to HRRR for a removed model", async () => {
-  const modelKey = "gefs";
+it("keeps GEFS selected on the timeline and opens the explicit control by default", async () => {
+  useForecastStore.getState().setModel("gefs");
+  useSoundingStore.getState().setModel({ modelKey: "gefs", latitude: "35", longitude: "-97" });
+  const transport = createTransport();
+  const calls = vi.spyOn(transport, "call");
+  renderWithBackend(<><ForecastControls /><TimelineRegion /><ModelForm /></>, transport);
+  expect((await screen.findByRole<HTMLButtonElement>("combobox", { name: "Model" })).value).toBe("gefs");
+  expect(screen.getByRole("combobox", { name: "Ensemble member" }).textContent).toContain("Control");
+  await waitFor(() => { expect(screen.getByRole("button", { name: "Choose model" }).textContent).toContain("GEFS"); });
+  expect(screen.getByRole("slider", { name: "Forecast hour" }).getAttribute("max")).toBe("104");
+  fireEvent.click(screen.getByRole("button", { name: "Open sounding" }));
+  await waitFor(() => {
+    const request = calls.mock.calls.find(([command]) => command === "open_sounding")?.[1];
+    expect(request).toMatchObject({ request: { kind: "model", model: "gefs-member-00" } });
+  });
+});
+
+it("falls back to HRRR for a model outside the picker", async () => {
+  const modelKey = "cfs";
   useForecastStore.getState().setModel(modelKey);
   useSoundingStore.getState().setModel({ modelKey, latitude: "35", longitude: "-97" });
   const transport = createTransport();
@@ -132,8 +152,11 @@ it.each(["openmeteo-ecmwf-ifs025", "ecmwf-ifs-9km"])("shares %s run limits betwe
 
 it("links forecast setup and timeline to the same run limits and valid time", async () => {
   renderWithBackend(<><ForecastControls /><TimelineRegion /></>, createTransport());
+  expect(screen.getByText("Loading forecast…").getAttribute("role")).toBe("status");
+  expect(screen.queryByLabelText("Valid time")).toBeNull();
   const slider = await screen.findByRole("slider", { name: "Forecast hour" });
   await waitFor(() => { expect(slider.getAttribute("max")).toBe("18"); });
+  expect(screen.queryByText("Loading forecast…")).toBeNull();
   const controls = screen.getByRole("group", { name: "Forecast" });
   const timeline = screen.getByRole("region", { name: "Forecast timeline" });
   expect(within(timeline).queryByText("HRRR", { exact: true })).toBeNull();
@@ -153,12 +176,12 @@ it("links forecast setup and timeline to the same run limits and valid time", as
   expect(screen.getByLabelText("Valid time").textContent).toContain("Sun 10-04 17Z UTC");
   expect(slider.getAttribute("aria-valuetext")).toBe("F001 · valid Sun 10-04 17Z UTC");
   await userEvent.click(screen.getByRole("button", { name: "Choose run" }));
-  const dialog = screen.getByRole("dialog", { name: "Model run" });
+  const dialog = screen.getByRole("dialog", { name: "Model Run" });
   await userEvent.click(within(dialog).getByRole("button", { name: "Run 10-04 12Z" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose run" }));
   await userEvent.click(screen.getByRole("button", { name: "Choose forecast hour" }));
-  await userEvent.click(within(screen.getByRole("dialog", { name: "Forecast hour" })).getByRole("button", { name: "Select forecast hour 40" }));
+  await userEvent.click(within(screen.getByRole("dialog", { name: "Forecast Hour" })).getByRole("button", { name: "Select forecast hour 40" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(slider.getAttribute("max")).toBe("48");
   act(() => { useForecastStore.getState().setRun("2026-10-04T16:00:00Z"); });
@@ -203,15 +226,15 @@ it("searches models, returns to the map, and scrubs sparse hours while pausing p
 it("changes shared playback speed and loop settings", async () => {
   useUiStore.setState({ speed: 1, loop: true, smoothPlayback: false });
   renderWithBackend(<TimelineRegion />, createTransport());
-  await userEvent.click(screen.getByRole("button", { name: "Playback speed 1 times" }));
+  const options = within(screen.getByRole("group", { name: "Playback options" }));
+  await userEvent.click(options.getByRole("button", { name: "Playback speed 1 times" }));
   expect(useUiStore.getState().speed).toBe(1.5);
   for (const [before, after] of [[1.5, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 0.5]]) {
-    await userEvent.click(screen.getByRole("button", { name: `Playback speed ${String(before)} times` }));
+    await userEvent.click(options.getByRole("button", { name: `Playback speed ${String(before)} times` }));
     expect(useUiStore.getState().speed).toBe(after);
   }
-  const loop = screen.getByRole("button", { name: "Loop Forecast Animation" });
-  const mode = screen.getByRole("button", { name: "Smooth Playback" });
-  expect(loop.nextElementSibling).toBe(mode);
+  const loop = options.getByRole("button", { name: "Loop Forecast Animation" });
+  const mode = options.getByRole("button", { name: "Smooth Playback" });
   expect(mode.querySelectorAll(":scope > span:not([aria-hidden])")).toHaveLength(0);
   await userEvent.click(loop);
   expect(useUiStore.getState().loop).toBe(false);
@@ -219,6 +242,24 @@ it("changes shared playback speed and loop settings", async () => {
   expect(document.activeElement).toBe(mode);
   expect(useUiStore.getState().smoothPlayback).toBe(true);
   expect(mode.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("changes compact playback settings by keyboard and returns focus to the speed readout", async ({ onTestFinished }) => {
+  const saved = useUiStore.getState();
+  vi.stubGlobal("CSS", { escape: String }); // jsdom lacks CSS.escape for user-event's radio name lookup.
+  onTestFinished(() => { vi.unstubAllGlobals(); useUiStore.setState(saved, true); });
+  useUiStore.setState({ speed: 1, loop: true, smoothPlayback: false });
+  renderWithBackend(<TimelineRegion />, createTransport());
+  await userEvent.click(screen.getByRole("button", { name: "Playback settings, 1×" }));
+  const panel = within(screen.getByRole("dialog", { name: "Playback settings" }));
+  expect(document.activeElement).toBe(panel.getByRole("radio", { checked: true }));
+  await userEvent.keyboard("{ArrowRight}{Tab}");
+  expect(document.activeElement).toBe(panel.getByRole("switch", { name: "Loop animation" }));
+  await userEvent.keyboard(" {Tab} ");
+  expect(useUiStore.getState()).toMatchObject({ speed: 1.5, loop: false, smoothPlayback: true });
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "Playback settings" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Playback settings, 1.5×" }));
 });
 
 it("only marks the displayed frame as loading", async () => {
@@ -244,15 +285,16 @@ it("toggles the export dialog from its toolbar button and closes it if the model
   useMapStore.getState().setLayerVisible("model-field", true);
   const { view, queryClient } = renderWithBackend(<TimelineRegion />, createTransport());
   try {
-    const button = await screen.findByRole("button", { name: "Export forecast" });
-    await waitFor(() => { expect(button.hasAttribute("disabled")).toBe(false); });
+    const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Export Forecast" });
+    await waitFor(() => { expect(button.disabled).toBe(false); });
     await userEvent.click(button);
-    expect(await screen.findByRole("dialog", { name: "Export forecast" })).toBeTruthy();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(await screen.findByRole("dialog", { name: "Export Forecast" })).toBeTruthy();
     await userEvent.click(button);
-    expect(screen.queryByRole("dialog", { name: "Export forecast" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Export Forecast" })).toBeNull();
     await userEvent.click(button);
-    expect(await screen.findByRole("dialog", { name: "Export forecast" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Export Forecast" })).toBeTruthy();
     act(() => { useForecastStore.getState().setModel("gfs"); });
-    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Export forecast" })).toBeNull(); });
+    await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Export Forecast" })).toBeNull(); });
   } finally { view.unmount(); queryClient.clear(); }
 });

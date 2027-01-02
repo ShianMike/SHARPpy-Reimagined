@@ -51,19 +51,13 @@ def _line(grid, x0: int, y0: int, x1: int, y1: int, color, thick: int = 1):
         _px(grid, x, y, color)
         if thick >= 2:
             _px(grid, x + 1, y, color)
-        while True:
-            e2 = 2 * err
-            if e2 >= dy:
-                if x == x1:
-                    break
-                err += dy
-                x += sx
-            if e2 <= dx:
-                if y == y1:
-                    break
-                err += dx
-                y += sy
-            break
+        e2 = 2 * err
+        if e2 >= dy and x != x1:
+            err += dy
+            x += sx
+        if e2 <= dx and y != y1:
+            err += dx
+            y += sy
         if x == x1 and y == y1:
             _px(grid, x, y, color)
             if thick >= 2:
@@ -77,13 +71,7 @@ def _polyline(grid, points, color, thick: int = 1):
 
 
 def build() -> Image.Image:
-    # Start with a transparent grid.
-    g = [[None for _ in range(GRID)] for _ in range(GRID)]
-
-    # Solid plot background.
-    for y in range(GRID):
-        for x in range(GRID):
-            g[y][x] = BG
+    g = [[BG] * GRID for _ in range(GRID)]
 
     # A couple of faint grid lines (isobars + one skewed isotherm feel).
     for gy in (9, 16, 23):

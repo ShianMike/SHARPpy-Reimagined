@@ -544,9 +544,7 @@ def reverse_town_name(
             "cached_at": time.time(),
         }
         _write_places(path, places)
-        if place:
-            return place
-        return ""
+        return place
 
 
 __all__ = [

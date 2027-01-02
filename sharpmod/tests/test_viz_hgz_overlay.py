@@ -130,7 +130,6 @@ def test_draw_returns_true_and_paints_inside_band(qt_app):
         qp.end()
 
     assert drew is True
-    # A pixel in the middle of the band, mid-width, should no longer be white.
     mid_x = PLOT_RECT.left() + PLOT_RECT.width() // 2
     mid_y = int((top + bottom) / 2)
     assert img.pixelColor(mid_x, mid_y) != QColor("white")

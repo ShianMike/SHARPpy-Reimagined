@@ -133,13 +133,6 @@ class SoundingData:
             ma.masked_invalid(ma.asarray(omeg, dtype=float))
         self.meta = dict(meta) if meta else {}
 
-        # Preserve any explicitly requested masks from the source arrays.
-        for name, src in (("pres", pres), ("hght", hght), ("tmpc", tmpc),
-                          ("dwpc", dwpc), ("wdir", wdir), ("wspd", wspd)):
-            src_mask = ma.getmask(src)
-            if src_mask is not ma.nomask:
-                cur = getattr(self, name)
-                cur.mask = ma.mask_or(ma.getmaskarray(cur), src_mask)
 
         self.sfc = 0
         self.logp = ma.log10(self.pres)
@@ -189,8 +182,7 @@ class SoundingData:
             "dwpc": np.asarray(self.dwpc.filled(fill), dtype=float),
             "wdir": np.asarray(self.wdir.filled(fill), dtype=float),
             "wspd": np.asarray(self.wspd.filled(fill), dtype=float),
-            "omeg": np.asarray(omeg.filled(fill) if ma.isMaskedArray(omeg)
-                               else omeg, dtype=float),
+            "omeg": np.asarray(omeg.filled(fill), dtype=float),
         }
         out.update({
             "valid": self.meta.get("valid", "2020-01-01 00:00"),
@@ -215,12 +207,8 @@ def _apply_field_masks(draw, arrays: dict, fields: Sequence[str]) -> None:
     """
     n = len(next(iter(arrays.values())))
     for name in fields:
-        if name not in arrays:
-            continue
         # Candidate interior indices (never mask the surface at index 0).
         candidates = list(range(1, n))
-        if not candidates:
-            continue
         max_mask = max(0, min(len(candidates), n - 2))
         if max_mask == 0:
             continue
@@ -322,8 +310,7 @@ def profiles(
     elif span_hgz is False:
         t_sfc = draw(st.floats(min_value=0.0, max_value=35.0))
         # Never reach -10: keep the top warmer than -9 and below the surface.
-        t_top = draw(st.floats(min_value=-9.0, max_value=t_sfc - 1.0)) \
-            if t_sfc - 1.0 > -9.0 else -9.0
+        t_top = draw(st.floats(min_value=-9.0, max_value=t_sfc - 1.0))
     else:
         t_sfc = draw(st.floats(min_value=-15.0, max_value=40.0))
         lapse = draw(st.floats(min_value=4.0, max_value=9.5))  # deg C / km
@@ -342,7 +329,6 @@ def profiles(
         dep_sfc = draw(st.floats(min_value=0.0, max_value=20.0))
         dep_slope = draw(st.floats(min_value=0.0, max_value=6.0))
     depression = dep_sfc + dep_slope * (base_agl / 1000.0)
-    depression = np.clip(depression, 0.0, None)
     dwpc = tmpc - depression  # guarantees T >= Td
 
     # --- winds: direction in [0, 360), speed >= 0 ---------------------------

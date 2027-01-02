@@ -14,7 +14,7 @@ import {
 } from "./backdropRegistry";
 import { LiquidGlassHost } from "./LiquidGlassHost";
 import { computeOverlayDirtyBounds } from "./renderer";
-import { BLIT_FS, BLUR_FS, FULLSCREEN_VS, LIQUID_GLASS_FS, MAX_LIQUID_PANELS } from "./shaders";
+import { BLIT_FS, FULLSCREEN_VS, LIQUID_GLASS_FS, MAX_LIQUID_PANELS, PANEL_QUAD_VS } from "./shaders";
 import { collectLiquidPanels } from "./surfaceCollector";
 import { registerGlassSurface, type LiquidElevation } from "./surfaceRegistry";
 
@@ -79,29 +79,16 @@ afterEach(() => {
 describe("shaders", () => {
   it("exports WebGL2 QuartzCore shader sources and panel cap", () => {
     expect(MAX_LIQUID_PANELS).toBe(24);
-    for (const src of [FULLSCREEN_VS, BLUR_FS, BLIT_FS, LIQUID_GLASS_FS]) {
+    for (const src of [FULLSCREEN_VS, PANEL_QUAD_VS, BLIT_FS, LIQUID_GLASS_FS]) {
       expect(src.startsWith("#version 300 es")).toBe(true);
     }
     for (const symbol of [
-      "glassProfile",
-      "appleGaussCdf",
-      "appleSupercircleCorner",
-      "evalPanelGrad",
-      "radiusToLod",
-      "sampleSmoothMip",
-      "applyFaceLumaComp",
-      "aberrateBackdrop",
-      "computeKeyFillHighlight",
-      "uBackdrop",
-      "uResolution",
-      "uDpr",
-      "uDarkMode",
-      "uQuality",
-      "uKeyFillDir",
-      "uAberrationDir",
-      "uPanelCount",
-      "uPanelRect",
-      "uPanelMeta",
+      "glassProfile", "appleGaussCdf", "appleSupercircleCorner",
+      "evalPanelGrad", "applyFaceLumaComp", "aberrateBackdrop",
+      "computeKeyFillHighlight", "uBackdrop", "uResolution",
+      "uDpr", "uDarkMode", "uQuality",
+      "uKeyFillDir", "uAberrationDir", "uPanelCount",
+      "uPanelRect", "uPanelMeta",
     ]) {
       expect(LIQUID_GLASS_FS).toContain(symbol);
     }
@@ -147,7 +134,16 @@ describe("surfaceCollector", () => {
     });
   });
 
-  it("moves popovers to cssOnly outside map workspaces and caps panels at MAX_LIQUID_PANELS", () => {
+  it("draws a workspace popup from the map without compositing text from the workspace or parent menu", () => {
+    const rect = { left: 100, top: 100, width: 200, height: 100 };
+    const popup = mountSurface("popover", rect, {}, { "data-popover": "", "data-over-workspace": "" });
+    const child = mountSurface("popover", rect, {}, { "data-popover": "", "data-nested": "true" });
+    const collected = collectLiquidPanels(false, 1280, 800, 1);
+    expect(collected.overlay.map((panel) => panel.element)).toEqual([popup]);
+    expect(collected.cssOnly).toContain(child);
+  });
+
+  it("keeps unanchored popovers off the workspace overlay and caps panels at MAX_LIQUID_PANELS", () => {
     const popover = mountSurface("popover", { left: 100, top: 100, width: 200, height: 100 });
     const offMap = collectLiquidPanels(false, 1280, 800, 1);
     expect(offMap.overlay).toHaveLength(0);
@@ -290,9 +286,9 @@ describe("backdropRegistry", () => {
     unsub();
   });
 
-  it("expands overlay dirty bounds past both top and bottom edges", () => {
+  it("copies just the panel and its antialiased rim at double resolution", () => {
     mountSurface("popover", { left: 200, top: 100, width: 400, height: 500 });
     const b = computeOverlayDirtyBounds(collectLiquidPanels(true, 1280, 800, 2).overlay, 2560, 1600, 2);
-    expect(b && { top: b.y >= 0 && b.y < 200, bottom: b.y + b.h > 1200 && b.y + b.h <= 1600 }).toEqual({ top: true, bottom: true });
+    expect(b).toEqual({ x: 398, y: 198, w: 804, h: 1004 });
   });
 });

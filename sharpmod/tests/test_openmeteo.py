@@ -245,11 +245,8 @@ def test_stratospheric_levels_are_not_requested():
     """Nothing computed here reaches them, and each level costs request width."""
     assert max(LEVELS) == 1000
     assert min(LEVELS) == 100
-    assert 50 not in LEVELS
-    assert 10 not in LEVELS
     # The candidate set an audit probes is bounded the same way.
     assert min(om.PRESSURE_LEVELS) == 100
-    assert 50 not in om.PRESSURE_LEVELS
 
 
 @pytest.mark.parametrize("cycle,expected_max", [(0, 180), (6, 120)])
@@ -561,9 +558,7 @@ def test_the_sidecar_records_provenance_and_no_credential(tmp_path):
 
 def test_a_profile_failing_quality_control_is_not_written(tmp_path):
     """A stored sounding is indistinguishable from a trustworthy one."""
-    request_get, _ = _getter(_payload())
-    dataset = om.fetch_point(MODEL, 38.77, -90.87, run_time=RUN, fxx=FXX,
-                             request_get=request_get)
+    dataset, _ = _fetch()
     # Break monotonicity the way a bad provider response would.
     dataset.columns["hght"][3] = dataset.columns["hght"][1]
     out = tmp_path / "broken.npz"
@@ -575,9 +570,7 @@ def test_a_profile_failing_quality_control_is_not_written(tmp_path):
 
 
 def test_reusing_a_dataset_makes_no_request(tmp_path):
-    request_get, _ = _getter(_payload())
-    dataset = om.fetch_point(MODEL, 38.77, -90.87, run_time=RUN, fxx=FXX,
-                             request_get=request_get)
+    dataset, _ = _fetch()
     path = om.extract(MODEL, 38.77, -90.87, run_time=RUN, fxx=FXX,
                       dataset=dataset, out_path=str(tmp_path / "reused.npz"),
                       request_get=_refuse)
@@ -591,9 +584,7 @@ def test_reusing_a_dataset_makes_no_request(tmp_path):
 ])
 def test_reusing_a_dataset_for_the_wrong_request_is_refused(tmp_path, override):
     """Mislabelling a sounding is worse than refetching it."""
-    request_get, _ = _getter(_payload())
-    dataset = om.fetch_point(MODEL, 38.77, -90.87, run_time=RUN, fxx=FXX,
-                             request_get=request_get)
+    dataset, _ = _fetch()
     call = {"lat": 38.77, "lon": -90.87, "run_time": RUN, "fxx": FXX}
     call.update(override)
     with pytest.raises(om.RetrievalError):

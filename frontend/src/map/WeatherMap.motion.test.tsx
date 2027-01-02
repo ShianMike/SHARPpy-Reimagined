@@ -46,20 +46,21 @@ afterEach(() => {
 function openMap(): void {
   render(<MapOverlaySlotsProvider slots={{ left, centre: null, timelineFeedback: null, rightEnd: null }}><WeatherMap /></MapOverlaySlotsProvider>);
 }
-const labels: Record<PanelLayout, string> = { 1: "One map", 2: "Two synchronized panels", 4: "Four synchronized panels" };
-function choose(layout: PanelLayout): void { fireEvent.click(screen.getByRole("button", { name: labels[layout] })); }
+const labels: Record<PanelLayout, string> = { 1: "One map", 2: "Two panels", 4: "Four panels" };
+function choose(layout: PanelLayout): void {
+  fireEvent.click(screen.getByRole("button", { name: "Map Layout" }));
+  fireEvent.click(screen.getByRole("button", { name: labels[layout] }));
+}
 
 it("moves the map tools into panel three in the four-panel forecast layout", () => {
   openMap();
   const toolbar = { name: "Map" };
   expect(within(left).getByRole("toolbar", toolbar)).toBeTruthy();
-  const fourPanels = screen.getByRole("button", { name: labels[4] });
-  fourPanels.focus();
   choose(4);
   act(() => { pending.shift()?.(); });
   const lowerLeft = within(screen.getByTestId("map-panel-3"));
   expect(lowerLeft.getByRole("toolbar", toolbar)).toBeTruthy();
-  expect(document.activeElement).toBe(lowerLeft.getByRole("button", { name: labels[4] }));
+  expect(document.activeElement).toBe(lowerLeft.getByRole("button", { name: "Map Layout" }));
   expect(within(left).queryByRole("toolbar", toolbar)).toBeNull();
   choose(2);
   act(() => { pending.shift()?.(); });

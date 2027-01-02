@@ -164,7 +164,6 @@ class ParamBoard(QFrame):
         E = self._entry
         groups = []
 
-        # CAPE / CIN -----------------------------------------------------
         groups.append(("CAPE / CIN", [
             E("SBCAPE", _scalar(self._parcel("sfcpcl", "bplus")), _fmt0, "cape"),
             E("MLCAPE", _scalar(self._parcel("mlpcl", "bplus")), _fmt0, "cape"),
@@ -178,7 +177,6 @@ class ParamBoard(QFrame):
             E("WBZ Height", _scalar(self._dp("wbz_height")), _fmt0, None),
         ]))
 
-        # Moisture / Lapse rates ----------------------------------------
         groups.append(("Moisture / Lapse", [
             E("PW (in)", _scalar(self._sp("pwat")), _fmt2, None),
             E("K-index", _scalar(self._sp("k_idx")), _fmt0, None),
@@ -190,7 +188,6 @@ class ParamBoard(QFrame):
             E("700-500 LR", _scalar(self._sp("lapserate_700_500")), _fmt1, "lapse_rate"),
         ]))
 
-        # Kinematics -----------------------------------------------------
         groups.append(("Kinematics", [
             E("SFC-500m SRH", _scalar(self._dp("srh500")), _fmt0, None),
             E("SFC-500m Shr", _scalar(self._dp("shear_sfc_500m")), _fmt0, None),
@@ -203,7 +200,6 @@ class ParamBoard(QFrame):
             E("EBWD", _scalar(self._sp("ebwspd")), _fmt0, None),
         ]))
 
-        # Composite indices ---------------------------------------------
         groups.append(("Composite Indices", [
             E("STP (cin)", _scalar(self._sp("stp_cin")), _fmt1, "stp_cin"),
             E("STP (fix)", _scalar(self._sp("stp_fixed")), _fmt1, "stp_fixed"),
@@ -219,7 +215,6 @@ class ParamBoard(QFrame):
             E("MCS", _scalar(self._dp("mcs_index")), _fmt1, "mcs_index"),
         ]))
 
-        # Hail -----------------------------------------------------------
         groups.append(("Hail", [
             E("VGP", _scalar(self._dp("vgp")), _fmt2, None),
             E("LRG HAIL", _scalar(self._dp("lrghail")), _fmt1, "lrghail"),
@@ -235,8 +230,6 @@ class ParamBoard(QFrame):
             return
         groups = self._groups()
         n = len(groups)
-        if n == 0:
-            return
 
         qp = QtGui.QPainter()
         qp.begin(self.plotBitMap)

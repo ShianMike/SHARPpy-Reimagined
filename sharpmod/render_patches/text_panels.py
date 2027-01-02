@@ -2,6 +2,40 @@
 
 from __future__ import annotations
 
+from functools import partial
+
+
+def _draw_panel_text(
+    _QtGui, _QtCore, _row_height, _fit_font_to_rect,
+    self,
+    qp,
+    rect,
+    text,
+    color=None,
+    align=None,
+    base_font=None,
+    *,
+    max_pt,
+    min_pt,
+):
+    if align is None:
+        align = _QtCore.Qt.AlignLeft | _QtCore.Qt.AlignVCenter
+    if color is None:
+        color = self.fg_color
+    fit_height = max(float(rect.height()), float(_row_height(self)))
+    font = _fit_font_to_rect(
+        _QtGui,
+        base_font or self.label_font,
+        str(text),
+        max(1, int(rect.width()) - 2),
+        max(1, int(fit_height)),
+        max_pt=max_pt,
+        min_pt=min_pt,
+    )
+    qp.setFont(font)
+    qp.setPen(_QtGui.QPen(color, 1, _QtCore.Qt.SolidLine))
+    qp.drawText(rect, align | _QtCore.Qt.TextDontClip, str(text))
+
 
 def install_winter_text_fit(
     *,
@@ -19,476 +53,399 @@ def install_winter_text_fit(
     dynamic rows into actual full-width/column-width rects with elision only as
     a last resort.
     """
-    try:
-        import platform as _platform
-        import sharppy.sharptab as _tab
-        import sharppy.viz.winter as _winter_mod
+    import platform as _platform
+    import sharppy.sharptab as _tab
+    import sharppy.viz.winter as _winter_mod
 
-        _QtGui = _winter_mod.QtGui
-        _QtCore = _winter_mod.QtCore
-        _bg = _winter_mod.backgroundWinter
-        _plot = _winter_mod.plotWinter
-        if getattr(_plot, "_sharpmod_text_fit", False):
-            return
+    _QtGui = _winter_mod.QtGui
+    _QtCore = _winter_mod.QtCore
+    _bg = _winter_mod.backgroundWinter
+    _plot = _winter_mod.plotWinter
+    if getattr(_plot, "_sharpmod_text_fit", False):
+        return
 
-        _orig_init = _bg.initUI
+    _orig_init = _bg.initUI
 
-        def initUI(self):
-            _orig_init(self)
+    def initUI(self):
+        _orig_init(self)
+        try:
+            f = _QtGui.QFont(self.label_font)
+            ps = f.pointSizeF()
+            if ps <= 0:
+                ps = float(
+                    f.pixelSize() if f.pixelSize() > 0 else WINTER_LABEL_MAX_PT
+                )
+            if ps > WINTER_LABEL_MAX_PT:
+                f.setPointSizeF(float(WINTER_LABEL_MAX_PT))
+                self.label_font = f
+                self.label_metrics = _QtGui.QFontMetrics(f)
+                self.os_mod = (
+                    self.label_metrics.descent()
+                    if _platform.system() == "Windows"
+                    else 0
+                )
+                self.label_height = self.label_metrics.xHeight() + self.tpad
+                self.ylast = self.label_height
+                self.plotBitMap.fill(self.bg_color)
+                self.plotBackground()
+        except Exception:
+            pass
+
+    def _columns(self):
+        split = float(self.brx) * 0.48
+        left_x = int(self.lpad)
+        left_w = max(1, int(split - left_x - 6))
+        right_x = int(split + 8)
+        right_w = max(1, int(float(self.brx) - right_x - self.rpad - 4))
+        return left_x, left_w, right_x, right_w
+
+    def _natural_row_height(self):
+        metrics = _QtGui.QFontMetrics(self.label_font)
+        return max(int(metrics.height()), int(self.label_height) + 4)
+
+    def _frame_bottom(self, row_h):
+        """Return where the frame's last row ends for a given row height.
+
+        Mirrors the walk in :func:`draw_frame` and the two row loops, so the
+        fit below is measured against the real layout instead of an
+        estimate. An earlier estimate that left out the per-row ``os_mod``
+        and the taller bold precipitation rows still overran by 13 px.
+        """
+        gap = _row_gap(self)
+        section = _section_gap(self)
+        step = row_h + gap
+        os_mod = int(getattr(self, "os_mod", 0) or 0)
+        precip_h = _precip_row_height_for(self, row_h)
+        block = row_h + gap + os_mod
+
+        y = float(self.tpad) + step  # header -> OPRH
+        y += step + section  # OPRH -> growth zone
+        y += WINTER_DGZ_ROWS * block  # growth-zone rows
+        y += _dgz_divider_gap(self) - gap  # divider
+        y += section  # -> initial phase
+        y += step + section - gap  # phase -> divider
+        y += section  # -> warm/cold block
+        y += WINTER_ENERGY_ROWS * block  # warm/cold rows
+        y += section - gap
+        y += section  # -> precip header
+        y += step + section  # header -> type
+        y += precip_h + section  # type -> sfc temp
+        return y + precip_h  # bottom of last row
+
+    def _row_height(self):
+        """Row height that always fits the panel it is drawn in.
+
+        The vendored panel took this from font metrics alone. Because the
+        font is itself scaled from panel height, a taller panel grew its
+        rows faster than it gained room and a short one never shrank them at
+        all -- measured at 200x260 the last three rows, the precipitation
+        type among them, were drawn below the frame.
+        """
+        natural = _natural_row_height(self)
+        limit = float(getattr(self, "bry", 0)) - 2.0
+        if limit <= 0:
+            return natural
+        candidate = natural
+        while (
+            candidate > WINTER_MIN_ROW_PX and _frame_bottom(self, candidate) > limit
+        ):
+            candidate -= 1
+        return candidate
+
+    def _row_gap(self):
+        return 2
+
+    def _section_gap(self):
+        return 4
+
+    def _dgz_divider_gap(self):
+        return 8
+
+    def _row_step(self):
+        return _row_height(self) + _row_gap(self)
+
+    def _precip_font(self):
+        big = _QtGui.QFont(self.label_font)
+        big.setBold(True)
+        big.setPointSizeF(
+            min(WINTER_LABEL_MAX_PT + 3, max(big.pointSizeF(), WINTER_LABEL_MAX_PT))
+        )
+        return big
+
+    def _precip_row_height_for(self, row_h):
+        metrics = _QtGui.QFontMetrics(_precip_font(self))
+        return max(int(row_h), int(metrics.height()) + 2)
+
+    def _precip_row_height(self):
+        return _precip_row_height_for(self, _row_height(self))
+
+    _draw_text = partial(
+        _draw_panel_text, _QtGui, _QtCore, _row_height, _fit_font_to_rect,
+        max_pt=WINTER_LABEL_MAX_PT, min_pt=4,
+    )
+
+    def draw_frame(self, qp):
+        qp.setPen(_QtGui.QPen(self.dgz_color, 1, _QtCore.Qt.SolidLine))
+        qp.setFont(self.label_font)
+
+        row_h = _row_height(self)
+        step = _row_step(self)
+        section_gap = _section_gap(self)
+        # The two row loops advance by ``row_h + gap + os_mod`` while the
+        # frame reserved only ``row_h + gap``. Three rows absorbed the
+        # difference; a fourth did not, and the growth zone's last row was
+        # drawn on top of the initial-phase line below it.
+        block = step + int(getattr(self, "os_mod", 0) or 0)
+
+        header_rect = _QtCore.QRectF(0, self.tpad, self.wid, row_h)
+        _draw_text(
+            self,
+            qp,
+            header_rect,
+            "*** DENDRITIC GROWTH ZONE (-12 TO -17 C) ***",
+            color=self.dgz_color,
+            align=_QtCore.Qt.AlignCenter,
+            min_pt=4,
+        )
+
+        self.oprh_y1 = self.tpad + step
+        self.layers_y1 = self.oprh_y1 + step + section_gap
+        begin = self.layers_y1 + step
+        # Four rows: the vendored three plus the growth zone's pressure
+        # bounds and the snow-to-liquid ratio.
+        y1 = (
+            self.layers_y1
+            + WINTER_DGZ_ROWS * block
+            + _dgz_divider_gap(self)
+            - _row_gap(self)
+        )
+
+        qp.setPen(_QtGui.QPen(self.fg_color, 1, _QtCore.Qt.SolidLine))
+        qp.drawLine(0, y1, self.brx, y1)
+        qp.drawLine(self.brx * 0.48, y1, self.brx * 0.48, begin)
+
+        self.init_phase_y1 = y1 + section_gap
+        y1 = self.init_phase_y1 + step + section_gap - _row_gap(self)
+        qp.drawLine(0, y1, self.brx, y1)
+
+        backup = y1 + section_gap
+        y1 = backup + WINTER_ENERGY_ROWS * block + section_gap - _row_gap(self)
+
+        self.energy_y1 = backup
+        qp.drawLine(0, y1, self.brx, y1)
+        qp.drawLine(self.brx * 0.48, y1, self.brx * 0.48, backup)
+        y1 += section_gap
+
+        best_guess_rect = _QtCore.QRectF(0, y1, self.wid, row_h)
+        _draw_text(
+            self,
+            qp,
+            best_guess_rect,
+            "*** BEST GUESS PRECIP TYPE ***",
+            align=_QtCore.Qt.AlignCenter,
+            min_pt=4,
+        )
+        self.precip_type_y1 = y1 + step + section_gap
+        self.ptype_tmpf_y1 = (
+            self.precip_type_y1 + _precip_row_height(self) + section_gap
+        )
+
+    def drawDGZLayer(self, qp):
+        pen = _QtGui.QPen(self.fg_color, 1, _QtCore.Qt.SolidLine)
+        qp.setPen(pen)
+        qp.setFont(self.label_font)
+        y1 = self.layers_y1
+        sep = _row_gap(self)
+        lh = _row_height(self)
+        left_x, left_w, right_x, right_w = _columns(self)
+
+        depth = (
+            "Layer Depth: "
+            + _tab.utils.INT2STR(self.dgz_depth)
+            + " ft ("
+            + _tab.utils.INT2STR(self.dgz_zbot)
+            + "-"
+            + _tab.utils.INT2STR(self.dgz_ztop)
+            + " ft msl)"
+        )
+        _draw_text(
+            self,
+            qp,
+            _QtCore.QRectF(left_x, y1, self.brx - left_x - self.rpad - 4, lh),
+            depth,
+        )
+        y1 += lh + sep + self.os_mod
+
+        if self.dgz_meanomeg == 10 * self.prof.missing:
+            omeg = "N/A"
+        else:
+            omeg = _tab.utils.FLOAT2STR(self.dgz_meanomeg, 1) + " ub/s"
+
+        # The growth zone is only ever reported in feet MSL, but the
+        # Skew-T's own axis is pressure and the band is drawn against it, so
+        # the bounds are given in both.
+        # ``QC`` is truthy for ``None``, so the presence of the attribute has
+        # to be tested separately before either value is converted.
+        pbot = getattr(self, "dgz_pbot", None)
+        ptop = getattr(self, "dgz_ptop", None)
+        bounds = "DGZ: none"
+        if pbot is not None and ptop is not None:
             try:
-                f = _QtGui.QFont(self.label_font)
-                ps = f.pointSizeF()
-                if ps <= 0:
-                    ps = float(
-                        f.pixelSize() if f.pixelSize() > 0 else WINTER_LABEL_MAX_PT
+                if (
+                    _tab.utils.QC(pbot)
+                    and _tab.utils.QC(ptop)
+                    and float(pbot) != float(ptop)
+                ):
+                    bounds = (
+                        "DGZ: "
+                        + _tab.utils.INT2STR(pbot)
+                        + "-"
+                        + _tab.utils.INT2STR(ptop)
+                        + " hPa"
                     )
-                if ps > WINTER_LABEL_MAX_PT:
-                    f.setPointSizeF(float(WINTER_LABEL_MAX_PT))
-                    self.label_font = f
-                    self.label_metrics = _QtGui.QFontMetrics(f)
-                    self.os_mod = (
-                        self.label_metrics.descent()
-                        if _platform.system() == "Windows"
-                        else 0
-                    )
-                    self.label_height = self.label_metrics.xHeight() + self.tpad
-                    self.ylast = self.label_height
-                    self.plotBitMap.fill(self.bg_color)
-                    self.plotBackground()
-            except Exception:
-                pass
+            except (TypeError, ValueError):
+                bounds = "DGZ: none"
 
-        def _columns(self):
-            split = float(self.brx) * 0.48
-            left_x = int(self.lpad)
-            left_w = max(1, int(split - left_x - 6))
-            right_x = int(split + 8)
-            right_w = max(1, int(float(self.brx) - right_x - self.rpad - 4))
-            return left_x, left_w, right_x, right_w
+        # Neither upstream nor this fork computed a snow ratio anywhere, so
+        # the panel could describe the growth zone in five ways and still
+        # not say how much snow an inch of liquid would make.
+        try:
+            from sharpmod.sharptab import winter as _winter_calc
 
-        def _natural_row_height(self):
-            metrics = _QtGui.QFontMetrics(self.label_font)
-            return max(int(metrics.height()), int(self.label_height) + 4)
-
-        def _frame_bottom(self, row_h):
-            """Return where the frame's last row ends for a given row height.
-
-            Mirrors the walk in :func:`draw_frame` and the two row loops, so the
-            fit below is measured against the real layout instead of an
-            estimate. An earlier estimate that left out the per-row ``os_mod``
-            and the taller bold precipitation rows still overran by 13 px.
-            """
-            gap = _row_gap(self)
-            section = _section_gap(self)
-            step = row_h + gap
-            os_mod = int(getattr(self, "os_mod", 0) or 0)
-            precip_h = _precip_row_height_for(self, row_h)
-            block = row_h + gap + os_mod
-
-            y = float(self.tpad) + step  # header -> OPRH
-            y += step + section  # OPRH -> growth zone
-            y += WINTER_DGZ_ROWS * block  # growth-zone rows
-            y += _dgz_divider_gap(self) - gap  # divider
-            y += section  # -> initial phase
-            y += step + section - gap  # phase -> divider
-            y += section  # -> warm/cold block
-            y += WINTER_ENERGY_ROWS * block  # warm/cold rows
-            y += section - gap
-            y += section  # -> precip header
-            y += step + section  # header -> type
-            y += precip_h + section  # type -> sfc temp
-            return y + precip_h  # bottom of last row
-
-        def _row_height(self):
-            """Row height that always fits the panel it is drawn in.
-
-            The vendored panel took this from font metrics alone. Because the
-            font is itself scaled from panel height, a taller panel grew its
-            rows faster than it gained room and a short one never shrank them at
-            all -- measured at 200x260 the last three rows, the precipitation
-            type among them, were drawn below the frame.
-            """
-            natural = _natural_row_height(self)
-            limit = float(getattr(self, "bry", 0)) - 2.0
-            if limit <= 0:
-                return natural
-            candidate = natural
-            while (
-                candidate > WINTER_MIN_ROW_PX and _frame_bottom(self, candidate) > limit
-            ):
-                candidate -= 1
-            return candidate
-
-        def _row_gap(self):
-            return 2
-
-        def _section_gap(self):
-            return 4
-
-        def _dgz_divider_gap(self):
-            return 8
-
-        def _row_step(self):
-            return _row_height(self) + _row_gap(self)
-
-        def _precip_font(self):
-            big = _QtGui.QFont(self.label_font)
-            big.setBold(True)
-            big.setPointSizeF(
-                min(WINTER_LABEL_MAX_PT + 3, max(big.pointSizeF(), WINTER_LABEL_MAX_PT))
+            ratio = _winter_calc.format_snow_liquid_ratio(
+                _winter_calc.profile_snow_liquid_ratio(self.prof)
             )
-            return big
+        except Exception:  # noqa: BLE001 - a panel row is not worth a crash
+            ratio = "M"
 
-        def _precip_row_height_for(self, row_h):
-            metrics = _QtGui.QFontMetrics(_precip_font(self))
-            return max(int(row_h), int(metrics.height()) + 2)
+        rows = [
+            (
+                "Mean Layer RH: " + _tab.utils.FLOAT2STR(self.dgz_meanrh, 0) + " %",
+                "Mean Layer MixRat: "
+                + _tab.utils.FLOAT2STR(self.dgz_meanq, 1)
+                + " g/kg",
+            ),
+            (
+                "Mean Layer PW: " + _tab.utils.FLOAT2STR(self.dgz_pw, 1) + " in",
+                "Mean Layer Omega: " + omeg,
+            ),
+            (bounds, "Kuchera SLR: " + ratio),
+        ]
+        for left, right in rows:
+            _draw_text(self, qp, _QtCore.QRectF(left_x, y1, left_w, lh), left)
+            _draw_text(self, qp, _QtCore.QRectF(right_x, y1, right_w, lh), right)
+            y1 += lh + sep + self.os_mod
 
-        def _precip_row_height(self):
-            return _precip_row_height_for(self, _row_height(self))
+    def drawInitial(self, qp):
+        rect = _QtCore.QRectF(
+            self.lpad,
+            self.init_phase_y1,
+            self.brx - self.lpad - self.rpad - 4,
+            _row_height(self),
+        )
+        if self.plevel > 100:
+            hght = _tab.utils.M2FT(_tab.interp.hght(self.prof, self.plevel))
+            text = (
+                "Inital Phase: "
+                + self.init_st
+                + " from: "
+                + _tab.utils.INT2STR(self.plevel)
+                + " mb ("
+                + _tab.utils.INT2STR(hght)
+                + " ft msl; "
+                + _tab.utils.FLOAT2STR(self.init_tmp, 1)
+                + " C)"
+            )
+        else:
+            text = "Initial Phase:  No Precipitation layers found."
+        _draw_text(self, qp, rect, text)
 
-        def _draw_text(
+    def drawWCLayer(self, qp):
+        sep = _row_gap(self)
+        lh = _row_height(self)
+        left_x, left_w, right_x, right_w = _columns(self)
+
+        for wet_bulb in (False, True):
+            if wet_bulb:
+                x, width, heading = right_x, right_w, "WETBULB PROFILE"
+                positive, negative = self.wpos, self.wneg
+            else:
+                x, width, heading = left_x, left_w, "TEMPERATURE PROFILE"
+                positive, negative = self.tpos, self.tneg
+            if positive > 0 and negative < 0:
+                top, bottom = (
+                    (self.wtop, self.wbot) if wet_bulb else (self.ttop, self.tbot)
+                )
+                labels = (
+                    heading,
+                    f"P/N: {round(positive, 0)} / {round(negative, 0)} J/kg",
+                    f"Melt Lyr: {int(top)}-{int(bottom)} mb",
+                    f"Frz Lyr: {int(bottom)}-{int(self.prof.pres[self.prof.sfc])} mb",
+                )
+            else:
+                labels = (heading, "", "Warm/Cold layers not found.", "")
+            y1 = self.energy_y1
+            for text in labels:
+                _draw_text(self, qp, _QtCore.QRectF(x, y1, width, lh), text)
+                y1 += lh + sep + self.os_mod
+
+    def drawOPRH(self, qp):
+        if (
+            self.oprh < -0.1
+            and _tab.utils.QC(self.oprh)
+            and self.dgz_meanomeg != -99990.0
+        ):
+            color = _QtCore.Qt.red
+        else:
+            color = self.fg_color
+
+        if self.dgz_meanomeg == -99990.0:
+            text = "OPRH (Omega*PW*RH): N/A"
+        else:
+            text = "OPRH (Omega*PW*RH): " + _tab.utils.FLOAT2STR(self.oprh, 2)
+        rect = _QtCore.QRectF(0, self.oprh_y1, self.wid, _row_height(self))
+        _draw_text(self, qp, rect, text, color=color, align=_QtCore.Qt.AlignCenter)
+
+    def drawPrecipType(self, qp):
+        big = _precip_font(self)
+        height = _precip_row_height(self)
+        rect = _QtCore.QRectF(0, self.precip_type_y1, self.wid, height)
+        _draw_text(
             self,
             qp,
             rect,
-            text,
-            color=None,
-            align=None,
-            base_font=None,
-            max_pt=None,
-            min_pt=4,
-        ):
-            if align is None:
-                align = _QtCore.Qt.AlignLeft | _QtCore.Qt.AlignVCenter
-            if color is None:
-                color = self.fg_color
-            if max_pt is None:
-                max_pt = WINTER_LABEL_MAX_PT
-            fit_height = max(float(rect.height()), float(_row_height(self)))
-            font = _fit_font_to_rect(
-                _QtGui,
-                base_font or self.label_font,
-                str(text),
-                max(1, int(rect.width()) - 2),
-                max(1, int(fit_height)),
-                max_pt=max_pt,
-                min_pt=min_pt,
-            )
-            qp.setFont(font)
-            qp.setPen(_QtGui.QPen(color, 1, _QtCore.Qt.SolidLine))
-            qp.drawText(rect, align | _QtCore.Qt.TextDontClip, str(text))
+            self.precip_type,
+            align=_QtCore.Qt.AlignCenter,
+            base_font=big,
+            max_pt=WINTER_LABEL_MAX_PT + 3,
+            min_pt=5,
+        )
 
-        def draw_frame(self, qp):
-            qp.setPen(_QtGui.QPen(self.dgz_color, 1, _QtCore.Qt.SolidLine))
-            qp.setFont(self.label_font)
+    def drawPrecipTypeTemp(self, qp):
+        small = _QtGui.QFont(self.label_font)
+        small.setPointSizeF(max(6.0, min(WINTER_LABEL_MAX_PT, small.pointSizeF())))
+        metrics = _QtGui.QFontMetrics(small)
+        height = max(_row_height(self), metrics.height() + 2)
+        rect = _QtCore.QRectF(0, self.ptype_tmpf_y1, self.wid, height)
+        _draw_text(
+            self,
+            qp,
+            rect,
+            self.ptype_tmpf_string,
+            align=_QtCore.Qt.AlignCenter,
+            base_font=small,
+            min_pt=5,
+        )
 
-            row_h = _row_height(self)
-            step = _row_step(self)
-            section_gap = _section_gap(self)
-            # The two row loops advance by ``row_h + gap + os_mod`` while the
-            # frame reserved only ``row_h + gap``. Three rows absorbed the
-            # difference; a fourth did not, and the growth zone's last row was
-            # drawn on top of the initial-phase line below it.
-            block = step + int(getattr(self, "os_mod", 0) or 0)
-
-            header_rect = _QtCore.QRectF(0, self.tpad, self.wid, row_h)
-            _draw_text(
-                self,
-                qp,
-                header_rect,
-                "*** DENDRITIC GROWTH ZONE (-12 TO -17 C) ***",
-                color=self.dgz_color,
-                align=_QtCore.Qt.AlignCenter,
-                min_pt=4,
-            )
-
-            self.oprh_y1 = self.tpad + step
-            self.layers_y1 = self.oprh_y1 + step + section_gap
-            begin = self.layers_y1 + step
-            # Four rows: the vendored three plus the growth zone's pressure
-            # bounds and the snow-to-liquid ratio.
-            y1 = (
-                self.layers_y1
-                + WINTER_DGZ_ROWS * block
-                + _dgz_divider_gap(self)
-                - _row_gap(self)
-            )
-
-            qp.setPen(_QtGui.QPen(self.fg_color, 1, _QtCore.Qt.SolidLine))
-            qp.drawLine(0, y1, self.brx, y1)
-            qp.drawLine(self.brx * 0.48, y1, self.brx * 0.48, begin)
-
-            self.init_phase_y1 = y1 + section_gap
-            y1 = self.init_phase_y1 + step + section_gap - _row_gap(self)
-            qp.drawLine(0, y1, self.brx, y1)
-
-            backup = y1 + section_gap
-            y1 = backup + WINTER_ENERGY_ROWS * block + section_gap - _row_gap(self)
-
-            self.energy_y1 = backup
-            qp.drawLine(0, y1, self.brx, y1)
-            qp.drawLine(self.brx * 0.48, y1, self.brx * 0.48, backup)
-            y1 += section_gap
-
-            best_guess_rect = _QtCore.QRectF(0, y1, self.wid, row_h)
-            _draw_text(
-                self,
-                qp,
-                best_guess_rect,
-                "*** BEST GUESS PRECIP TYPE ***",
-                align=_QtCore.Qt.AlignCenter,
-                min_pt=4,
-            )
-            self.precip_type_y1 = y1 + step + section_gap
-            self.ptype_tmpf_y1 = (
-                self.precip_type_y1 + _precip_row_height(self) + section_gap
-            )
-
-        def drawDGZLayer(self, qp):
-            pen = _QtGui.QPen(self.fg_color, 1, _QtCore.Qt.SolidLine)
-            qp.setPen(pen)
-            qp.setFont(self.label_font)
-            y1 = self.layers_y1
-            sep = _row_gap(self)
-            lh = _row_height(self)
-            left_x, left_w, right_x, right_w = _columns(self)
-
-            depth = (
-                "Layer Depth: "
-                + _tab.utils.INT2STR(self.dgz_depth)
-                + " ft ("
-                + _tab.utils.INT2STR(self.dgz_zbot)
-                + "-"
-                + _tab.utils.INT2STR(self.dgz_ztop)
-                + " ft msl)"
-            )
-            _draw_text(
-                self,
-                qp,
-                _QtCore.QRectF(left_x, y1, self.brx - left_x - self.rpad - 4, lh),
-                depth,
-            )
-            y1 += lh + sep + self.os_mod
-
-            if self.dgz_meanomeg == 10 * self.prof.missing:
-                omeg = "N/A"
-            else:
-                omeg = _tab.utils.FLOAT2STR(self.dgz_meanomeg, 1) + " ub/s"
-
-            # The growth zone is only ever reported in feet MSL, but the
-            # Skew-T's own axis is pressure and the band is drawn against it, so
-            # the bounds are given in both.
-            # ``QC`` is truthy for ``None``, so the presence of the attribute has
-            # to be tested separately before either value is converted.
-            pbot = getattr(self, "dgz_pbot", None)
-            ptop = getattr(self, "dgz_ptop", None)
-            bounds = "DGZ: none"
-            if pbot is not None and ptop is not None:
-                try:
-                    if (
-                        _tab.utils.QC(pbot)
-                        and _tab.utils.QC(ptop)
-                        and float(pbot) != float(ptop)
-                    ):
-                        bounds = (
-                            "DGZ: "
-                            + _tab.utils.INT2STR(pbot)
-                            + "-"
-                            + _tab.utils.INT2STR(ptop)
-                            + " hPa"
-                        )
-                except (TypeError, ValueError):
-                    bounds = "DGZ: none"
-
-            # Neither upstream nor this fork computed a snow ratio anywhere, so
-            # the panel could describe the growth zone in five ways and still
-            # not say how much snow an inch of liquid would make.
-            try:
-                from sharpmod.sharptab import winter as _winter_calc
-
-                ratio = _winter_calc.format_snow_liquid_ratio(
-                    _winter_calc.profile_snow_liquid_ratio(self.prof)
-                )
-            except Exception:  # noqa: BLE001 - a panel row is not worth a crash
-                ratio = "M"
-
-            rows = [
-                (
-                    "Mean Layer RH: " + _tab.utils.FLOAT2STR(self.dgz_meanrh, 0) + " %",
-                    "Mean Layer MixRat: "
-                    + _tab.utils.FLOAT2STR(self.dgz_meanq, 1)
-                    + " g/kg",
-                ),
-                (
-                    "Mean Layer PW: " + _tab.utils.FLOAT2STR(self.dgz_pw, 1) + " in",
-                    "Mean Layer Omega: " + omeg,
-                ),
-                (bounds, "Kuchera SLR: " + ratio),
-            ]
-            for left, right in rows:
-                _draw_text(self, qp, _QtCore.QRectF(left_x, y1, left_w, lh), left)
-                _draw_text(self, qp, _QtCore.QRectF(right_x, y1, right_w, lh), right)
-                y1 += lh + sep + self.os_mod
-
-        def drawInitial(self, qp):
-            qp.setPen(_QtGui.QPen(self.fg_color, 1, _QtCore.Qt.SolidLine))
-            qp.setFont(self.label_font)
-            rect = _QtCore.QRectF(
-                self.lpad,
-                self.init_phase_y1,
-                self.brx - self.lpad - self.rpad - 4,
-                _row_height(self),
-            )
-            if self.plevel > 100:
-                hght = _tab.utils.M2FT(_tab.interp.hght(self.prof, self.plevel))
-                text = (
-                    "Inital Phase: "
-                    + self.init_st
-                    + " from: "
-                    + _tab.utils.INT2STR(self.plevel)
-                    + " mb ("
-                    + _tab.utils.INT2STR(hght)
-                    + " ft msl; "
-                    + _tab.utils.FLOAT2STR(self.init_tmp, 1)
-                    + " C)"
-                )
-            else:
-                text = "Initial Phase:  No Precipitation layers found."
-            _draw_text(self, qp, rect, text)
-
-        def drawWCLayer(self, qp):
-            sep = _row_gap(self)
-            lh = _row_height(self)
-            left_x, left_w, right_x, right_w = _columns(self)
-
-            if self.tpos > 0 and self.tneg < 0:
-                string = (
-                    "P/N: "
-                    + str(round(self.tpos, 0))
-                    + " / "
-                    + str(round(self.tneg, 0))
-                    + " J/kg"
-                )
-                left_labels = [
-                    "TEMPERATURE PROFILE",
-                    string,
-                    "Melt Lyr: "
-                    + str(int(self.ttop))
-                    + "-"
-                    + str(int(self.tbot))
-                    + " mb",
-                    "Frz Lyr: "
-                    + str(int(self.tbot))
-                    + "-"
-                    + str(int(self.prof.pres[self.prof.sfc]))
-                    + " mb",
-                ]
-            else:
-                left_labels = [
-                    "TEMPERATURE PROFILE",
-                    "",
-                    "Warm/Cold layers not found.",
-                    "",
-                ]
-
-            if self.wpos > 0 and self.wneg < 0:
-                string = (
-                    "P/N: "
-                    + str(round(self.wpos, 0))
-                    + " / "
-                    + str(round(self.wneg, 0))
-                    + " J/kg"
-                )
-                right_labels = [
-                    "WETBULB PROFILE",
-                    string,
-                    "Melt Lyr: "
-                    + str(int(self.wtop))
-                    + "-"
-                    + str(int(self.wbot))
-                    + " mb",
-                    "Frz Lyr: "
-                    + str(int(self.wbot))
-                    + "-"
-                    + str(int(self.prof.pres[self.prof.sfc]))
-                    + " mb",
-                ]
-            else:
-                right_labels = [
-                    "WETBULB PROFILE",
-                    "",
-                    "Warm/Cold layers not found.",
-                    "",
-                ]
-
-            for x, width, labels in (
-                (left_x, left_w, left_labels),
-                (right_x, right_w, right_labels),
-            ):
-                y1 = self.energy_y1
-                for text in labels:
-                    _draw_text(self, qp, _QtCore.QRectF(x, y1, width, lh), text)
-                    y1 += lh + sep + self.os_mod
-
-        def drawOPRH(self, qp):
-            if (
-                self.oprh < -0.1
-                and _tab.utils.QC(self.oprh)
-                and self.dgz_meanomeg != -99990.0
-            ):
-                color = _QtCore.Qt.red
-            else:
-                color = self.fg_color
-
-            if self.dgz_meanomeg == -99990.0:
-                text = "OPRH (Omega*PW*RH): N/A"
-            else:
-                text = "OPRH (Omega*PW*RH): " + _tab.utils.FLOAT2STR(self.oprh, 2)
-            rect = _QtCore.QRectF(0, self.oprh_y1, self.wid, _row_height(self))
-            _draw_text(self, qp, rect, text, color=color, align=_QtCore.Qt.AlignCenter)
-
-        def drawPrecipType(self, qp):
-            big = _precip_font(self)
-            metrics = _QtGui.QFontMetrics(big)
-            height = max(_precip_row_height(self), metrics.height() + 2)
-            rect = _QtCore.QRectF(0, self.precip_type_y1, self.wid, height)
-            _draw_text(
-                self,
-                qp,
-                rect,
-                self.precip_type,
-                align=_QtCore.Qt.AlignCenter,
-                base_font=big,
-                max_pt=WINTER_LABEL_MAX_PT + 3,
-                min_pt=5,
-            )
-
-        def drawPrecipTypeTemp(self, qp):
-            small = _QtGui.QFont(self.label_font)
-            small.setPointSizeF(max(6.0, min(WINTER_LABEL_MAX_PT, small.pointSizeF())))
-            metrics = _QtGui.QFontMetrics(small)
-            height = max(_row_height(self), metrics.height() + 2)
-            rect = _QtCore.QRectF(0, self.ptype_tmpf_y1, self.wid, height)
-            _draw_text(
-                self,
-                qp,
-                rect,
-                self.ptype_tmpf_string,
-                align=_QtCore.Qt.AlignCenter,
-                base_font=small,
-                min_pt=5,
-            )
-
-        _bg.initUI = initUI
-        _bg.draw_frame = draw_frame
-        _plot.drawDGZLayer = drawDGZLayer
-        _plot.drawInitial = drawInitial
-        _plot.drawWCLayer = drawWCLayer
-        _plot.drawOPRH = drawOPRH
-        _plot.drawPrecipType = drawPrecipType
-        _plot.drawPrecipTypeTemp = drawPrecipTypeTemp
-        _plot._sharpmod_text_fit = True
-    except Exception:  # pragma: no cover - registry reports install failure
-        raise
+    _bg.initUI = initUI
+    _bg.draw_frame = draw_frame
+    _plot.drawDGZLayer = drawDGZLayer
+    _plot.drawInitial = drawInitial
+    _plot.drawWCLayer = drawWCLayer
+    _plot.drawOPRH = drawOPRH
+    _plot.drawPrecipType = drawPrecipType
+    _plot.drawPrecipTypeTemp = drawPrecipTypeTemp
+    _plot._sharpmod_text_fit = True
 
 
 def install_fire_text_fit(*, _fit_font_to_rect, FIRE_LABEL_MAX_PT):
@@ -603,36 +560,10 @@ def install_fire_text_fit(*, _fit_font_to_rect, FIRE_LABEL_MAX_PT):
         def _row_step(self):
             return _row_height(self) + _FIRE_ROW_GAP
 
-        def _draw_text(
-            self,
-            qp,
-            rect,
-            text,
-            color=None,
-            align=None,
-            base_font=None,
-            max_pt=None,
-            min_pt=5,
-        ):
-            if align is None:
-                align = _QtCore.Qt.AlignLeft | _QtCore.Qt.AlignVCenter
-            if color is None:
-                color = self.fg_color
-            if max_pt is None:
-                max_pt = FIRE_LABEL_MAX_PT
-            fit_height = max(float(rect.height()), float(_row_height(self)))
-            font = _fit_font_to_rect(
-                _QtGui,
-                base_font or self.label_font,
-                str(text),
-                max(1, int(rect.width()) - 2),
-                max(1, int(fit_height)),
-                max_pt=max_pt,
-                min_pt=min_pt,
-            )
-            qp.setFont(font)
-            qp.setPen(_QtGui.QPen(color, 1, _QtCore.Qt.SolidLine))
-            qp.drawText(rect, align | _QtCore.Qt.TextDontClip, str(text))
+        _draw_text = partial(
+            _draw_panel_text, _QtGui, _QtCore, _row_height, _fit_font_to_rect,
+            max_pt=FIRE_LABEL_MAX_PT, min_pt=5,
+        )
 
         def _publish_layout(self):
             """Compute and store every row position, top to bottom.

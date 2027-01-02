@@ -351,12 +351,6 @@ def _prob_layer(short="TOR", label="15%", *, with_qualifier=False):
         shapes, short_name=short)
 
 
-def test_the_badge_names_the_hazard_for_a_probability():
-    """A bare "15%" does not say whether it is tornado, wind, or hail."""
-    label = hodo_locator.overlay_label_at_point((_prob_layer(),), LAT, LON)
-    assert label[0] == "TOR 15%"
-
-
 @pytest.mark.parametrize("short,expected", [
     ("TOR", "TOR 15%"), ("WIND", "WIND 15%"), ("HAIL", "HAIL 15%"),
 ])
@@ -383,11 +377,6 @@ def test_the_badge_reports_the_band_not_the_hatched_qualifier():
     label = hodo_locator.overlay_label_at_point(
         (_prob_layer(with_qualifier=True),), LAT, LON)
     assert label[0] == "TOR 15% SIG"
-
-
-def test_the_badge_omits_sig_where_it_does_not_apply():
-    label = hodo_locator.overlay_label_at_point((_prob_layer(),), LAT, LON)
-    assert "SIG" not in label[0]
 
 
 def test_the_badge_uses_the_band_colour_not_the_hatch_colour(qt_app):

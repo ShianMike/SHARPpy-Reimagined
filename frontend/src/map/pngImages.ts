@@ -19,19 +19,24 @@ function trim(): void {
   }
 }
 
+/** A panel may still be drawing this bitmap while the next one decodes. */
+export function retainPng(png: Blob): () => void {
+  owners.set(png, (owners.get(png) ?? 0) + 1);
+  return () => {
+    const count = owners.get(png) ?? 1;
+    if (count === 1) {
+      owners.delete(png);
+      // Allow the panel's display effect to take over a prepared or retained bitmap.
+      queueMicrotask(trim);
+    } else owners.set(png, count - 1);
+  };
+}
+
 /** Share PNG decoding across panels and prepare playback before changing the clock. */
 export function decodePng(png: Blob, keepUntil?: AbortSignal): Promise<ImageBitmap> {
   if (keepUntil !== undefined) {
     keepUntil.throwIfAborted();
-    owners.set(png, (owners.get(png) ?? 0) + 1);
-    keepUntil.addEventListener("abort", () => {
-      const count = owners.get(png) ?? 1;
-      if (count === 1) {
-        owners.delete(png);
-        // Give the panel's display effect time to take over the prepared bitmap.
-        queueMicrotask(trim);
-      } else owners.set(png, count - 1);
-    }, { once: true });
+    keepUntil.addEventListener("abort", retainPng(png), { once: true });
   }
   const cached = images.get(png);
   if (cached !== undefined) {

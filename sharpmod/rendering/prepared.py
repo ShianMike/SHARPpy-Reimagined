@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
+from operator import attrgetter
 import os
 from pathlib import Path
 import pickle
@@ -12,6 +13,13 @@ import stat
 from sharpmod import backends
 from sharpmod.io import decoder
 from sharpmod.sharptab.constants import OPTIONAL_SOURCE_SURFACE_FIELDS
+
+# Windows stat and fstat can disagree on ctime from Python 3.12 onward.
+_file_stamp = attrgetter(
+    "st_dev", "st_ino", "st_size", "st_mtime_ns",
+    "st_birthtime_ns" if os.name == "nt" and hasattr(os.stat_result, "st_birthtime_ns")
+    else "st_ctime_ns",
+)
 
 
 def _science_identity():
@@ -47,11 +55,10 @@ def _file_identity(path, limit):
     with path.open("rb") as stream:
         digest = hashlib.sha256(decoder._read_bounded(stream, before.st_size)).digest()
         after = os.fstat(stream.fileno())
-    stamps = lambda value: (value.st_dev, value.st_ino, value.st_size,  # noqa: E731
-                            value.st_mtime_ns, value.st_ctime_ns)
-    if stamps(before) != stamps(after) or stamps(after) != stamps(path.stat()):
+    stamp = _file_stamp(after)
+    if _file_stamp(before) != stamp or stamp != _file_stamp(path.stat()):
         raise ValueError("input changed while reading")
-    return stamps(after), digest
+    return stamp, digest
 
 
 def _input_identity(infile):

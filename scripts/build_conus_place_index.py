@@ -38,7 +38,6 @@ STATE_BOUNDARY_URL_TEMPLATE = (
     "https://www2.census.gov/geo/tiger/GENZ{year}/kml/"
     "cb_{year}_us_state_500k.zip"
 )
-EXCLUDED_USPS = {"AK", "HI", "PR"}
 CONUS_STATE_FIPS = {
     "01", "04", "05", "06", "08", "09", "10", "11", "12", "13", "16",
     "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27",
@@ -213,7 +212,7 @@ def _land_area_sqmi(row: dict[str, str]) -> float:
 
 def _place_record(row: dict[str, str]):
     usps = _clean_text(row.get("USPS")).upper()
-    if usps in EXCLUDED_USPS or usps not in STATE_NAMES:
+    if usps not in STATE_NAMES:
         return None
     name = _PLACE_SUFFIX_RE.sub("", _clean_text(row.get("NAME"))).strip()
     if not name:
@@ -232,7 +231,7 @@ def _place_record(row: dict[str, str]):
 
 def _subdivision_record(row: dict[str, str]):
     usps = _clean_text(row.get("USPS")).upper()
-    if usps in EXCLUDED_USPS or usps not in STATE_NAMES:
+    if usps not in STATE_NAMES:
         return None
     raw_name = _clean_text(row.get("NAME"))
     folded = raw_name.casefold()

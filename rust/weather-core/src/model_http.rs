@@ -1,8 +1,8 @@
 //! Pooled GRIB/index transfers with per-read timeouts, retries and cancellation.
 
+use crate::http::retry_after;
 use reqwest::{header, Client, Url};
 use std::{future::Future, sync::OnceLock, time::Duration};
-use time::{format_description::well_known::Rfc2822, OffsetDateTime};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ObjectIdentity {
@@ -142,19 +142,6 @@ fn range_header(start: u64, end: u64) -> header::HeaderValue {
     header::HeaderValue::from_bytes(&buf[..len]).expect("ASCII range header is valid")
 }
 
-fn retry_after(value: Option<&header::HeaderValue>) -> Option<Duration> {
-    let value = value?.to_str().ok()?.trim();
-    if let Ok(seconds) = value.parse::<u64>() {
-        return Some(Duration::from_secs(seconds));
-    }
-    let moment = OffsetDateTime::parse(value, &Rfc2822).ok()?;
-    Some(
-        (moment - OffsetDateTime::now_utc())
-            .try_into()
-            .unwrap_or(Duration::ZERO),
-    )
-}
-
 async fn backoff(
     mut delay: Duration,
     cancel: &impl Fn() -> Result<bool, String>,
@@ -166,6 +153,25 @@ async fn backoff(
         delay -= step;
     }
     cancelled(cancel)
+}
+
+fn response_range(response: &reqwest::Response) -> Option<(u64, u64, u64)> {
+    if response.status() != 206 {
+        return None;
+    }
+    let mut values = response.headers().get_all(header::CONTENT_RANGE).iter();
+    let (unit, range) = values.next()?.to_str().ok()?.split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") || values.next().is_some() {
+        return None;
+    }
+    let (span, total) = range.split_once('/')?;
+    let (first, last) = span.split_once('-')?;
+    let (first, last, total) = (
+        first.parse::<u64>().ok()?,
+        last.parse::<u64>().ok()?,
+        total.parse::<u64>().ok()?,
+    );
+    (first <= last && last < total).then_some((first, last, total))
 }
 
 impl ModelClient {
@@ -377,33 +383,19 @@ impl ModelClient {
         let content_length = response.content_length();
         let mut object_length = content_length;
         let expected_length = if let Some((start, end)) = byte_range {
-            let range = response
-                .headers()
-                .get(header::CONTENT_RANGE)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.strip_prefix("bytes "))
-                .and_then(|value| value.split_once('/'))
-                .and_then(|(span, total)| {
-                    let (first, last) = span.split_once('-')?;
-                    Some((
-                        first.parse::<u64>().ok()?,
-                        last.parse::<u64>().ok()?,
-                        total.parse::<u64>().ok()?,
-                    ))
-                });
-            let Some((first, last, total)) = range.filter(|&(first, last, total)| {
-                response.status() == 206
-                    && total > start
-                    && first == start
-                    && last == end.min(total - 1)
-                    && first <= last
-            }) else {
+            let Some((first, last, total)) = response_range(&response)
+                .filter(|&(first, last, total)| first == start && last == end.min(total - 1))
+            else {
                 return Err(Error::Invalid(
                     "model response does not match the requested byte range".into(),
                 ));
             };
             object_length = Some(total);
             Some(last - first + 1)
+        } else if response.status() == 206 {
+            return Err(Error::Invalid(
+                "model provider returned partial content for a whole file".into(),
+            ));
         } else {
             None
         };
@@ -495,38 +487,22 @@ async fn probe_range(client: &Client, url: &str) -> Option<(u64, f64)> {
         .send()
         .await
         .ok()?;
-    if response.status() != 206 {
+    let (first, last, total) = response_range(&response)?;
+    if first != 0 || last > 65535 {
         return None;
     }
-    let total = response
-        .headers()
-        .get(header::CONTENT_RANGE)?
-        .to_str()
-        .ok()?
-        .rsplit('/')
-        .next()?
-        .trim()
-        .parse()
-        .ok()?;
-    let chunked = response
-        .headers()
-        .get(header::TRANSFER_ENCODING)
-        .is_some_and(|value| {
-            value
-                .to_str()
-                .is_ok_and(|value| value.eq_ignore_ascii_case("chunked"))
-        });
-    let mut read = 0;
-    while read < 65536 {
-        let Some(chunk) = response.chunk().await.ok()? else {
-            break;
-        };
-        read += chunk.len();
-        if chunked {
-            break;
-        }
+    // Some mirrors cap their probe below 64 KiB. Require the full advertised prefix.
+    let mut remaining = last + 1;
+    if response
+        .content_length()
+        .is_some_and(|size| size != remaining)
+    {
+        return None;
     }
-    Some((total, started.elapsed().as_secs_f64()))
+    while let Some(chunk) = response.chunk().await.ok()? {
+        remaining = remaining.checked_sub(chunk.len() as u64)?;
+    }
+    (remaining == 0).then(|| (total, started.elapsed().as_secs_f64()))
 }
 
 #[cfg(test)]

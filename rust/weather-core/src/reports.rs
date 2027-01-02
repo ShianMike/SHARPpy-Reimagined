@@ -203,46 +203,20 @@ pub struct ReportOptionsPayload {
 
 pub fn report_options() -> ReportOptionsPayload {
     ReportOptionsPayload {
-        windows: vec![
-            ReportWindowOption {
-                label: "±1 hour".into(),
-                seconds: 7200,
-            },
-            ReportWindowOption {
-                label: "±3 hours".into(),
-                seconds: 21600,
-            },
-            ReportWindowOption {
-                label: "±6 hours".into(),
-                seconds: 43200,
-            },
-            ReportWindowOption {
-                label: "±12 hours".into(),
-                seconds: 86400,
-            },
-        ],
-        filters: vec![
-            ReportFilterOption {
-                key: "all".into(),
-                label: "All convective hazards".into(),
-            },
-            ReportFilterOption {
-                key: "tornado".into(),
-                label: "Tornado".into(),
-            },
-            ReportFilterOption {
-                key: "hail".into(),
-                label: "Hail".into(),
-            },
-            ReportFilterOption {
-                key: "wind".into(),
-                label: "Wind + wind damage".into(),
-            },
-            ReportFilterOption {
-                key: "significant".into(),
-                label: "Significant hail/wind".into(),
-            },
-        ],
+        windows: [7200, 21600, 43200, 86400]
+            .into_iter()
+            .map(|seconds| ReportWindowOption {
+                label: window_label(seconds),
+                seconds,
+            })
+            .collect(),
+        filters: ["all", "tornado", "hail", "wind", "significant"]
+            .into_iter()
+            .map(|key| ReportFilterOption {
+                key: key.into(),
+                label: filter_label(key).into(),
+            })
+            .collect(),
     }
 }
 
@@ -521,7 +495,6 @@ pub fn build_snapshot(
     let filtered: Vec<&Report> = parsed
         .iter()
         .filter(|report| match filter_key {
-            "all" => true,
             "tornado" => report.code == "T",
             "hail" => report.code == "H",
             "wind" => matches!(report.code.as_str(), "G" | "D"),

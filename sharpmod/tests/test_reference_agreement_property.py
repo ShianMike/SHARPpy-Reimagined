@@ -506,16 +506,10 @@ def _ref_cape_0_6km(snd, sp):
 
 
 def _ref_hpi(snd, sp):
-    from sharppy.sharptab import params as sp_params
-    from sharppy.sharptab import interp as sp_interp
     hgz = _ref_hgz_cape(snd, sp)
     if hgz is None:
         return None
-    try:
-        wbz_pres = sp_params.temp_lvl(sp, 0, wetbulb=True)
-        wbz_agl = _finite(sp_interp.to_agl(sp, sp_interp.hght(sp, wbz_pres)))
-    except Exception:
-        return None
+    wbz_agl = _ref_wbz_height(snd, sp)
     if wbz_agl is None:
         return None
     ceiling = 3350.0

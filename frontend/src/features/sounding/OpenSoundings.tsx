@@ -30,14 +30,14 @@ export function soundingMeta(summary: SoundingSummary): string {
   return parts.join(", ");
 }
 
-export function OpenSoundings(): ReactNode {
+export function OpenSoundings({ onSelect }: { onSelect?: () => void }): ReactNode {
   const open = useSoundingStore((state) => state.open);
   const activeId = useSoundingStore((state) => state.activeId);
   const timeIndices = useSoundingStore((state) => state.timeIndices);
   const { setActive, close } = useSoundingStore.getState();
   return (
-    <section className={styles.openSection} aria-label="Open soundings">
-      <h2 className={styles.sectionTitle}>Open soundings<span className={styles.count}>{open.length}</span></h2>
+    <section className={styles.openSection} aria-label="Open Soundings">
+      <h2 className={styles.sectionTitle}>Open Soundings<span className={styles.count}>{open.length}</span></h2>
       {open.length === 0 ? (
         <p className={styles.empty}>No open profiles.</p>
       ) : (
@@ -67,9 +67,9 @@ export function OpenSoundings(): ReactNode {
                   aria-label={summary.title}
                   aria-description={soundingMeta({ ...summary, validTime })}
                   aria-current={active ? "true" : undefined}
-                  onClick={() => { setActive(soundingId); }}
+                  onClick={() => { setActive(soundingId); onSelect?.(); }}
                 >
-                  <span className={styles.itemLine}>
+                  <span className={styles.itemLine} data-combined={frame !== null && name === model && name.includes(" + ")}>
                     <span className={styles.itemTitle} title={summary.title} data-testid={active ? "sounding-title" : undefined}>{name}</span>
                     {frame === null ? null : <span className={styles.frame}>{frame}</span>}
                   </span>

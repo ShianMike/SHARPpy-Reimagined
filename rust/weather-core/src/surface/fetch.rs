@@ -108,10 +108,10 @@ enum Outcome {
 /// Read a complete, bounded station window before comparing observation times.
 async fn station_observations(
     source: &impl JsonSource,
-    mut url: Url,
+    window: Url,
     timeout: Duration,
 ) -> Result<Vec<Observation>, String> {
-    let station_path = url.path().to_owned();
+    let mut url = window.clone();
     let mut visited = HashSet::new();
     let mut rows = Vec::new();
     for _ in 0..100 {
@@ -130,11 +130,17 @@ async fn station_observations(
             || !next.username().is_empty()
             || next.password().is_some()
             || next.port_or_known_default() != Some(443)
-            || next.path() != station_path
+            || next.path() != window.path()
         {
             return Err("NWS observation pagination left the station endpoint".into());
         }
-        url = next;
+        // NWS cursor links omit the time window and page size. Following the
+        // bare link can pull the station's entire observation history.
+        url.clone_from(&window);
+        url.query_pairs_mut().extend_pairs(
+            next.query_pairs()
+                .filter(|(key, _)| !matches!(key.as_ref(), "start" | "end" | "limit")),
+        );
     }
     Err("NWS observation pagination exceeded 100 pages".into())
 }
@@ -157,11 +163,7 @@ pub async fn fetch(
     let requested = requested
         .replace_nanosecond(requested.microsecond() * 1000)
         .expect("microseconds fit within one second");
-    if !lat.is_finite()
-        || !lon.is_finite()
-        || !(-90.0..=90.0).contains(&lat)
-        || !(-180.0..=180.0).contains(&lon)
-    {
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
         return Err(FetchError::Provider(
             "surface context location is out of range".into(),
         ));

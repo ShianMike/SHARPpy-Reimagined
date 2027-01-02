@@ -43,9 +43,6 @@ class IndexColumnsMixin:
             lcl = self._p(attr, "lclhght")
             li = self._p(attr, "li5")
             has_cape = cape is not None and cape > 0
-            # Color CAPE/CINH/LCL/LI on a white -> yellow -> red -> pink
-            # intensity scale (brighter = more significant), only when the
-            # parcel has positive CAPE; LFC/EL and the parcel name stay neutral.
             if has_cape:
                 cape_c = self._wyrp(cape, 1000, 2500, 4000, higher=True)
                 # CINH uses the legacy SHARPpy scheme: weak inhibition is green
@@ -83,7 +80,6 @@ class IndexColumnsMixin:
         y += per_div - per_div // 2
 
         def suf(v, s):
-            # Append a unit suffix, but keep the missing placeholder untouched.
             return v if v == MISS else v + s
 
         col1 = [("PWAT", self._pwat(self._sf("pwat"))),
@@ -219,16 +215,11 @@ class IndexColumnsMixin:
         section_bottom = int(R.y() + R.height())
 
         row_count = max(len(lapse), len(severe))
-        if row_count > 1:
-            usable = max(0, section_bottom - sec_top - rh)
-            compact_step = max(rh, int(round(rh * 1.12)))
-            row_step = min(compact_step, usable / float(row_count - 1))
-        else:
-            row_step = rh
+        usable = max(0, section_bottom - sec_top - rh)
+        compact_step = max(rh, int(round(rh * 1.12)))
+        row_step = min(compact_step, usable / float(row_count - 1))
 
         def _row_ys(count, y_bias=0):
-            if count <= 0:
-                return []
             block_h = (count - 1) * row_step + rh
             avail_h = max(rh, section_bottom - sec_top)
             start = sec_top + max(0, (avail_h - block_h) / 2.0)
@@ -397,7 +388,6 @@ class IndexColumnsMixin:
         barb_region = int(QtGui.QFontMetrics(self.hfs).horizontalAdvance(
             "1km & 6km AGL") * 1.75) + 28
         text_w = max(int(w * 0.54), w - barb_region)
-        sm_top = y
         self._text(qp, QRect(x, y, text_w, rh),
                    "...Storm Motion Vectors..."); y += rh
         # Bunkers Right (cyan) / Left (red) follow legacy SHARPpy; Corfidi
@@ -495,7 +485,6 @@ class IndexColumnsMixin:
         CHART_DIV = 8         # gap the SHIP chart's divider rule consumes below
         if slack > 70:
             mid_gap = MID_GAP
-            # Consume every remaining pixel of slack into the chart height.
             chart_h = slack - mid_gap - CHART_DIV
         else:
             chart_h = 0

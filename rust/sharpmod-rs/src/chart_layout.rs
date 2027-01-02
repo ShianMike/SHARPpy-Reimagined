@@ -47,7 +47,7 @@ fn py_min(a: f64, b: f64) -> f64 {
     }
 }
 
-/// `hodo_levels._label_for_height`: the height in kilometres with one decimal,
+/// The height in kilometres with one decimal,
 /// trailing zero(es) and then a trailing decimal point stripped.
 fn hodo_label_for_height_core(height_m: f64) -> String {
     let height_km = height_m / 1000.0;
@@ -131,20 +131,20 @@ fn prepare_height_wind_samples_core(
     samples
 }
 
-/// `hodo_levels._inside_marker_bounds`: the whole marker circle must stay
+/// The whole marker circle must stay
 /// inside the plot box.
 fn inside_marker_bounds(x: f64, y: f64, bounds: PixelBounds, radius: f64) -> bool {
     let (left, top, right, bottom) = bounds;
     left + radius <= x && x <= right - radius && top + radius <= y && y <= bottom - radius
 }
 
-/// `hodo_levels._overlaps_exclusion`: strict-inequality rectangle test.
+/// Strict-inequality rectangle test.
 fn overlaps_exclusion(x: f64, y: f64, exclusion: Exclusion, radius: f64) -> bool {
     let (left, top, right, bottom) = exclusion;
     x + radius > left && x - radius < right && y + radius > top && y - radius < bottom
 }
 
-/// `hodo_levels._projection_candidates`: the four positions just outside an
+/// The four positions just outside an
 /// exclusion rectangle, sorted by squared distance from the wind tip and,
 /// like Python's `candidates.index(point)`, by first occurrence on ties.
 fn projection_candidates(x: f64, y: f64, exclusion: Exclusion, radius: f64) -> [(f64, f64); 4] {
@@ -226,7 +226,7 @@ fn fill_candidate_centers(
     }
 }
 
-/// `hodo_levels._candidate_centers`: the seed itself, the projections of any
+/// The seed itself, the projections of any
 /// overlapping exclusion, then five rings of the 16 documented angles around
 /// every seed, with the deduplicated 6-decimal-rounded centres like
 /// `tuple(dict.fromkeys(...))`.

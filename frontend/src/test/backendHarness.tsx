@@ -15,13 +15,19 @@ export interface BackendHarness {
   queryClient: QueryClient;
 }
 
+export function backendWrapper(queryClient: QueryClient, client: BackendClient) {
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        <BackendProvider client={client}>{children}</BackendProvider>
+      </QueryClientProvider>
+    );
+  };
+}
+
 export function renderWithBackend(tree: ReactNode, transport: Transport): BackendHarness {
   const queryClient = createQueryClient();
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <BackendProvider client={new BackendClient(transport)}>{tree}</BackendProvider>
-    </QueryClientProvider>,
-  );
+  const view = render(tree, { wrapper: backendWrapper(queryClient, new BackendClient(transport)) });
   return { view, queryClient };
 }
 

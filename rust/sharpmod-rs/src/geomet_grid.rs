@@ -441,14 +441,10 @@ fn local_name(name: &str) -> &str {
 /// attributes belong to another namespace), and both values must be
 /// present and non-empty.
 fn record_dimension(
-    name: &str,
     name_attr: Option<String>,
     default_attr: Option<String>,
     dimensions: &mut Vec<(String, String)>,
 ) {
-    if local_name(name) != "Dimension" {
-        return;
-    }
     if let (Some(name_value), Some(default_value)) = (name_attr, default_attr) {
         if !name_value.is_empty() && !default_value.is_empty() {
             dimensions.push((name_value, default_value));
@@ -555,9 +551,6 @@ impl<'a> XmlScanner<'a> {
                         Some(byte) if !hex && byte.is_ascii_digit() => self.pos += 1,
                         _ => return Err(InvalidXml),
                     }
-                }
-                if self.pos == start {
-                    return Err(InvalidXml);
                 }
                 let digits =
                     std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| InvalidXml)?;
@@ -834,13 +827,13 @@ impl<'a> XmlScanner<'a> {
                     }
                     self.pos += 1;
                     self.skip_whitespace();
+                    if self.seen_attrs.contains(&attribute) {
+                        return Err(InvalidXml);
+                    }
+                    self.seen_attrs.try_reserve(1).map_err(|_| InvalidXml)?;
+                    self.seen_attrs.push(attribute);
                     if is_dimension && (attribute == "name" || attribute == "default") {
                         let value = self.parse_attribute_value()?;
-                        if self.seen_attrs.contains(&attribute) {
-                            return Err(InvalidXml);
-                        }
-                        self.seen_attrs.try_reserve(1).map_err(|_| InvalidXml)?;
-                        self.seen_attrs.push(attribute);
                         if attribute == "name" {
                             name_attr = Some(value);
                         } else {
@@ -848,11 +841,6 @@ impl<'a> XmlScanner<'a> {
                         }
                     } else {
                         self.skip_attribute_value()?;
-                        if self.seen_attrs.contains(&attribute) {
-                            return Err(InvalidXml);
-                        }
-                        self.seen_attrs.try_reserve(1).map_err(|_| InvalidXml)?;
-                        self.seen_attrs.push(attribute);
                     }
                 }
             }
@@ -911,8 +899,7 @@ impl<'a> XmlScanner<'a> {
             }
         }
         // The document element must be a start tag.
-        if self.at_end()
-            || self.peek() != Some(b'<')
+        if self.peek() != Some(b'<')
             || self.starts_with(b"</")
             || self.starts_with(b"<!")
             || self.starts_with(b"<?")
@@ -920,12 +907,7 @@ impl<'a> XmlScanner<'a> {
             return Err(InvalidXml);
         }
         let root = self.parse_start_tag()?;
-        record_dimension(
-            root.name,
-            root.name_attr,
-            root.default_attr,
-            &mut dimensions,
-        );
+        record_dimension(root.name_attr, root.default_attr, &mut dimensions);
         if !root.self_closing {
             self.parse_content(root.name, &mut dimensions)?;
         }
@@ -975,7 +957,7 @@ impl<'a> XmlScanner<'a> {
                 // Anything else must be a start tag; "<!..." declarations
                 // and invalid names fail inside parse_start_tag.
                 let tag = self.parse_start_tag()?;
-                record_dimension(tag.name, tag.name_attr, tag.default_attr, dimensions);
+                record_dimension(tag.name_attr, tag.default_attr, dimensions);
                 if !tag.self_closing {
                     stack.try_reserve(1).map_err(|_| InvalidXml)?;
                     stack.push(tag.name);
@@ -1123,7 +1105,6 @@ mod tests {
             28,
         );
         assert_eq!(outline.len(), 4 * 28 + 1);
-        assert!(outline.len() > 40, "the map outline needs real detail");
 
         // Two samples per edge visit both corners of every edge, plus
         // the closing repeat; anything smaller clamps to two.

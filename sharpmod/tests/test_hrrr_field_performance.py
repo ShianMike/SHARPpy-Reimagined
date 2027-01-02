@@ -22,7 +22,6 @@ RUN = datetime(2026, 9, 4, 12, tzinfo=timezone.utc)
 
 
 def test_nam_multipart_winds_share_a_range_but_decode_distinct_components(monkeypatch, tmp_path):
-    from dataclasses import replace
     from sharpmod.providers import hrrr_products as hp
     from sharpmod.tests.test_grib_backend_equivalence import _write_multifield_wind_message
 

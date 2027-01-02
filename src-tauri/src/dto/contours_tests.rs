@@ -96,7 +96,6 @@ fn centers_and_thickness_round_trip_and_validate_as_one_frame() {
     assert!(frame.validate().is_err());
     frame.centers[0].lat = f64::NAN;
     assert!(frame.validate().is_err());
-    frame.centers[0].lat = 34.875;
     frame.centers = vec![
         PressureCenter {
             lon: 0.0,

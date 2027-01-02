@@ -7,6 +7,7 @@ import { decodePackedGrid } from "./packedGrid";
 import { parseBounds } from "./soundings";
 import {
   ContractError,
+  assertArray,
   at,
   expectArray,
   expectExactKeys,
@@ -60,7 +61,7 @@ function diagnosePoint(value: unknown, pointPath: string): readonly [number, num
   ];
 }
 
-function parsePoint(value: unknown, parent: string, key: number | "position"): readonly [number, number] {
+function parsePoint(value: unknown, parent: string, key: number | "position", endpoint?: 0 | 1): readonly [number, number] {
   // Dense paths contain up to 200,000 points. Only rejected coordinates
   // need the full indexed path for a contract error.
   if (Array.isArray(value) && value.length === 2) {
@@ -71,53 +72,24 @@ function parsePoint(value: unknown, parent: string, key: number | "position"): r
       return [lon, lat];
     }
   }
-  return diagnosePoint(value, at(parent, key));
+  const path = at(parent, key);
+  return diagnosePoint(value, endpoint === undefined ? path : at(path, endpoint));
 }
 
 function parseSegments(
   value: unknown,
   path: string,
 ): (readonly [readonly [number, number], readonly [number, number]])[] {
-  if (!Array.isArray(value)) {
-    return expectArray(value, path, (item, p) => {
-      if (!Array.isArray(item) || item.length !== 2) {
-        throw new ContractError(p, "expected two endpoints");
-      }
-      return [parsePoint(item[0], p, 0), parsePoint(item[1], p, 1)] as const;
-    });
-  }
+  assertArray(value, path);
   const len = value.length;
+  if (len > MAX_SEGMENTS) throw new ContractError(path, "has too many segments");
   const out = new Array<readonly [readonly [number, number], readonly [number, number]]>(len);
   for (let i = 0; i < len; i += 1) {
     const seg: unknown = value[i];
     if (!Array.isArray(seg) || seg.length !== 2) {
       throw new ContractError(at(path, i), "expected two endpoints");
     }
-    const p0: unknown = seg[0];
-    const p1: unknown = seg[1];
-    let a: readonly [number, number];
-    if (Array.isArray(p0) && p0.length === 2) {
-      const lon0: unknown = p0[0];
-      const lat0: unknown = p0[1];
-      a = typeof lon0 === "number" && lon0 >= -180 && lon0 <= 180 &&
-          typeof lat0 === "number" && lat0 >= -90 && lat0 <= 90
-        ? [lon0, lat0]
-        : diagnosePoint(p0, at(at(path, i), 0));
-    } else {
-      a = diagnosePoint(p0, at(at(path, i), 0));
-    }
-    let b: readonly [number, number];
-    if (Array.isArray(p1) && p1.length === 2) {
-      const lon1: unknown = p1[0];
-      const lat1: unknown = p1[1];
-      b = typeof lon1 === "number" && lon1 >= -180 && lon1 <= 180 &&
-          typeof lat1 === "number" && lat1 >= -90 && lat1 <= 90
-        ? [lon1, lat1]
-        : diagnosePoint(p1, at(at(path, i), 1));
-    } else {
-      b = diagnosePoint(p1, at(at(path, i), 1));
-    }
-    out[i] = [a, b];
+    out[i] = [parsePoint(seg[0], path, i, 0), parsePoint(seg[1], path, i, 1)];
   }
   return out;
 }
@@ -130,17 +102,7 @@ function parsePath(value: unknown, path: string, budget: { remaining: number }):
   if (budget.remaining < 0) throw new ContractError(path, "has too many contour path points");
   const out = new Array<readonly [number, number]>(len);
   for (let i = 0; i < len; i += 1) {
-    const point: unknown = value[i];
-    if (Array.isArray(point) && point.length === 2) {
-      const lon: unknown = point[0];
-      const lat: unknown = point[1];
-      if (typeof lon === "number" && lon >= -180 && lon <= 180 &&
-          typeof lat === "number" && lat >= -90 && lat <= 90) {
-        out[i] = [lon, lat];
-        continue;
-      }
-    }
-    out[i] = diagnosePoint(point, at(path, i));
+    out[i] = parsePoint(value[i], path, i);
   }
   return out;
 }
@@ -207,9 +169,6 @@ export function parseContourLines(value: unknown, path = ""): ContourLines {
   // level set with no spacing has no lines to draw.
   if (interval <= 0) {
     throw new ContractError(at(path, "interval"), "expected a positive interval");
-  }
-  if (segments.length > MAX_SEGMENTS) {
-    throw new ContractError(at(path, "segments"), "has too many segments");
   }
   const budget = { remaining: MAX_PATH_POINTS };
   const paths = obj.paths === undefined ? undefined : expectArray(obj.paths, at(path, "paths"), (value, p) => parsePath(value, p, budget));

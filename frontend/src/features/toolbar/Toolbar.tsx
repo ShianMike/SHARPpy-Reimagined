@@ -6,6 +6,7 @@ import { StationSearch } from "../search/StationSearch";
 import { ForecastControls } from "./ForecastControls";
 import { LiveRadarControls } from "../tracking/LiveRadarControls";
 import styles from "./Toolbar.module.css";
+import mapTools from "../../ui/MapTools.module.css";
 
 export const APP_TITLE_ID = "app-title";
 export const PRODUCT_NAME = "SHARPpy Reimagined";
@@ -20,7 +21,7 @@ export function Toolbar({ className, isMap, live = false, radarScansRef, childre
       </BrandLink>
     </Surface>
     {live ? <LiveRadarControls className={styles.forecast} scansRef={radarScansRef} /> : <ForecastControls className={styles.forecast} />}
-    <Surface className={styles.actions} data-motion="fade" elevation="chrome" role="group" aria-label="Map actions">
+    <Surface className={cx(styles.actions, mapTools.tools)} data-motion="fade" elevation="chrome" role="group" aria-label="Map actions">
       <StationSearch />
       {children}
     </Surface>

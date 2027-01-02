@@ -76,7 +76,6 @@ def _decode_local_input(infile: str, display_name: str):
             return _accelerate_decoded_collection(prof_col), stn_id
         except Exception as exc:  # noqa: BLE001 - try every decoder in turn
             last_err = exc
-            continue
     raise RenderError(
         display_name,
         f"no decoder could read it: {last_err}",
@@ -119,7 +118,6 @@ def _color_style_preferences(style):
     to a 4.5:1 contrast target.  Background guide lines remain deliberately
     subtle.
     """
-    from sharppy.viz.preferences import PrefDialog
     from sharpmod.viz import colors
 
     palette = dict(PrefDialog._styles[style])

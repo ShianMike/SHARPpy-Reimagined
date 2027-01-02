@@ -269,11 +269,7 @@ def test_profile_parcels_mask_and_sentinel_equivalence(backends):
 
 def test_extended_parcel_and_dcape_equivalence(backends):
     python, rust = backends
-    pres = np.geomspace(1000.0, 100.0, 96)
-    hght = 44330.0 * (1.0 - (pres / 1013.25) ** 0.1903)
-    tmpc = 31.0 - (7.2 * np.minimum(hght, 12000.0) / 1000.0)
-    tmpc += 1.4 * np.maximum(hght - 12000.0, 0.0) / 1000.0
-    dwpc = tmpc - (4.0 + hght / 2800.0)
+    pres, hght, tmpc, dwpc = _batch_profile(96)[:4]
 
     python_raw = convective_workspace_to_raw(
         python.profile_convective_parcels(pres, hght, tmpc, dwpc),
@@ -340,11 +336,7 @@ def test_extended_parcel_and_dcape_equivalence(backends):
 
 def test_shared_thermodynamic_workspace_equivalence(backends):
     python, rust = backends
-    pres = np.geomspace(1000.0, 100.0, 128)
-    hght = 44330.0 * (1.0 - (pres / 1013.25) ** 0.1903)
-    tmpc = 31.0 - (7.2 * np.minimum(hght, 12000.0) / 1000.0)
-    tmpc += 1.4 * np.maximum(hght - 12000.0, 0.0) / 1000.0
-    dwpc = tmpc - (4.0 + hght / 2800.0)
+    pres, hght, tmpc, dwpc = _batch_profile(128)[:4]
 
     python_result = python.profile_thermodynamics(pres, hght, tmpc, dwpc)
     rust_result = rust.profile_thermodynamics(pres, hght, tmpc, dwpc)
@@ -527,7 +519,6 @@ def test_profile_batch_default_uses_measured_cutoff_and_available_workers(backen
     assert 1 <= threshold_result.worker_count <= DEFAULT_BATCH_THREADS
     if threshold_result.worker_count == 1:
         assert threshold_result.execution_mode == "serial_single_thread"
-        assert threshold_result.worker_count == 1
     else:
         assert threshold_result.execution_mode == "bounded_parallel"
 

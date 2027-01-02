@@ -119,11 +119,7 @@ fn pressure_label_anchors(
         if levels.is_empty() {
             continue;
         }
-        levels.sort_unstable_by(|a, b| {
-            f64::from_bits(a.0)
-                .total_cmp(&f64::from_bits(b.0))
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        levels.sort_unstable_by(|a, b| f64::from_bits(a.0).total_cmp(&f64::from_bits(b.0)));
         let count = levels.len();
         for (index, &(bits, _, position)) in levels.iter().enumerate() {
             if index == 0 || index == count / 2 || index + 1 == count {

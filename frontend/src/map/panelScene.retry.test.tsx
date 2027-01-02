@@ -56,9 +56,9 @@ it("refetches failed surface observations when retry is invoked", async () => {
   const runtime = { setScene: (data: Partial<SceneData>) => { Object.assign(scene, data); }, setStations: vi.fn() } as unknown as MapRuntime;
   const hook = renderHook(() => usePanelScene(runtime, 0), { wrapper });
   try {
-    await waitFor(() => { expect(hook.result.current.issues).toContain("Surface observations unavailable."); });
-    act(() => { hook.result.current.retry(); });
-    await waitFor(() => { expect(surfaceCalls).toBe(2); expect(hook.result.current.issues).not.toContain("Surface observations unavailable."); });
+    await waitFor(() => { expect(hook.result.current.issues.map((issue) => issue.title)).toContain("Surface observations unavailable"); });
+    act(() => { hook.result.current.issues.find(({ layer }) => layer === "surface")?.retry(); });
+    await waitFor(() => { expect(surfaceCalls).toBe(2); expect(hook.result.current.issues.map((issue) => issue.title)).not.toContain("Surface observations unavailable"); });
   } finally {
     hook.unmount();
     queryClient.clear();

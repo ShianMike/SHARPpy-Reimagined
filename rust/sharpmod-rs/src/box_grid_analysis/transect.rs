@@ -26,6 +26,17 @@ pub(super) fn compute_transect_column_with_logp(
     debug_assert!(precomputed_logp.is_none_or(|(lp, _)| lp.len() == pres.len()));
     let precomputed_logp = precomputed_logp.filter(|(lp, _)| lp.len() == pres.len());
     if is_wdir {
+        let interpolate_wind =
+            |coords: &[f64], dirs: &[f64], spds: &[f64]| -> Result<Vec<Option<f64>>, String> {
+                let (u, v) = wind_to_components(dirs, spds, None)?;
+                let interp_u = interpolate_1d(log_ladder, coords, &u, None, false)?;
+                let interp_v = interpolate_1d(log_ladder, coords, &v, None, false)?;
+                let (interpolated, _) = components_to_wind(&interp_u, &interp_v, None)?;
+                Ok(interpolated
+                    .into_iter()
+                    .map(|val| val.is_finite().then_some(val))
+                    .collect())
+            };
         let Some(speed) = wspd else {
             return Ok(blank());
         };
@@ -41,14 +52,7 @@ pub(super) fn compute_transect_column_with_logp(
                 if pres.len() < 2 {
                     return Ok(blank());
                 }
-                let (u, v) = wind_to_components(raw, speed, None)?;
-                let interp_u = interpolate_1d(log_ladder, logp, &u, None, false)?;
-                let interp_v = interpolate_1d(log_ladder, logp, &v, None, false)?;
-                let (interpolated, _) = components_to_wind(&interp_u, &interp_v, None)?;
-                return Ok(interpolated
-                    .into_iter()
-                    .map(|val| val.is_finite().then_some(val))
-                    .collect());
+                return interpolate_wind(logp, raw, speed);
             }
         }
         let cap = pres.len();
@@ -75,25 +79,22 @@ pub(super) fn compute_transect_column_with_logp(
         if coords.len() < 2 {
             return Ok(blank());
         }
-        let (u, v) = wind_to_components(&dirs, &spds, None)?;
-        let interp_u = interpolate_1d(log_ladder, &coords, &u, None, false)?;
-        let interp_v = interpolate_1d(log_ladder, &coords, &v, None, false)?;
-        let (interpolated, _) = components_to_wind(&interp_u, &interp_v, None)?;
-        Ok(interpolated
-            .into_iter()
-            .map(|val| val.is_finite().then_some(val))
-            .collect())
+        interpolate_wind(&coords, &dirs, &spds)
     } else {
+        let interpolate_scalar =
+            |coords: &[f64], vals: &[f64]| -> Result<Vec<Option<f64>>, String> {
+                let interpolated = interpolate_1d(log_ladder, coords, vals, None, false)?;
+                Ok(interpolated
+                    .into_iter()
+                    .map(|val| val.is_finite().then_some(val))
+                    .collect())
+            };
         if let Some((logp, true)) = precomputed_logp {
             if raw.iter().all(|&val| is_valid_sample(val)) {
                 if pres.len() < 2 {
                     return Ok(blank());
                 }
-                let interpolated = interpolate_1d(log_ladder, logp, raw, None, false)?;
-                return Ok(interpolated
-                    .into_iter()
-                    .map(|val| val.is_finite().then_some(val))
-                    .collect());
+                return interpolate_scalar(logp, raw);
             }
         }
         let cap = pres.len();
@@ -117,11 +118,7 @@ pub(super) fn compute_transect_column_with_logp(
         if coords.len() < 2 {
             return Ok(blank());
         }
-        let interpolated = interpolate_1d(log_ladder, &coords, &vals, None, false)?;
-        Ok(interpolated
-            .into_iter()
-            .map(|val| val.is_finite().then_some(val))
-            .collect())
+        interpolate_scalar(&coords, &vals)
     }
 }
 

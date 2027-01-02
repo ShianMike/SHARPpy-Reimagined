@@ -50,6 +50,12 @@
 .iconAction:hover:not(:disabled) { background: var(--accent-glass-sheen), var(--fill-hover); color: var(--accent-bright); }
 .iconAction[aria-pressed="true"], .iconAction[aria-expanded="true"] { background: var(--accent-glass-sheen), var(--accent-subtle); color: var(--accent-bright); box-shadow: var(--accent-glass-shadow); }
 .iconAction:disabled { color: var(--text-disabled); }
+.iconAction[aria-busy="true"] {
+  background: var(--glass-inset-fill);
+  color: var(--accent-bright);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--glass-highlight);
+}
 .iconSwap { display: grid; place-items: center; }
 .iconSwap > svg { grid-area: 1 / 1; transition: opacity var(--motion-fast) var(--ease-standard), scale var(--motion-fast) var(--ease-enter); }
 .iconSwap[data-alternate="true"] > :first-child, .iconSwap[data-alternate="false"] > :last-child { opacity: 0; scale: 0.86; }

@@ -208,7 +208,30 @@ fn a_cached_mirror_is_revalidated_and_changed_sizes_or_failures_force_a_complete
             .collect()
     };
     assert_eq!(router.select(&request, 3., failed), Some(2));
-    assert_eq!(*calls.borrow(), vec![3, 1, 1, 3, 1, 3]);
+    assert_eq!(*calls.borrow(), vec![3, 1, 3, 1, 3]);
+}
+
+#[test]
+fn changing_the_effective_reference_rechecks_mirror_sizes() {
+    for explicit in [false, true] {
+        let router = Router::default();
+        let mut req = request("sizes");
+        req.reference = None;
+        let probe = |sources: &[Source]| {
+            sources
+                .iter()
+                .map(|s| sample(if s.name == "aws" { 100 } else { 200 }, 0.1))
+                .collect()
+        };
+        assert_eq!(router.select(&req, 0., probe), Some(0));
+        if explicit {
+            req.reference = Some(req.sources[1].url.clone());
+        } else {
+            req.sources.reverse();
+        }
+        let chosen = router.select(&req, 1., probe).unwrap();
+        assert_ne!(req.sources[chosen].name, "aws");
+    }
 }
 
 #[test]

@@ -144,9 +144,6 @@ impl OutlookLayer {
     }
 
     pub fn covers(&self, when: OffsetDateTime) -> bool {
-        if self.valid_from_dt.is_none() && self.valid_to_dt.is_none() {
-            return true;
-        }
         if self.valid_from_dt.is_some_and(|start| when < start) {
             return false;
         }
@@ -514,6 +511,24 @@ impl<'de> FeatureProperties<'de> for SpcProps {
     }
 }
 
+pub(crate) fn outlook_bounds(areas: &[OutlookArea]) -> Option<[f64; 4]> {
+    if areas.is_empty() {
+        None
+    } else {
+        let mut min_lon = f64::INFINITY;
+        let mut max_lon = f64::NEG_INFINITY;
+        let mut min_lat = f64::INFINITY;
+        let mut max_lat = f64::NEG_INFINITY;
+        for area in areas {
+            min_lon = min_lon.min(area.bounds[0]);
+            max_lon = max_lon.max(area.bounds[1]);
+            min_lat = min_lat.min(area.bounds[2]);
+            max_lat = max_lat.max(area.bounds[3]);
+        }
+        Some([min_lon, max_lon, min_lat, max_lat])
+    }
+}
+
 pub(crate) fn bounds_of(rings: &[Vec<[f64; 2]>]) -> Option<[f64; 4]> {
     let mut min_lon = f64::INFINITY;
     let mut max_lon = f64::NEG_INFINITY;
@@ -669,21 +684,7 @@ pub fn parse_outlook(
     )?;
 
     areas.sort_by_key(|area| area.rank);
-    let layer_bounds = if areas.is_empty() {
-        None
-    } else {
-        let mut min_lon = f64::INFINITY;
-        let mut max_lon = f64::NEG_INFINITY;
-        let mut min_lat = f64::INFINITY;
-        let mut max_lat = f64::NEG_INFINITY;
-        for area in &areas {
-            min_lon = min_lon.min(area.bounds[0]);
-            max_lon = max_lon.max(area.bounds[1]);
-            min_lat = min_lat.min(area.bounds[2]);
-            max_lat = max_lat.max(area.bounds[3]);
-        }
-        Some([min_lon, max_lon, min_lat, max_lat])
-    };
+    let layer_bounds = outlook_bounds(&areas);
 
     let subtitle = format_window_subtitle(label, valid_from, valid_to);
     let spec = product_spec(product);

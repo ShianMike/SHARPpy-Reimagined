@@ -1,12 +1,20 @@
 /* --popover-x/-y (the anchor edge) and --popover-measured-w/-h (this box) are
    set by Popover.tsx before paint; the clamps keep the box inside the viewport. */
 .popover {
+  --popup-gutter: var(--chrome-gap);
+  --popup-left: max(var(--popup-gutter), env(safe-area-inset-left));
+  --popup-right: max(var(--popup-gutter), env(safe-area-inset-right));
+  --popup-top-gap: max(var(--popup-gutter), env(safe-area-inset-top));
+  --popup-bottom-gap: max(var(--popup-gutter), env(safe-area-inset-bottom));
+  --popup-top: calc(var(--viewport-top, 0rem) + var(--popup-top-gap));
+  --popup-height: calc(var(--viewport-height, 100dvh) - var(--popup-top-gap) - var(--popup-bottom-gap));
+  --popup-width: calc(100vw - var(--popup-left) - var(--popup-right));
   --popover-top: clamp(
-    var(--chrome-gap),
+    var(--popup-top),
     calc(var(--popover-y) + var(--popover-gap, var(--space-1))),
-    calc(100vh - var(--popover-measured-h) - var(--chrome-gap))
+    calc(var(--popup-top) + var(--popup-height) - var(--popover-measured-h))
   );
-  --popover-left: clamp(var(--chrome-gap), var(--popover-x), calc(100vw - var(--popover-measured-w) - var(--chrome-gap)));
+  --popover-left: clamp(var(--popup-left), var(--popover-x), calc(100vw - var(--popover-measured-w) - var(--popup-right)));
   --popover-origin-x: clamp(0%, calc(var(--popover-anchor-x, var(--popover-left)) - var(--popover-left)), 100%);
   --popover-origin-y: 0%;
   --popover-shift-x: 0;
@@ -16,9 +24,10 @@
   z-index: var(--z-popover);
   top: var(--popover-top);
   left: var(--popover-left);
-  max-width: calc(100vw - 2 * var(--chrome-gap));
-  max-height: calc(100vh - 2 * var(--chrome-gap));
+  max-width: var(--popup-width);
+  max-height: var(--popup-height);
   overflow: auto;
+  overscroll-behavior: contain;
   border-radius: var(--radius-md);
   font-size: var(--font-size-body);
   opacity: 1;
@@ -47,8 +56,8 @@
   --popover-origin-y: 100%;
   --popover-shift-y: var(--space-1);
   top: auto;
-  bottom: max(var(--chrome-gap), var(--popover-bottom));
-  max-height: min(calc(100vh - 2 * var(--chrome-gap)), calc(100vh - var(--popover-bottom) - var(--chrome-gap)));
+  bottom: max(calc(100dvh - var(--popup-height) - var(--popup-top)), var(--popover-bottom));
+  max-height: min(var(--popup-height), calc(100dvh - var(--popover-bottom) - var(--popup-top)));
 }
 .popover[data-side="right"][data-movable="false"] {
   --popover-origin-x: 0%;
@@ -69,9 +78,15 @@
 }
 
 .popover[data-width="search"] {
-  min-width: var(--search-w);
+  min-width: min(var(--popup-width), var(--search-w));
 }
 .popover[data-width="anchor"] { width: var(--popover-anchor-w); }
 .popover[data-movable="true"] [data-popover-drag] { cursor: grab; user-select: none; touch-action: none; }
 .popover[data-movable="true"] [data-popover-move] { cursor: grab; }
 .popover[data-dragging="true"], .popover[data-dragging="true"] [data-popover-drag], .popover[data-dragging="true"] [data-popover-move] { cursor: grabbing; }
+
+@media (max-width: 700px), (max-width: 960px) and (max-height: 500px) {
+  .popover { --popup-gutter: var(--phone-inset); }
+  .popover [data-popover-drag] { flex-shrink: 0; }
+  .popover [data-popover-drag] button { flex-shrink: 0; }
+}

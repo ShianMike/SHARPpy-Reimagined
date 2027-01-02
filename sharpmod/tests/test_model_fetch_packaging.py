@@ -41,7 +41,7 @@ def test_supported_python_and_map_wrf_dependencies_are_bounded():
     for minor in ("3.11", "3.12", "3.13"):
         assert f"Programming Language :: Python :: {minor}" in classifiers
     assert {
-        "Pillow>=10,<14",
+        "Pillow>=13.1.0,<14",
         "netCDF4>=1.7,<2.0",
         "pyproj>=3.5,<4.0",
     } <= set(project["dependencies"])

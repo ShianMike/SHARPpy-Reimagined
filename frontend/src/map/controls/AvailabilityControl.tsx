@@ -35,7 +35,7 @@ export function AvailabilityControl(): ReactNode {
           testId="availability-error"
         />
       ) : report.data === undefined ? (
-        <p className={styles.hint} role="status">{report.isFetching ? time === null ? "Checking the observed launch with UWyo…" : `Checking the UWyo list for ${compactUtc(time)}…` : "Choose a valid observed launch time."}</p>
+        <p className={styles.hint} role="status" data-feedback={report.isFetching ? "loading" : undefined}>{report.isFetching ? time === null ? "Checking the observed launch with UWyo…" : `Checking the UWyo list for ${compactUtc(time)}…` : "Choose a valid observed launch time."}</p>
       ) : (
         <p className={styles.hint} data-testid="availability-shown">
           {`UWyo lists ${String(report.data.listedIds.length)} bundled stations and ${String(report.data.extraStations.length)} others for ${compactUtc(report.data.observationTime)}.`}

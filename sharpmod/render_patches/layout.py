@@ -59,20 +59,7 @@ def shrink_title(spc_widget):
 
 
 def fill_table_panels(spc_widget):
-    """Tighten the thermo/kinematics row pitch to reserve a bottom band.
-
-    The SHARPpy Reimagined SFC-500 m kinematics and layer-thermodynamics rows are appended
-    *into* the vendored ``kinematic`` / ``convective`` panels below their
-    existing rows (see :func:`sharpmod.viz.SPCWindow.mount_products`). Those
-    panels are fixed-height and already full, so this compresses the vendored
-    row pitch (``label_height``) by :data:`TABLE_COMPRESS` and re-drives the
-    vendored redraw. That lifts the vendored content up, opening a band at the
-    bottom for the appended rows to fit without clipping the existing rows.
-
-    The redraw calls the (wrapped) ``plotData``, so the appended SHARPpy Reimagined rows
-    are drawn into the freed band as part of this pass. Guarded so a missing or
-    renamed widget never crashes the render.
-    """
+    """Spread the existing rows to fill each table. Extra parameters have separate panels."""
     for name in ("convective", "kinematic"):
         wd = getattr(spc_widget, name, None)
         if wd is None or not hasattr(wd, "label_height"):
@@ -297,10 +284,7 @@ def align_top_row(win):
 def apply_layout_compensation(spc_widget):
     """Apply the legacy layout-compensation passes, in the legacy order.
 
-    The first three only compensate for a wider/taller custom font, so they run
-    only when a custom font is in use; the panel-font enlargement always runs
-    (it is a readability boost independent of the font choice). Each pass is
-    individually guarded so a missing widget never crashes the render.
+    Only the pressure labels depend on the custom font. Missing widgets are skipped.
 
     The legacy ``tighten_haz_title`` pass is intentionally omitted: the Possible
     Hazard Type box it condensed is removed from the layout (Step 3), so there
@@ -310,8 +294,6 @@ def apply_layout_compensation(spc_widget):
         tighten_pressure_labels(spc_widget)
         # Title shrink is owned by _install_skewt_title_shrink (survives
         # the later window resize); no one-time shrink_title here.
-    # Always reserve a bottom band in the thermo/kinematics panels for the
-    # appended SHARPpy Reimagined family rows, regardless of the font choice.
     fill_table_panels(spc_widget)
     enlarge_panel_fonts(spc_widget)
     # Enlarge the skew-T and hodograph relative to the tables/insets.

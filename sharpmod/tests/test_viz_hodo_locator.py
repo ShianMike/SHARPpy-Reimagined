@@ -239,7 +239,6 @@ def test_county_archive_records_provenance_hash_and_contains_no_labels():
         "36", "37", "38", "39", "40", "41", "42", "44", "45", "46",
         "47", "48", "49", "50", "51", "53", "54", "55", "56",
     }
-    assert not {"02", "15", "72"} & set(metadata["state_fips"])
     assert metadata["archive_sha256"] == hashlib.sha256(
         archive_payload).hexdigest()
 

@@ -181,38 +181,10 @@ def test_masking_input_degrades_cleanly_and_isolates_other_profiles(base, data):
 # Deterministic guards: genuine "one MISSING, an unrelated one present"
 # ---------------------------------------------------------------------------
 
-def _supercell_sounding() -> SoundingData:
-    """A deep, fully valid supercell-like sounding.
-
-    Strong low-level buoyancy, a steep mid-level lapse rate spanning the
-    -10/-30 degrees C hail-growth zone, and veering/strengthening winds through
-    the whole column, so (when the parcel-ascent oracle is available) the
-    composite parameters resolve to real values -- giving the masking/isolation
-    clauses a non-trivial baseline to act on.
-    """
-    hght = np.array(
-        [0.0, 500.0, 1000.0, 2000.0, 3000.0, 5000.0,
-         7000.0, 9000.0, 11000.0, 12000.0, 14000.0, 16000.0], dtype=float)
-    pres = 1000.0 * np.exp(-hght / 8000.0)
-    tmpc = np.array(
-        [30.0, 25.0, 21.0, 13.0, 6.0, -8.0,
-         -23.0, -39.0, -55.0, -57.0, -57.0, -57.0], dtype=float)
-    dwpc = np.array(
-        [23.0, 20.0, 16.0, 6.0, -2.0, -18.0,
-         -32.0, -48.0, -62.0, -66.0, -70.0, -72.0], dtype=float)
-    wdir = np.array(
-        [140.0, 170.0, 195.0, 220.0, 240.0, 255.0,
-         260.0, 265.0, 270.0, 275.0, 280.0, 285.0], dtype=float)
-    wspd = np.array(
-        [10.0, 22.0, 32.0, 42.0, 50.0, 62.0,
-         70.0, 78.0, 85.0, 90.0, 96.0, 102.0], dtype=float)
-    return SoundingData(pres, hght, tmpc, dwpc, wdir, wspd)
-
-
 def _deep_sounding() -> SoundingData:
     """A deep supercell-like sounding with a genuine stratosphere.
 
-    Like :func:`_supercell_sounding` but extended to 20 km with a temperature
+    The profile extends to 20 km with a temperature
     inversion above the ~14 km tropopause, so the most-unstable parcel's
     equilibrium level sits well below the top of the profile. Several reported
     levels (16 / 18 / 20 km) therefore lie *above* every parameter's required

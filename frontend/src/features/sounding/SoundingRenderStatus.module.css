@@ -1,107 +1,61 @@
-.scrim {
+/* Keep the indicator in the chart's clipping and visibility boundary. */
+.status {
   position: absolute;
   inset: 0;
   z-index: var(--z-floating);
-  pointer-events: none;
-}
-
-.scrim[data-over-image="false"] {
-  background: transparent;
-}
-
-.scrim[data-over-image="true"] {
-  background: color-mix(in srgb, var(--surface-0) 24%, transparent);
-}
-
-.scrim[data-phase="refining"][data-over-image="true"] {
-  background: color-mix(in srgb, var(--surface-0) 12%, transparent);
-}
-
-.portal {
-  position: fixed;
-  top: var(--stage-top, 0);
-  left: var(--stage-left, 0);
-  width: var(--stage-width, 100%);
-  height: var(--stage-height, 100%);
-  z-index: var(--z-notice);
-  display: grid;
-  place-items: center;
-  padding: var(--space-5);
-  pointer-events: none;
-}
-
-.portal[hidden] {
-  display: none;
-}
-
-.card {
+  margin: auto;
   display: flex;
   align-items: center;
   gap: var(--space-3);
   width: fit-content;
-  min-width: var(--search-w);
-  max-width: min(var(--notice-max-w), calc(100% - 2 * var(--space-4)));
+  height: fit-content;
+  max-width: min(24rem, calc(100% - 2 * var(--space-4)));
   padding: var(--space-3) var(--space-5) var(--space-3) var(--space-3);
-}
-
-.indicator {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: var(--control-h-sm);
-  height: var(--control-h-sm);
-  border: var(--hairline) solid color-mix(in srgb, var(--glass-border) 60%, transparent);
-  border-radius: var(--radius-round);
-  background: var(--control-fill);
-}
-
-.spinner {
-  width: var(--icon-size-md);
-  height: var(--icon-size-md);
-}
-
-.ringTrack {
-  stroke: var(--border-subtle);
-  stroke-width: 2;
-}
-
-.ringArc {
-  stroke: var(--accent-bright);
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-dasharray: 28 72;
-  transform-origin: center;
-}
-
-.portal[data-phase="refining"] .ringArc {
-  stroke: var(--success);
-}
-
-.copy {
-  display: grid;
-  gap: var(--space-0-5);
-  min-width: 0;
-}
-
-.title {
-  color: var(--text-primary);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+  text-align: start;
   font-size: var(--font-size-small);
+  line-height: var(--line-height-tight);
+  font-weight: var(--font-weight-medium);
+}
+.plot { width: var(--control-h-lg); flex: none; }
+.guide { stroke: var(--text-secondary); stroke-width: var(--hairline); opacity: 0.38; }
+.reference { opacity: 0.48; }
+.reference, .track {
+  stroke: var(--accent-bright);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: var(--focus-ring-width);
+}
+.tip { fill: var(--accent-bright); }
+.copy { display: grid; gap: var(--space-1); min-width: 0; }
+.copy strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-subhead);
   font-weight: var(--font-weight-semibold);
-  line-height: var(--line-height-tight);
 }
-
-.detail {
-  color: var(--text-secondary);
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-tight);
+.copy strong + span { color: var(--text-secondary); font-weight: var(--font-weight-regular); }
+.status[data-chart-overlay] {
+  inset: auto var(--space-5) var(--space-5) auto;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-2);
+  max-width: calc(100% - 2 * var(--space-5));
 }
-
+.status[data-chart-overlay] .plot { width: var(--control-h-xs); }
 @media (prefers-reduced-motion: no-preference) {
-  .spinner {
-    animation: sounding-spinner-rotate 0.9s linear infinite;
+  .status[data-chart-overlay] {
+    animation: reveal-status var(--motion-fast) var(--ease-enter) var(--motion-base) backwards;
   }
+  .track, .tip { animation: plot-wind calc(4 * var(--motion-camera)) var(--ease-standard) infinite; }
+  .track { stroke-dasharray: 1; }
+  .tip { animation-name: show-tip; }
 }
-
-@keyframes sounding-spinner-rotate {
-  to { transform: rotate(1turn); }
+@keyframes reveal-status { from { opacity: 0; } }
+@keyframes plot-wind {
+  0% { stroke-dashoffset: 1; opacity: 0.4; }
+  60%, 80% { stroke-dashoffset: 0; opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
 }
+@keyframes show-tip { 0%, 51%, 100% { opacity: 0; } 60%, 80% { opacity: 1; } }

@@ -199,6 +199,10 @@ def extract(model, lat, lon, run_time=None, fxx=0, out_path=None, loc=None,
             "that domain" % (
                 config.label, config.domain, config.domain_bounds, lat, lon))
 
+    if (config.key in _api.DIRECT_GRIB_KEYS and member is not None
+            and member != config.kwargs.get("member")):
+        raise RetrievalError("select a configured RRFS or REFS model instead of overriding its member")
+
     if config.key in _api.OPENMETEO_POINT_KEYS:
         if member is not None:
             raise RetrievalError(
@@ -307,7 +311,6 @@ def extract(model, lat, lon, run_time=None, fxx=0, out_path=None, loc=None,
     selected_dataset = None
     decoder_backend = "xarray/cfgrib"
     surface_merged = False
-    surface_pressure_hpa = None
     below_ground_levels_removed = 0
     try:
         if cancelled is not None and cancelled():
@@ -419,8 +422,6 @@ def extract(model, lat, lon, run_time=None, fxx=0, out_path=None, loc=None,
                             config.key,
                             vorticity_exc,
                         )
-                        surface_vorticity = None
-                        surface_vorticity_source = ""
                     else:
                         surface_vorticity_source = (
                             "targeted horizontal wind-gradient fallback"
@@ -530,8 +531,7 @@ def extract(model, lat, lon, run_time=None, fxx=0, out_path=None, loc=None,
         "qc_issues": list(qc.issues),
         "cache_hit": getattr(H, "_sharpmod_cache_hit", source_cache_hit),
     }
-    if surface_pressure_hpa is not None:
-        meta["surface_pressure_hpa"] = float(surface_pressure_hpa)
+    meta["surface_pressure_hpa"] = float(surface_pressure_hpa)
     if member is not None:
         meta["member"] = str(member)
     elif "member" in config.kwargs:

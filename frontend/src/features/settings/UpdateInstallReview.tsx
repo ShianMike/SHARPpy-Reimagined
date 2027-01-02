@@ -28,7 +28,7 @@ export function UpdateInstallReview(): ReactNode {
       <div><strong>Kept on this device</strong><p className={styles.hint}>Saved app preferences, source files and cached weather data on disk are kept. Sounding recovery copies are stored separately from the weather cache.</p></div>
       {recoverySaved ? <div><strong>Recovery copy saved</strong><p className={styles.hint}>Open soundings, completed profile edits, undo history and the selected Severe/Winter view can be restored after reopening. Unapplied level inputs and unfinished recalculations are not saved.</p></div>
         : <div><strong>Lost when the app closes</strong><p className={styles.hint}>The current sounding work has not finished saving a recovery copy. Open soundings, profile edits and undo history may be lost. Unapplied level inputs and unfinished recalculations will also be lost.</p></div>}
-      {localWork && !recoverySaved ? <p role="alert">Unsaved sounding work was found. This may include edits, unfinished inputs, recalculations and retained history.</p> : null}
+      {localWork && !recoverySaved ? <p role="alert" data-feedback="warning">Unsaved sounding work was found. This may include edits, unfinished inputs, recalculations and retained history.</p> : null}
       <p className={styles.hint}>To keep a picture, return to Soundings and use Export PNG in the sounding controls. A PNG cannot restore editable profiles or undo/redo history.</p>
     </div>
     <footer className={styles.releaseFooter}>

@@ -11,6 +11,7 @@ pub mod hgt500_climatology;
 mod http;
 pub mod map_fields;
 pub mod model_http;
+pub mod mogreps;
 pub mod nexrad_level2;
 pub mod opera_radar;
 pub mod outlook_discussion;

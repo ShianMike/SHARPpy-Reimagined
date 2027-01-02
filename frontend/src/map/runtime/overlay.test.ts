@@ -27,8 +27,9 @@ it.each(["mercator", "globe"] as const)("keeps the %s framebuffer synchronized w
   createOverlay({ pickingRadius: 6, useDevicePixels: 1 }, {
     onHover: vi.fn(), onClick: vi.fn(), onAfterRender: vi.fn(), onError: vi.fn(),
   });
-  mock.props.onDeviceInitialized?.({ getDefaultCanvasContext: () => context } as unknown as Device);
-  const render = { device: {} as Device, gl: {} as WebGL2RenderingContext };
+  const device = { getDefaultCanvasContext: () => context } as unknown as Device;
+  mock.props.onDeviceInitialized?.(device);
+  const render = { device, gl: {} as WebGL2RenderingContext };
   mock.props.onBeforeRender?.(render);
   // Export raises pixel density without a CSS resize; the old width must not clip the weather.
   canvas.width = 1920; canvas.height = 1305;
@@ -49,7 +50,7 @@ it.each(["mercator", "globe"] as const)("releases the %s canvas observers after 
   expect(mock.props.interleaved).toBe(projection === "mercator");
   expect(mock.props.onDeviceInitialized).toBeTypeOf("function");
   mock.props.onDeviceInitialized?.({ getDefaultCanvasContext: () => canvas } as unknown as Device);
-  const map = {} as MapLibreMap;
+  const map = { getCanvas: () => canvas } as unknown as MapLibreMap;
   mock.remove.mockImplementation(() => { calls.push("layers finalized"); });
   overlay.onRemove(map);
   expect(mock.remove).toHaveBeenCalledWith(map);

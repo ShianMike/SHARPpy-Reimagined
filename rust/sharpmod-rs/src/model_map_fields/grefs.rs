@@ -12,7 +12,6 @@ use sharpmod_weather::model_http::{Error, ModelClient};
 use std::path::Path;
 use time::{OffsetDateTime, UtcOffset};
 
-const ROOT: &str = "https://nomads.ncep.noaa.gov/pub/data/nccf/com/spc_post/prod";
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 // The SPC REFS viewer uses these GREFS bands for both guidance windows.
 // The last stop supplies the overflow colour above the final break.
@@ -106,7 +105,8 @@ fn hours(cycle: u8, duration: u16) -> Vec<u16> {
 
 fn file_url(run: OffsetDateTime, duration: u16, hour: u16) -> String {
     let (year, month, day, cycle) = (run.year(), u8::from(run.month()), run.day(), run.hour());
-    format!("{ROOT}/spc_post.{year:04}{month:02}{day:02}/grefs/spc_post.t{cycle:02}z.grefs_{cycle:02}.{duration}hr.f{hour:03}.grib2")
+    let origin = *crate::nomads::ORIGIN;
+    format!("{origin}/pub/data/nccf/com/spc_post/prod/spc_post.{year:04}{month:02}{day:02}/grefs/spc_post.t{cycle:02}z.grefs_{cycle:02}.{duration}hr.f{hour:03}.grib2")
 }
 
 pub(super) fn catalogue(py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
@@ -305,7 +305,7 @@ mod tests {
             .assume_utc();
         assert_eq!(
             file_url(run, 4, 4),
-            format!("{ROOT}/spc_post.20261122/grefs/spc_post.t00z.grefs_00.4hr.f004.grib2")
+            format!("{}/pub/data/nccf/com/spc_post/prod/spc_post.20261122/grefs/spc_post.t00z.grefs_00.4hr.f004.grib2", *crate::nomads::ORIGIN)
         );
         assert!(file_url(run, 24, 36).ends_with("/spc_post.t00z.grefs_00.24hr.f036.grib2"));
     }

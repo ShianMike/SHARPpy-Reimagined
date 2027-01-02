@@ -55,6 +55,31 @@ it("navigates leap days with the keyboard, clamps to the newest UTC day, and com
   expect(change).toHaveBeenCalledWith("2024-04-01");
 });
 
+it("steps through calendar years within archive limits and shows the chosen day in its month", async () => {
+  const change = vi.fn();
+  const user = userEvent.setup();
+  render(<RunCalendar value="2024-02-29" min="2023-05-12" max="2024-04-01" onChange={change} onClose={() => undefined} />);
+  await user.click(screen.getByRole("button", { name: "Choose month and year" }));
+  const year = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Calendar year" });
+  const next = screen.getByRole<HTMLButtonElement>("button", { name: "Next year" });
+  const previous = screen.getByRole<HTMLButtonElement>("button", { name: "Previous year" });
+  const february = screen.getByRole("button", { name: "Feb", pressed: true });
+  expect(next.disabled).toBe(true);
+  expect(february.getAttribute("aria-description")).toContain("Thursday, February 29, 2024");
+  await user.click(previous);
+  expect(previous.disabled).toBe(true);
+  expect(year.value).toBe("2023");
+  expect(february.getAttribute("aria-description")).toBeNull();
+  expect(february.getAttribute("aria-pressed")).toBe("false");
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Apr" }).disabled).toBe(true);
+  await user.click(next);
+  expect(year.value).toBe("2024");
+  await user.click(february);
+  expect(change).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Thursday, February 29, 2024" }));
+  expect(change).toHaveBeenCalledWith("2024-02-29");
+});
+
 it("rejects invalid archive years and future months, and preserves padded UTC years", async () => {
   render(<RunCalendar value="2026-10-13" max="2026-10-13" onChange={() => undefined} onClose={() => undefined} />);
   await userEvent.click(screen.getByRole("button", { name: "Choose month and year" }));

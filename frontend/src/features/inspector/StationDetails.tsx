@@ -37,7 +37,8 @@ export function StationDetails({ station, origin, stationCount }: StationDetails
         <span>Station <strong className="tabular">{station.id}</strong></span>
         <span className="tabular">{formatCoordinates(station)}</span>
       </p>
-      {report.isError && report.data === undefined ? null : <div role="status" aria-label="Launch availability" className={styles.availability}>
+      {report.isError && report.data === undefined ? null : <div role="status" aria-label="Launch availability" className={styles.availability}
+        data-feedback={report.isError ? "warning" : report.isFetching ? "loading" : undefined}>
         {report.data === undefined
           ? <span>{report.isFetching ? "Checking…" : "Choose a launch time"}</span>
           : <>
@@ -51,7 +52,7 @@ export function StationDetails({ station, origin, stationCount }: StationDetails
         onRetry={() => { void report.refetch(); }} busy={report.isFetching} testId="inspector-station-error" /> : null}
       <details className={styles.disclosure} open={sourceOpen}
         onToggle={(event) => { useUiStore.getState().setInspectorSourceOpen(event.currentTarget.open); }}>
-        <summary>Station &amp; source <CaretDownIcon className="chevron icon icon-sm" aria-hidden="true" /></summary>
+        <summary>Station &amp; Source <CaretDownIcon className="chevron icon icon-sm" aria-hidden="true" /></summary>
         {report.data === undefined ? null : <p>{availabilityExplanation(station.availability)}</p>}
         <dl className={styles.metadata}>
           <dt>Source</dt>

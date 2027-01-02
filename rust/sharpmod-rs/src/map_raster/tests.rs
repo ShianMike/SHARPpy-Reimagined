@@ -123,6 +123,34 @@ fn contour_crossings_need_two_finite_neighbors_and_expand_once_when_thick() {
 }
 
 #[test]
+fn contour_bins_use_the_field_precision_before_flooring() {
+    // 0.7f32 / 0.1f32 rounds to 7, but widening the same sample before dividing gives < 7.
+    let values = [0.7_f32, 0.75];
+    let mut single = [0; 8];
+    let mut double = [0; 8];
+    draw_contours_view(
+        &mut single,
+        BufferView::Single(&values),
+        1,
+        2,
+        0.1,
+        [1, 2, 3],
+        1.0,
+    );
+    draw_contours_view(
+        &mut double,
+        BufferView::Double(&values.map(f64::from)),
+        1,
+        2,
+        0.1,
+        [1, 2, 3],
+        1.0,
+    );
+    assert_eq!(single, [0; 8]);
+    assert_eq!(double, [1, 2, 3, 255, 0, 0, 0, 0]);
+}
+
+#[test]
 fn thick_contours_cross_row_bands_once_without_wrapping_or_filling_diagonals() {
     let mut cells = vec![0.0; 3 * 65];
     cells[31 * 3 + 2] = 4.0;

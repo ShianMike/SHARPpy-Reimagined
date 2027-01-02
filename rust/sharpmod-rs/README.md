@@ -165,3 +165,24 @@ cargo bench
 Application code should import `sharpmod.backends`, not this module directly.
 See `docs/RUST_BACKEND.md` in the repository for selection, fallback,
 diagnostics, platform targets, equivalence tests, and limitations.
+
+### NSSL MPAS forecast-hour check
+
+The ignored F001 test decodes 43 fields each from MPAS-HTPO and MPAS-RN.
+Set `SHARPMOD_MPAS_ECCODES` to the ecCodes shared library and choose one
+source for the test.
+
+- For local files, set `SHARPMOD_MPAS_SAMPLE_DIR` to the directory containing
+  `HTPO-F001.grib2.gz` and `RN-F001.grib2.gz`. Missing files fail locally.
+- For NOAA, set `SHARPMOD_MPAS_LIVE_RUN` to a published 00 or 12 UTC cycle
+  listed for both models in the [NSSL archive for the run year](https://data.nssl.noaa.gov/thredds/catalog/FRDD/NSSL-MPAS/2026/catalog.html).
+  The app's range reader fetches the two hourly members, about 170 MB total.
+
+Example from the repository root in a fresh PowerShell session with the
+Python and ecCodes libraries on `PATH` and the Windows GRIB environment installed.
+
+```powershell
+$env:SHARPMOD_MPAS_ECCODES = (Resolve-Path .gribenv\Lib\site-packages\eccodes\eccodes.dll).Path
+$env:SHARPMOD_MPAS_LIVE_RUN = "2026-12-28T00:00:00Z"
+cargo test --locked --manifest-path rust/sharpmod-rs/Cargo.toml --lib -- --ignored --exact grib::nssl_mpas_grid::tests::nssl_mpas_f001_archive_fields --nocapture
+```

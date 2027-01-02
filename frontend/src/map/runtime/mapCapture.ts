@@ -1,10 +1,16 @@
 import type { Map as MapLibreMap } from "maplibre-gl";
 import type { MapLibreOverlay } from "@deck.gl/maplibre";
 import type { FrameRequest } from "../mapQueries";
+import { canCaptureCamera, reserveCaptureDensity, withoutCameraEcho } from "./cameraLink";
 import { assertPlainMapCapture, type UnofficialForecastDrawingCapture } from "../forecastDrawing/forecastDrawingCapture";
+import { POINT_LAYER_ID, SELECTION_MARKER_LAYER_ID, SELECTION_HALO_LAYER_ID } from "../layers/SelectionLayer";
+
+// Sounding insets draw their own projected marker. Never bake in the workspace selection.
+const selectionLayers = new Set([POINT_LAYER_ID, SELECTION_MARKER_LAYER_ID, SELECTION_HALO_LAYER_ID]);
 
 export interface CaptureSize { width: number; height: number }
 export interface MapCaptureResolution extends CaptureSize {
+  hideSelection?: boolean;
   /** Crop relative to the full, unchanged map viewport. Width and height above apply to this area. */
   crop?: { left: number; top: number; width: number; height: number };
 }
@@ -43,6 +49,12 @@ export function registerMapCapture(panel: number, map: MapLibreMap, overlay: Map
 
 const activeCaptures = new WeakMap<MapLibreMap, Promise<unknown>>();
 
+function visibleCanvas(map: MapLibreMap): HTMLCanvasElement {
+  const canvas = map.getCanvas();
+  if (!(canvas.clientWidth > 0 && canvas.clientHeight > 0)) throw new Error("The map has no visible size. Open the map and try again.");
+  return canvas;
+}
+
 /** Copy WebGL buffers inside their render callbacks, without retaining drawing buffers during normal use. */
 export async function captureMapFrame(map: MapLibreMap, overlay: MapLibreOverlay, ready: () => boolean,
   onOverlayRender: (listener: () => void) => () => void, signal: AbortSignal, resolution?: MapCaptureResolution,
@@ -50,16 +62,13 @@ export async function captureMapFrame(map: MapLibreMap, overlay: MapLibreOverlay
   const activeSignal = drawing === undefined ? signal : AbortSignal.any([signal, drawing.signal]);
   activeSignal.throwIfAborted();
   if (drawing === undefined) assertPlainMapCapture();
-  const canvas = map.getCanvas();
-  if (!(canvas.clientWidth > 0 && canvas.clientHeight > 0)) throw new Error("The map has no visible size. Open the map and try again.");
+  visibleCanvas(map);
   const previous = activeCaptures.get(map);
   const next = previous === undefined
     ? runCaptureMapFrame(map, overlay, ready, onOverlayRender, activeSignal, resolution, drawing)
     : previous.catch(() => undefined).then(() => {
       activeSignal.throwIfAborted();
       if (drawing === undefined) assertPlainMapCapture();
-      const current = map.getCanvas();
-      if (!(current.clientWidth > 0 && current.clientHeight > 0)) throw new Error("The map has no visible size. Open the map and try again.");
       return runCaptureMapFrame(map, overlay, ready, onOverlayRender, activeSignal, resolution, drawing);
     });
   const tracked = next.finally(() => {
@@ -81,7 +90,8 @@ function runCaptureMapFrame(map: MapLibreMap, overlay: MapLibreOverlay, ready: (
     let baseReady = false, weatherReady = false;
     let tick = 0, stopped = false;
     let unsubscribe = (): void => undefined;
-    const originalRatio = map.getPixelRatio();
+    let originalRatio: number | undefined;
+    let releaseDensity: (() => void) | undefined;
     const invalidate = (): void => { baseReady = false; weatherReady = false; };
     const stop = (): void => {
       if (stopped) return;
@@ -92,10 +102,15 @@ function runCaptureMapFrame(map: MapLibreMap, overlay: MapLibreOverlay, ready: (
       map.off("movestart", invalidate); map.off("resize", invalidate);
       unsubscribe();
       signal.removeEventListener("abort", abort);
-      overlay.setProps({ _animate: false });
-      if (resolution !== undefined) {
-        map.setPixelRatio(originalRatio);
-        overlay.setProps({ useDevicePixels: originalRatio });
+      if (originalRatio === undefined) return;
+      try {
+        overlay.setProps(resolution?.hideSelection ? { _animate: false, layerFilter: null } : { _animate: false });
+      } finally {
+        if (releaseDensity !== undefined) releaseDensity();
+        else if (resolution !== undefined) {
+          map.setPixelRatio(originalRatio);
+          overlay.setProps({ useDevicePixels: originalRatio });
+        }
       }
     };
     const fail = (error: unknown): void => {
@@ -110,7 +125,7 @@ function runCaptureMapFrame(map: MapLibreMap, overlay: MapLibreOverlay, ready: (
     };
     const canCopy = (): boolean => {
       if (drawing === undefined) assertPlainMapCapture();
-      if (ready() && map.areTilesLoaded() && !map.isMoving()) return true;
+      if (originalRatio !== undefined && canCaptureCamera(map) && ready() && map.areTilesLoaded()) return true;
       invalidate();
       return false;
     };
@@ -153,25 +168,34 @@ function runCaptureMapFrame(map: MapLibreMap, overlay: MapLibreOverlay, ready: (
     signal.addEventListener("abort", abort, { once: true });
     map.on("render", copyBase);
     map.on("movestart", invalidate); map.on("resize", invalidate);
+    const prepare = (): void => {
+      // A follower is stationary between jumps even while its driver is moving.
+      // Wait for full detail before saving or overriding the panel's density.
+      if (!canCaptureCamera(map)) return;
+      const canvas = visibleCanvas(map);
+      originalRatio = map.getPixelRatio();
+      releaseDensity = reserveCaptureDensity(map);
+      if (resolution !== undefined) {
+        const ratio = Math.max(resolution.width / (canvas.clientWidth * (crop?.width ?? 1)),
+          resolution.height / (canvas.clientHeight * (crop?.height ?? 1)));
+        if (ratio !== originalRatio) {
+          withoutCameraEcho(() => { map.setPixelRatio(ratio); });
+          // MapLibre may limit the drawing buffer on smaller GPUs. Keep the overlay at the actual density.
+          overlay.setProps({ useDevicePixels: Math.min(canvas.width / canvas.clientWidth, canvas.height / canvas.clientHeight) });
+        }
+      }
+      overlay.setProps(resolution?.hideSelection
+        ? { _animate: true, layerFilter: ({ layer }) => !selectionLayers.has(layer.id) }
+        : { _animate: true });
+    };
     const draw = (): void => {
       if (stopped) return;
       try {
         tick = requestAnimationFrame(draw);
-        map.triggerRepaint();
+        if (originalRatio === undefined) prepare();
+        else map.triggerRepaint();
       } catch (error) { fail(error); }
     };
-    // Request fresh renders even when the camera is stationary.
-    try {
-      if (resolution !== undefined) {
-        const canvas = map.getCanvas();
-        const ratio = Math.max(resolution.width / (canvas.clientWidth * (crop?.width ?? 1)),
-          resolution.height / (canvas.clientHeight * (crop?.height ?? 1)));
-        map.setPixelRatio(ratio);
-        // MapLibre may limit the drawing buffer on smaller GPUs. Keep the overlay at the actual density.
-        overlay.setProps({ useDevicePixels: Math.min(canvas.width / canvas.clientWidth, canvas.height / canvas.clientHeight) });
-      }
-      overlay.setProps({ _animate: true });
-      tick = requestAnimationFrame(draw);
-    } catch (error) { fail(error); }
+    draw();
   });
 }

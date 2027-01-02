@@ -19,24 +19,13 @@ decoder still functions.
 from __future__ import annotations
 
 import json
-import socket
-import ssl
 from datetime import datetime
 from functools import lru_cache
-from urllib.error import URLError
-from urllib.parse import urlencode
-from urllib.request import urlopen
 
 try:  # Python 3.9+: importlib.resources.files
     from importlib.resources import files as _res_files
 except Exception:  # pragma: no cover - very old Pythons
     _res_files = None
-
-try:  # certifi is a declared runtime dependency; fall back gracefully.
-    import certifi
-    _CA_FILE = certifi.where()
-except Exception:  # pragma: no cover - certifi always present in practice
-    _CA_FILE = None
 
 __all__ = [
     "load_catalog",
@@ -50,16 +39,6 @@ __all__ = [
 
 _RESOURCE_PACKAGE = "sharpmod.resources"
 _RESOURCE_NAME = "uwyo_stations.json"
-
-#: Modern UWyo ``/wsgi/`` endpoint that lists every station reporting at a given
-#: observation time. Unlike the bundled (fixed-in-time) catalogue, this reflects
-#: the network as it actually was for that ``datetime`` -- so stations that were
-#: relocated (and had their WMO index change) resolve correctly for the period
-#: they reported under that id.
-_STATION_LIST_URL = "https://weather.uwyo.edu/wsgi/sounding_json"
-
-#: Hard fetch timeout in seconds for the live station-list request.
-_STATION_LIST_TIMEOUT = 30
 
 #: Minimal seed catalogue used only if the bundled JSON resource is absent.
 #: Records mirror the JSON schema: id -> (name, lat, lon, elev-unused, src).
@@ -169,19 +148,13 @@ def _clean_name(raw) -> str:
     return sharpmod_rs.uwyo_clean_station_name(str(raw) if raw else None)
 
 
-def _build_station_list_url(when_utc: datetime) -> str:
-    """Build the ``sounding_json`` request URL for ``when_utc`` (UTC)."""
-    params = {"datetime": when_utc.strftime("%Y-%m-%d %H:00:00")}
-    return "%s?%s" % (_STATION_LIST_URL, urlencode(params))
-
-
-def fetch_stations_for_datetime(when_utc: datetime,
-                                timeout: float = _STATION_LIST_TIMEOUT
-                                ) -> list[dict]:
+def fetch_stations_for_datetime(
+    when_utc: datetime, timeout: float | None = None
+) -> list[dict]:
     """Fetch the stations UWyo reported at ``when_utc`` (UTC) over HTTPS.
 
-    Queries the modern ``/wsgi/sounding_json`` endpoint, which returns the set
-    of upper-air stations available for the requested observation time. Each
+    Queries UWyo's station map with the archive service as a fallback and
+    checks the observation time before caching the station list. Each
     record is normalized to the same ``{"id", "name", "lat", "lon", "src"}``
     schema the bundled catalogue uses, so the result is a drop-in replacement
     for :func:`all_stations` in a station picker -- but reflecting the network
@@ -192,7 +165,7 @@ def fetch_stations_for_datetime(when_utc: datetime,
     when_utc : datetime.datetime
         The observation date/hour, interpreted as UTC.
     timeout : float
-        Hard request timeout in seconds.
+        Total seconds for all attempts. Defaults to the native provider budget.
 
     Returns
     -------
@@ -210,25 +183,11 @@ def fetch_stations_for_datetime(when_utc: datetime,
         raise StationListError(
             f"observation time must be a datetime, got {when_utc!r}")
 
-    url = _build_station_list_url(when_utc)
-    context = ssl.create_default_context(cafile=_CA_FILE)
-    try:
-        with urlopen(url, timeout=timeout, context=context) as resp:
-            raw = resp.read()
-    except (socket.timeout, TimeoutError) as exc:
-        raise StationListError(
-            f"UWyo station list timed out after {timeout}s") from exc
-    except URLError as exc:
-        reason = getattr(exc, "reason", exc)
-        raise StationListError(
-            f"UWyo station list could not be reached ({reason})") from exc
-    except (OSError, ValueError) as exc:
-        raise StationListError(
-            f"UWyo station list could not be reached ({exc})") from exc
-
     import sharpmod_rs
 
     try:
-        return json.loads(sharpmod_rs.uwyo_parse_stations(raw))
-    except ValueError as exc:
+        return json.loads(sharpmod_rs.uwyo_fetch_stations(
+            when_utc.date(), when_utc.hour, timeout
+        ))
+    except (ValueError, RuntimeError) as exc:
         raise StationListError(str(exc)) from exc

@@ -15,7 +15,6 @@ import numpy as np
 DEFAULT_MAX_NPZ_BYTES = 64 * 1024 * 1024
 DEFAULT_MAX_PROFILE_LEVELS = 20_000
 DEFAULT_MAX_SIDECAR_BYTES = 1 * 1024 * 1024
-_PROFILE_FIELDS = ("pres", "hght", "tmpc", "dwpc", "wdir", "wspd", "omeg")
 _MISSING = -9999.0
 
 

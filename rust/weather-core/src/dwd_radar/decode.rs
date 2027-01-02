@@ -88,9 +88,6 @@ pub(super) fn decode(bytes: &[u8], site: &RadarSite) -> Result<Sweep, String> {
             ray_count += 1;
         }
     }
-    if ray_count == 0 {
-        return Err("Invalid DWD ray count".into());
-    }
     let mut radials = Vec::with_capacity(ray_count);
     for (index, &start) in starts[..ray_count].iter().enumerate() {
         let stop = if index + 1 < ray_count {

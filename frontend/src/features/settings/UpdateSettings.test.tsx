@@ -156,24 +156,28 @@ it("explains the desktop requirement in the browser without contacting an update
   expect(screen.getByRole("status").textContent).toContain("The Windows app checks at 00:00 and 12:00 UTC, or when next opened online. You choose when to install.");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Check for updates" }).disabled).toBe(true);
   expect(check).not.toHaveBeenCalled();
-  expect(screen.getByRole("heading", { name: `What’s new in ${version}` })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: `What’s New in ${version}` })).toBeTruthy();
   expect(screen.getByText(releaseNotes[version as keyof typeof releaseNotes].summary)).toBeTruthy();
+  for (const item of releaseNotes[version as keyof typeof releaseNotes].highlights) {
+    expect(screen.queryByText(item.description)).toBeNull();
+  }
   fireEvent.click(screen.getByRole("button", { name: "View highlights" }));
   expect(useUiStore.getState().whatsNewOpen).toBe(true);
 });
 
 it.each([
-  { platform: "linux", installer: "Linux x64 .deb" },
-  { platform: "macos", installer: "macOS .dmg" },
-] as const)("offers the $installer and opens GitHub Releases on $platform", async ({ platform, installer }) => {
+  { platform: "linux", instructions: ["Linux x64 .deb", "portable AppImage if available", "make it executable"] },
+  { platform: "macos", instructions: ["macOS .dmg"] },
+] as const)("explains manual updates and opens GitHub Releases on $platform", async ({ platform, instructions }) => {
   useAppStore.setState({ platform });
   openReleases.mockResolvedValue(undefined);
   render(<UpdateSettings />);
-  expect(screen.getByRole("status").textContent).toContain("Manual updates");
-  expect(screen.getByRole("status").textContent).toContain(installer);
+  const status = screen.getByRole("status").textContent;
+  expect(status).toContain("Manual updates");
+  for (const instruction of instructions) expect(status).toContain(instruction);
   expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Install update" })).toBeNull();
-  expect(screen.getByRole("heading", { name: `What’s new in ${version}` })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: `What’s New in ${version}` })).toBeTruthy();
   const releases = screen.getByRole("link", { name: "GitHub Releases" });
   expect(releases.getAttribute("href")).toBe("https://github.com/ShianMike/SHARPpy-Reimagined/releases");
   fireEvent.click(releases);
@@ -199,6 +203,6 @@ it("distinguishes incoming release notes from installed highlights and renders t
   const incoming = await screen.findByRole("region", { name: "Available update highlights" });
   expect(incoming.textContent).toContain(body);
   expect(incoming.querySelector("img")).toBeNull();
-  expect(screen.getByRole("heading", { name: `What’s new in ${version}` })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: `What’s New in ${version}` })).toBeTruthy();
   expect(screen.queryByText(releaseNotes["3.1.0"].summary)).toBeNull();
 });

@@ -34,6 +34,20 @@ export const POINT_LAYER_ID = "selection-point";
 type Point = NonNullable<LayerBuildContext["point"]>;
 const points = new WeakMap<Point, readonly Point[]>();
 
+function markerStyle({ colours, lengths }: LayerBuildContext["tokens"]) {
+  return {
+    radiusUnits: "pixels",
+    getRadius: lengths.selectedRadius,
+    getFillColor: deckColour(colours.selected),
+    lineWidthUnits: "pixels",
+    getLineWidth: lengths.stationEdge,
+    getLineColor: deckColour(colours.selectedEdge),
+    stroked: true,
+    filled: true,
+    pickable: false,
+  } as const;
+}
+
 /** The selected forecast point: the same marker, in its own one-point layer. */
 export function buildPointLayers(ctx: LayerBuildContext, state: LayerState): ScatterplotLayer<Point>[] {
   const point = ctx.point;
@@ -45,21 +59,12 @@ export function buildPointLayers(ctx: LayerBuildContext, state: LayerState): Sca
     data = [point];
     points.set(point, data);
   }
-  const { colours, lengths } = ctx.tokens;
   return [
     new ScatterplotLayer<Point>({
       id: POINT_LAYER_ID,
       data,
       getPosition: (p) => [p.longitude, p.latitude],
-      radiusUnits: "pixels",
-      getRadius: lengths.selectedRadius,
-      getFillColor: deckColour(colours.selected),
-      lineWidthUnits: "pixels",
-      getLineWidth: lengths.stationEdge,
-      getLineColor: deckColour(colours.selectedEdge),
-      stroked: true,
-      filled: true,
-      pickable: false,
+      ...markerStyle(ctx.tokens),
       visible: state.visible,
       opacity: state.opacity,
     }),
@@ -88,15 +93,7 @@ export function buildSelectionLayers(ctx: LayerBuildContext, state: LayerState):
       id: SELECTION_MARKER_LAYER_ID,
       data,
       getPosition: position,
-      radiusUnits: "pixels",
-      getRadius: lengths.selectedRadius,
-      getFillColor: deckColour(colours.selected),
-      lineWidthUnits: "pixels",
-      getLineWidth: lengths.stationEdge,
-      getLineColor: deckColour(colours.selectedEdge),
-      stroked: true,
-      filled: true,
-      pickable: false,
+      ...markerStyle(ctx.tokens),
       visible,
       opacity: state.opacity,
     }),

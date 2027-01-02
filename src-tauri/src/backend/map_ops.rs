@@ -23,6 +23,16 @@ pub const OP_AVAILABILITY: &str = "get_station_availability";
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
 const FIELD_TIMEOUT: Duration = Duration::from_secs(120);
 
+// PEARP's public archive has no published index. A cold composite can
+// read 35 members in two GRIB objects before calculating the contours.
+pub(super) fn field_timeout(model: &str, product: &str) -> Duration {
+    if model == "pearp" && !product.contains("-member-") {
+        Duration::from_secs(300)
+    } else {
+        FIELD_TIMEOUT
+    }
+}
+
 pub(crate) fn key_ok(key: &str) -> bool {
     (1..=40).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
@@ -110,27 +120,33 @@ impl Router {
             params["request_id"] = json!(id);
         }
         let outcome = self
-            .call_with(&context, "fields.grid", params, FIELD_TIMEOUT, |raw| {
-                let grid: BorrowedFieldGridResult<'_> = decode_payload_borrowed(raw)?;
-                Ok(grid.validate().and_then(|()| {
-                    let width = grid.width;
-                    let height = grid.height;
-                    let value_min = grid.value_min;
-                    let value_max = grid.value_max;
-                    let (header, data_base64) = grid.into_header_and_data();
-                    let units = header.units.clone();
-                    let (frame, body_offset) = shrf_frame(&header, &data_base64)?;
-                    Ok((
-                        frame,
-                        body_offset,
-                        width,
-                        height,
-                        value_min,
-                        value_max,
-                        units,
-                    ))
-                }))
-            })
+            .call_with(
+                &context,
+                "fields.grid",
+                params,
+                field_timeout(model, product),
+                |raw| {
+                    let grid: BorrowedFieldGridResult<'_> = decode_payload_borrowed(raw)?;
+                    Ok(grid.validate().and_then(|()| {
+                        let width = grid.width;
+                        let height = grid.height;
+                        let value_min = grid.value_min;
+                        let value_max = grid.value_max;
+                        let (header, data_base64) = grid.into_header_and_data();
+                        let units = header.units.clone();
+                        let (frame, body_offset) = shrf_frame(&header, &data_base64)?;
+                        Ok((
+                            frame,
+                            body_offset,
+                            width,
+                            height,
+                            value_min,
+                            value_max,
+                            units,
+                        ))
+                    }))
+                },
+            )
             .await?;
         let (frame, body_offset, width, height, value_min, value_max, units) =
             outcome.map_err(|reason| rejected(&context, "fields.grid", reason))?;

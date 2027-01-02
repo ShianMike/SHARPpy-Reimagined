@@ -153,6 +153,14 @@ fn listing_checks_license_and_rejects_untrusted_download_links() {
         })
     };
     let valid = "https://s3.waw3-1.cloudferro.com/openradar-24h/2026/11/09/NO/nohur/PVOL/nohur@20261109T0330@0.5@DBZH.h5";
+    let current = "https://s3.r1.cloud.eumetsat.int/openradar-24h/2026/12/28/NO/nohur/PVOL/nohur@20261228T0830@0.5_1.0@DBZH.h5";
+    let other = current.replace("/openradar-24h/", "/other/");
+    let mut single = coverage(LICENSE, vec![current, &other]);
+    single["type"] = json!("Coverage");
+    let listing = serde_json::to_vec(&single).unwrap();
+    let scans = parse_scans(&listing, &station).unwrap();
+    assert_eq!(scans.len(), 1);
+    assert_eq!(scans[0].url, current);
     let backup = "https://object-store.os-api.cci1.ecmwf.int/openradar-24h-backup/2026/11/09/NO/nohur/SCAN/nohur@20261109T0330@0.5@DBZH.h5";
     let wrong_bucket = "https://object-store.os-api.cci1.ecmwf.int/other/2026/11/09/NO/nohur/SCAN/nohur@20261109T0330@0.5@DBZH.h5";
     let wrong_host = "https://example.com/openradar-24h/2026/11/09/NO/nohur/PVOL/nohur@20261109T0330@0.5@DBZH.h5";
@@ -227,8 +235,17 @@ async fn live_opera_scans_are_available() {
         "0-724-0-esahr",
         "0-752-0-seang",
     ] {
+        // A station can go offline. Keep the same country coverage when the
+        // preferred site is absent from today's catalogue.
+        let (prefix, _) = id.rsplit_once('-').unwrap();
+        let site = sites
+            .iter()
+            .find(|site| site.id == id)
+            .or_else(|| sites.iter().find(|site| site.id.starts_with(prefix)))
+            .unwrap_or_else(|| panic!("no OPERA station listed for {prefix}"));
+        eprintln!("Requesting {}", site.id);
         let request = Request {
-            site_id: Some(id.into()),
+            site_id: Some(site.id.clone()),
             product: Some("reflectivity".into()),
             ..Default::default()
         };

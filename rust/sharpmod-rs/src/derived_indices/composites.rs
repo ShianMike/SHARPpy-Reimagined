@@ -5,6 +5,18 @@ use numpy::PyReadonlyArray1;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+fn log_pressures(pres: &[f64], missing: Option<f64>) -> Vec<f64> {
+    pres.iter()
+        .map(|&p| {
+            if p.is_finite() && !missing.is_some_and(|m| p == m) && p > 0.0 {
+                p.log10()
+            } else {
+                f64::NAN
+            }
+        })
+        .collect()
+}
+
 const VENDORED_MISSING: f64 = -9999.0;
 
 // DCP constants
@@ -103,16 +115,7 @@ pub(crate) fn compute_max_tevv(
         .map(|&w| if valid_omeg(w) { w } else { f64::NAN })
         .collect();
 
-    let logp: Vec<f64> = pres
-        .iter()
-        .map(|&p| {
-            if p.is_finite() && !missing.is_some_and(|m| p == m) && p > 0.0 {
-                p.log10()
-            } else {
-                f64::NAN
-            }
-        })
-        .collect();
+    let logp = log_pressures(pres, missing);
 
     let h_to_logp = PreparedInterpolation::new(hght, &logp, missing)?;
     let h_to_t = PreparedInterpolation::new(hght, tmpc, missing)?;
@@ -137,26 +140,10 @@ pub(crate) fn compute_max_tevv(
     for step in 0..9 {
         let top = 2000.0 + (step as f64) * 500.0;
         let bottom = top - MOSHE_LAYER_DEPTH_KM * 1000.0;
-        let te_bot = match cached[step] {
-            Some(v) => v,
-            None => {
-                let v = thetae_agl(bottom);
-                cached[step] = Some(v);
-                v
-            }
-        };
-        let Some(te_bot) = te_bot else {
+        let Some(te_bot) = *cached[step].get_or_insert_with(|| thetae_agl(bottom)) else {
             continue;
         };
-        let te_top = match cached[step + 4] {
-            Some(v) => v,
-            None => {
-                let v = thetae_agl(top);
-                cached[step + 4] = Some(v);
-                v
-            }
-        };
-        let Some(te_top) = te_top else {
+        let Some(te_top) = *cached[step + 4].get_or_insert_with(|| thetae_agl(top)) else {
             continue;
         };
         let omega_top = h_to_w.scalar_sharppy_hinted(sfc_hght + top, false, &mut omega_hint);
@@ -228,33 +215,19 @@ pub(super) fn derived_ncape_ncin(
     el_agl: Option<f64>,
     mu_start_agl: Option<f64>,
 ) -> (Option<f64>, Option<f64>) {
-    let ncape = match (mucape, lfc_agl, el_agl) {
-        (Some(c), Some(lfc), Some(el)) if c.is_finite() && lfc.is_finite() && el.is_finite() => {
-            let depth = el - lfc;
-            if depth > 0.0 {
-                let v = c / depth;
-                v.is_finite().then_some(v)
-            } else {
-                None
-            }
+    let per_depth = |energy: Option<f64>, top: Option<f64>, bottom: Option<f64>| {
+        let (energy, top, bottom) = (energy?, top?, bottom?);
+        let depth = top - bottom;
+        if !energy.is_finite() || !top.is_finite() || !bottom.is_finite() || depth <= 0.0 {
+            return None;
         }
-        _ => None,
+        let normalized = energy / depth;
+        normalized.is_finite().then_some(normalized)
     };
-    let ncin = match (cin, lfc_agl, mu_start_agl) {
-        (Some(c), Some(lfc), Some(start))
-            if c.is_finite() && lfc.is_finite() && start.is_finite() =>
-        {
-            let depth = lfc - start;
-            if depth > 0.0 {
-                let v = c / depth;
-                v.is_finite().then_some(v)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    };
-    (ncape, ncin)
+    (
+        per_depth(mucape, el_agl, lfc_agl),
+        per_depth(cin, lfc_agl, mu_start_agl),
+    )
 }
 
 #[pyfunction]
@@ -318,16 +291,7 @@ pub(super) fn derived_peskov_profile(
     if pres_s.len() != tmpc_s.len() || pres_s.len() != dwpc_s.len() {
         return Ok(None);
     }
-    let logp: Vec<f64> = pres_s
-        .iter()
-        .map(|&p| {
-            if p.is_finite() && !missing.is_some_and(|m| p == m) && p > 0.0 {
-                p.log10()
-            } else {
-                f64::NAN
-            }
-        })
-        .collect();
+    let logp = log_pressures(pres_s, missing);
     let logp_to_t =
         PreparedInterpolation::new(&logp, tmpc_s, missing).map_err(PyValueError::new_err)?;
     let logp_to_td =

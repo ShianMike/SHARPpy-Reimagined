@@ -17,39 +17,16 @@ export const PANEL_QUAD_VS = `#version 300 es
 precision highp float;
 uniform vec2 uResolution;
 uniform float uDpr;
-uniform int uPanelCount;
 uniform vec4 uPanelRect[24];
-uniform vec4 uPanelMeta[24];
 out vec2 vUv;
 flat out int vPanelIndex;
 void main() {
   vec4 rect = uPanelRect[gl_InstanceID];
-  int kind = int(uPanelMeta[gl_InstanceID].z + 0.5);
-  float shOff = kind == 0 ? 10.0 * uDpr : kind == 2 ? 18.0 * uDpr : 14.0 * uDpr;
-  float shRad = kind == 0 ? 24.0 * uDpr : kind == 2 ? 36.0 * uDpr : 30.0 * uDpr;
-  float shadowPad = shRad * 2.5 + shOff + 4.0 * uDpr;
   vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
-  vec2 px = clamp(rect.xy + (corner * 2.0 - 1.0) * (rect.zw + shadowPad), vec2(0.0), uResolution);
+  vec2 px = clamp(rect.xy + (corner * 2.0 - 1.0) * (rect.zw + vec2(uDpr)), vec2(0.0), uResolution);
   vUv = px / uResolution;
   gl_Position = vec4(px / uResolution * 2.0 - 1.0, 0.0, 1.0);
   vPanelIndex = gl_InstanceID;
-}
-`;
-
-export const BLUR_FS = `#version 300 es
-precision highp float;
-in vec2 vUv;
-out vec4 fragColor;
-uniform sampler2D uSrc;
-uniform vec2 uDir;
-uniform float uSrcLod;
-void main() {
-  vec4 acc = textureLod(uSrc, vUv, uSrcLod) * 0.2270270270;
-  acc += textureLod(uSrc, clamp(vUv + uDir * 1.3846153846, vec2(0.0005), vec2(0.9995)), uSrcLod) * 0.3162162162;
-  acc += textureLod(uSrc, clamp(vUv - uDir * 1.3846153846, vec2(0.0005), vec2(0.9995)), uSrcLod) * 0.3162162162;
-  acc += textureLod(uSrc, clamp(vUv + uDir * 3.2307692308, vec2(0.0005), vec2(0.9995)), uSrcLod) * 0.0702702703;
-  acc += textureLod(uSrc, clamp(vUv - uDir * 3.2307692308, vec2(0.0005), vec2(0.9995)), uSrcLod) * 0.0702702703;
-  fragColor = acc;
 }
 `;
 
@@ -71,7 +48,6 @@ out vec4 fragColor;
 uniform sampler2D uBackdrop;
 uniform vec2 uResolution;
 uniform float uDpr;
-uniform float uBackdropScale;
 uniform float uDarkMode;
 uniform float uQuality;
 uniform vec2 uKeyFillDir;
@@ -123,20 +99,6 @@ vec2 evalPanelGrad(vec2 p, vec4 rect, float rad) {
   return l > 1e-5 ? g / l : vec2(0.0, 1.0);
 }
 
-float radiusToLod(float r) {
-  if (r <= 0.05) return 0.0;
-  return max(0.0, log2(max(r < 2.0 ? r * 0.5 + 1.0 : r, 1.0)));
-}
-
-vec4 sampleSmoothMip(vec2 uv, float blurRadius, vec2 quarterTexel) {
-  float lod = radiusToLod(blurRadius * uBackdropScale);
-  if (lod <= 0.65) return textureLod(uBackdrop, uv, lod);
-  vec2 o = lod * quarterTexel * min(lod, 1.0);
-  vec4 s = textureLod(uBackdrop, uv + o, lod) + textureLod(uBackdrop, uv + vec2(o.x, -o.y), lod)
-    + textureLod(uBackdrop, uv + vec2(-o.x, o.y), lod) + textureLod(uBackdrop, uv - o, lod);
-  return s * 0.25;
-}
-
 vec3 applyColorMatrix(vec3 c, vec4 m0, vec4 m1, vec4 m2) {
   return vec3(dot(c, m0.rgb) + m0.a, dot(c, m1.rgb) + m1.a, dot(c, m2.rgb) + m2.a);
 }
@@ -148,15 +110,15 @@ vec3 applyFaceLumaComp(vec3 c, float comp) {
   return mix(vec3(scale * luma), c * scale, 1.0 + (1.0 - scale) * 0.3);
 }
 
-vec4 aberrateBackdrop(vec2 uv, vec2 offsetUv, float blurRadius, vec2 quarterTexel) {
+vec4 aberrateBackdrop(vec2 uv, vec2 offsetUv) {
   vec2 lo = vec2(0.0005);
   vec2 hi = vec2(0.9995);
-  vec4 sR = sampleSmoothMip(clamp(uv + offsetUv, lo, hi), blurRadius, quarterTexel);
-  vec4 sG = sampleSmoothMip(clamp(uv, lo, hi), blurRadius, quarterTexel);
-  vec4 sB = sampleSmoothMip(clamp(uv - offsetUv, lo, hi), blurRadius, quarterTexel);
+  vec4 sR = textureLod(uBackdrop, clamp(uv + offsetUv, lo, hi), 0.0);
+  vec4 sG = textureLod(uBackdrop, clamp(uv, lo, hi), 0.0);
+  vec4 sB = textureLod(uBackdrop, clamp(uv - offsetUv, lo, hi), 0.0);
   if (uQuality <= 0.75) return vec4(sR.r, sG.g, sB.b, (sR.a + sG.a + sB.a) * (1.0 / 3.0));
-  vec4 sR2 = sampleSmoothMip(clamp(uv + offsetUv * (1.0 / 3.0), lo, hi), blurRadius, quarterTexel);
-  vec4 sB2 = sampleSmoothMip(clamp(uv - offsetUv * (1.0 / 3.0), lo, hi), blurRadius, quarterTexel);
+  vec4 sR2 = textureLod(uBackdrop, clamp(uv + offsetUv * (1.0 / 3.0), lo, hi), 0.0);
+  vec4 sB2 = textureLod(uBackdrop, clamp(uv - offsetUv * (1.0 / 3.0), lo, hi), 0.0);
   return vec4(
     (sR.r + sR2.r * 0.5) * (2.0 / 3.0),
     (sG.g * 1.5 + sR2.g * 0.5 + sB2.g * 0.5) * 0.4,
@@ -182,67 +144,43 @@ void main() {
   if (vPanelIndex >= uPanelCount) { fragColor = vec4(0.0); return; }
   vec2 px = vUv * uResolution;
   vec2 pxToUv = 1.0 / uResolution;
-  vec2 quarterTexel = 0.25 * pxToUv;
   bool dark = uDarkMode > 0.5;
   float fw = max(1.0, 0.75 * uDpr);
   vec4 rect = uPanelRect[vPanelIndex];
   vec4 meta = uPanelMeta[vPanelIndex];
-  float rad = meta.x; float panelOpacity = meta.y; int kind = int(meta.z + 0.5);
-
-  float dispAmt = 28.0 * uDpr; float baseBevelH = 26.0 * uDpr; float aberrAmt = 7.5 * uDpr;
-  float blurMin = 0.0; float blurMax = 0.85 * uDpr; float faceMix = 0.84;
-  float rimBias = dark ? 0.80 : 0.72;
-  vec2 shOffset = vec2(0.0, 14.0 * uDpr); float shRadius = 30.0 * uDpr; float shOp = dark ? 0.42 : 0.24;
-  if (kind == 0) {
-    dispAmt = 30.0 * uDpr; baseBevelH = 24.0 * uDpr; aberrAmt = 9.5 * uDpr;
-    blurMin = 0.0; blurMax = 0.35 * uDpr; faceMix = 0.76; rimBias = dark ? 0.90 : 0.78;
-    shOffset = vec2(0.0, 10.0 * uDpr); shRadius = 24.0 * uDpr; shOp = dark ? 0.36 : 0.20;
-  } else if (kind == 2) {
-    dispAmt = 28.0 * uDpr; baseBevelH = 24.0 * uDpr; aberrAmt = 8.5 * uDpr;
-    blurMin = 0.0; blurMax = 1.35 * uDpr; faceMix = 0.90; rimBias = dark ? 0.85 : 0.74;
-    shOffset = vec2(0.0, 18.0 * uDpr); shRadius = 36.0 * uDpr; shOp = dark ? 0.46 : 0.28;
-  }
-
-  float bevelH = min(baseBevelH, max(4.0 * uDpr, min(rect.z, rect.w) * 0.96));
+  float rad = meta.x;
+  // All surfaces use the title bar lens. CSS casts the single outer shadow.
+  float dispAmt = 30.0 * uDpr;
+  float aberrAmt = 9.5 * uDpr;
+  float rimBias = dark ? 0.90 : 0.78;
+  float bevelH = min(24.0 * uDpr, max(4.0 * uDpr, min(rect.z, rect.w) * 0.96));
   float d = appleSupercircleCorner(abs(px - rect.xy), rect.zw, rad);
   float coverage = sat(0.5 - d / fw);
-  float pa = coverage * panelOpacity;
+  float pa = coverage * meta.y;
   vec4 outPremul = vec4(0.0);
-
-  if (coverage < 1.0 && shOp > 0.0) {
-    float shD = appleSupercircleCorner(abs(px + shOffset - rect.xy), rect.zw, rad);
-    float shA = shOp * appleGaussCdf(shD / max(shRadius, 1e-4)) * (1.0 - coverage) * panelOpacity;
-    outPremul += vec4(0.015, 0.02, 0.03, 1.0) * (shA * (1.0 - pa));
-  }
-
   if (coverage > 0.0) {
     float negD = -d;
     bool deepInterior = negD >= bevelH && negD >= 22.0 * uDpr;
     vec2 refrUv = clamp(vUv, vec2(0.0005), vec2(0.9995));
-    float panelBlur = blurMax;
     vec2 grad = vec2(0.0, 1.0);
     vec2 dispVec = vec2(0.0);
     float edgeT = 1.0;
     vec3 refracted;
     if (deepInterior) {
-      refracted = sampleSmoothMip(refrUv, panelBlur, quarterTexel).rgb;
+      refracted = textureLod(uBackdrop, refrUv, 0.0).rgb;
     } else {
       grad = evalPanelGrad(px, rect, rad);
       dispVec = grad * pxToUv;
       edgeT = sat(negD / bevelH);
       refrUv = clamp(vUv + glassProfile(negD, 1.0 / bevelH, dispAmt) * dispVec, vec2(0.0005), vec2(0.9995));
-      panelBlur = mix(blurMin, blurMax, sqrt(edgeT));
       vec2 rotGrad = vec2(uAberrationDir.x * grad.x - uAberrationDir.y * grad.y, uAberrationDir.y * grad.x + uAberrationDir.x * grad.y);
       float aberrMag = glassProfile(negD, 1.0 / (22.0 * uDpr), aberrAmt);
       refracted = aberrMag > 0.05
-        ? aberrateBackdrop(refrUv, aberrMag * rotGrad * pxToUv, panelBlur, quarterTexel).rgb
-        : sampleSmoothMip(refrUv, panelBlur, quarterTexel).rgb;
+        ? aberrateBackdrop(refrUv, aberrMag * rotGrad * pxToUv).rgb
+        : textureLod(uBackdrop, refrUv, 0.0).rgb;
     }
 
-    vec3 blurred = textureLod(uBackdrop, refrUv, radiusToLod(1.8 * uDpr * uBackdropScale)).rgb;
-    vec3 bf = min(refracted, blurred) * (dark ? 0.06 : 0.02) + max(refracted, blurred) * (dark ? 0.02 : 0.04) + refracted * (dark ? 0.92 : 0.94);
-    bf = mix(bf, blurred, kind == 2 ? 0.14 : 0.06);
-    vec3 adj = applyFaceLumaComp(bf, dark ? 0.46 : 0.16);
+    vec3 adj = applyFaceLumaComp(refracted, dark ? 0.46 : 0.16);
     float bgLuma = dot(vec3(0.2126, 0.7152, 0.0722), adj);
     float darkLift = (1.0 - smoothstep(0.10, 0.55, bgLuma)) * 0.20;
     vec3 tinted = dark
@@ -253,13 +191,13 @@ void main() {
           vec4(0.0, 0.0, 0.39, 0.078)
         )
       : sat(adj * vec3(0.56, 0.58, 0.62) + vec3(0.36, 0.37, 0.39) + vec3(darkLift));
-    float effFaceMix = dark ? faceMix : mix(0.28, kind == 0 ? 0.62 : kind == 2 ? 0.78 : 0.70, sqrt(edgeT));
-    vec3 panelCol = mix(bf, tinted, effFaceMix);
+    float effFaceMix = dark ? 0.76 : mix(0.28, 0.62, sqrt(edgeT));
+    vec3 panelCol = mix(refracted, tinted, effFaceMix);
 
     if (!deepInterior) {
       float bleedH = min(18.0 * uDpr, bevelH);
       vec2 bleedUv = clamp(vUv + glassProfile(negD, 1.0 / bleedH, 34.0 * uDpr) * dispVec, vec2(0.0005), vec2(0.9995));
-      vec3 bleedSample = textureLod(uBackdrop, bleedUv, radiusToLod(1.2 * uDpr * uBackdropScale)).rgb;
+      vec3 bleedSample = textureLod(uBackdrop, bleedUv, 0.0).rgb;
       float edgeBand = sat((d + bleedH) / bleedH);
       panelCol = mix(panelCol, bleedSample * (dark ? 0.82 : 1.06), edgeBand * edgeBand * (dark ? 0.28 : 0.20));
     }

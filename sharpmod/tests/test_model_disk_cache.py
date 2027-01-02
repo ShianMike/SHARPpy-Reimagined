@@ -324,7 +324,6 @@ def test_expired_unparseable_lease_is_removed(tmp_path, monkeypatch):
     marker.touch()
     monkeypatch.setenv("SHARPMOD_MODEL_CACHE_LEASE_HOURS", "1")
     old = 1_000.0
-    marker.touch()
     os.utime(marker, (old, old))
 
     assert cache._lease_is_active(marker, now=old + 3601.0) is False

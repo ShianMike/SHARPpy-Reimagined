@@ -392,7 +392,6 @@ class IndexBoard(IndexColumnsMixin, QFrame):
             cy = top + (barb_bottom - top) * 0.5
             dx = cx - bounds.center().x()
             dy = cy - bounds.center().y()
-            pen = QtGui.QPen(Qt.NoPen)
             for path, color in barbs:
                 pen = QtGui.QPen(QtGui.QColor(color), 1, Qt.SolidLine)
                 pen.setWidthF(1.4 * max(1.0, scale ** 0.5))
@@ -527,11 +526,3 @@ class IndexBoard(IndexColumnsMixin, QFrame):
             self._outer_border_lines = ()
         finally:
             qp.end()
-
-    # ---- column 1: convective -----------------------------------------
-
-    # ---- column 2: kinematics -----------------------------------------
-
-    # ---- column 3: composite indices ----------------------------------
-
-    # ---- Significant Hail Param (SHIP) box-and-whisker mini chart ------

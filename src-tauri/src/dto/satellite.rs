@@ -3,7 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::checks::{check_lat_lon, check_text};
+use crate::dto::checks::check_text;
+use crate::dto::map::bounds_ok;
 use crate::dto::models::Bounds;
 
 /// `satellite.goes` as the bridge sends it: the rendered frame and its provenance.
@@ -46,13 +47,6 @@ pub struct SatelliteFrameHeader {
     pub native_resolution_km: f64,
     pub attribution: String,
     pub source_url: String,
-}
-
-fn bounds_ok(b: &Bounds) -> bool {
-    check_lat_lon(Some(b.south), Some(b.west)).is_ok()
-        && check_lat_lon(Some(b.north), Some(b.east)).is_ok()
-        && b.west < b.east
-        && b.south < b.north
 }
 
 impl SatelliteResult {

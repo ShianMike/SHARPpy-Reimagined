@@ -65,11 +65,11 @@ function AlertDialog({ first, matches }: { first: WeatherAlert; matches: readonl
       {data.areaDesc === null ? null : <p className={styles.area}>{data.areaDesc}</p>}
       <NwsBulletin text={data.description} />
       {data.instruction === null ? null : <section className={styles.instructions}>
-        <h3>NWS instructions</h3>
+        <h3>NWS Instructions</h3>
         <NwsBulletin text={data.instruction} />
       </section>}
-    </> : isFetching ? <p role="status">Loading NWS bulletin…</p> : <>
-      <p role="alert">Couldn’t load the full NWS bulletin.</p>
+    </> : isFetching ? <p role="status" data-feedback="loading">Loading NWS bulletin…</p> : <>
+      <p role="alert" data-feedback="danger">Couldn’t load the full NWS bulletin.</p>
       <Action onClick={() => { void refetch(); }}>Retry</Action>
     </>}
   </MapDetailPopup>;

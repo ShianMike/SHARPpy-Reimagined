@@ -1,6 +1,8 @@
 //! Map overlay DTOs: SPC outlooks, place labels, and station availability.
 //! Read from the bridge in snake_case, written to the webview in camelCase.
 
+use crate::dto::checks::check_lat_lon;
+use crate::dto::stations::check_text_fast;
 use serde::{Deserialize, Serialize};
 
 use crate::dto::map::colour_ok;
@@ -88,55 +90,37 @@ pub struct SpcOutlook {
     pub outlook: Option<Outlook>,
 }
 
-fn text_ok(field: &str, value: &str, low: usize, high: usize) -> Result<(), String> {
-    let bytes = value.len();
-    let ok = if bytes < low {
-        false
-    } else if bytes <= high && value.is_ascii() {
-        true
-    } else if bytes > high.saturating_mul(4) {
-        false
-    } else {
-        (low..=high).contains(&value.chars().count())
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err(format!("{field} must be {low} to {high} characters"))
-    }
-}
-
 impl SpcOutlook {
     pub fn validate(&self) -> Result<(), String> {
         let Some(outlook) = &self.outlook else {
             return Ok(());
         };
-        text_ok("title", &outlook.title, 0, 300)?;
+        check_text_fast("title", &outlook.title, 0, 300)?;
         if let Some(states) = &outlook.affected_states {
             if states.len() > 49 {
                 return Err("too many affected states".into());
             }
             for state in states {
-                text_ok("affected state", state, 1, 32)?;
+                check_text_fast("affected state", state, 1, 32)?;
             }
         }
         if let Some(discussion) = &outlook.discussion {
-            text_ok("discussion headline", &discussion.headline, 0, 600)?;
-            text_ok("discussion summary", &discussion.summary, 0, 1_500)?;
-            text_ok("discussion source url", &discussion.source_url, 1, 500)?;
+            check_text_fast("discussion headline", &discussion.headline, 0, 600)?;
+            check_text_fast("discussion summary", &discussion.summary, 0, 1_500)?;
+            check_text_fast("discussion source url", &discussion.source_url, 1, 500)?;
             if discussion.sections.len() > 24 {
                 return Err("too many discussion sections".into());
             }
             for section in &discussion.sections {
-                text_ok("section heading", &section.heading, 1, 200)?;
-                text_ok("section body", &section.body, 1, 12_000)?;
+                check_text_fast("section heading", &section.heading, 1, 200)?;
+                check_text_fast("section body", &section.body, 1, 12_000)?;
             }
         }
         if outlook.areas.len() > MAX_AREAS {
             return Err("too many outlook areas".into());
         }
         for area in &outlook.areas {
-            text_ok("label", &area.label, 0, 120)?;
+            check_text_fast("label", &area.label, 0, 120)?;
             let mut points = 0usize;
             let ok = area.fill.as_deref().is_none_or(colour_ok)
                 && colour_ok(&area.stroke)
@@ -181,13 +165,8 @@ impl PlaceLabels {
             return Err("too many places".into());
         }
         for place in &self.places {
-            text_ok("name", &place.name, 1, 200)?;
-            if !(-90.0..=90.0).contains(&place.lat) {
-                return Err("latitude must be within [-90, 90]".into());
-            }
-            if !(-180.0..=180.0).contains(&place.lon) {
-                return Err("longitude must be within [-180, 180]".into());
-            }
+            check_text_fast("name", &place.name, 1, 200)?;
+            check_lat_lon(Some(place.lat), Some(place.lon))?;
             if !(1..=2).contains(&place.tier) {
                 return Err("tier must be 1 or 2".into());
             }

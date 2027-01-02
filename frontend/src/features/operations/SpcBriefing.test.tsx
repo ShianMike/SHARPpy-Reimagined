@@ -35,6 +35,7 @@ function transportWith(reply: unknown = current) {
 it("shows issue and valid times without an embedded map and ignores hatch rank in the headline", async () => {
   const { queryClient } = renderWithBackend(<SpcBriefing />, transportWith());
   await screen.findByRole("heading", { name: "Slight Risk" });
+  expect(screen.getByRole("heading", { name: "Convective Outlook" })).toBeTruthy();
   expect(screen.queryByRole("img")).toBeNull();
   expect(screen.getByText("04 Oct, 12:50 UTC")).toBeTruthy();
   expect(screen.getByText("05 Oct, 12:00 UTC")).toBeTruthy();
@@ -72,6 +73,7 @@ it("preloads all outlook days and hazards using the current clock before they ar
   await userEvent.click(screen.getByRole("button", { name: "Excessive Rainfall" }));
   expect(screen.getByRole("heading", { name: "Slight (At Least 15%)" })).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Winter Weather" }));
+  expect(screen.getByRole("heading", { name: "Winter Weather Outlook" })).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Day 3" }));
   await userEvent.click(screen.getByRole("button", { name: "Ice accumulation" }));
   expect(queryClient.getQueryData(mapKeys.wpcLatest(3, "winter-ice"))).toMatchObject({ product: "winter-ice" });
@@ -87,7 +89,7 @@ it("preloads all outlook days and hazards using the current clock before they ar
 it("lists the states in the headline risk independently of the selected map point", async () => {
   const { queryClient } = renderWithBackend(<SpcBriefing />, transportWith());
   await screen.findByRole("heading", { name: "Slight Risk" });
-  expect(screen.getByText("Affected areas")).toBeTruthy();
+  expect(screen.getByText("Affected Areas")).toBeTruthy();
   expect(screen.getByText("Kansas, Oklahoma, Texas")).toBeTruthy();
   act(() => { useAppStore.setState({ selectedPoint: { longitude: -75, latitude: 30 }, selectedStationId: "72357" }); });
   expect(screen.getByText("Kansas, Oklahoma, Texas")).toBeTruthy();
@@ -103,16 +105,16 @@ it.each([
   { ...current, outlook: { ...current.outlook, validTo: null } },
 ])("withholds missing, expired and invalid issuances", async (reply) => {
   const { queryClient } = renderWithBackend(<SpcBriefing />, transportWith(reply));
-  await screen.findByRole("heading", { name: "Outlook unavailable" });
+  await screen.findByRole("heading", { name: "Outlook Unavailable" });
   expect(screen.queryByText("Current", { exact: true })).toBeNull();
-  expect(screen.queryByText("Affected areas")).toBeNull();
+  expect(screen.queryByText("Affected Areas")).toBeNull();
   expect(screen.queryByRole("img")).toBeNull();
   queryClient.clear();
 });
 
 it("handles empty valid guidance without inventing a risk category", async () => {
   const { queryClient } = renderWithBackend(<SpcBriefing />, transportWith({ ...current, outlook: { ...current.outlook, areas: [] } }));
-  await screen.findByRole("heading", { name: "No areas outlined" });
+  await screen.findByRole("heading", { name: "No Areas Outlined" });
   expect(screen.getByText("Current", { exact: true })).toBeTruthy();
   expect(screen.getByText("None", { exact: true })).toBeTruthy();
   queryClient.clear();
@@ -156,7 +158,7 @@ it("switches days and products together and shows upcoming guidance for the sele
   expect(screen.getByText("Iowa", { exact: true })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Wind" })).toBeNull();
   expect(screen.getByRole("button", { name: "Categorical" }).getAttribute("aria-pressed")).toBe("true");
-  await userEvent.click(screen.getByRole("button", { name: "Severe probability" }));
+  await userEvent.click(screen.getByRole("button", { name: "Severe Probability" }));
   await screen.findByRole("heading", { name: "15% combined severe" });
   expect(screen.getByText("Nebraska, South Dakota")).toBeTruthy();
   expect(transport.call).toHaveBeenCalledWith("get_spc_outlook", expect.objectContaining({ day: 3, product: "prob", validTime: "2026-10-04T23:58:00Z" }));
@@ -174,7 +176,7 @@ it("retries unavailable guidance and identifies failed refreshes", async () => {
     // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- backend errors cross IPC as objects
     ? Promise.reject({ code: "OVERLAY_FETCH_FAILED", message: "SPC unavailable", retryable: false }) : command === "get_spc_outlook" ? Promise.resolve(current) : base.call(command, args));
   const { queryClient } = renderWithBackend(<SpcBriefing />, transport);
-  await screen.findByRole("heading", { name: "Outlook unavailable" });
+  await screen.findByRole("heading", { name: "Outlook Unavailable" });
   fail = false;
   await userEvent.click(screen.getByRole("button", { name: "Refresh Day 1 outlook" }));
   await screen.findByRole("heading", { name: "Slight Risk" });
@@ -197,7 +199,7 @@ it("rechecks the current UTC clock at midnight and hides guidance once its valid
   expect(requests[1]?.[1]?.validTime).toBe("2026-10-05T00:03:00Z");
   vi.setSystemTime(new Date("2026-10-05T12:00:00Z"));
   await act(async () => { window.dispatchEvent(new Event("focus")); await vi.advanceTimersByTimeAsync(1); });
-  expect(screen.getByRole("heading", { name: "Outlook unavailable" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Outlook Unavailable" })).toBeTruthy();
   expect(within(screen.getByRole("group", { name: "SPC outlook product" })).getAllByRole("button")).toHaveLength(4);
   queryClient.clear();
 });
@@ -228,10 +230,10 @@ it("renders the SPC discussion summary and expandable sections per day while sta
     });
   });
   const { queryClient } = renderWithBackend(<SpcBriefing />, transport);
-  await screen.findByRole("heading", { name: "Forecast discussion" });
+  await screen.findByRole("heading", { name: "Forecast Discussion" });
   expect(screen.getByText(/there is a slight risk on day 1/i)).toBeTruthy();
   expect(screen.getByText("Day 1 summary highlighting organized severe thunderstorms.")).toBeTruthy();
-  await userEvent.click(screen.getByRole("button", { name: "Read full discussion", expanded: false }));
+  await userEvent.click(screen.getByRole("button", { name: "Read Full Discussion", expanded: false }));
   expect(screen.getByRole("heading", { name: "Synopsis" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Carolina Coast" })).toBeTruthy();
   expect(screen.queryByRole("group", { name: "Discussion sections" })).toBeNull();
@@ -240,6 +242,6 @@ it("renders the SPC discussion summary and expandable sections per day while sta
   await screen.findByText("Day 2 summary highlighting organized severe thunderstorms.");
   expect(screen.getByRole("heading", { name: "Day 2 Overview" })).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Day 3" }));
-  await waitFor(() => { expect(screen.queryByRole("heading", { name: "Forecast discussion" })).toBeNull(); });
+  await waitFor(() => { expect(screen.queryByRole("heading", { name: "Forecast Discussion" })).toBeNull(); });
   queryClient.clear();
 });

@@ -13,13 +13,6 @@ from sharpmod.viz.hodo_locator import locator_rect_for_widget
 
 HEIGHT_LEVELS_M = (500.0, 1000.0, 3000.0, 6000.0, 9000.0, 12000.0)
 MARKER_RADIUS_PX = 6.0
-_MARKER_GAP_PX = 2.0
-
-
-def _label_for_height(height_m: float) -> str:
-    import sharpmod_rs
-
-    return sharpmod_rs.hodo_label_for_height(float(height_m))
 
 
 def _marker_font_pixel_size(label: str) -> int:
@@ -127,92 +120,6 @@ def _rect_bounds(rect: Any) -> tuple[float, float, float, float]:
     return float(left), float(top), float(right), float(bottom)
 
 
-def _inside_marker_bounds(
-        x: float,
-        y: float,
-        bounds: tuple[float, float, float, float],
-        radius: float) -> bool:
-    left, top, right, bottom = bounds
-    return (
-        left + radius <= x <= right - radius
-        and top + radius <= y <= bottom - radius
-    )
-
-
-def _overlaps_exclusion(
-        x: float,
-        y: float,
-        exclusion: tuple[float, float, float, float],
-        radius: float) -> bool:
-    left, top, right, bottom = exclusion
-    return (
-        x + radius > left
-        and x - radius < right
-        and y + radius > top
-        and y - radius < bottom
-    )
-
-
-def _projection_candidates(
-        x: float,
-        y: float,
-        exclusion: tuple[float, float, float, float],
-        radius: float) -> tuple[tuple[float, float], ...]:
-    """Return deterministic nearest positions immediately outside a rectangle."""
-    left, top, right, bottom = exclusion
-    clearance = radius + _MARKER_GAP_PX
-    candidates = (
-        (right + clearance, y),
-        (x, bottom + clearance),
-        (left - clearance, y),
-        (x, top - clearance),
-    )
-    return tuple(sorted(
-        candidates,
-        key=lambda point: (
-            (point[0] - x) ** 2 + (point[1] - y) ** 2,
-            candidates.index(point),
-        ),
-    ))
-
-
-def _candidate_centers(
-        x: float,
-        y: float,
-        exclusions: tuple[tuple[float, float, float, float], ...],
-        minimum_separation: float,
-        radius: float) -> tuple[tuple[float, float], ...]:
-    """Generate stable nearby marker centers, including exclusion projections."""
-    seeds = [(x, y)]
-    for exclusion in exclusions:
-        if _overlaps_exclusion(x, y, exclusion, radius):
-            seeds.extend(_projection_candidates(
-                x, y, exclusion, radius))
-
-    # Cardinal directions come first so tightly packed markers remain easy to
-    # scan; diagonal and 30-degree slots provide enough positions for all six
-    # standard levels even when their winds are identical.
-    angles = (
-        0.0, 90.0, 180.0, 270.0,
-        45.0, 135.0, 225.0, 315.0,
-        30.0, 60.0, 120.0, 150.0,
-        210.0, 240.0, 300.0, 330.0,
-    )
-    candidates: list[tuple[float, float]] = list(seeds)
-    for seed_x, seed_y in seeds:
-        for ring in range(1, 6):
-            distance = minimum_separation * ring
-            for angle in angles:
-                radians = math.radians(angle)
-                candidates.append((
-                    seed_x + math.cos(radians) * distance,
-                    seed_y + math.sin(radians) * distance,
-                ))
-    # Preserve order while removing candidates repeated by multiple seeds.
-    return tuple(dict.fromkeys(
-        (round(cx, 6), round(cy, 6)) for cx, cy in candidates))
-
-
 def layout_height_level_markers(
         points: Iterable[tuple[str, float, float, float]],
         bounds: tuple[float, float, float, float],
@@ -252,7 +159,6 @@ def layout_height_level_markers(
             and candidate[1] < candidate[3]
         ):
             normalized_exclusions.append(candidate)
-    normalized_exclusions = tuple(normalized_exclusions)
 
     valid_points = []
     for label, height_m, source_x, source_y in points:

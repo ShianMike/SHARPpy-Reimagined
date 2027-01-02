@@ -5,6 +5,7 @@
 
 import type { ReactNode } from "react";
 import { CaretDownIcon } from "@phosphor-icons/react";
+import { pointSource } from "../../lib/ensembleSoundings";
 import { cx } from "../../lib/cx";
 import { convertUnit, displayUnit } from "../../lib/displayUnits";
 import { useUiStore } from "../../stores/uiStore";
@@ -96,12 +97,12 @@ function OutlookAreas({ point, validTime }: { point: MapPoint; validTime: string
 }
 
 /** The Sounding workspace, on its Model form, with the forecast time and this point filled in. */
-export function openModelSounding(context: ForecastContext, point: MapPoint): void {
+export function openModelSounding(context: ForecastContext, point: MapPoint, product: string | null): void {
   if (!context.model.soundingsAvailable) return;
   const sounding = useSoundingStore.getState();
   sounding.setSource("model");
   sounding.setModel({
-    modelKey: context.model.key,
+    modelKey: pointSource(context.model, product),
     runTime: context.run,
     forecastHour: context.model.forecastHours.includes(context.hour) ? context.hour : null,
     latitude: point.latitude.toFixed(4),
@@ -124,8 +125,8 @@ export function PointDetails({ point }: { point: MapPoint }): ReactNode {
     : (field.comparison === null ? field.catalog.data === undefined : field.product === null) ? field.catalog.isError ? "Map parameters unavailable." : "Loading map parameters…" : null;
   return (
     <>
-      {emptyMessage !== null ? <p className={styles.readingsEmpty} role="status">{emptyMessage}</p> : <>
-        <h3 className={styles.readingsHeading}>Panel readings</h3>
+      {emptyMessage !== null ? <p className={styles.readingsEmpty} role="status" data-feedback={field.catalog.isError ? "warning" : "info"}>{emptyMessage}</p> : <>
+        <h3 className={styles.readingsHeading}>Panel Readings</h3>
         <ul className={styles.readings} aria-label="Forecast panel readings">
           {Array.from({ length: layout }, (_, panel) => (
             <FieldValue key={panel} panel={panel} point={point} active={activePanel === panel} />
@@ -135,7 +136,7 @@ export function PointDetails({ point }: { point: MapPoint }): ReactNode {
       {context === null ? null : <OutlookAreas point={point} validTime={context.validTime} />}
       {context === null ? null : <details className={styles.disclosure} open={sourceOpen}
         onToggle={(event) => { useUiStore.getState().setInspectorSourceOpen(event.currentTarget.open); }}>
-        <summary>Forecast &amp; source <CaretDownIcon className="chevron icon icon-sm" aria-hidden="true" /></summary>
+        <summary>Forecast &amp; Source <CaretDownIcon className="chevron icon icon-sm" aria-hidden="true" /></summary>
         <dl className={styles.metadata}>
           <dt>Model</dt><dd>{context.model.label}</dd>
           <dt>Run (UTC)</dt><dd>{timing === null ? "Unavailable" : compactUtc(timing.run)}</dd>

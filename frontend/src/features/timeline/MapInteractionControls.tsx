@@ -30,7 +30,7 @@ export function MapInteractionControls(): ReactNode {
           useHoverStore.getState().setInspecting(value);
         }} />;
     })}
-    {live ? null : <IconAction className={styles.drawForecast} icon={PenNibIcon} size="sm" label="Draw Forecast" hintSide="top"
+    {live ? null : <IconAction icon={PenNibIcon} size="sm" label="Draw Forecast" hintSide="top"
       hintText={drawUnavailable ? "Draw Forecast needs an interactive map" : "Draw Forecast"}
       aria-description={drawUnavailable ? "Draw Forecast needs an interactive map." : undefined}
       aria-pressed={drawing} disabled={drawUnavailable || saving} onClick={() => { useForecastDrawingStore.getState().setEnabled(!drawing); }} />}

@@ -54,10 +54,9 @@ fn parse_ecmwf_inventory(py: Python<'_>, text: &str) -> PyResult<Vec<InventoryTu
     let rows = match py.detach(|| crate::ecmwf_inventory::parse_inventory(text)) {
         Ok(rows) => rows,
         Err(()) => {
-            let kind =
-                PyModule::import(py, "sharpmod.providers.hrrr_field")?.getattr("HrrrFieldError")?;
-            return Err(PyErr::from_value(
-                kind.call1(("ECMWF inventory contains an invalid record",))?,
+            return Err(field_error(
+                py,
+                Error::Invalid("ECMWF inventory contains an invalid record".into()),
             ));
         }
     };

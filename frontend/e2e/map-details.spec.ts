@@ -1,6 +1,52 @@
 import { nextFrames, projectPoint } from "./support/app";
 import { expect, test } from "./support/test";
 
+test("keeps region jumps clear of the map controls in a compact four-panel view", async ({ page }) => {
+  await page.setViewportSize({ width: 1080, height: 620 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open Model Viewer" }).click();
+  const tools = page.getByRole("toolbar", { name: "Map", exact: true });
+  const layout = tools.getByRole("button", { name: "Map Layout" });
+  await layout.click();
+  await page.getByRole("button", { name: "Four panels" }).click();
+  await expect(page.getByTestId("panel-chip-4")).toBeVisible();
+  await expect(layout).toBeFocused();
+  const trigger = tools.getByRole("button", { name: "Map Region" });
+  await trigger.click();
+  const menu = page.getByRole("dialog", { name: "Map Region" });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  const [panel, dock, timeline, popup] = await Promise.all([
+    page.getByTestId("panel-chip-3").boundingBox(), tools.boundingBox(),
+    page.getByTestId("timeline").boundingBox(), menu.boundingBox(),
+  ]);
+  if (!panel || !dock || !timeline || !popup) throw new Error("Missing map controls");
+  expect(panel.y + panel.height).toBeLessThan(dock.y);
+  expect(dock.x + dock.width).toBeLessThan(popup.x);
+  expect(popup.y + popup.height).toBeLessThan(timeline.y);
+  await menu.getByRole("button", { name: "Japan" }).click();
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect.poll(async () => {
+    const tokyo = await projectPoint(page, 139.7, 35.7);
+    return tokyo !== null && tokyo.x > 0 && tokyo.x < 540 && tokyo.y > 0 && tokyo.y < 310;
+  }).toBe(true);
+  await trigger.click();
+  for (const [width, height] of [[1440, 900], [675, 380], [360, 640]] as const) {
+    await page.setViewportSize({ width, height });
+    await nextFrames(page);
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => menu.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+  }
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await page.setViewportSize({ width: 1080, height: 620 });
+  await layout.click();
+  await page.getByRole("button", { name: "One map" }).click();
+  await expect(layout).toBeFocused();
+  await expect(page.getByTestId("map-panel-2")).toHaveCount(0);
+});
+
 test("opens NWS bulletins and local marker details on click only", async ({ page }) => {
   // Software WebGL can take several seconds to redraw each of the five overlays.
   test.setTimeout(120_000);
@@ -27,7 +73,7 @@ test("opens NWS bulletins and local marker details on click only", async ({ page
   });
   const dialog = page.getByRole("dialog");
   for (const [longitude, latitude, content] of [
-    [-96.45, 34.65, "NWS instructions"],
+    [-96.45, 34.65, "NWS Instructions"],
     [-98, 35.5, "NW 320°"],
     [-97.1, 35.2, "Issuing office"],
     [-98.5, 33.9, "Dewpoint"],
@@ -51,7 +97,7 @@ test("opens NWS bulletins and local marker details on click only", async ({ page
     await page.mouse.up();
     await expect.poll(async () => (await dialog.boundingBox())?.x).toBeGreaterThan(header.x + 85);
     await page.mouse.click(325, 278);
-    if (content === "NWS instructions") {
+    if (content === "NWS Instructions") {
       await dialog.getByRole("button", { name: "Next alert, Tornado Watch" }).click();
       await expect(dialog).toContainText("The watch includes Cleveland and McClain counties.");
       await page.mouse.click(325, 278);

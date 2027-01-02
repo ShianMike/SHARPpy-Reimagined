@@ -1,3 +1,4 @@
+import { bands, isSatelliteChannel, regions, satelliteSelection, satelliteTitle } from "../../types/satellite";
 // The frame fixtures the browser transport serves (DESIGN-contracts C8):
 // the committed SHRF frames, relabelled with the request's own identity — a
 // site id or a time, which echoes what was asked. Provider strings (labels,
@@ -57,11 +58,17 @@ export async function siteFrameFor(args: Readonly<Record<string, unknown>> | und
 
 /** The fixture GOES frame for a channel, with the request's time. */
 export async function satelliteFrameFor(args: Readonly<Record<string, unknown>> | undefined): Promise<ArrayBuffer> {
-  const visible = args?.channel === "visible";
+  const product = isSatelliteChannel(args?.channel) ? args.channel : "infrared";
+  const { area, band } = satelliteSelection(product);
+  const region = regions[area];
+  const [west, east, south, north] = region.bounds;
+  const visible = bands[band].number <= 6;
   const frame = parseShrf(await (await fetch(visible ? satelliteVisibleShrfUrl : satelliteShrfUrl)).arrayBuffer());
   const fallback = typeof frame.header.validTime === "string" ? frame.header.validTime : "";
   const validTime = typeof args?.validTime === "string" ? args.validTime : fallback;
-  const header = { ...frame.header, validTime, requestedTime: validTime };
+  const header = { ...frame.header, validTime, requestedTime: validTime, product, satellite: region.satellite,
+    label: satelliteTitle(product), bounds: { west, east, south, north }, updateIntervalS: region.sector === "CMIPC" ? 300 : 600,
+    nativeResolutionKm: bands[band].km };
   return encodeShrf(header, frame.body);
 }
 

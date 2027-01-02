@@ -7,6 +7,7 @@
 //! * ``sharpmod.tools.ifs_extract``: request range validation and the
 //!   00/06/12/18 UTC cycle flooring.
 
+use crate::export_layout_rules::python_underscores_valid;
 use crate::python_repr::push_py_str_repr;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -19,20 +20,6 @@ fn value_error(message: String) -> PyErr {
 // ---------------------------------------------------------------------------
 // Python number parsing for environment overrides
 // ---------------------------------------------------------------------------
-
-/// Python accepts one underscore between two ASCII decimal digits when the
-/// ``float``/``int`` constructors parse strings; any other underscore
-/// invalidates the whole value.
-fn python_underscores_valid(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    !bytes.iter().enumerate().any(|(index, byte)| {
-        *byte == b'_'
-            && (index == 0
-                || index + 1 == bytes.len()
-                || !bytes[index - 1].is_ascii_digit()
-                || !bytes[index + 1].is_ascii_digit())
-    })
-}
 
 /// Port of the string form of Python's ``float`` constructor.  Rust's f64
 /// parser already matches CPython's decimal, exponent, sign, ``inf``, and
@@ -711,10 +698,6 @@ mod tests {
         assert_eq!(bounded_float_core(Some("1__0.0"), 2.5, 0.0, 10.0), 2.5);
         assert_eq!(bounded_float_core(Some("  2.5  "), 1.0, 0.0, 10.0), 2.5);
 
-        assert_eq!(
-            normalise_png_mode_core(Some("   ")).unwrap_err(),
-            "unknown PNG image mode '   '; expected hd, uhd, lossless"
-        );
         assert_eq!(
             normalise_png_mode_core(Some("\u{00a0}HI_RES\u{00a0}")).unwrap(),
             "hd"

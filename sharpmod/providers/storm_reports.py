@@ -438,8 +438,7 @@ def filter_report_layer(layer, hazard_filter: str | None = "all"):
         return None
     subtitle = str(getattr(layer, "subtitle", "") or "")
     parts = subtitle.split(" · ")
-    if parts:
-        parts[0] = f"{len(shapes)} {_report_count_label(key, len(shapes))}"
+    parts[0] = f"{len(shapes)} {_report_count_label(key, len(shapes))}"
     return replace(layer, shapes=shapes, subtitle=" · ".join(parts))
 
 

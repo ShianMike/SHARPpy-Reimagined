@@ -183,15 +183,7 @@ fn push_spread_with_viewport(
     let mut rows = (cap.max(1) / columns).max(1);
     columns = columns.min(((viewport_w / (minimum * 2.5).max(1.0)) as i64).max(1));
     rows = rows.min(((viewport_h / (minimum * 1.6).max(1.0)) as i64).max(1));
-    while columns.saturating_mul(rows) > cap.max(1) {
-        if columns >= rows && columns > 1 {
-            columns -= 1;
-        } else if rows > 1 {
-            rows -= 1;
-        } else {
-            break;
-        }
-    }
+    columns = columns.min(cap.max(1));
     let cell_w = viewport_w / columns as f64;
     let cell_h = viewport_h / rows as f64;
     tagged_scratch.clear();
@@ -254,9 +246,6 @@ fn push_spread_with_viewport(
 
 #[inline]
 fn within_min_distance(x: f64, y: f64, px: f64, py: f64, minimum: f64) -> bool {
-    if !minimum.is_finite() {
-        return (x - px).hypot(y - py) < minimum;
-    }
     let dx = (x - px).abs();
     dx < minimum && {
         let dy = (y - py).abs();
@@ -623,23 +612,11 @@ fn collect_widths(mapping: &Bound<'_, PyAny>, widths: &mut HashMap<String, f64>)
     Ok(())
 }
 
-fn parse_viewport(viewport_size: Option<&Bound<'_, PyAny>>) -> PyResult<Option<(f64, f64)>> {
-    let Some(value) = viewport_size else {
-        return Ok(None);
-    };
-    let (Some(first), Some(second)) = (value.get_item(0).ok(), value.get_item(1).ok()) else {
-        return Ok(None);
-    };
-    let (Ok(w), Ok(h)) = (first.extract::<f64>(), second.extract::<f64>()) else {
-        return Ok(None);
-    };
-    let viewport_w = py_max(1.0, w);
-    let viewport_h = py_max(1.0, h);
-    if viewport_w.is_finite() && viewport_h.is_finite() {
-        Ok(Some((viewport_w, viewport_h)))
-    } else {
-        Ok(None)
-    }
+fn parse_viewport(viewport_size: Option<&Bound<'_, PyAny>>) -> Option<(f64, f64)> {
+    let value = viewport_size?;
+    let w = py_max(1.0, value.get_item(0).ok()?.extract::<f64>().ok()?);
+    let h = py_max(1.0, value.get_item(1).ok()?.extract::<f64>().ok()?);
+    (w.is_finite() && h.is_finite()).then_some((w, h))
 }
 
 fn km_per_pixel_core(span: f64, width: f64, latitude: f64, cos_adjusted: bool) -> f64 {
@@ -902,7 +879,7 @@ fn geo_declutter_labels(
             }
         }
     }
-    let viewport = parse_viewport(viewport_size)?;
+    let viewport = parse_viewport(viewport_size);
     Ok(declutter_core(
         valid,
         &placed,

@@ -27,6 +27,7 @@ it("keeps radar toolbar choices in the active live panel and reports the source'
   const network = screen.getByRole("combobox", { name: "Network" });
   fireEvent.click(network);
   const networkPicker = screen.getByRole("dialog", { name: "Network" });
+  expect(within(networkPicker).getByRole("option", { name: "All networks" }).textContent).toBe("All networks");
   expect(networkPicker.getAttribute("data-movable")).toBe("true");
   expect(within(networkPicker).getByRole("button", { name: "Move popup" })).toBeTruthy();
   fireEvent.click(within(networkPicker).getByRole("button", { name: "Close network picker" }));
@@ -37,6 +38,7 @@ it("keeps radar toolbar choices in the active live panel and reports the source'
   fireEvent.change(search, { target: { value: "KTLX" } });
   const site = await screen.findByRole("option", { name: "KTLX" });
   expect(within(sitePicker).getAllByRole("option")).toHaveLength(1);
+  expect(within(sitePicker).getByRole("status").textContent).toMatch(/^1 of \d+$/u);
   fireEvent.keyDown(search, { key: "ArrowDown" });
   expect(document.activeElement).toBe(site);
   fireEvent.click(site);

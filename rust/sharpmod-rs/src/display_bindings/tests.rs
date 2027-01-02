@@ -1,4 +1,5 @@
 use super::*;
+use crate::profile_input::SharppyNumerics;
 use std::ffi::CString;
 #[test]
 fn native_display_matches_pinned_sharptab_sampling_and_thermodynamics() {
@@ -6,6 +7,7 @@ fn native_display_matches_pinned_sharptab_sampling_and_thermodynamics() {
     Python::initialize();
     Python::attach(|py| -> PyResult<()> {
         let locals=PyDict::new(py);
+        let numerics = SharppyNumerics::enter(py)?;
         py.run(&CString::new(r#"
 import numpy as np
 from sharppy.sharptab import profile, params
@@ -21,9 +23,11 @@ for n,b,t,pressure in [('lapserate_3km',0.,3000.,False),('lapserate_3_6km',3000.
 expected['max_lapse_rate_2_6']=params.max_lapse_rate(prof)
 expected['inf_temp_adv']=params.inferred_temp_adv(prof,lat=35.)
 "#).unwrap(),Some(&locals),Some(&locals))?;
+        drop(numerics);
         let actual=thermo(py,&locals.get_item("prof")?.unwrap())?;
         locals.set_item("actual",actual)?;
         py.run(&CString::new("for key, value in expected.items():\n    if key == 'inf_temp_adv':\n        for a,b in zip(actual[key],value): np.testing.assert_allclose(a,b,rtol=2e-11,atol=2e-11)\n    else: np.testing.assert_allclose(actual[key],value,rtol=2e-11,atol=2e-11,err_msg=key)").unwrap(),Some(&locals),Some(&locals))?;
+        let numerics = SharppyNumerics::enter(py)?;
         py.run(&CString::new(r#"
 from types import SimpleNamespace
 prof.thetae=np.ma.array(np.linspace(340.,300.,len(p)))
@@ -34,6 +38,7 @@ prof.lapserate_3km=params.lapse_rate(prof,0.,3000.,False)
 severe={name:getattr(params,name)(prof) for name in ('tei','esp','wndg','sig_severe')}
 expected_ship=params.ship(prof)
 "#).unwrap(),Some(&locals),Some(&locals))?;
+        drop(numerics);
         let prof=locals.get_item("prof")?.unwrap();populate_severe_indices(py,&prof)?;
         locals.set_item("actual_ship",ship(py,&prof)?)?;
         py.run(&CString::new("for key,value in severe.items(): np.testing.assert_allclose(getattr(prof,key),value,rtol=2e-11,atol=2e-11,err_msg=key)\nnp.testing.assert_allclose(actual_ship,expected_ship,rtol=2e-11,atol=2e-11)").unwrap(),Some(&locals),Some(&locals))?;
@@ -47,6 +52,7 @@ fn native_mmp_preserves_independent_wind_masks_and_explicit_adapter_overrides() 
     Python::initialize();
     Python::attach(|py|->PyResult<()> {
         let scope=PyDict::new(py);scope.set_item("native",wrap_pyfunction!(mmp_linear_predictor,py)?)?;
+        let _numerics = SharppyNumerics::enter(py)?;
         py.run(&CString::new(r#"
 import numpy as np
 from pathlib import Path

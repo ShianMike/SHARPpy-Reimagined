@@ -101,10 +101,7 @@ fn longitude_near_core(lon: f64, center: f64) -> f64 {
 
 /// A useable sounding point: finite, on the planet.
 pub(crate) fn point_valid_core(lat: f64, lon: f64) -> bool {
-    lat.is_finite()
-        && lon.is_finite()
-        && (-90.0..=90.0).contains(&lat)
-        && (-180.0..=180.0).contains(&lon)
+    (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)
 }
 
 /// Port of ``requested_point_from_widget``'s decision core: report whether a
@@ -659,13 +656,8 @@ pub(crate) fn decode_county_tile_core(
                             if value_count & 1 == 1 {
                                 pending_dx = delta;
                             } else {
-                                if value_count == 2 {
-                                    lon = i128::from(pending_dx);
-                                    lat = i128::from(delta);
-                                } else {
-                                    lon += i128::from(pending_dx);
-                                    lat += i128::from(delta);
-                                }
+                                lon += i128::from(pending_dx);
+                                lat += i128::from(delta);
                                 let point_lon = lon as f64 / scale;
                                 let point_lat = lat as f64 / scale;
                                 if lon_min <= point_lon
@@ -1249,7 +1241,6 @@ mod tests {
         // A wrapped east edge becomes the real 20-degree span.
         let bounds = normalise_box_core(50.0, 170.0, 56.0, -170.0).unwrap();
         assert_eq!(bounds, (170.0, 50.0, 190.0, 56.0));
-        assert!((bounds.2 - bounds.0 - 20.0).abs() < 1.0e-9);
         // Degenerate edges unwrap to exactly one world.
         assert_eq!(
             normalise_box_core(0.0, 5.0, 10.0, 5.0),

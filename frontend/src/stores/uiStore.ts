@@ -1,8 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { DEFAULT_UNITS, parseUnitPreferences, type UnitPreferences } from "../lib/displayUnits";
 import { FORECAST_OUTLOOK_DAYS, MAX_FORECAST_AUTHOR_LENGTH, type ForecastDrawingDetails } from "../types/forecastDrawing";
+import type { SoundingLayout } from "../types/soundingPlot";
 import type { SoundingColorStyle } from "../types/soundings";
 import { DEFAULT_FORECAST_EXPORT_SETTINGS, parseForecastExportSettings, type ForecastExportSettings } from "./forecastExportSettings";
 import { DEFAULT_GITHUB_STAR_PREFERENCE, parseGitHubStarPreference, type GitHubStarPreference } from "./githubStarPreferences";
@@ -22,6 +23,9 @@ interface UiState {
   setInspectorSourceOpen(value: boolean): void;
   collapsed: boolean;
   theme: Theme;
+  uiScale: number;
+  soundingLayout: SoundingLayout;
+  setSoundingLayout(value: SoundingLayout): void;
   soundingColorStyle: SoundingColorStyle;
   speed: number;
   loop: boolean;
@@ -40,6 +44,7 @@ interface UiState {
   setGitHubStar(value: GitHubStarPreference): void;
   setCollapsed(value: boolean): void;
   setTheme(value: Theme): void;
+  setUiScale(value: number): void;
   setSoundingColorStyle(value: SoundingColorStyle): void;
   setSpeed(value: number): void;
   setLoop(value: boolean): void;
@@ -48,6 +53,16 @@ interface UiState {
 
 function cleanForecastAuthor(name: string): string {
   return Array.from(name.trim().replace(/\s+/gu, " ")).slice(0, MAX_FORECAST_AUTHOR_LENGTH).join("");
+}
+
+export const DEFAULT_UI_SCALE = 80;
+export const MIN_UI_SCALE = 70;
+export const MAX_UI_SCALE = 125;
+export const UI_SCALE_STEP = 5;
+
+function isUiScale(value: unknown): value is number {
+  return typeof value === "number" && value >= MIN_UI_SCALE && value <= MAX_UI_SCALE
+    && (value - MIN_UI_SCALE) % UI_SCALE_STEP === 0;
 }
 
 export const PLAYBACK_SPEEDS = [0.5, 1, 1.5, 2, 3, 4, 5, 6] as const;
@@ -70,6 +85,9 @@ export const useUiStore = create<UiState>()(persist((set, get) => ({
   setInspectorSourceOpen: (inspectorSourceOpen) => { set({ inspectorSourceOpen }); },
   collapsed: false,
   theme: "system",
+  uiScale: DEFAULT_UI_SCALE,
+  soundingLayout: "classic",
+  setSoundingLayout: (soundingLayout) => { set({ soundingLayout }); },
   soundingColorStyle: "standard",
   speed: 1,
   loop: true,
@@ -88,6 +106,7 @@ export const useUiStore = create<UiState>()(persist((set, get) => ({
   setGitHubStar: (githubStar) => { set({ githubStar: parseGitHubStarPreference(githubStar) }); },
   setCollapsed: (collapsed) => { set({ collapsed }); },
   setTheme: (theme) => { set({ theme }); },
+  setUiScale: (uiScale) => { if (isUiScale(uiScale)) set({ uiScale }); },
   setSoundingColorStyle: (soundingColorStyle) => { set({ soundingColorStyle }); },
   setSpeed: (speed) => { if (PLAYBACK_SPEEDS.some((value) => value === speed)) set({ speed }); },
   setLoop: (loop) => { set({ loop }); },
@@ -111,9 +130,9 @@ export const useUiStore = create<UiState>()(persist((set, get) => ({
       removeItem: (name) => { memory = null; access(() => { localStorage.removeItem(name); }); },
     };
   }),
-  partialize: ({ lastVersion, lastUpdateCheckWindow, collapsed, theme, soundingColorStyle, speed, loop, smoothPlayback,
+  partialize: ({ lastVersion, lastUpdateCheckWindow, collapsed, theme, uiScale, soundingLayout, soundingColorStyle, speed, loop, smoothPlayback,
     popupPositions, githubStar, units, forecastExport, forecastOutlinesOnly, forecastDrawingDetails }) => ({
-    lastVersion, lastUpdateCheckWindow, collapsed, theme, soundingColorStyle, speed, loop, smoothPlayback,
+    lastVersion, lastUpdateCheckWindow, collapsed, theme, uiScale, soundingLayout, soundingColorStyle, speed, loop, smoothPlayback,
     popupPositions, githubStar, units, forecastExport, forecastOutlinesOnly, forecastDrawingDetails,
   }),
   merge: (saved, current) => {
@@ -126,6 +145,8 @@ export const useUiStore = create<UiState>()(persist((set, get) => ({
       lastVersion: typeof value.lastVersion === "string" && /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/u.test(value.lastVersion) ? value.lastVersion : null,
       collapsed: typeof value.collapsed === "boolean" ? value.collapsed : current.collapsed,
       theme: value.theme === "light" || value.theme === "dark" ? value.theme : "system",
+      uiScale: isUiScale(value.uiScale) ? value.uiScale : DEFAULT_UI_SCALE,
+      soundingLayout: value.soundingLayout === "beta" ? "beta" : "classic",
       soundingColorStyle: value.soundingColorStyle === "inverted" || value.soundingColorStyle === "protanopia" ? value.soundingColorStyle : "standard",
       speed: PLAYBACK_SPEEDS.find((speed) => speed === value.speed) ?? 1,
       loop: typeof value.loop === "boolean" ? value.loop : current.loop,
@@ -149,6 +170,12 @@ export const useUiStore = create<UiState>()(persist((set, get) => ({
 
 export function useTheme(): void {
   const theme = useUiStore((state) => state.theme);
+  const uiScale = useUiStore((state) => state.uiScale);
+  useLayoutEffect(() => {
+    const { style } = document.documentElement;
+    style.setProperty("--ui-scale", `${String(uiScale)}%`);
+    return () => { style.removeProperty("--ui-scale"); };
+  }, [uiScale]);
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = (): void => { document.documentElement.dataset.theme = theme === "system" ? (media.matches ? "dark" : "light") : theme; };

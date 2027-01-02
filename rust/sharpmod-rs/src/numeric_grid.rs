@@ -33,11 +33,6 @@ impl<'a> BufferView<'a> {
     }
 
     #[inline]
-    pub fn single(self) -> bool {
-        matches!(self, Self::Single(_))
-    }
-
-    #[inline]
     pub fn value(self, index: usize) -> f64 {
         match self {
             Self::Single(values) => f64::from(values[if values.len() == 1 { 0 } else { index }]),
@@ -309,19 +304,12 @@ pub(crate) fn output_buffer(py: Python<'_>, shape: &[usize], values: OutputBuffe
 }
 
 pub(crate) fn output(py: Python<'_>, shape: &[usize], values: Vec<f64>, single: bool) -> Py<PyAny> {
-    if single {
-        ArrayD::from_shape_vec(IxDyn(shape), values.into_iter().map(|v| v as f32).collect())
-            .expect("preserved field dimensions")
-            .into_pyarray(py)
-            .into_any()
-            .unbind()
+    let buffer = if single {
+        OutputBuffer::Single(values.into_iter().map(|v| v as f32).collect())
     } else {
-        ArrayD::from_shape_vec(IxDyn(shape), values)
-            .expect("preserved field dimensions")
-            .into_pyarray(py)
-            .into_any()
-            .unbind()
-    }
+        OutputBuffer::Double(values)
+    };
+    output_buffer(py, shape, buffer)
 }
 
 #[cfg(test)]

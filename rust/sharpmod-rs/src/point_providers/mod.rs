@@ -4,6 +4,7 @@ use numpy::IntoPyArray;
 use pyo3::{prelude::*, types::PyDict};
 mod geomet;
 mod openmeteo;
+pub(crate) use openmeteo::surface_height_at;
 #[cfg(test)]
 mod tests;
 fn error(api: &Bound<'_, PyModule>, kind: &str, message: String) -> PyResult<PyErr> {

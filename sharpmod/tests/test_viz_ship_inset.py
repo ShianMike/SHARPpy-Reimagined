@@ -109,7 +109,6 @@ def test_missing_ship_still_draws_inset(qt_app, missing_value):
     w = _make_widget(qt_app)
     w.setProf(SimpleNamespace(ship=missing_value))
 
-    # Missing/masked/non-finite all collapse to None internally.
     assert w.ship is None
     # The inset is NOT omitted: the axis/title/indicator are still painted.
     image = w.plotBitMap.toImage()
@@ -158,8 +157,6 @@ def test_content_fits_within_panel_region(qt_app):
     assert w.plotBitMap.width() == w.width()
     assert w.plotBitMap.height() == w.height()
 
-    # Every painted pixel is, by construction, inside that region: iterating
-    # the whole image cannot find a coordinate outside [0,w) x [0,h).
     image = w.plotBitMap.toImage()
     assert image.width() == size[0]
     assert image.height() == size[1]

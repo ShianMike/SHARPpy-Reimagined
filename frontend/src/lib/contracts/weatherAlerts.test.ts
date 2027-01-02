@@ -9,6 +9,18 @@ it("accepts the shared warning/watch contract without aliasing its geometry", ()
   expect(result.alerts[0]?.polygons).not.toBe(fixture.alerts[0]?.polygons);
 });
 
+it("accepts nationwide zone geometry and enforces the combined warning and watch budget", () => {
+  const input = structuredClone(fixture);
+  const warning = input.alerts[0];
+  const watch = input.alerts[1];
+  if (!warning || !watch) throw new Error("missing alert fixtures");
+  const point = [-97.123456, 35.123456];
+  watch.polygons = [[new Array<number[]>(556_178).fill(point)]];
+  expect(parseWeatherAlerts(input).alerts[1]?.polygons[0]?.[0]).toHaveLength(556_178);
+  warning.polygons = [[new Array<number[]>(443_823).fill(point)]];
+  expect(() => parseWeatherAlerts(input)).toThrow("alerts[1].polygons[0][0]: invalid or excessive alert boundary");
+});
+
 it("copies alert coordinates and preserves error paths for invalid components and bounds", () => {
   const input = structuredClone(fixture);
   const point = input.alerts[0]?.polygons[0]?.[0]?.[1];

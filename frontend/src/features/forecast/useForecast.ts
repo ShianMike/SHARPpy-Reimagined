@@ -5,8 +5,9 @@
 
 import { useMemo } from "react";
 import { useModelCatalog } from "../sounding/soundingQueries";
-import { addHours, resolveModelRun } from "../sounding/soundingTime";
+import { addHours, cycleForecastHours, resolveModelRun } from "../sounding/soundingTime";
 import { minimumMapForecastHour, useMapCatalogSelection, useSelectedForecastProducts } from "../../map/catalogQuery";
+import { matchesProduct } from "../../map/mapParameters";
 import { useForecastStore, type ForecastState } from "../../stores/forecastStore";
 import { useMapStore } from "../../stores/mapStore";
 import type { MapCatalog } from "../../types/map";
@@ -53,10 +54,11 @@ export function resolveForecast(
   const limit = Math.min(model.maxForecastHours[cycle] ?? Infinity, fieldsAvailable ? (catalog.maxForecastHours[cycle] ?? Infinity) : Infinity);
   const productCatalog = supported?.fieldModel === model.key ? supported : fieldsAvailable ? catalog : undefined;
   const minimum = minimumMapForecastHour(productCatalog, selectedProducts);
-  const allowed = model.forecastHours.filter((hour) => hour >= minimum && hour <= limit);
+  const allowed = cycleForecastHours(model, cycle).filter((hour) => hour >= minimum && hour <= limit);
   if (allowed.length === 0 && minimum > 0) return null;
-  const schedules = fieldsAvailable ? catalog.products.flatMap(({ key, forecastHours }) =>
-    forecastHours !== undefined && selectedProducts.includes(key) ? [forecastHours] : []) : [];
+  const schedules = fieldsAvailable ? catalog.products.flatMap((product) =>
+    product.forecastHours !== undefined && selectedProducts.some((key) => matchesProduct(product, key))
+      ? [product.forecastHours] : []) : [];
   const scheduled = allowed.filter((hour) => schedules.every((schedule) => schedule.includes(hour)));
   const hours = scheduled.length > 0 ? scheduled : allowed.length > 0 ? allowed : model.forecastHours;
   const hour = closestHour(hours, choice.forecastHour ?? model.defaultForecastHour);
@@ -84,7 +86,7 @@ export function useForecast(): ForecastResolution {
       models.data === undefined ? null : resolveForecast(models.data.models, inventory.data, { modelKey, runTime, forecastHour }, selectedProducts, supported),
     [models.data, inventory.data, modelKey, runTime, forecastHour, selectedProducts, supported],
   );
-  if (models.isError) {
+  if (models.isLoadingError) {
     return {
       status: "error",
       error: models.error,
@@ -120,7 +122,8 @@ export function useActivePanelForecast(): ForecastResolution | { status: "unavai
   const { context } = forecast;
   const target = comparison.target;
   if (target?.scheduled !== true) return { status: "unavailable" };
-  const limit = context.model.maxForecastHours[new Date(target.runTime).getUTCHours()] ?? 0;
+  const cycle = new Date(target.runTime).getUTCHours();
+  const limit = context.model.maxForecastHours[cycle] ?? 0;
   return { status: "ready", context: { ...context, run: target.runTime, hour: target.forecastHour,
-    hours: context.model.forecastHours.filter((hour) => hour <= limit) } };
+    hours: cycleForecastHours(context.model, cycle).filter((hour) => hour <= limit) } };
 }

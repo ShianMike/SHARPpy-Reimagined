@@ -824,7 +824,6 @@ def test_worker_matrix_reports_planned_and_actual_wire_bytes(tmp_path, workers):
         ByteRange(edges[index], edges[index + 1] - 1)
         for index in range(6)
     ]
-    lock = threading.Lock()
 
     class Session:
         def get(self, _url, headers, stream, timeout):
@@ -832,8 +831,7 @@ def test_worker_matrix_reports_planned_and_actual_wire_bytes(tmp_path, workers):
                 int(part) for part in
                 headers["Range"].removeprefix("bytes=").split("-")
             )
-            with lock:
-                data = payload[start:end + 1]
+            data = payload[start:end + 1]
             return _Response(
                 206,
                 data,

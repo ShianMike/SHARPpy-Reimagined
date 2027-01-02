@@ -5,6 +5,8 @@ import type { MapLibreOverlay } from "@deck.gl/maplibre";
 import { isCameraLinkMoving } from "../../map/runtime/cameraLink";
 
 const PAN_CAPTURE_INTERVAL_MS = 32;
+// Only the glass backdrop needs a lower cadence while several WebGL maps move.
+const LINKED_CAPTURE_INTERVAL_MS = 64;
 
 export type BackdropLayerKind = "base" | "overlay";
 
@@ -48,9 +50,7 @@ function addResizeInvalidation(map: MapLibreMap, listener: () => void): () => vo
   }
   window.addEventListener("resize", listener);
   return () => {
-    if (typeof events.off === "function") {
-      events.off("resize", listener);
-    }
+    map.off("resize", listener);
     window.removeEventListener("resize", listener);
   };
 }
@@ -84,10 +84,8 @@ export function registerLiquidGlassBackdrop(
   onOverlayRender: (listener: () => void) => () => void,
 ): void {
   const existing = records.get(panel);
-  if (existing !== undefined) {
-    existing.dispose();
-    records.delete(panel);
-  }
+  existing?.dispose();
+  records.delete(panel);
 
   let disposed = false;
   let baseContextLost = false;
@@ -129,6 +127,15 @@ export function registerLiquidGlassBackdrop(
   const resizeObserver =
     typeof ResizeObserver === "function" ? new ResizeObserver(() => { invalidateRects(); }) : null;
 
+  const captureTime = (last: number): number | null => {
+    if (!mapEvents.isMoving?.() && !isCameraLinkMoving()) return 0;
+    // All maps in this browser frame should refresh the glass together.
+    const time = "timeline" in document ? document.timeline.currentTime : null;
+    const now = typeof time === "number" ? time : performance.now();
+    const interval = records.size > 1 ? LINKED_CAPTURE_INTERVAL_MS : PAN_CAPTURE_INTERVAL_MS;
+    return last !== 0 && now - last < interval ? null : now;
+  };
+
   const handleBaseRender = (): void => {
     if (disposed || baseContextLost || frameSubscriptions.size === 0) {
       return;
@@ -137,13 +144,9 @@ export function registerLiquidGlassBackdrop(
     if (canvas.width < 1 || canvas.height < 1) {
       return;
     }
-    if ((typeof mapEvents.isMoving === "function" && mapEvents.isMoving()) || isCameraLinkMoving()) {
-      const now = performance.now();
-      if (now - lastBasePanCaptureMs < PAN_CAPTURE_INTERVAL_MS) return;
-      lastBasePanCaptureMs = now;
-    } else {
-      lastBasePanCaptureMs = 0;
-    }
+    const time = captureTime(lastBasePanCaptureMs);
+    if (time === null) return;
+    lastBasePanCaptureMs = time;
     if (baseRect === null || canvas.width !== baseCanvasW || canvas.height !== baseCanvasH) {
       const measured = canvas.getBoundingClientRect();
       if (measured.width < 1 || measured.height < 1) {
@@ -173,13 +176,9 @@ export function registerLiquidGlassBackdrop(
     if (overlayContextLost || overlayCanvas.width < 1 || overlayCanvas.height < 1) {
       return;
     }
-    if ((typeof mapEvents.isMoving === "function" && mapEvents.isMoving()) || isCameraLinkMoving()) {
-      const now = performance.now();
-      if (now - lastOverlayPanCaptureMs < PAN_CAPTURE_INTERVAL_MS) return;
-      lastOverlayPanCaptureMs = now;
-    } else {
-      lastOverlayPanCaptureMs = 0;
-    }
+    const time = captureTime(lastOverlayPanCaptureMs);
+    if (time === null) return;
+    lastOverlayPanCaptureMs = time;
     if (
       overlayRect === null ||
       overlayCanvas !== overlayCanvasRef ||
@@ -212,7 +211,8 @@ export function registerLiquidGlassBackdrop(
   };
 
   const handleMoveEnd = (): void => {
-    if (disposed || (lastBasePanCaptureMs === 0 && lastOverlayPanCaptureMs === 0)) {
+    // A linked jumpTo emits moveend for every copied frame during a drag.
+    if (disposed || (lastBasePanCaptureMs === 0 && lastOverlayPanCaptureMs === 0) || isCameraLinkMoving()) {
       return;
     }
     lastBasePanCaptureMs = 0;

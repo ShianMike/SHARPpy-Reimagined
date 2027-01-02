@@ -35,7 +35,7 @@ export function LevelEditor({ points, selected, edited, busy, onSelect, onApply,
   };
   return <section className={styles.panel} aria-label="Level editor">
     <header>
-      <h2>Edit level</h2>
+      <h2>Edit Level</h2>
       {level === undefined ? null : <span className={styles.levelCount}>{index + 1} / {levels.length}</span>}
       <Action aria-label="Finish editing" onClick={onDone}>Done</Action>
     </header>

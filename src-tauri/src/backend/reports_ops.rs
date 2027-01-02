@@ -5,17 +5,16 @@
 //! |---|---|---|
 //! | `get_storm_reports` | native (`sharpmod_weather::reports`) | — |
 //! | `get_report_options` | native (`sharpmod_weather::reports`) | — |
-//! | `get_field_contours` | `fields.contours` | 120 s |
+//! | `get_field_contours` | `fields.contours` | 120 s, 300 s for PEARP aggregates |
 //!
 //! Reports cross as JSON point records and contours as JSON line segments,
 //! not frames: each is numbers and short strings, and the frontend draws them.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use serde_json::json;
 
-use crate::backend::map_ops::{context, key_ok, time_ok};
+use crate::backend::map_ops::{context, field_timeout, key_ok, time_ok};
 use crate::backend::router::Router;
 use crate::backend::sounding_ops::{invalid, rejected};
 use crate::dto::contours::ContourLines;
@@ -26,8 +25,6 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 pub const OP_REPORTS: &str = "get_storm_reports";
 pub const OP_REPORT_OPTIONS: &str = "get_report_options";
 pub const OP_CONTOURS: &str = "get_field_contours";
-
-const CONTOURS_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn filter_ok(filter: &str) -> bool {
     matches!(filter, "all" | "tornado" | "hail" | "wind" | "significant")
@@ -179,7 +176,12 @@ impl Router {
             params["request_id"] = json!(id);
         }
         let lines: ContourLines = self
-            .call(&context, "fields.contours", params, CONTOURS_TIMEOUT)
+            .call(
+                &context,
+                "fields.contours",
+                params,
+                field_timeout(model, product),
+            )
             .await?;
         lines
             .validate()

@@ -9,9 +9,11 @@ import { cx } from "../../lib/cx";
 import { failureOf } from "../../lib/backend/errors";
 import { useForecastStore } from "../../stores/forecastStore";
 import { useMapStore } from "../../stores/mapStore";
+import type { FieldVariant } from "../../types/map";
 import { selectPanelProduct, usePanelField } from "../../map/panelField";
 import { useFrameDownload } from "../../map/useFrameDownload";
 import { useForecast } from "../forecast/useForecast";
+import { modelDisplay } from "../sounding/modelDisplay";
 import { compactUtc, forecastLabel, formatUtc } from "../sounding/soundingTime";
 import { FORECAST_TITLES, ForecastDialog, type ForecastStep } from "./ForecastDialog";
 import { ParameterPicker } from "./ParameterPicker";
@@ -24,9 +26,16 @@ const PICKERS = ["model", "run", "hour", "parameter"] as const satisfies readonl
 type Picker = (typeof PICKERS)[number];
 export interface ForecastControlsProps { className?: string | undefined; }
 
+function fieldOption({ key, label }: FieldVariant) {
+  const shortLabel = label.replace(/^Ensemble /u, "").replace(/^Minimum$/u, "Min").replace(/^Maximum$/u, "Max")
+    .replace(/^(?:Run member|Member) (\d+)$/u, "M$1").replace(/^(GEFS|GEPS|AIGEFS) (\d+)$/u, "$1$2");
+  return { value: key, label, ...(shortLabel !== label && { shortLabel }) };
+}
+
 export function ForecastControls({ className }: ForecastControlsProps): ReactNode {
   const forecast = useForecast();
   const context = forecast.status === "ready" ? forecast.context : null;
+  const [runDate, cycle] = context === null ? [] : compactUtc(context.run).split(" ");
   const panel = useMapStore((state) => state.activePanel);
   const fourPanels = useMapStore((state) => state.panelLayout === 4);
   const twoParameters = useForecastStore((state) => state.runComparison?.secondary != null);
@@ -38,6 +47,7 @@ export function ForecastControls({ className }: ForecastControlsProps): ReactNod
   const [parameterAnchor, setParameterAnchor] = useState<HTMLButtonElement | null>(null);
   const [dismissedError, setDismissedError] = useState<Error | null>(null);
   const reason = forecast.status === "error" ? forecast.error.message : forecast.status === "empty" ? "No models available" : "Loading…";
+  const hourHint = context === null ? reason : `${forecastLabel(context.hour)} · Valid ${formatUtc(context.validTime)}`;
   const catalogMissing = comparison === null ? field.catalog.data === undefined : field.selectableProducts.length === 0;
   const parameterError = field.catalog.isError && (comparison === null || catalogMissing);
   const parameterErrorOpen = parameterError && field.catalog.error !== dismissedError;
@@ -54,18 +64,33 @@ export function ForecastControls({ className }: ForecastControlsProps): ReactNod
   };
   const variants = comparison !== null || context?.fieldsAvailable === true ? field.product?.variants : undefined;
   const hasVariants = variants !== undefined && variants.length > 0;
-  return <Surface className={cx(styles.fields, hasVariants && styles.fieldsWithVariant, className)} data-motion="fade" role="group" aria-label="Forecast" data-testid="forecast-fields">
+  return <Surface className={cx(styles.fields, hasVariants && styles.fiveFields, className)} data-motion="fade" role="group" aria-label="Forecast" data-testid="forecast-fields">
     <button className={cx(styles.trigger, hints.target)} type="button" aria-label="Choose model" aria-description={context?.model.label} aria-haspopup="dialog" aria-expanded={picker === "model"} disabled={context === null} onClick={(event) => { togglePicker("model", event.currentTarget); }}>
-      <CloudSunIcon className="icon-sm" aria-hidden="true" /><span className={styles.triggerCopy}><span className={styles.name}>Model</span><strong>{context?.model.label ?? "—"}</strong>{context === null ? <small>{reason}</small> : null}</span><CaretDownIcon className="chevron icon-sm" aria-hidden="true" />
-      <span className={hints.hint} data-side="bottom" aria-hidden="true">{context?.model.label ?? reason}</span>
+      <CloudSunIcon className="icon-sm" aria-hidden="true" /><span className={styles.triggerCopy}><span className={styles.name}>Model</span><strong>{context?.model.key === "pearp" ? "PEARP" : context?.model.label ?? "—"}</strong>{context === null ? <small>{reason}</small> : null}</span><CaretDownIcon className="chevron icon-sm" aria-hidden="true" />
+      <span className={hints.hint} data-side="bottom" aria-hidden="true">
+        {context === null ? reason : <>{context.model.label} · {modelDisplay(context.model).detail}</>}
+      </span>
     </button>
     <button className={cx(styles.trigger, hints.target)} type="button" aria-label="Choose run" aria-description={context === null ? undefined : formatUtc(context.run)} aria-haspopup="dialog" aria-expanded={picker === "run"} disabled={context === null} onClick={(event) => { togglePicker("run", event.currentTarget); }}>
-      <CalendarDotsIcon className="icon-sm" aria-hidden="true" /><span className={styles.triggerCopy}><span className={styles.name}>Run{context !== null && context.run.slice(0, 4) !== context.model.suggestedRun.slice(0, 4) ? ` · ${context.run.slice(0, 4)}` : ""} · UTC</span><strong>{context === null ? "—" : compactUtc(context.run)}</strong></span><CaretDownIcon className="chevron icon-sm" aria-hidden="true" />
+      <CalendarDotsIcon className="icon-sm" aria-hidden="true" />
+      <span className={styles.triggerCopy}>
+        <span className={styles.name}>Run{context !== null && context.run.slice(0, 4) !== context.model.suggestedRun.slice(0, 4) ? ` · ${context.run.slice(0, 4)}` : ""}<span className={styles.runZone}> · UTC</span></span>
+        <strong className={styles.runStamp}>{context === null ? "—" : <><span className={styles.runDate}>{runDate} </span>{cycle}</>}</strong>
+      </span>
+      <CaretDownIcon className="chevron icon-sm" aria-hidden="true" />
       <span className={hints.hint} data-side="bottom" aria-hidden="true">{context === null ? reason : formatUtc(context.run)}</span>
     </button>
-    <button className={cx(styles.trigger, hints.target)} type="button" aria-label="Choose forecast hour" aria-haspopup="dialog" aria-expanded={picker === "hour"} aria-controls={FORECAST_RANGE_ID} disabled={context === null} onClick={(event) => { togglePicker("hour", event.currentTarget); }}>
-      <ClockIcon className="icon-sm" aria-hidden="true" /><span className={styles.triggerCopy}><span className={styles.name}>Forecast hour</span><span className={styles.hour}><strong>{context === null ? "—" : forecastLabel(context.hour)}</strong>{context === null ? null : <small>{`of ${forecastLabel(context.hours.at(-1) ?? 0)}`}</small>}</span></span><CaretDownIcon className="chevron icon-sm" aria-hidden="true" />
-      <span className={hints.hint} data-side="bottom" aria-hidden="true">{context === null ? reason : `${forecastLabel(context.hour)} · Valid ${formatUtc(context.validTime)}`}</span>
+    <button className={cx(styles.trigger, hints.target)} type="button" aria-label="Choose forecast hour" aria-description={hourHint} aria-haspopup="dialog" aria-expanded={picker === "hour"} aria-controls={FORECAST_RANGE_ID} disabled={context === null} onClick={(event) => { togglePicker("hour", event.currentTarget); }}>
+      <ClockIcon className="icon-sm" aria-hidden="true" />
+      <span className={styles.triggerCopy}>
+        <span className={styles.name}><span className={styles.hourPrefix}>Forecast </span>hour</span>
+        <span className={styles.hour}>
+          <strong>{context === null ? "—" : forecastLabel(context.hour)}</strong>
+          {context === null ? null : <small>{`of ${forecastLabel(context.hours.at(-1) ?? 0)}`}</small>}
+        </span>
+      </span>
+      <CaretDownIcon className="chevron icon-sm" aria-hidden="true" />
+      <span className={hints.hint} data-side="bottom" aria-hidden="true">{hourHint}</span>
     </button>
     <button ref={setParameterAnchor} className={cx(styles.trigger, hints.target)} type="button" aria-label="Choose parameter" aria-haspopup="dialog" aria-expanded={parameterError ? parameterErrorOpen : picker === "parameter" && parameterAvailable}
       disabled={(comparison === null && context === null) || (!parameterError && !parameterAvailable)}
@@ -74,8 +99,8 @@ export function ForecastControls({ className }: ForecastControlsProps): ReactNod
       <SlidersHorizontalIcon className="icon-sm" aria-hidden="true" /><span className={styles.triggerCopy}><span className={styles.name}>{parameterName}</span><strong>{parameterLabel}</strong></span><CaretDownIcon className="chevron icon-sm" aria-hidden="true" />
       <span className={hints.hint} data-side="bottom" aria-hidden="true">{parameterHint}</span>
     </button>
-    {hasVariants ? <SourceSelect label="Field" toolbarIcon={StackIcon} value={field.variant?.key ?? field.product?.key ?? ""}
-      options={variants.map((variant) => ({ value: variant.key, label: variant.label }))}
+    {hasVariants ? <SourceSelect label="Field" popup="members" toolbarIcon={StackIcon} value={field.variant?.key ?? field.product?.key ?? ""}
+      options={variants.map(fieldOption)}
       onChange={(nextKey) => { selectPanelProduct(panel, nextKey); }} /> : null}
     {forecast.status === "error" ? <button type="button" className={styles.retry} onClick={forecast.retry} disabled={forecast.retrying}>Retry models</button> : null}
     <Popover open={parameterErrorOpen} anchor={parameterAnchor} movable role="dialog" label="Parameters unavailable" initialFocus="first"
@@ -91,11 +116,12 @@ export function ForecastControls({ className }: ForecastControlsProps): ReactNod
     {PICKERS.map((kind) => {
       const anchor = anchors[kind] ?? null;
       const close = (): void => { setPicker((current) => current === kind ? null : current); };
-      return <Popover key={kind} id={`forecast-${kind}-picker`} open={picker === kind && (kind === "parameter" ? parameterAvailable : context !== null)} movable unframed={kind === "parameter"} anchor={anchor} onClose={close} role="dialog"
+      return <Popover key={kind} id={`forecast-${kind}-picker`} open={picker === kind && (kind === "parameter" ? parameterAvailable : context !== null)}
+        movable keepPosition unframed={kind === "parameter"} anchor={anchor} onClose={close} role="dialog"
         label={kind === "parameter" ? "Parameters" : FORECAST_TITLES[kind]} initialFocus="first" align={kind === "parameter" ? "end" : "start"} width="content"
-        className={cx(styles.toolbarPicker, kind === "parameter" ? styles.parameterPicker : cx(styles.picker, kind === "hour" && styles.hourPicker, kind === "model" && styles.modelPicker))}>
+        className={cx(styles.toolbarPicker, kind === "parameter" ? styles.parameterPicker : cx(styles.picker, styles.forecastPicker, kind !== "model" && styles.timePicker))}>
         {kind !== "parameter" && context !== null ? <ForecastDialog context={context} step={kind} anchor={anchor} download={download} onClose={close} /> : null}
-        {kind === "parameter" && parameterAvailable ? <ParameterPicker panel={panel} products={field.selectableProducts}
+        {kind === "parameter" && parameterAvailable ? <ParameterPicker model={field.catalog.data?.fieldModel ?? context?.model.key ?? ""} panel={panel} products={field.selectableProducts}
           selected={comparison?.product ?? field.variant?.key ?? field.product?.key ?? null} anchor={anchor} onClose={close} /> : null}
       </Popover>;
     })}

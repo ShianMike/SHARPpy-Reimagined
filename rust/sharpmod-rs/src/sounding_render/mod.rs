@@ -1,5 +1,9 @@
 //! Sounding views and PNG cache transactions through the existing Qt worker.
+mod diagnostics;
 mod files;
+mod profile;
+mod severe;
+mod winter;
 use files::{Image, ReadError, Staged};
 use pyo3::{
     intern,
@@ -411,14 +415,19 @@ fn render_sounding_view<'py>(
             "timeIndex is outside this sounding's times",
         ));
     }
-    if view.contains(intern!(py, "measureWind"))? {
+    let profile_data = view.contains(intern!(py, "profileData"))?;
+    if profile_data || view.contains(intern!(py, "measureWind"))? {
         return locked(&request.entry, || {
             // Use the same fresh configuration directory as an HD image render.
             let staged = py.detach(|| Staged::new(&request.root))?;
             let metadata = request.render_in_worker(py, &staged, Some(&view), "hd")?;
             let result = PyDict::new(py);
-            let max_wind = intern!(py, "maximumWindKt");
-            result.set_item(max_wind, metadata.get_item(max_wind)?)?;
+            let key = if profile_data {
+                intern!(py, "profile")
+            } else {
+                intern!(py, "maximumWindKt")
+            };
+            result.set_item(key, metadata.get_item(key)?)?;
             Ok(result)
         });
     }
@@ -488,6 +497,7 @@ fn render_sounding_view<'py>(
 }
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(profile::sounding_plot_data, module)?)?;
     module.add_function(wrap_pyfunction!(render_sounding_png, module)?)?;
     module.add_function(wrap_pyfunction!(render_sounding_view, module)?)
 }

@@ -114,18 +114,8 @@ fn section4_min_len(sec: &[u8], template: u16) -> Option<usize> {
 /// (`0 | 254 | 255`), and no Section 4 has `parameterNumber == target_number`.
 fn grefs_message_lacks_parameter(message: &[u8], target_number: i32) -> bool {
     if !(0..=254).contains(&target_number)
-        || message.len() < 20
-        || !message.starts_with(b"GRIB")
-        || message[7] != 2
+        || complete_grib2_message(message).is_none_or(|msg| msg.len() != message.len())
     {
-        return false;
-    }
-    let Ok(msg_len) = usize::try_from(u64::from_be_bytes(
-        message[8..16].try_into().unwrap_or([0; 8]),
-    )) else {
-        return false;
-    };
-    if msg_len != message.len() || !message.ends_with(b"7777") {
         return false;
     }
     let end = message.len() - 4;

@@ -510,7 +510,6 @@ def _scan_inventory(identity: _FileIdentity, eccodes) -> _Inventory:
                         short_name,
                         pressure,
                         missing_value,
-                        signature,
                         rotation,
                     ))
                 else:
@@ -542,7 +541,6 @@ def _scan_inventory(identity: _FileIdentity, eccodes) -> _Inventory:
         short_name,
         pressure,
         missing_value,
-        _signature,
         rotation,
     ) in raw_messages:
         by_short_name[short_name].append(

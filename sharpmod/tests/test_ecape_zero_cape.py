@@ -70,7 +70,6 @@ def test_zero_undiluted_cape_yields_zero_ecape(snd):
     """
     mucape = _oracle_mucape(snd)
     # Precondition: only soundings whose undiluted CAPE is exactly zero.
-    assume(mucape is not None)
     assume(mucape == 0.0)
     event("oracle MUCAPE == 0 (precondition satisfied)")
 

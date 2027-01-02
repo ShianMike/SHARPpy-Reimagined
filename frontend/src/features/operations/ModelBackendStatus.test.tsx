@@ -49,6 +49,21 @@ it("runs four probes at a time, fills a freed slot and continues after a failed 
   for (const result of results.slice(1)) expect(result).toMatchObject({ state: "available" });
 });
 
+it.each([
+  ["available", "Forecast file found for this cycle and hour.", "Available"],
+  ["unavailable", "The requested ensemble forecast is not published.", "Not found"],
+])("shows the public PEARP forecast status when %s", async (state, message, label) => {
+  const base = createTransport();
+  const models = parseModelCatalog(catalog).models.filter((model) => model.key === "pearp");
+  renderWithBackend(<ModelBackendStatus models={models} />, {
+    ...base,
+    call: async (command, args) => command === "get_model_status"
+      ? { ...fixture, ...args, state, message }
+      : base.call(command, args),
+  });
+  expect(await within(screen.getByRole("list", { name: "Model backend statuses" })).findByText(label)).toBeTruthy();
+});
+
 it("filters provider results, opens check details, retries one model and preserves results during refresh", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   const base = createTransport();
@@ -69,7 +84,7 @@ it("filters provider results, opens check details, retries one model and preserv
   expect(within(list).getAllByRole("listitem")).toHaveLength(models.length);
   await waitFor(() => { for (const label of ["Available", "Partial", "Not found", "Configured", "Check failed"]) expect(within(list).getByText(label)).toBeTruthy(); });
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Needs attention" }));
+  await user.click(screen.getByRole("button", { name: "Needs Attention" }));
   expect(within(list).getAllByRole("listitem")).toHaveLength(3);
   expect(within(list).queryByText("Configured")).toBeNull();
   const failedModel = models[4]?.label ?? "";
@@ -77,6 +92,8 @@ it("filters provider results, opens check details, retries one model and preserv
   const detail = within(list).getByText(failedModel, { selector: "strong" }).closest("details");
   expect(detail?.open).toBe(true);
   expect(detail?.textContent).toContain("The app could not reach its backend.");
+  expect(detail?.textContent).not.toContain("Not checked yet");
+  expect(detail?.textContent).not.toContain("Last checked");
   failed = false;
   await user.click(screen.getByRole("button", { name: "Check model" }));
   await waitFor(() => { expect(within(list).getByText("Unconfirmed")).toBeTruthy(); });
@@ -92,7 +109,7 @@ it("filters provider results, opens check details, retries one model and preserv
   release?.();
   await waitFor(() => { expect(screen.getByRole<HTMLButtonElement>("button", { name: "Refresh statuses" }).disabled).toBe(false); });
   expect(calls).toBe(11);
-  await user.click(screen.getByRole("button", { name: "All models" }));
+  await user.click(screen.getByRole("button", { name: "All Models" }));
   expect(within(list).getAllByRole("listitem")).toHaveLength(models.length);
 });
 
@@ -101,8 +118,8 @@ it("provides a way back from an empty status filter", async () => {
   renderWithBackend(<ModelBackendStatus models={models} />, createTransport());
   await waitFor(() => { expect(within(screen.getByRole("list")).getByText("Available")).toBeTruthy(); });
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Needs attention" }));
+  await user.click(screen.getByRole("button", { name: "Needs Attention" }));
   expect(screen.getByText("No models match this filter.")).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Show all models" }));
+  await user.click(screen.getByRole("button", { name: "Show All Models" }));
   expect(within(screen.getByRole("list")).getByText("Available")).toBeTruthy();
 });

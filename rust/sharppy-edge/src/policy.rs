@@ -79,9 +79,6 @@ pub fn cacheable_response(
     let mut shared_age = None;
     for raw_directive in cache_control.split(',') {
         let directive = raw_directive.trim();
-        if directive.is_empty() {
-            continue;
-        }
         let (name, value) = match directive.split_once('=') {
             Some((name, value)) => (name.trim_end(), value),
             None => (directive, ""),

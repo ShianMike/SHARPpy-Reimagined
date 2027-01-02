@@ -7,36 +7,32 @@ import { GeoJsonLayer, PathLayer, TextLayer } from "@deck.gl/layers";
 import type { Place } from "../../types/map";
 import { BASEMAP_FAMILIES, WIDTH } from "../basemap/basemapLayers";
 import { basemapSourceUrl } from "../basemap/basemapStyle";
+import { getPath } from "./contourStrokes";
+import type { Ring } from "./outlookGeometry";
 import type { LayerBuildContext, LayerState } from "./registry";
 import { deckColour } from "./StationLayer";
 
 export const DOMAIN_LAYER_ID = "model-domain";
 export const PLACE_LABELS_LAYER_ID = "place-labels";
 
-interface DomainPath {
-  path: readonly (readonly [number, number])[];
-}
+const domainData = new WeakMap<Ring, Ring[]>();
 
-const domainData = new WeakMap<object, DomainPath[]>();
-
-function domainPaths(domain: readonly (readonly [number, number])[]): DomainPath[] {
-  let data = domainData.get(domain);
-  if (data === undefined) {
-    data = [{ path: domain }];
-    domainData.set(domain, data);
-  }
-  return data;
-}
-
-export function buildDomainLayers(ctx: LayerBuildContext, state: LayerState): PathLayer<DomainPath>[] {
+export function buildDomainLayers(ctx: LayerBuildContext, state: LayerState): PathLayer<Ring>[] {
   if (ctx.domain === null) {
     return [];
   }
+  // Share the ring and its data array so changing the forecast keeps deck's buffers.
+  let data = domainData.get(ctx.domain);
+  if (data === undefined) {
+    data = [ctx.domain];
+    domainData.set(ctx.domain, data);
+  }
   return [
-    new PathLayer<DomainPath>({
+    new PathLayer<Ring>({
       id: DOMAIN_LAYER_ID,
-      data: domainPaths(ctx.domain),
-      getPath: (item) => item.path.map((point): [number, number] => [point[0], point[1]]),
+      data,
+      getPath,
+      positionFormat: "XY",
       getColor: deckColour(ctx.tokens.colours.domain),
       widthUnits: "pixels",
       getWidth: ctx.tokens.lengths.domainWidth,

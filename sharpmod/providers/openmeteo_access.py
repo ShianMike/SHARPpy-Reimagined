@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
@@ -70,7 +69,6 @@ DEFAULT_TIMEOUT = (5.0, 30.0)
 #: Only these are retried, and only for idempotent GETs.
 RETRY_STATUS = (429, 500, 502, 503, 504)
 
-_APIKEY_QUERY_RE = re.compile(r"(apikey=)[^&\s\"']+", re.IGNORECASE)
 
 
 class OpenMeteoAccessError(RetrievalError):
@@ -334,7 +332,6 @@ def fetch_json(
     embeds the full request URL -- credential included -- in several of its own
     exception messages.
     """
-    access.require_ready()
     query = access.authenticated_params(params)
     url = access.forecast_url
 

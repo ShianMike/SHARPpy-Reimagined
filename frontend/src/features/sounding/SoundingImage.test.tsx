@@ -95,7 +95,7 @@ it("marks a recalculation started during an update download before the new profi
   useUpdateStore.setState({ status: "downloading", soundingWorkChanged: false });
   render.mockImplementation(() => new Promise(() => undefined));
   await userEvent.click(screen.getByRole("button", { name: "Apply changes" }));
-  expect(screen.getByText("Recalculating profile…").getAttribute("role")).toBe("status");
+  expect(within(screen.getByTestId("sounding-stage")).getByRole("status").textContent).toBe("Recalculating edited levels");
   expect(useUpdateStore.getState().soundingWorkChanged).toBe(true);
   expect(useSoundingStore.getState().views).toEqual({});
 });
@@ -179,7 +179,7 @@ it("selects charts through dropdowns without checkmarks and switches directly be
   useSoundingStore.getState().add(parseSoundingSummary({ ...summaryExample, soundingId: "fixture" }));
   useSoundingStore.getState().setView("fixture", { history: [[]], cursor: 0, options: { chart: "srw" } });
   await open();
-  const panels = screen.getByRole("region", { name: "Chart panels" });
+  const panels = screen.getByRole("region", { name: "Chart Panels" });
   for (const group of viewExample.options) {
     await userEvent.click(within(panels).getByRole("combobox", { name: group.label }));
     const menu = screen.getByRole("listbox", { name: group.label });

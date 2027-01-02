@@ -44,6 +44,12 @@ environment. Use separate test data for browser previews.
 
 ## Run, test, and build
 
+During local edits, `npm run lint:quick` in `frontend/` caches ESLint results
+by file content and runs the full boundary scan every time. The first run
+populates the cache. Type-aware rules can depend on changes in other files,
+so use the uncached `npm run lint` after changing shared types or dependencies
+and before opening a PR. CI always runs uncached lint.
+
 Use `npm run typecheck`, `npm run lint`, and `npm test` in the frontend
 directory. For browser E2E, run `npm run build:fixture` then `npm run e2e`.
 See the [frontend workflow](../../.github/workflows/frontend.yml) for

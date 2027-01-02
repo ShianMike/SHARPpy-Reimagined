@@ -31,6 +31,23 @@ pub(crate) fn runtime() -> PyResult<&'static tokio::runtime::Runtime> {
         .map_err(PyRuntimeError::new_err)
 }
 
+fn optional_time(value: Option<&str>) -> PyResult<Option<OffsetDateTime>> {
+    value
+        .map(|value| OffsetDateTime::parse(value, &Rfc3339))
+        .transpose()
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+fn radar_error(error: sharpmod_weather::radar_provider::Error) -> PyErr {
+    match error {
+        sharpmod_weather::radar_provider::Error::Invalid(message) => PyValueError::new_err(message),
+        sharpmod_weather::radar_provider::Error::ScanMissing => {
+            WeatherRadarScanMissing::new_err(error.to_string())
+        }
+        sharpmod_weather::radar_provider::Error::Fetch(message) => PyRuntimeError::new_err(message),
+    }
+}
+
 #[pyfunction(signature = (site, valid_time=None))]
 fn radar_velocity_tilts(
     py: Python<'_>,
@@ -41,10 +58,7 @@ fn radar_velocity_tilts(
         .iter()
         .find(|entry| entry.id.eq_ignore_ascii_case(&site))
         .ok_or_else(|| PyValueError::new_err("unknown radar site"))?;
-    let target = valid_time
-        .map(|value| OffsetDateTime::parse(value, &Rfc3339))
-        .transpose()
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let target = optional_time(valid_time)?;
     let runtime = runtime()?;
     py.detach(move || {
         let inventory = INVENTORY.get_or_init(VelocityInventory::new);
@@ -68,10 +82,7 @@ fn radar_level2_tilts(
         .find(|entry| entry.id.eq_ignore_ascii_case(&site) && entry.country.is_none())
         .ok_or_else(|| PyValueError::new_err("unknown radar site"))?;
     let product = product.to_owned();
-    let target = valid_time
-        .map(|value| OffsetDateTime::parse(value, &Rfc3339))
-        .transpose()
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let target = optional_time(valid_time)?;
     let runtime = runtime()?;
     py.detach(move || {
         let result = runtime
@@ -82,17 +93,7 @@ fn radar_level2_tilts(
                 OffsetDateTime::now_utc(),
                 cache_dir.as_deref().map(std::path::Path::new),
             ))
-            .map_err(|error| match error {
-                sharpmod_weather::radar_provider::Error::Invalid(message) => {
-                    PyValueError::new_err(message)
-                }
-                sharpmod_weather::radar_provider::Error::ScanMissing => {
-                    WeatherRadarScanMissing::new_err(error.to_string())
-                }
-                sharpmod_weather::radar_provider::Error::Fetch(message) => {
-                    PyRuntimeError::new_err(message)
-                }
-            })?;
+            .map_err(radar_error)?;
         serde_json::to_string(&result).map_err(|error| PyRuntimeError::new_err(error.to_string()))
     })
 }
@@ -123,17 +124,7 @@ fn radar_level2_frame(
                     cache_dir.as_deref().map(std::path::Path::new),
                 ),
             )
-            .map_err(|error| match error {
-                sharpmod_weather::radar_provider::Error::Invalid(message) => {
-                    PyValueError::new_err(message)
-                }
-                sharpmod_weather::radar_provider::Error::ScanMissing => {
-                    WeatherRadarScanMissing::new_err(error.to_string())
-                }
-                sharpmod_weather::radar_provider::Error::Fetch(message) => {
-                    PyRuntimeError::new_err(message)
-                }
-            })?;
+            .map_err(radar_error)?;
         frame
             .map(|frame| {
                 serde_json::to_string(frame.as_ref())
@@ -199,17 +190,7 @@ fn australian_radar_frame(py: Python<'_>, request: &str) -> PyResult<Option<Stri
                 request,
                 OffsetDateTime::now_utc(),
             ))
-            .map_err(|error| match error {
-                sharpmod_weather::radar_provider::Error::Invalid(message) => {
-                    PyValueError::new_err(message)
-                }
-                sharpmod_weather::radar_provider::Error::ScanMissing => {
-                    WeatherRadarScanMissing::new_err(error.to_string())
-                }
-                sharpmod_weather::radar_provider::Error::Fetch(message) => {
-                    PyRuntimeError::new_err(message)
-                }
-            })?;
+            .map_err(radar_error)?;
         frame
             .map(|frame| {
                 serde_json::to_string(frame.as_ref())
@@ -230,17 +211,7 @@ fn radar_site_frame(py: Python<'_>, request: &str) -> PyResult<Option<String>> {
                 request,
                 OffsetDateTime::now_utc(),
             ))
-            .map_err(|error| match error {
-                sharpmod_weather::radar_provider::Error::Invalid(message) => {
-                    PyValueError::new_err(message)
-                }
-                sharpmod_weather::radar_provider::Error::ScanMissing => {
-                    WeatherRadarScanMissing::new_err(error.to_string())
-                }
-                sharpmod_weather::radar_provider::Error::Fetch(message) => {
-                    PyRuntimeError::new_err(message)
-                }
-            })?;
+            .map_err(radar_error)?;
         frame
             .map(|frame| {
                 serde_json::to_string(frame.as_ref())
@@ -348,11 +319,7 @@ fn offline_conus_town_name(lat: f64, lon: f64, max_distance_km: f64) -> String {
 fn spc_outlook_candidates(valid_time: &str, now: Option<&str>, product: &str) -> PyResult<String> {
     let valid_time = OffsetDateTime::parse(valid_time, &Rfc3339)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let now = now
-        .map(|value| OffsetDateTime::parse(value, &Rfc3339))
-        .transpose()
-        .map_err(|error| PyValueError::new_err(error.to_string()))?
-        .unwrap_or_else(OffsetDateTime::now_utc);
+    let now = optional_time(now)?.unwrap_or_else(OffsetDateTime::now_utc);
     let items = sharpmod_weather::spc_outlook::candidates_for(valid_time, now, product);
     serde_json::to_string(&items).map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
@@ -399,11 +366,7 @@ fn spc_outlook_fetch(
 ) -> PyResult<Option<String>> {
     let valid_time = OffsetDateTime::parse(valid_time, &Rfc3339)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let now = now
-        .map(|value| OffsetDateTime::parse(value, &Rfc3339))
-        .transpose()
-        .map_err(|error| PyValueError::new_err(error.to_string()))?
-        .unwrap_or_else(OffsetDateTime::now_utc);
+    let now = optional_time(now)?.unwrap_or_else(OffsetDateTime::now_utc);
     let product = product.to_owned();
     let runtime = runtime()?;
     py.detach(move || {
@@ -648,10 +611,7 @@ fn radar_mosaic_frame(
     valid_time: Option<&str>,
 ) -> PyResult<String> {
     let product = product.map(str::to_owned);
-    let valid_time = valid_time
-        .map(|value| OffsetDateTime::parse(value, &Rfc3339))
-        .transpose()
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let valid_time = optional_time(valid_time)?;
     let runtime = runtime()?;
     py.detach(move || {
         let frame = runtime
@@ -672,6 +632,35 @@ fn radar_mosaic_frame(
                 }
             })?;
         frame.to_json().map_err(PyRuntimeError::new_err)
+    })
+}
+
+#[pyfunction]
+fn uwyo_fetch_stations(
+    py: Python<'_>,
+    day: time::Date,
+    hour: u8,
+    timeout: Option<f64>,
+) -> PyResult<String> {
+    let when = day
+        .with_hms(hour, 0, 0)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?
+        .assume_utc();
+    let budget = timeout
+        .map(|seconds| {
+            std::time::Duration::try_from_secs_f64(seconds)
+                .ok()
+                .filter(|duration| !duration.is_zero())
+                .ok_or_else(|| PyValueError::new_err("invalid UWyo station list timeout"))
+        })
+        .transpose()?;
+    let runtime = runtime()?;
+    py.detach(move || {
+        let records = runtime
+            .block_on(sharpmod_weather::uwyo::client().stations(when, budget))
+            .map_err(PyRuntimeError::new_err)?;
+        serde_json::to_string(records.as_ref())
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
     })
 }
 
@@ -795,6 +784,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(spc_outlook_clear_cache, module)?)?;
     module.add_function(wrap_pyfunction!(spc_outlook_discussion, module)?)?;
     module.add_function(wrap_pyfunction!(wpc_outlook_bridge, module)?)?;
+    module.add_function(wrap_pyfunction!(uwyo_fetch_stations, module)?)?;
     module.add_function(wrap_pyfunction!(uwyo_parse_stations, module)?)?;
     module.add_function(wrap_pyfunction!(uwyo_decode_text, module)?)?;
     module.add_function(wrap_pyfunction!(radar_wms_capabilities, module)?)?;

@@ -151,9 +151,6 @@ pub(crate) fn message_may_match_requests(
         return true;
     }
     let mut sections = &message[16..message.len() - 4];
-    if sections.is_empty() {
-        return true;
-    }
     let mut prev_section = 0_u8;
     let mut seen_section_3 = false;
     let mut could_match = false;
@@ -486,12 +483,26 @@ fn validate_grid(api: &EccodesApi, raw: *const c_void) -> Result<(), GribError> 
 mod tests {
     use super::*;
     use sharpmod_weather::bridge_cache::decompress_gzip_bounded;
+    use std::time::Duration;
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
     #[test]
-    #[ignore = "requires NOAA NSSL MPAS F001 samples and ecCodes"]
+    #[ignore = "set SHARPMOD_MPAS_ECCODES and either SHARPMOD_MPAS_SAMPLE_DIR or SHARPMOD_MPAS_LIVE_RUN"]
     fn nssl_mpas_f001_archive_fields() {
-        let directory = PathBuf::from(std::env::var_os("SHARPMOD_MPAS_SAMPLE_DIR").unwrap());
-        let library = PathBuf::from(std::env::var_os("SHARPMOD_MPAS_ECCODES").unwrap());
+        let library = PathBuf::from(
+            std::env::var_os("SHARPMOD_MPAS_ECCODES")
+                .expect("set SHARPMOD_MPAS_ECCODES to the ecCodes library"),
+        );
+        let directory = std::env::var_os("SHARPMOD_MPAS_SAMPLE_DIR").map(PathBuf::from);
+        let live_run = std::env::var("SHARPMOD_MPAS_LIVE_RUN").ok().map(|stamp| {
+            let run =
+                OffsetDateTime::parse(&stamp, &Rfc3339).expect("expected an RFC 3339 MPAS run");
+            assert!(
+                crate::nssl_mpas_archive::archive_url("nssl-mpas-rn", run).is_some(),
+                "HTPO and RN share only the 00 and 12 UTC runs"
+            );
+            run
+        });
         let names = [
             "mslp", "pres", "tmp2m", "dpt2m", "u10", "v10", "gust", "pwat", "snod", "crain",
             "cfrzr", "cicep", "csnow", "prate", "apcp", "refc", "refd1km", "sbcape", "sbcin",
@@ -503,9 +514,27 @@ mod tests {
             .into_iter()
             .map(|name| (name.to_owned(), record(name).unwrap()))
             .collect::<Vec<_>>();
-        for name in ["HTPO", "RN"] {
-            let gzip = File::open(directory.join(format!("{name}-F001.grib2.gz"))).unwrap();
-            let grib = decompress_gzip_bounded(gzip, 192 * 1024 * 1024).unwrap();
+        for (name, model) in [("HTPO", "nssl-mpas-htpo"), ("RN", "nssl-mpas-rn")] {
+            let grib = match (&directory, live_run) {
+                (Some(directory), None) => {
+                    let path = directory.join(format!("{name}-F001.grib2.gz"));
+                    let gzip = File::open(&path).unwrap_or_else(|error| {
+                        panic!("cannot read NOAA sample {}: {error}", path.display())
+                    });
+                    Arc::new(decompress_gzip_bounded(gzip, 192 * 1024 * 1024).unwrap())
+                }
+                (None, Some(run)) => crate::nssl_mpas_archive::hour_grib(
+                    model,
+                    run,
+                    1,
+                    Duration::from_secs(90),
+                    &|| Ok(false),
+                )
+                .unwrap_or_else(|error| panic!("{name} F001 at {run}: {error:?}")),
+                _ => {
+                    panic!("set exactly one of SHARPMOD_MPAS_SAMPLE_DIR and SHARPMOD_MPAS_LIVE_RUN")
+                }
+            };
             let fields = decode(&library, &grib, &records, 1, &|| Ok(false)).unwrap();
             let missing = names
                 .into_iter()
@@ -533,11 +562,25 @@ mod tests {
                 .zip(fields["hgt1000"].iter())
                 .any(|(&top, &bottom)| (4500.0..6500.0).contains(&(top - bottom))));
             assert!(fields["crain"].iter().any(|&value| value == 1.0));
+            eprintln!(
+                "{name} F001: {} fields, {valid} valid MSLP points, {min}–{max} Pa",
+                fields.len()
+            );
         }
     }
 
     #[test]
     fn parity_mpas_grib2_section4_prefilter() {
+        let wrap_msg = |body: &[u8]| -> Vec<u8> {
+            let total = (16 + body.len() + 4) as u64;
+            let mut msg = vec![0_u8; 16];
+            msg[..4].copy_from_slice(b"GRIB");
+            msg[7] = 2;
+            msg[8..16].copy_from_slice(&total.to_be_bytes());
+            msg.extend_from_slice(body);
+            msg.extend_from_slice(b"7777");
+            msg
+        };
         let build_msg = |pds_specs: &[(u16, u8, u8, u8, u8)]| -> Vec<u8> {
             let mut s1 = [0_u8; 21];
             s1[..4].copy_from_slice(&21_u32.to_be_bytes());
@@ -571,14 +614,7 @@ mod tests {
                 body.extend_from_slice(&s6);
                 body.extend_from_slice(&s7);
             }
-            let total = (16 + body.len() + 4) as u64;
-            let mut msg = vec![0_u8; 16];
-            msg[..4].copy_from_slice(b"GRIB");
-            msg[7] = 2;
-            msg[8..16].copy_from_slice(&total.to_be_bytes());
-            msg.extend_from_slice(&body);
-            msg.extend_from_slice(b"7777");
-            msg
+            wrap_msg(&body)
         };
 
         let reqs = vec![
@@ -651,16 +687,6 @@ mod tests {
         corrupt[19] = 250;
         assert!(message_may_match_requests(&corrupt, &reqs, &done_none));
 
-        let wrap_msg = |body: &[u8]| -> Vec<u8> {
-            let total = (16 + body.len() + 4) as u64;
-            let mut msg = vec![0_u8; 16];
-            msg[..4].copy_from_slice(b"GRIB");
-            msg[7] = 2;
-            msg[8..16].copy_from_slice(&total.to_be_bytes());
-            msg.extend_from_slice(body);
-            msg.extend_from_slice(b"7777");
-            msg
-        };
         let sec = |len: usize, num: u8| -> Vec<u8> {
             let mut s = vec![0_u8; len];
             s[..4].copy_from_slice(&(len as u32).to_be_bytes());

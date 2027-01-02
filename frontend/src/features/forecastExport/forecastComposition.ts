@@ -1,6 +1,7 @@
 import { version } from "../../../package.json";
 import type { FieldFrame, FieldProduct, Palette } from "../../types/map";
 import { convertUnit, displayUnit, type UnitPreferences } from "../../lib/displayUnits";
+import { PEARP_TYPE, pearpBands } from "../../map/field/pearpTypes";
 import { buildLut, formatScaleTick, LUT_SIZE, paletteRange, ptypePaletteGroups, ptypePaletteTicks } from "../../map/field/colourize";
 import { PRECIPITATION_ICON_PATHS } from "../../map/field/precipitationIcons";
 import { compactUtc, forecastLabel } from "../sounding/soundingTime";
@@ -68,7 +69,23 @@ export function composeForecast(canvas: HTMLCanvasElement, captured: CapturedFor
   const top = 100 * scale, bottom = 60 * scale;
   const columnWidth = 12 * scale, gap = 4 * scale;
   const rampRight = width - padding - 2 * scale;
-  if (ptypeGroups !== null) {
+  if (palette.units === PEARP_TYPE) {
+    const bands = pearpBands(palette);
+    const row = (height - top - bottom) / bands.length;
+    context.textAlign = "right";
+    context.textBaseline = "middle";
+    context.font = `${String(Math.min(row * 0.74, font * 0.8))}px ${family}`;
+    context.strokeStyle = background;
+    context.lineWidth = 3 * scale;
+    bands.forEach(({ name, color }, index) => {
+      const y = top + index * row;
+      context.fillStyle = color;
+      context.fillRect(rampRight - columnWidth, y, columnWidth, row);
+      context.fillStyle = foreground;
+      context.strokeText(name, rampRight - columnWidth - gap * 2, y + row / 2, width / 4);
+      context.fillText(name, rampRight - columnWidth - gap * 2, y + row / 2, width / 4);
+    });
+  } else if (ptypeGroups !== null) {
     const paths = precipitationIconPaths ??= PRECIPITATION_ICON_PATHS.map((path) => new Path2D(path));
     const iconSize = 20 * scale;
     const iconScale = iconSize / 24;

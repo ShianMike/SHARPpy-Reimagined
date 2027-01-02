@@ -25,10 +25,9 @@ impl Supervisor {
         if inner.epoch != epoch {
             return false;
         }
-        let Some(child) = inner.child.as_mut().filter(|c| c.generation == generation) else {
+        let Some(child) = inner.child.as_ref().filter(|c| c.generation == generation) else {
             return false;
         };
-        child.up_since = Some(Instant::now());
         log::info!(
             "bridge up: {} (interpreter pid {})",
             child.program,

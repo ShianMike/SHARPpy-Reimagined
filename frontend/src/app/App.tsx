@@ -15,14 +15,12 @@ export function App(): ReactNode {
 export function DesktopOnlyNotice(): ReactNode {
   return (
     <div className={styles.fullWindow}>
-      <EmptyPanel
-        title="This build runs inside the desktop app"
-        message={
-          <p>
-            For the browser, run <code>npm run dev:browser</code>.
-          </p>
-        }
-      />
+      <div data-feedback="warning">
+        <EmptyPanel
+          title="This build runs inside the desktop app"
+          message={<p>For the browser, run <code>npm run dev:browser</code>.</p>}
+        />
+      </div>
     </div>
   );
 }

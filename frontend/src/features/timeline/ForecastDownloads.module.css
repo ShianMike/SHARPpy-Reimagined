@@ -1,12 +1,46 @@
-.downloads { flex: none; padding: var(--space-3) var(--space-4); border-top: var(--hairline) solid var(--border-subtle); }
+.downloads {
+  position: relative;
+  flex: none;
+  padding: var(--space-3) var(--space-4);
+  border-top: var(--hairline) solid var(--border-subtle);
+}
 .row, .counts, .actions { display: flex; align-items: center; gap: var(--space-2); }
 .row { justify-content: space-between; flex-wrap: wrap; }
-.counts { flex-wrap: wrap; margin: 0; color: var(--text-secondary); font-size: var(--font-size-caption); }
+.row[data-feedback] {
+  padding: var(--space-1) var(--space-2);
+  margin: calc(-1 * (var(--space-1) + var(--hairline))) calc(-1 * (var(--space-2) + var(--hairline)));
+}
+.counts {
+  gap: var(--space-4);
+  margin: 0;
+  padding-left: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
+  white-space: nowrap;
+}
 .counts strong { color: var(--text-primary); font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; }
 .actions { margin-left: auto; }
-.primary { min-height: var(--control-h-sm); border-radius: var(--radius-sm); font-size: var(--font-size-small); }
-.error { margin-top: var(--space-2); }
-.progress { display: block; width: 100%; height: var(--space-1); margin-top: var(--space-2); border: 0; border-radius: var(--radius-pill); overflow: hidden; appearance: none; background: var(--track-fill); color: var(--accent-bright); }
-.progress::-webkit-progress-bar { background: var(--track-fill); }
+.actions button { border-radius: var(--space-2); }
+.actions .primary { min-height: var(--control-h-md); font-size: var(--font-size-small); }
+.error { margin-top: var(--space-2); max-height: 28dvh; overflow-y: auto; overscroll-behavior: contain; }
+.progress {
+  position: absolute;
+  inset: 0 0 auto;
+  display: block;
+  width: 100%;
+  height: var(--space-0-5);
+  border: 0;
+  appearance: none;
+  background: transparent;
+  color: var(--accent-bright);
+}
+.progress::-webkit-progress-bar { background: transparent; }
 .progress::-webkit-progress-value { background: var(--accent-bright); }
 .progress::-moz-progress-bar { background: var(--accent-bright); }
+@media (max-width: 380px) {
+  .downloads { padding: var(--space-2) var(--space-3); }
+  .counts { gap: var(--space-2); padding-left: var(--space-1); font-size: var(--font-size-caption); }
+  .actions { gap: var(--space-1); }
+  .actions .primary { padding-inline: var(--space-2); }
+  .primary svg { display: none; }
+}

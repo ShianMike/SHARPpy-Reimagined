@@ -47,7 +47,7 @@ const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\
 const CHILD_FLAG: &str = "SHARPPY_ISOLATED_GIF_CLIPBOARD_TEST";
 
 #[test]
-#[ignore = "requires creating an isolated Windows window station"]
+#[ignore = "requires administrator rights to create a named private Windows window station"]
 fn isolated_windows_clipboard_round_trip() {
     if std::env::var_os(CHILD_FLAG).is_some() {
         run_child();
@@ -71,6 +71,7 @@ fn isolated_windows_clipboard_round_trip() {
 }
 
 fn run_child() {
+    const CWF_CREATE_ONLY: u32 = 1;
     let name: Vec<u16> = format!("SHARPpy-Clipboard-Test-{}\0", std::process::id())
         .encode_utf16()
         .collect();
@@ -82,8 +83,8 @@ fn run_child() {
     // NUL-terminated and each handle is checked before it is used.
     unsafe {
         let original = GetProcessWindowStation();
-        // Request only enumeration, desktop creation, clipboard and atom access.
-        let station = CreateWindowStationW(name.as_ptr(), 0, 0x2f, ptr::null());
+        // A second handle can refer to the same clipboard. Refuse to reuse a station.
+        let station = CreateWindowStationW(name.as_ptr(), CWF_CREATE_ONLY, 0x2f, ptr::null());
         assert!(
             !station.is_null(),
             "CreateWindowStationW: {}",

@@ -89,10 +89,6 @@ _SFC_1500M_AGL = 1500.0
 _ORACLE_CACHE_MISS = object()
 
 
-# ---------------------------------------------------------------------------
-# EHI normalization constant (Hart & Korotky / SPC Energy Helicity Index)
-# ---------------------------------------------------------------------------
-_EHI_NORM = 160000.0    # (CAPE * SRH) / 160000, unitless
 
 
 # ---------------------------------------------------------------------------
@@ -429,9 +425,6 @@ def _vgp_impl(prof):
 #   Physical range [-20, 20], tolerance max(1%, 0.1).
 
 
-# --- HPI (Fawbush-Miller hail-sizing) constants ----------------------------
-_HPI_CAPE_NORM = 500.0        # J/kg per HPI unit (hail-growth-zone CAPE scaling)
-_HPI_WBZ_CEILING = 3350.0     # m AGL: WBZ melting ceiling (Miller 1972, AWS TR-200)
 
 # --- Peskov thunderstorm-likelihood composite constants --------------------
 _PESKOV_CAPE_NORM = 1000.0    # J/kg per index unit (instability-energy scaling)
@@ -625,17 +618,14 @@ def _wet_bulb_zero_height_impl(prof):
     if sp is None:
         return MISSING
 
-    try:
-        from sharppy.sharptab import params as sp_params
-        from sharppy.sharptab import interp as sp_interp
-        wbz_pres = sp_params.temp_lvl(sp, 0, wetbulb=True)
-        if is_missing(wbz_pres):
-            return MISSING
-        wbz_agl = _finite_or_none(
-            sp_interp.to_agl(sp, sp_interp.hght(sp, wbz_pres))
-        )
-    except Exception:
+    from sharppy.sharptab import params as sp_params
+    from sharppy.sharptab import interp as sp_interp
+    wbz_pres = sp_params.temp_lvl(sp, 0, wetbulb=True)
+    if is_missing(wbz_pres):
         return MISSING
+    wbz_agl = _finite_or_none(
+        sp_interp.to_agl(sp, sp_interp.hght(sp, wbz_pres))
+    )
 
     return MISSING if wbz_agl is None else float(wbz_agl)
 

@@ -48,8 +48,10 @@ struct Properties {
 }
 
 #[derive(Deserialize)]
-struct CoverageCollection {
-    coverages: Vec<Coverage>,
+#[serde(untagged)]
+enum CoverageResponse {
+    Collection { coverages: Vec<Coverage> },
+    Single(Coverage),
 }
 #[derive(Deserialize)]
 struct Coverage {
@@ -84,22 +86,12 @@ struct TimeAxis {
     values: Vec<String>,
 }
 
+#[derive(Clone)]
 struct Scan {
     url: String,
     interval_s: f64,
     attribution: &'static str,
     nominal_time: OffsetDateTime,
-}
-
-impl Clone for Scan {
-    fn clone(&self) -> Self {
-        Self {
-            url: self.url.clone(),
-            interval_s: self.interval_s,
-            attribution: self.attribution,
-            nominal_time: self.nominal_time,
-        }
-    }
 }
 
 struct Catalogue {
@@ -170,9 +162,7 @@ impl RadarClient {
             return sites;
         }
         let url = format!("{API}?f=GeoJSON");
-        if let Ok(Ok(bytes)) =
-            tokio::time::timeout(Duration::from_secs(5), self.download(&url, 2 * 1024 * 1024)).await
-        {
+        if let Ok(bytes) = self.download(&url, 2 * 1024 * 1024).await {
             if let Ok(sites) = parse_sites(&bytes) {
                 *self
                     .catalogue
@@ -342,6 +332,7 @@ impl RadarClient {
             .map_err(|e| Error::Invalid(e.to_string()))?;
         url.query_pairs_mut()
             .append_pair("datetime", &format!("{start}/{stamp}"))
+            .append_pair("parameter-name", "DBZH:scan")
             .append_pair("f", "CoverageJSON")
             .append_pair("format", "ODIM");
         let bytes = self.download(url.as_str(), 4 * 1024 * 1024).await?;
@@ -382,7 +373,10 @@ impl RadarClient {
             .send()
             .await
             .map_err(|error| Error::Fetch(error.to_string()))?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::NO_CONTENT
+        ) {
             return Err(Error::ScanMissing);
         }
         let response = response
@@ -514,15 +508,17 @@ fn parse_nominal_compact_utc(stamp: &str) -> Option<OffsetDateTime> {
 }
 
 fn parse_scans(bytes: &[u8], site: &RadarSite) -> Result<Vec<Scan>, Error> {
-    let collection: CoverageCollection =
-        serde_json::from_slice(bytes).map_err(|e| Error::Fetch(e.to_string()))?;
-    if collection.coverages.len() > 1000 {
+    let coverages = match serde_json::from_slice(bytes).map_err(|e| Error::Fetch(e.to_string()))? {
+        CoverageResponse::Collection { coverages } => coverages,
+        CoverageResponse::Single(coverage) => vec![coverage],
+    };
+    if coverages.len() > 1000 {
         return Err(Error::Fetch("OPERA response is too large".into()));
     }
     let nod = site.id.rsplit('-').next().expect("validated OPERA id");
     let mut scans = Vec::new();
     let mut unsupported_license = false;
-    for coverage in collection.coverages {
+    for coverage in coverages {
         if !coverage.parameters.contains_key("DBZH:scan") {
             continue;
         }
@@ -567,7 +563,7 @@ fn parse_scans(bytes: &[u8], site: &RadarSite) -> Result<Vec<Scan>, Error> {
                 continue;
             };
             let bucket = match url.host_str() {
-                Some("s3.waw3-1.cloudferro.com") => "openradar-24h",
+                Some("s3.r1.cloud.eumetsat.int" | "s3.waw3-1.cloudferro.com") => "openradar-24h",
                 Some("object-store.os-api.cci1.ecmwf.int") => "openradar-24h-backup",
                 _ => continue,
             };

@@ -10,7 +10,6 @@ pub(super) struct Key {
     area: u64,
     coverage: u64,
     generation: Option<u64>,
-    method: &'static str,
 }
 
 impl Key {
@@ -27,7 +26,6 @@ impl Key {
             area: limits.max_area_km2.to_bits(),
             coverage: limits.minimum_coverage.to_bits(),
             generation,
-            method: crate::box_soundings::METHOD_VERSION,
         }
     }
 }

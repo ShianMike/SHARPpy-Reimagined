@@ -17,6 +17,7 @@ import type {
 import { parseBoxSounding } from "./boxSounding";
 import {
   ContractError,
+  parseByteArray,
   at,
   expectArray,
   expectBoolean,
@@ -99,8 +100,8 @@ function parseModel(value: unknown, path: string): ForecastModel {
   if (hours.length === 0 || runs.length === 0) {
     throw new ContractError(path, "expected at least one forecast hour and one run");
   }
-  if (members.length > 32 || new Set(members).size !== members.length) {
-    throw new ContractError(at(path, "members"), "expected at most 32 unique member labels");
+  if (members.length > 50 || new Set(members).size !== members.length) {
+    throw new ContractError(at(path, "members"), "expected at most 50 unique member labels");
   }
   return {
     key: expectString(obj.key, at(path, "key"), { minLength: 1, maxLength: 40 }),
@@ -247,8 +248,8 @@ export function parsePng(value: unknown, path = ""): Blob {
     bytes = new Uint8Array(value);
   } else if (value instanceof Uint8Array) {
     bytes = value;
-  } else if (Array.isArray(value) && value.every((b) => typeof b === "number")) {
-    bytes = Uint8Array.from(value);
+  } else if (Array.isArray(value)) {
+    bytes = parseByteArray(value, path);
   } else {
     throw new ContractError(path, "expected PNG bytes");
   }

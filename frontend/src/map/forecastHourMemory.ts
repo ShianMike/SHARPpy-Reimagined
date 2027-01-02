@@ -1,3 +1,4 @@
+import { ensembleMemberKey } from "./mapParameters";
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { failureOf } from "../lib/backend/errors";
 import { mapKeys } from "../lib/backend/queryOptions";
@@ -35,7 +36,7 @@ export function forecastHourMemory(client: QueryClient, model: string, run: stri
     if (hour < minimum) continue;
     const keys = products.flatMap(({ product, key }): QueryKey[] => [
       mapKeys.field(key, run, hour, model),
-      ...(fieldAuxiliaries(product) ? [mapKeys.contours(product.key, run, hour, model)] : []),
+      ...(fieldAuxiliaries(product) ? [mapKeys.contours(ensembleMemberKey(product.key, key), run, hour, model)] : []),
     ]);
     const row = { hour, keys };
     for (const key of keys) rowByQuery.set(hashKey(key), row);

@@ -44,7 +44,9 @@ export function mapOptions(container: HTMLElement, tokens: CanvasTokens, profile
     touchPitch: false,
     maxPitch: 0,
     keyboard: true,
-    fadeDuration: 0,
+    // Zero forces MapLibre to run full symbol placement on every frame.
+    // The fast token allows incremental placement and is zero for reduced motion.
+    fadeDuration: tokens.labelFadeMs,
     attributionControl: { compact: true, customAttribution: "Natural Earth" },
     pixelRatio: profilePixelRatio(profile),
     canvasContextAttributes: {

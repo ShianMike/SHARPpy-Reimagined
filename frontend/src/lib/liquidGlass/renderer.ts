@@ -1,4 +1,4 @@
-// WebGL2 renderer for QuartzCore Liquid Glass panels and Gaussian backdrop mips.
+// WebGL2 renderer for clear Liquid Glass panels.
 
 import { configureLinearTexture, createGlResources, disposeGlResources, type GlResources } from "./glResources";
 import { PanelFingerprint, type BackdropOptionsKey, type FrameOptionsKey } from "./panelFingerprint";
@@ -32,10 +32,9 @@ export function computeOverlayDirtyBounds(
   dpr: number,
 ): PixelRect | null {
   let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+  // Match the one CSS pixel of antialiasing around PANEL_QUAD_VS.
+  const pad = dpr;
   for (const p of panels) {
-    const shOff = p.elevation === 0 ? 10 : p.elevation === 2 ? 18 : 14;
-    const shRad = p.elevation === 0 ? 24 : p.elevation === 2 ? 36 : 30;
-    const pad = (shRad * 2.5 + shOff + 4) * dpr;
     minX = Math.min(minX, p.cx - p.halfW - pad); maxX = Math.max(maxX, p.cx + p.halfW + pad);
     minY = Math.min(minY, height - (p.cy + p.halfH + pad)); maxY = Math.max(maxY, height - (p.cy - p.halfH - pad));
   }
@@ -134,7 +133,7 @@ export class LiquidGlassRenderer {
       gl.deleteTexture(entry.overlayTex); entry.overlayTex = null; entry.overlayW = 0; entry.overlayH = 0;
     }
     const isBase = kind === "base"; const existing = isBase ? entry.baseTex : entry.overlayTex; const tex = existing ?? gl.createTexture();
-    if (existing === null) configureLinearTexture(gl, tex, false);
+    if (existing === null) configureLinearTexture(gl, tex);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     if (existing !== null && (isBase ? entry.baseW : entry.overlayW) === sourceCanvas.width && (isBase ? entry.baseH : entry.overlayH) === sourceCanvas.height) {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
@@ -265,17 +264,11 @@ export class LiquidGlassRenderer {
       if (capture.overlayTex !== null) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.bindTexture(gl.TEXTURE_2D, capture.overlayTex); gl.drawArrays(gl.TRIANGLES, 0, 3); }
     }
     gl.disable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    const maxLevels = Math.min(3, Math.floor(Math.log2(Math.max(this.backdropW, this.backdropH))) + 1);
-    gl.bindTexture(gl.TEXTURE_2D, this.res.backdropTex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, maxLevels - 1);
-    gl.generateMipmap(gl.TEXTURE_2D);
   }
 
   private drawPanelLayer(panels: readonly LiquidPanelSnapshot[], options: RenderOptions): void {
     const gl = this.gl;
     const count = Math.min(panels.length, MAX_LIQUID_PANELS);
-    if (count === 0) return;
     for (let i = 0; i < count; i += 1) {
       const p = panels[i];
       if (p === undefined) continue;
@@ -287,7 +280,6 @@ export class LiquidGlassRenderer {
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.res.backdropTex);
     gl.uniform1i(u.uBackdrop ?? null, 0); gl.uniform2f(u.uResolution ?? null, this.width, this.height);
     gl.uniform1f(u.uDpr ?? null, options.dpr);
-    gl.uniform1f(u.uBackdropScale ?? null, this.backdropW / Math.max(1, this.width));
     gl.uniform1f(u.uDarkMode ?? null, options.darkMode ? 1 : 0);
     gl.uniform1f(u.uQuality ?? null, options.quality); gl.uniform2f(u.uKeyFillDir ?? null, Math.cos(options.keyFillAngle), Math.sin(options.keyFillAngle));
     gl.uniform2f(u.uAberrationDir ?? null, 0.9659, 0.2588); gl.uniform1i(u.uPanelCount ?? null, count);

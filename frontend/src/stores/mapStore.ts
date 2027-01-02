@@ -8,7 +8,7 @@
 
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
-import { RADAR_TILTABLE_PRODUCTS, type RadarTilt, type WpcOutlookDayMode, type WpcWinterProduct } from "../types/map";
+import { RADAR_TILTABLE_PRODUCTS, type RadarTilt, type SatelliteChannel, type WpcOutlookDayMode, type WpcWinterProduct } from "../types/map";
 import type { CameraSnapshot } from "../map/runtime/camera";
 import { useLiveTrackingStore } from "./liveTrackingStore";
 import { comparisonLayerStates, modelViewerLayers, panelLayers, patchLayer } from "./mapLayerState";
@@ -48,7 +48,7 @@ export interface WeatherOptions {
   radarProduct: string | null;
   radarScope: "mosaic" | "site";
   radarSite: string | null;
-  satelliteChannel: "infrared" | "visible";
+  satelliteChannel: SatelliteChannel;
 }
 export interface ReportSettings {
   reportWindowS: number;
@@ -80,7 +80,7 @@ export interface MapState {
   /** The pinned radar antenna; null follows the map centre. */
   radarSite: string | null;
   /** The imagery channel the GOES layer renders from. */
-  satelliteChannel: "infrared" | "visible";
+  satelliteChannel: SatelliteChannel;
   /** Auto time-match or pinned Day 1-3 for the WPC ERO map overlay. */
   wpcOutlookDay: WpcOutlookDayMode;
   /** Auto time-match or pinned Day 1-3 for the WPC winter weather map overlay. */
@@ -114,7 +114,7 @@ export interface MapState {
   setRadarTilt: (tilt: RadarTilt) => void;
   setRadarScope: (scope: "mosaic" | "site") => void;
   setRadarSite: (site: string | null) => void;
-  setSatelliteChannel: (channel: "infrared" | "visible") => void;
+  setSatelliteChannel: (channel: SatelliteChannel) => void;
   setWpcOutlookDay: (day: WpcOutlookDayMode) => void;
   setWpcWinterDay: (day: WpcOutlookDayMode) => void;
   setWpcWinterProduct: (product: WpcWinterProduct) => void;

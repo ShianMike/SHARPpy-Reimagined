@@ -1,3 +1,4 @@
+import { ensembleMemberKey } from "./mapParameters";
 // Forecast animation (REQUEST §13, Phase 7): the frontend owns it. While the
 // map is mounted this hook prefetches the next hours of every product the
 // visible panels draw in parallel within the profile's frame window. Playback
@@ -23,7 +24,7 @@ import { fieldAuxiliaries, productOf, useDrawnFields, variantKeyOf } from "./pan
 import { mapCatalogQueryOptions } from "./catalogQuery";
 import { contourQueryOptions } from "./contourQueries";
 import { queryFrame } from "./queryFrame";
-import { prepareFieldImage } from "./fieldImages";
+import { canSmoothField, prepareFieldImage } from "./fieldImages";
 import { forecastOverlayLoads } from "./forecastOverlayLoads";
 
 /** Minimum time to display each loaded frame, divided by playback speed. */
@@ -59,10 +60,10 @@ export function usePlayback(): void {
   const active = useAppStore((state) => state.activeWorkspace === "map");
   const context = useForecastContext();
   const comparison = useRunComparisonMode();
-  const comparisonLoading = useComparisonFrameLoading(context);
-  const products = useDrawnFields();
   const playing = useForecastStore((state) => state.playing);
   const exporting = useForecastStore((state) => state.exporting);
+  const comparisonLoading = useComparisonFrameLoading(active && playing && !exporting ? context : null);
+  const products = useDrawnFields();
   const speed = useUiStore((state) => state.speed);
   const loop = useUiStore((state) => state.loop);
   const frameWindow = useGraphicsStore((state) => profileSettings(state.effective.profile).frameWindow);
@@ -79,8 +80,10 @@ export function usePlayback(): void {
     !active || comparison !== null || run === null || hour === null ? [] : products.map(({ key }) => ({ model, product: key, runTime: run, forecastHour: hour })),
   );
   const settled = current.every((query) => query.isSuccess || query.isError);
-  // While playing, the extra frames of the window are fetched too.
-  const ahead = Math.max(1, frameWindow.next + (playing ? frameWindow.prefetched : 0));
+  // A PEARP mean or spread reads 35 members per lead. Reserve those transfers
+  // for the requested hour and the immediate playback handoff.
+  const pearpAggregate = model === "pearp" && products.some(({ key, product }) => key === product.key);
+  const ahead = pearpAggregate ? Number(playing) : Math.max(1, frameWindow.next + (playing ? frameWindow.prefetched : 0));
   const preloads = useRef(new Map<number, FrameLoad>());
 
   // Keep the active playback window across hour changes, within one model, run and layout.
@@ -149,7 +152,7 @@ export function usePlayback(): void {
           if (!layer.visible || product === null) continue;
           const requestKey = variantKeyOf(product, chosen);
           const entry = fields.get(requestKey) ?? { product, modes: new Set<boolean>() };
-          entry.modes.add(layer.smoothing === true && product.palette.units !== "flag");
+          entry.modes.add(layer.smoothing === true && canSmoothField(product.palette));
           fields.set(requestKey, entry);
         }
         const tasks: Promise<unknown>[] = [];
@@ -160,7 +163,7 @@ export function usePlayback(): void {
               prepareFieldImage(data, product.palette, smooth, signal))),
           }));
           if (fieldAuxiliaries(product)) {
-            tasks.push(queryFrame(queryClient, contourQueryOptions(client, queryClient, { ...frame, product: product.key }), signal, { keepUntil }));
+            tasks.push(queryFrame(queryClient, contourQueryOptions(client, queryClient, { ...frame, product: ensembleMemberKey(product.key, requestKey) }), signal, { keepUntil }));
           }
         }
         // A failed layer must not cut short the wait for the remaining layers.
@@ -177,7 +180,7 @@ export function usePlayback(): void {
         const pressure = inventory?.fieldModel === model && inventory.products.some((product) => product.key === "mslp");
         const frame = { model, runTime: run, forecastHour: next };
         await Promise.allSettled(panels.flatMap((panel) =>
-          forecastOverlayLoads(client, queryClient, map, panel, frame, pressure, controller.signal, controller.signal)));
+          forecastOverlayLoads(client, queryClient, map, panel, { ...frame, product: panelProduct(map, panel) ?? undefined }, pressure, controller.signal, controller.signal)));
       });
       const delay = new Promise<void>((resolve) => { timer = setTimeout(resolve, FRAME_INTERVAL_MS / speed); });
       void Promise.all([delay, handoff?.ready, overlays]).then(() => {

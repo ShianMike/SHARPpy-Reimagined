@@ -458,8 +458,9 @@ fn refs_grib_url(run: &Bound<'_, PyDateTime>, hour: u32) -> String {
         run.get_day(),
         run.get_hour(),
     );
+    let origin = *crate::nomads::ORIGIN;
     format!(
-        "https://nomads.ncep.noaa.gov/pub/data/nccf/com/refs/prod/refs.{year:04}{month:02}{day:02}/{cycle:02}/ensprod/refs.t{cycle:02}z.mean.f{hour:02}.conus.grib2"
+        "{origin}/pub/data/nccf/com/refs/prod/refs.{year:04}{month:02}{day:02}/{cycle:02}/ensprod/refs.t{cycle:02}z.mean.f{hour:02}.conus.grib2"
     )
 }
 
@@ -691,7 +692,7 @@ mod tests {
             let run = PyDateTime::new(py, 2026, 11, 22, 6, 0, 0, 0, None).unwrap();
             assert_eq!(
                 refs_grib_url(&run, 1),
-                "https://nomads.ncep.noaa.gov/pub/data/nccf/com/refs/prod/refs.20261122/06/ensprod/refs.t06z.mean.f01.conus.grib2"
+                format!("{}/pub/data/nccf/com/refs/prod/refs.20261122/06/ensprod/refs.t06z.mean.f01.conus.grib2", *crate::nomads::ORIGIN)
             );
             assert!(refs_grib_url(&run, 60).ends_with("refs.t06z.mean.f60.conus.grib2"));
         });

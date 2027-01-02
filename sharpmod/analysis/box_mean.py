@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Mapping, Sequence
+from typing import Mapping
 
 import numpy as np
 
@@ -351,8 +351,6 @@ def box_mean_profile(
         paths = [value for _key, value in sorted(outputs.items())]
     elif isinstance(outputs, (str, bytes)):
         raise BoxMeanError("outputs must be a collection of .npz paths")
-    elif isinstance(outputs, Sequence):
-        paths = list(outputs)
     else:
         paths = list(outputs)
     requested = len(paths)

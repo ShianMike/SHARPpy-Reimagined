@@ -2,6 +2,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getRegisteredSurfaces } from "../lib/liquidGlass/surfaceRegistry";
 import { GlassSurface } from "./GlassSurface";
 import { Popover } from "./Popover";
 
@@ -22,7 +23,18 @@ describe("GlassSurface", () => {
     expect(surface.dataset.surface).toBe("glass");
   });
 
-  it("renders nested content flat without stacking blur", () => {
+  it.each(["floating", "popover"] as const)("keeps %s surfaces on the same renderer as chrome", (elevation) => {
+    const view = render(<GlassSurface elevation="chrome" data-testid="sheet" />);
+    const sheet = screen.getByTestId("sheet");
+    expect(getRegisteredSurfaces().get(sheet)).toBe("chrome");
+    view.rerender(<GlassSurface elevation={elevation} data-testid="sheet" />);
+    expect(getRegisteredSurfaces().get(sheet)).toBe(elevation);
+    expect(sheet.dataset.material).toBe("glass");
+    view.unmount();
+    expect(getRegisteredSurfaces().has(sheet)).toBe(false);
+  });
+
+  it("renders nested content flat without stacking glass", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     render(
       <GlassSurface data-testid="outer">
@@ -37,6 +49,7 @@ describe("GlassSurface", () => {
     expect(inner.dataset.surface).toBe("flat");
     expect(screen.getByTestId("outer").classList.contains("glass")).toBe(true);
     expect(inner.dataset.material).toBeUndefined();
+    expect(getRegisteredSurfaces().has(inner)).toBe(false);
     expect(error).not.toHaveBeenCalled();
   });
 
@@ -59,6 +72,7 @@ describe("GlassSurface", () => {
     const popover = screen.getByRole("dialog", { name: "Details" });
     expect(popover.dataset.material).toBe("glass");
     expect(popover.classList.contains("glass--popover")).toBe(true);
+    expect(getRegisteredSurfaces().get(popover)).toBe("popover");
     expect(popover.parentElement).toBe(document.body);
     expect(screen.getByTestId("panel").contains(popover)).toBe(false);
     expect(error).not.toHaveBeenCalled();

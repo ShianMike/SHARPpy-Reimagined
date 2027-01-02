@@ -15,10 +15,10 @@ import styles from "./OutlookBriefing.module.css";
 
 export type OutlookBriefingKind = "convective" | "ero" | "winter";
 
-const KINDS: readonly { key: OutlookBriefingKind; label: string; icon: Icon }[] = [
+const KINDS: readonly { key: OutlookBriefingKind; label: string; short?: string; icon: Icon }[] = [
   { key: "convective", label: "Convective", icon: CloudLightningIcon },
-  { key: "ero", label: "Excessive Rainfall", icon: CloudRainIcon },
-  { key: "winter", label: "Winter Weather", icon: SnowflakeIcon },
+  { key: "ero", label: "Excessive Rainfall", short: "Rainfall", icon: CloudRainIcon },
+  { key: "winter", label: "Winter Weather", short: "Winter", icon: SnowflakeIcon },
 ];
 
 const SPC_PRODUCTS: Record<OutlookProductKey, string> = {
@@ -26,7 +26,7 @@ const SPC_PRODUCTS: Record<OutlookProductKey, string> = {
   torn: "Tornado",
   wind: "Wind",
   hail: "Hail",
-  prob: "Severe probability",
+  prob: "Severe Probability",
 };
 const utc = new Intl.DateTimeFormat("en-GB", { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
 const EMPTY_AREAS = [] as const;
@@ -51,6 +51,7 @@ export function OutlookBriefing({ initialKind = "convective" }: { initialKind?: 
     : { agency: "wpc", day, product: kind === "winter" ? winterProduct : "ero" });
 
   const dayLabel = `Day ${String(day)}`;
+  const nowIso = new Date(now).toISOString();
   const outlook = query.data?.outlook;
   const validFrom = outlook?.validFrom ?? null;
   const validTo = outlook?.validTo ?? null;
@@ -64,11 +65,11 @@ export function OutlookBriefing({ initialKind = "convective" }: { initialKind?: 
   const highest = ranked[0];
   const states = outlook?.affectedStates;
   const affectedAreas = highest === undefined ? "None" : states === undefined ? "Unavailable" : states.join(", ") || "None";
-  const headline = available ? highest?.description || highest?.label || "No areas outlined" : query.isPending ? `Loading ${dayLabel} outlook…` : "Outlook unavailable";
+  const headline = available ? highest?.description || highest?.label || "No Areas Outlined" : query.isPending ? `Loading ${dayLabel} Outlook…` : "Outlook Unavailable";
   const legend = ranked.filter((area, index) => ranked.findIndex((item) => item.label === area.label) === index).reverse();
 
   const agency = kind === "convective" ? "Storm Prediction Center" : "Weather Prediction Center";
-  const title = kind === "convective" ? "Convective outlook" : kind === "ero" ? "Excessive rainfall outlook" : "Winter weather outlook";
+  const title = kind === "convective" ? "Convective Outlook" : kind === "ero" ? "Excessive Rainfall Outlook" : "Winter Weather Outlook";
   const sourceUrl = kind === "convective"
     ? `https://www.spc.noaa.gov/products/outlook/day${String(day)}otlk.html`
     : outlook?.sourceUrl || (kind === "winter"
@@ -92,15 +93,17 @@ export function OutlookBriefing({ initialKind = "convective" }: { initialKind?: 
     <section className={styles.briefing} aria-labelledby="outlook-briefing-title">
       <div className={styles.topBar}>
         <div className={styles.kinds} role="group" aria-label="Outlook category">
-          {KINDS.map(({ key, label, icon: Icon }) => (
-            <button key={key} type="button" aria-pressed={kind === key} onClick={() => { setKind(key); }}>
+          {KINDS.map(({ key, label, short, icon: Icon }) => (
+            <button key={key} type="button" aria-label={label} aria-pressed={kind === key} onClick={() => { setKind(key); }}>
               <Icon className="icon" aria-hidden="true" />
-              {label}
+              {short === undefined ? label : <><span className={styles.full}>{label}</span><span className={styles.short}>{short}</span></>}
             </button>
           ))}
         </div>
         <div className={styles.currentTime}>
-          <time dateTime={new Date(now).toISOString()} title="Current time">{utc.format(now)} UTC</time>
+          <time dateTime={nowIso} title="Current time">
+            <span className={styles.full}>{utc.format(now)}</span><span className={styles.short}>{nowIso.slice(11, 16)}</span> UTC
+          </time>
           <IconAction
             icon={ArrowsClockwiseIcon}
             size="sm"
@@ -147,7 +150,8 @@ export function OutlookBriefing({ initialKind = "convective" }: { initialKind?: 
 
       <div className={styles.summary} aria-live="polite" aria-busy={query.isPending}>
         <div key={`${kind}:${String(day)}:${kind === "convective" ? spcProduct : kind === "winter" ? winterProduct : "ero"}:${String(available)}`}
-          className={styles.risk} data-motion="fade" data-available={available}>
+          className={styles.risk} data-motion="fade" data-available={available}
+          data-feedback={available ? undefined : query.isPending ? "loading" : query.isError ? "danger" : "info"}>
           <header className={styles.heading}>
             <h2 id="outlook-briefing-title">{title}</h2>
             {available ? <span className={styles.status} data-current={current}>{current ? "Current" : "Upcoming"}</span> : null}
@@ -165,7 +169,7 @@ export function OutlookBriefing({ initialKind = "convective" }: { initialKind?: 
           <h3 aria-description={highest === undefined ? undefined : "Highest outlined area"}>{headline}</h3>
           {available ? (
             <dl className={styles.affected}>
-              <dt>{legend.length > 1 ? "States in the highest category" : "Affected areas"}</dt>
+              <dt>{legend.length > 1 ? "States in the Highest Category" : "Affected Areas"}</dt>
               <dd>{affectedAreas}</dd>
             </dl>
           ) : (
@@ -181,18 +185,18 @@ export function OutlookBriefing({ initialKind = "convective" }: { initialKind?: 
         {available ? (
           <dl className={styles.times}>
             <div><dt>Issued</dt><dd>{outlook.issued === null ? "Not supplied" : <time dateTime={outlook.issued}>{utc.format(Date.parse(outlook.issued))} UTC</time>}</dd></div>
-            <div><dt>Valid from</dt><dd><time dateTime={validFrom}>{utc.format(start)} UTC</time></dd></div>
-            <div><dt>Valid until</dt><dd><time dateTime={validTo}>{utc.format(end)} UTC</time></dd></div>
+            <div><dt>Valid From</dt><dd><time dateTime={validFrom}>{utc.format(start)} UTC</time></dd></div>
+            <div><dt>Valid Until</dt><dd><time dateTime={validTo}>{utc.format(end)} UTC</time></dd></div>
           </dl>
         ) : null}
         <OutlookDiscussionSummary discussion={available ? outlook.discussion : undefined} />
-        {query.isError && available ? <p className={styles.notice} role="status">Refresh failed. Showing the last valid outlook.</p> : null}
+        {query.isError && available ? <p className={styles.notice} role="status" data-feedback="warning">Refresh failed. Showing the last valid outlook.</p> : null}
         <p className={styles.note}>{note}</p>
       </div>
 
       <footer className={styles.footer}>
         <span>{agency}</span>
-        <a href={sourceUrl} target="_blank" rel="noopener noreferrer">{agencyShort} <ArrowSquareOutIcon className="icon-sm" aria-hidden="true" /></a>
+        <a href={sourceUrl} target="_blank" rel="noopener noreferrer" aria-description={agency}>{agencyShort} <ArrowSquareOutIcon className="icon-sm" aria-hidden="true" /></a>
       </footer>
     </section>
   );

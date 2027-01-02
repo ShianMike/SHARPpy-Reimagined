@@ -52,7 +52,7 @@ it("captures the projected location at the chosen inset resolution with basemap 
   const { image, captureFrame } = setup();
   const signal = new AbortController().signal;
   const snapshot = await captureSoundingMap(context, 35, -97, size, signal);
-  expect(captureFrame).toHaveBeenCalledWith(request, expect.any(AbortSignal), { ...size,
+  expect(captureFrame).toHaveBeenCalledWith(request, expect.any(AbortSignal), { ...size, hideSelection: true,
     crop: { left: 0.201171875, top: 0.171875, width: 0.09765625, height: 0.15625 } });
   expect(snapshot?.image.type).toBe("image/png");
   expect(snapshot?.point).toEqual({ x: 0.5, y: 0.5 });
@@ -136,6 +136,18 @@ it("can capture the visible basemap when the model field is turned off", async (
 it("does not reuse a model field for a different model run or valid time", () => {
   const summary = { kind: "model", model: "HRRR", provider: "hrrr", runTime: request.runTime, validTime: context.frame.validTime } as SoundingSummary;
   expect(mapContextMatchesSounding(context, summary, 0)).toBe(true);
+  const member = { ...context, request: { ...request, model: "reps", product: "tmp-2m-member-00" } };
+  expect(mapContextMatchesSounding(member, { ...summary, provider: "reps-member-00" }, 0)).toBe(true);
+  expect(mapContextMatchesSounding(member, { ...summary, provider: "reps" }, 0)).toBe(false);
+  const gefs = { ...context, request: { ...request, model: "gefs", product: "tmp-2m" } };
+  expect(mapContextMatchesSounding(gefs, { ...summary, provider: "gefs-mean" }, 0)).toBe(true);
+  expect(mapContextMatchesSounding(gefs, { ...summary, provider: "gefs" }, 0)).toBe(false);
+  expect(mapContextMatchesSounding(gefs, { ...summary, provider: "gefs-member-00" }, 0)).toBe(false);
+  const spread = { ...context, request: { ...request, model: "reps", product: "temp-spread" } };
+  expect(mapContextMatchesSounding(spread, { ...summary, provider: "reps" }, 0)).toBe(false);
+  const corrected = { ...context, request: { ...request, model: "naefs", product: "tmp-2m" } };
+  expect(mapContextMatchesSounding(corrected, { ...summary, provider: "naefs" }, 0)).toBe(false);
+  expect(mapContextMatchesSounding(member, { ...summary, provider: "reps-member-01" }, 0)).toBe(false);
   expect(mapContextMatchesSounding(context, { ...summary, provider: "gfs" }, 0)).toBe(false);
   expect(mapContextMatchesSounding(context, { ...summary, validTime: "2026-11-15T03:00:00Z" }, 0)).toBe(false);
   expect(mapContextMatchesSounding(context, { ...summary, times: [summary.validTime, "2026-11-15T03:00:00Z"] }, 1)).toBe(false);

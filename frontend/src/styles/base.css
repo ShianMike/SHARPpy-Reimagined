@@ -25,7 +25,7 @@ html {
   background: var(--surface-0);
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 90%;
+  font-size: var(--ui-scale, 80%);
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
@@ -150,6 +150,35 @@ samp {
     animation: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Requested only by the Beta sounding renderer, including offline exports. */
+@font-face {
+  font-family: "Barlow Condensed";
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/barlow-condensed-latin-600.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Barlow";
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/barlow-latin-500.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Barlow";
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/barlow-latin-700.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/ibm-plex-mono-medium.woff2") format("woff2");
 }
 
 @font-face {

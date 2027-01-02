@@ -332,6 +332,7 @@ fn cursor_interpolation_and_selection_median_match_reference_bit_for_bit() {
 fn native_chart_profiles_match_original_numpy_functions() {
     use numpy::IntoPyArray;
     use pyo3::{prelude::*, types::PyDict};
+    let _guard = crate::lock_python_backend_test();
     pyo3::Python::initialize();
     Python::attach(|py| -> PyResult<()> {
         let extension = PyModule::import(py, "sharpmod_rs")?;
@@ -373,7 +374,8 @@ fn native_chart_profiles_match_original_numpy_functions() {
                 6 => { height[0] = f64::NAN; },
                 _ => {},
             }
-            if case % 16 == 12 {
+            let extreme = case % 16 == 12;
+            if extreme {
                 for i in 0..height.len() {
                     height[i] = i as f64 * 1e-300;
                     u[i] = if i % 2 == 0 { 1e308 } else { -1e308 };
@@ -411,7 +413,7 @@ fn native_chart_profiles_match_original_numpy_functions() {
             let options = PyDict::new(py);
             options.set_item("max_height_m", if case % 3 == 0 { 4000. } else { 9000. })?;
             options.set_item("step_m", [100., 250., 333.3, 500.][case % 4])?;
-            if case % 16 == 12 {
+            if extreme {
                 options.set_item("max_height_m", 18e-300)?;
                 options.set_item("step_m", 1e-300)?;
             }
@@ -421,8 +423,22 @@ fn native_chart_profiles_match_original_numpy_functions() {
                     (&wind_reference, &current_wind, "streamwiseness_profile", true),
                     (&height_reference, &current_height, "storm_relative_wind_profile", false),
                 ] {
-                    let a = reference.getattr(function)?.call((&profile,), Some(&options))?;
+                    let mut oracle = reference.getattr(function)?;
+                    if stream && extreme {
+                        // Only the archived gradient deliberately overflows on these inputs.
+                        let errors = PyDict::new(py);
+                        errors.set_item("over", "ignore")?;
+                        errors.set_item("invalid", "ignore")?;
+                        oracle = np.call_method("errstate", (), Some(&errors))?.call1((oracle,))?;
+                    }
+                    let a = oracle.call((&profile,), Some(&options))?;
                     let b = current.getattr(function)?.call((&profile,), Some(&options))?;
+                    if stream && extreme {
+                        for field in ["percent", "signed_percent"] {
+                            let missing = np.call_method1("isnan", (b.getattr(field)?,))?;
+                            assert!(missing.call_method0("all")?.is_truthy()?, "{field} in case {case}");
+                        }
+                    }
                     if a.is_none() || b.is_none() { assert_eq!(a.is_none(), b.is_none(), "{function} case {case}"); }
                     else {
                         close(&a.getattr("height_km")?, &b.getattr("height_km")?)?;
@@ -443,6 +459,7 @@ fn native_chart_profiles_match_original_numpy_functions() {
             }
             comparisons += 1;
         }
+        assert_eq!(comparisons, 320);
         eprintln!("{comparisons} original/native chart comparisons passed across 64 profiles, both storm motions, masks, gaps, duplicates and strided inputs");
         Ok(())
     }).unwrap();

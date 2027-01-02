@@ -4,6 +4,32 @@ fn instant(value: &str) -> OffsetDateTime {
     OffsetDateTime::parse(value, &Rfc3339).unwrap()
 }
 
+fn radar_metadata(info: &png::Info<'_>) -> serde_json::Value {
+    serde_json::from_str(
+        &info
+            .uncompressed_latin1_text
+            .iter()
+            .find(|chunk| chunk.keyword == "sharppy-radar")
+            .unwrap()
+            .text,
+    )
+    .unwrap()
+}
+
+#[test]
+fn current_mrrl_volumes_keep_their_download_suffix() {
+    let html = br#"<a href="/polling/ABRD/ABRD_20261228_092000.bz2">scan</a>
+    <a href="ABRD_20261228_092000.bz2.html">unrelated</a>
+    <a href="OTHER_20261228_092000.bz2">other site</a>"#;
+    assert_eq!(
+        parse_listing(html, "ABRD"),
+        [(
+            instant("2026-12-28T09:20:00Z"),
+            "ABRD_20261228_092000.bz2".into()
+        )]
+    );
+}
+
 #[test]
 fn filenames_choose_only_preceding_scans_from_the_requested_site() {
     let html = br#"<a href="/polling/ABRD/ABRD_20261029_113000.ar2v">x</a>
@@ -176,15 +202,7 @@ fn indexed_image_preserves_gate_values_and_transparent_sectors() {
         .read_info()
         .unwrap();
     let info = reader.info();
-    let metadata: serde_json::Value = serde_json::from_str(
-        &info
-            .uncompressed_latin1_text
-            .iter()
-            .find(|chunk| chunk.keyword == "sharppy-radar")
-            .unwrap()
-            .text,
-    )
-    .unwrap();
+    let metadata = radar_metadata(info);
     assert_eq!(
         &metadata["values"].as_array().unwrap()[..4],
         &[
@@ -288,15 +306,7 @@ fn velocity_image_keeps_folded_missing_and_exact_unit_calibration() {
     let info = reader.info();
     assert_eq!(&info.trns.as_ref().unwrap()[..2], &[0, 255]);
     assert_eq!(&info.palette.as_ref().unwrap()[3..6], &[128, 0, 128]);
-    let metadata: serde_json::Value = serde_json::from_str(
-        &info
-            .uncompressed_latin1_text
-            .iter()
-            .find(|chunk| chunk.keyword == "sharppy-radar")
-            .unwrap()
-            .text,
-    )
-    .unwrap();
+    let metadata = radar_metadata(info);
     assert_eq!(metadata["folded"], 1);
     assert!((metadata["values"][2].as_f64().unwrap() - 10.0 * 3600.0 / 1609.344).abs() < 1e-12);
     let mut data = vec![0; reader.output_buffer_size().unwrap()];
@@ -449,15 +459,7 @@ fn mrrl_noumea_sample_decodes_and_renders_with_licence_ouverte_metadata() {
         .read_info()
         .unwrap();
     let info = reader.info();
-    let metadata: serde_json::Value = serde_json::from_str(
-        &info
-            .uncompressed_latin1_text
-            .iter()
-            .find(|chunk| chunk.keyword == "sharppy-radar")
-            .unwrap()
-            .text,
-    )
-    .unwrap();
+    let metadata = radar_metadata(info);
     let values = metadata["values"].as_array().unwrap();
     assert_eq!(values[2].as_f64(), Some(-9.5));
     let trns = info.trns.as_ref().unwrap();

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { SoundingProgress } from "../../types/soundings";
+import { LoadingStatus } from "../../ui/LoadingStatus";
 import styles from "./Sounding.module.css";
 
 const STAGES: Record<SoundingProgress["stage"], readonly [phase: string, detail?: string]> = {
@@ -21,7 +22,7 @@ export function DownloadStatus({ label, progress }: { label: string; progress: S
   const downloading = progress?.stage === "downloading";
   const [phase, detail] = STAGES[progress?.stage ?? "waiting"];
   return (
-    <div className={styles.busy} role="status">
+    <LoadingStatus>
       <div key={progress?.stage ?? "waiting"} className={styles.busyPhase} data-motion="fade">
         <strong>{phase} · {label}</strong>
         {detail === undefined ? null : <span>{detail}</span>}
@@ -30,6 +31,6 @@ export function DownloadStatus({ label, progress }: { label: string; progress: S
         <span>{transferSize(received)} received</span>
         {downloading ? <span>{transferSize(progress.bytesPerSecond)}/s</span> : null}
       </span> : null}
-    </div>
+    </LoadingStatus>
   );
 }

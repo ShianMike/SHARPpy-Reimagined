@@ -324,8 +324,6 @@ fn precipitation_floor_decision_matches_row_outer_reference_across_all_paths() {
     let y = array![1.5];
     let reg_contig = regional_ptype(field.view(), x.view(), y.view(), (1, 1), scale).unwrap();
     let reg_strided = regional_ptype(field_f.view(), x.view(), y.view(), (1, 1), scale).unwrap();
-    assert!(reg_contig[[0, 0]].is_finite());
-    assert!(reg_strided[[0, 0]].is_finite());
     assert_eq!(reg_contig[[0, 0]].to_bits(), 7.5_f32.to_bits());
     assert_eq!(reg_strided[[0, 0]].to_bits(), 7.5_f32.to_bits());
 
@@ -334,8 +332,6 @@ fn precipitation_floor_decision_matches_row_outer_reference_across_all_paths() {
         regular_global_ptype(field.view(), (1, 1), (-73.0, -71.0, -1.0, 1.0), scale).unwrap();
     let glob_1x1_f =
         regular_global_ptype(field_f.view(), (1, 1), (-73.0, -71.0, -1.0, 1.0), scale).unwrap();
-    assert!(glob_1x1[[0, 0]].is_finite());
-    assert!(glob_1x1_f[[0, 0]].is_finite());
     assert_eq!(glob_1x1[[0, 0]].to_bits(), 7.5_f32.to_bits());
     assert_eq!(glob_1x1_f[[0, 0]].to_bits(), 7.5_f32.to_bits());
 
@@ -344,8 +340,6 @@ fn precipitation_floor_decision_matches_row_outer_reference_across_all_paths() {
         regular_global_ptype(field.view(), (4, 4), (-75.0, -67.0, -3.0, 5.0), scale).unwrap();
     let glob_4x4_f =
         regular_global_ptype(field_f.view(), (4, 4), (-75.0, -67.0, -3.0, 5.0), scale).unwrap();
-    assert!(glob_4x4[[2, 1]].is_finite());
-    assert!(glob_4x4_f[[2, 1]].is_finite());
     assert_eq!(glob_4x4[[2, 1]].to_bits(), 7.5_f32.to_bits());
     assert_eq!(glob_4x4_f[[2, 1]].to_bits(), 7.5_f32.to_bits());
 
@@ -753,7 +747,6 @@ fn scalar_cancellation_and_rounding_midpoint_stencils_match_row_outer_reference(
         ty,
         cubic_ref,
     );
-    assert_ne!(expected, 0.0_f32);
     assert_eq!(expected.to_bits(), (1.7347235e-18_f32).to_bits());
 
     // 1. Regional scalar `(1.2, 1.5)` across contiguous and strided layouts.

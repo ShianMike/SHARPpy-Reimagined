@@ -31,7 +31,7 @@ it("loads on click only, keeps the full text when the pointer leaves and switche
   expect(requests).not.toHaveBeenCalled();
   act(() => { useHoverStore.setState({ pinned: pick }); });
   const dialog = screen.getByRole("dialog", { name: "Tornado Warning" });
-  await screen.findByText("NWS instructions");
+  await screen.findByText("NWS Instructions");
   expect(dialog.textContent).toContain("The simulated storm is moving northeast toward Norman.");
   expect(dialog.textContent).toContain("This is a simulated warning. No action is necessary.");
   expect(dialog.textContent).toContain("Cleveland, OK; McClain, OK");
@@ -42,13 +42,13 @@ it("loads on click only, keeps the full text when the pointer leaves and switche
   fireEvent.click(screen.getByRole("button", { name: "Next alert, Tornado Watch" }));
   await screen.findByText(/The watch includes Cleveland/u);
   expect(screen.getByRole("dialog", { name: "Tornado Watch" })).toBe(dialog);
-  expect(screen.queryByText("NWS instructions")).toBeNull();
+  expect(screen.queryByText("NWS Instructions")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Next alert, Tornado Warning" }));
-  expect(screen.getByText("NWS instructions")).toBeTruthy();
+  expect(screen.getByText("NWS Instructions")).toBeTruthy();
   fireEvent.keyDown(dialog, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   act(() => { useHoverStore.setState({ pinned: pick }); });
-  expect(screen.getByText("NWS instructions")).toBeTruthy();
+  expect(screen.getByText("NWS Instructions")).toBeTruthy();
   expect(requests).toHaveBeenCalledTimes(2);
   fireEvent.click(screen.getByRole("button", { name: "Close alert" }));
   expect(screen.queryByRole("dialog")).toBeNull();

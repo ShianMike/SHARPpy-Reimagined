@@ -62,9 +62,16 @@ def model_status(params: dict[str, Any]) -> dict[str, Any]:
     """Check provider inventories without decoding map or sounding data."""
     p.keys(params, ("model", "run_time", "forecast_hour"))
     from sharpmod.tools import model_extract as mx
-    from sharpmod.providers.hrrr_products import ICON_MODEL, NSSL_MPAS_MODELS
+    from sharpmod.providers.hrrr_products import ENSEMBLE_MODELS, ICON_MODEL, NSSL_MPAS_MODELS
 
     key = p.text(params, "model", 1, 40)
+    if key in ENSEMBLE_MODELS:
+        from sharpmod_rs import ensemble_model_status
+        try:
+            return ensemble_model_status(key, p.time(params, "run_time"),
+                                         p.integer(params, "forecast_hour", 0, 384), p.now())
+        except ValueError as exc:
+            raise p.invalid(str(exc)) from None
     if key in NSSL_MPAS_MODELS:
         from sharpmod_rs import nssl_mpas_model_status
 
@@ -175,9 +182,10 @@ def models_catalog(params: dict[str, Any]) -> dict[str, Any]:
         )
     hrrr = next((model for model in models if model["key"] == "hrrr"), None)
     if hrrr is not None and _rust_is_installed():
-        from sharpmod_rs import nssl_mpas_forecast_models
+        from sharpmod_rs import ensemble_forecast_models, nssl_mpas_forecast_models
 
         models.extend(nssl_mpas_forecast_models(now, hrrr["bounds"], hrrr["outline"], RECENT_RUN_COUNT))
+        models.extend(ensemble_forecast_models(now, RECENT_RUN_COUNT))
     return {"models": models, "generated_at": p.iso(now)}
 
 

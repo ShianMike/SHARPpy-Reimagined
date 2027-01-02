@@ -136,6 +136,48 @@ fn rejects_malformed_geometry_links_and_metadata_and_filters_inactive_alerts() {
 }
 
 #[test]
+fn compressed_alerts_preserve_payload_and_enforce_decoded_size() {
+    let payload = vec![b'x'; 4096];
+    let mut zipped = crate::bridge_cache::compress_gzip_level1(&payload).unwrap();
+    let gzip = header::HeaderValue::from_static("GZip");
+    assert!(zipped.len() < payload.len() - 1);
+    assert_eq!(
+        decode_body(None, payload.clone(), payload.len()).unwrap(),
+        payload
+    );
+    assert_eq!(
+        decode_body(Some(&gzip), zipped.clone(), payload.len()).unwrap(),
+        payload
+    );
+    assert!(decode_body(Some(&gzip), zipped.clone(), payload.len() - 1)
+        .unwrap_err()
+        .contains("byte budget"));
+    zipped.pop();
+    assert!(decode_body(Some(&gzip), zipped, payload.len()).is_err());
+}
+
+#[test]
+fn nationwide_zone_layer_preserves_more_than_half_a_million_vertices() {
+    let mut zone = feature("watch", "A");
+    zone["geometry"]["coordinates"] = json!([["vertices"]]);
+    let ring = "[-123.456789,45.123456],".repeat(556_178);
+    let body = json!({"features": [zone]})
+        .to_string()
+        .replace("\"vertices\"", ring.trim_end_matches(','));
+    assert!(body.len() > 12 * 1024 * 1024 && body.len() <= MAX_ALERT_BYTES);
+    let (snapshot, _) = parse::snapshot_bytes(
+        now(),
+        now(),
+        br#"{"features":[]}"#,
+        body.as_bytes(),
+        &colours(0),
+        &colours(1),
+    )
+    .unwrap();
+    assert_eq!(snapshot.alerts[0].polygons[0][0].len(), 556_178);
+}
+
+#[test]
 fn rejects_incomplete_collections_and_excessive_geometry() {
     let incomplete = json!({"features":[],"exceededTransferLimit":true});
     assert!(parse::snapshot(

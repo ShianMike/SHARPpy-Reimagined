@@ -78,6 +78,19 @@ it("renders both map layers at the density needed by the inset and copies only i
   expect(state.setPixelRatio).toHaveBeenLastCalledWith(1);
 });
 
+it("hides only interactive selection marks for a locator and restores them on cancellation", async () => {
+  const { map, overlay, props } = setup(true);
+  const abort = new AbortController();
+  const job = captureMapFrame(map, overlay, () => true, () => () => undefined, abort.signal,
+    { width: 500, height: 400, hideSelection: true });
+  const filter = (props.mock.calls.at(-1)?.[0] as { layerFilter: (context: { layer: { id: string } }) => boolean }).layerFilter;
+  for (const id of ["selection-halo", "selection-marker", "selection-point"]) expect(filter({ layer: { id } })).toBe(false);
+  for (const id of ["stations", "model-field", "station-labels"]) expect(filter({ layer: { id } })).toBe(true);
+  abort.abort();
+  await expect(job).rejects.toMatchObject({ name: "AbortError" });
+  expect(props).toHaveBeenCalledWith({ _animate: false, layerFilter: null });
+});
+
 it("waits for a new overlay render after the camera stops moving", async () => {
   const { map, overlay, handlers, state } = setup();
   let overlayRendered: () => void = () => undefined;

@@ -5,10 +5,35 @@ import modelCatalogs from "@contracts/public/map/catalog.models.json";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { parseMapCatalog } from "../../lib/contracts/map";
 import { cellColours, decodePtypeValue } from "../field/colourize";
+import { pearpType } from "../field/pearpTypes";
+import { canSmoothField } from "../fieldImages";
 import { FieldLegend } from "./FieldLegend";
 
 beforeEach(() => { vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+it.each([false, true])("matches PEARP codes to discrete colors and names (vertical %s)", (vertical) => {
+  const product = parseMapCatalog(modelCatalogs.pearp).products.find((p) => p.key === "ptype-3h");
+  if (product === undefined) throw new Error("Missing PEARP precipitation types");
+  const { palette } = product;
+  expect(canSmoothField(palette)).toBe(false);
+  const pixels = new Uint8Array(cellColours({ scale: 0.01, offset: 0, nodata: 65535 }, palette).buffer);
+  expect(pixels[3]).toBe(0);
+  render(<FieldLegend palette={palette} vertical={vertical} />);
+  const bands = within(screen.getByRole("list", { name: "Precipitation types" })).getAllByRole("listitem");
+  expect(bands).toHaveLength(16);
+  expect(pearpType(0.9992)).toBe("Rain");
+  expect(pearpType(192.9984)).toBe("Wet snow");
+  expect(pearpType(207)).toBe("Intermittent rain and snow");
+  expect(pearpType(0)).toBe("No precipitation");
+  for (const [edge, color] of palette.stops) {
+    const code = Math.round(edge + 0.5);
+    const item = screen.getByRole("listitem", { name: pearpType(code) });
+    expect(item.style.getPropertyValue("--ptype-band")).toBe(color);
+    const offset = (code * 100 - 1) * 4;
+    expect(Array.from(pixels.slice(offset, offset + 4))).toEqual([1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)).concat(255));
+  }
+});
 
 it("labels PWAT ticks in fractional inches", () => {
   const water = parseMapCatalog(modelCatalogs.refs).products.find((item) => item.key === "pwat");
@@ -160,6 +185,22 @@ it("pairs the surface wind-barb products with 2 hPa isobars and shared scales", 
   const allCatalogs = [catalog, ...Object.values(modelCatalogs)].map((entry) => parseMapCatalog(entry));
   const pressure = { interval: 2, label: "hPa" };
   for (const entry of allCatalogs) {
+    if (entry.products.some((product) => product.key === "temp-spread")) {
+      const spread = entry.products.find((product) => product.key === "temp-spread");
+      expect(spread?.palette).toMatchObject({ display: "temperature-difference", units: "°F" });
+      expect(spread?.palette.stops[0]?.[0]).toBe(0);
+      expect(entry.defaultProduct).toBe("tmp-2m");
+      const gfs = allCatalogs.find((item) => item.fieldModel === "gfs");
+      for (const product of entry.products) {
+        const match = gfs?.products.find((item) => item.key === product.key);
+        if (match !== undefined) {
+          expect(product.palette, entry.fieldModel + "/" + product.key).toEqual(match.palette);
+          expect(product.wind).toBe(match.wind);
+          expect(product.contour).toEqual(entry.fieldModel === "icon-eps" ? null : match.contour);
+        }
+      }
+      continue;
+    }
     const tmpBase = entry.products.find((product) => product.key === "tmp-2m");
     const tmpWind = entry.products.find((product) => product.key === "tmp-2m-wind");
     expect(tmpWind, `${entry.fieldModel} missing tmp-2m-wind`).toBeDefined();

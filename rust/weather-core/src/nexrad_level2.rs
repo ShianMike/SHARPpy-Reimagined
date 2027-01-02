@@ -122,10 +122,8 @@ impl RadarClient {
         now: OffsetDateTime,
         cache_dir: Option<&Path>,
     ) -> Result<RadarTilts, Error> {
-        if MomentKind::from_product(product).is_none() {
-            return Err(Error::Invalid("unknown Level II product".into()));
-        }
-        let moment = MomentKind::from_product(product).expect("checked above");
+        let moment = MomentKind::from_product(product)
+            .ok_or_else(|| Error::Invalid("unknown Level II product".into()))?;
         let mut volume = None;
         for scan in self.select(site, target, now).await? {
             let candidate = self.volume(site, &scan, cache_dir).await?;
@@ -446,9 +444,8 @@ impl RadarClient {
         let cache_path = cache_dir.and_then(|dir| volume_cache_path(dir, key));
         if let Some(path) = cache_path.as_ref() {
             if let Some(bytes) = read_cached_volume(path, size) {
-                let site_ref = site;
                 let decoded = tokio::task::spawn_blocking(move || {
-                    decode_volume(&bytes, site_ref, Some(expected))
+                    decode_volume(&bytes, site, Some(expected))
                 })
                 .await
                 .map_err(|error| error.to_string())?;
@@ -471,12 +468,11 @@ impl RadarClient {
                     .into(),
             );
         }
-        let bytes_for_cache = cache_path.as_ref().map(|_| bytes.clone());
         let decoded = tokio::task::spawn_blocking(move || {
             let volume = decode_volume(&bytes, site, Some(expected))
                 .map_err(|error| format!("Level II volume could not be loaded: {error}"))?;
-            if let (Some(path), Some(raw)) = (cache_path, bytes_for_cache) {
-                store_cached_volume(&path, &raw);
+            if let Some(path) = cache_path {
+                store_cached_volume(&path, &bytes);
             }
             Ok::<_, String>(Arc::new(volume))
         })

@@ -353,11 +353,7 @@ pub(super) fn decode(
     if !matches!(object.as_str(), "PVOL" | "SCAN") {
         return Err("Unsupported ODIM object or version".into());
     }
-    let nod = site
-        .id
-        .rsplit('-')
-        .next()
-        .ok_or("Invalid OPERA station id")?;
+    let nod = site.id.rsplit('-').next().unwrap_or_default();
     let source = text(&what, "source")?;
     let mut has_nod = false;
     let mut nod_matches = false;

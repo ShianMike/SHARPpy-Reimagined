@@ -7,12 +7,12 @@ import { Action, IconAction } from "../../ui/Controls";
 import { Surface } from "../../ui/Surface";
 import { cx } from "../../lib/cx";
 import { useAppStore, type MapPoint } from "../../stores/appStore";
-import { useMapStore } from "../../stores/mapStore";
+import { panelProduct, useMapStore } from "../../stores/mapStore";
 import { formatCoordinates, stationLocation } from "../../stations/stationFormat";
 import { useSelectedStation } from "../../stations/stationIndex";
 import { useStationCatalog } from "../../stations/stationQueries";
 import { useActivePanelForecastContext } from "../forecast/useForecast";
-import { useRunComparisonMode } from "../forecast/runComparison";
+import { comparisonRow, useRunComparisonMode } from "../forecast/runComparison";
 import { compactUtc, forecastLabel } from "../sounding/soundingTime";
 import { openModelSounding, PointDetails } from "./PointDetails";
 import { openInSounding, StationDetails } from "./StationDetails";
@@ -31,7 +31,11 @@ function clearSelection(): void {
 
 function PointInspector({ point, className, onClose }: InspectorProps & { point: MapPoint }): ReactNode {
   const context = useActivePanelForecastContext();
-  const comparing = useRunComparisonMode() !== null;
+  const comparison = useRunComparisonMode();
+  const product = useMapStore((state) => {
+    if (comparison === null) return panelProduct(state, state.activePanel);
+    return comparisonRow(comparison, state.panelLayout, state.activePanel) === 1 ? comparison.secondary : comparison.primary;
+  });
   const live = useMapStore((state) => state.view === "live");
   const coordinates = `${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)}`;
   const [copy, setCopy] = useState<{ coordinates: string; state: "copying" | "copied" | "error" } | null>(null);
@@ -45,7 +49,7 @@ function PointInspector({ point, className, onClose }: InspectorProps & { point:
       data-testid="inspector"
       data-kind="point"
     >
-      <InspectorHeader icon={MapPinIcon} title={live ? "Live location" : "Forecast point"} onClose={onClose}>
+      <InspectorHeader icon={MapPinIcon} title={live ? "Live Location" : "Forecast Point"} onClose={onClose}>
         <IconAction icon={copyState === "copied" ? CheckIcon : CopyIcon} size="sm" label={copyState === "copied" ? "Coordinates copied" : "Copy coordinates"} loading={copyState === "copying"} disabled={copyState === "copying"}
           onClick={() => {
             const target = coordinates;
@@ -59,11 +63,11 @@ function PointInspector({ point, className, onClose }: InspectorProps & { point:
         <IconAction icon={SelectionSlashIcon} size="sm" label="Clear selection" onClick={clearSelection} />
       </InspectorHeader>
       <p className={cx(styles.coordinates, "tabular")}>{formatCoordinates(point)}</p>
-      {copyState === "copied" || copyState === "error" ? <p className={styles.copyNotice} role={copyState === "error" ? "alert" : "status"} data-error={copyState === "error"}>
+      {copyState === "copied" || copyState === "error" ? <p className={styles.copyNotice} role={copyState === "error" ? "alert" : "status"} data-feedback={copyState === "error" ? "warning" : undefined}>
         {copyState === "copied" ? "Coordinates copied." : "Couldn’t copy. Select the coordinates to copy manually."}
       </p> : null}
       {live || context === null ? null : <div className={styles.context} data-testid="point-forecast">
-        <strong>{context.model.label} <span className="tabular">{comparing ? `${compactUtc(context.run)} · ` : ""}{forecastLabel(context.hour)}</span></strong>
+        <strong>{context.model.label} <span className="tabular">{comparison !== null ? `${compactUtc(context.run)} · ` : ""}{forecastLabel(context.hour)}</span></strong>
         <time className="tabular" dateTime={context.validTime}>Valid {compactUtc(context.validTime)}</time>
       </div>}
       <div className={styles.body}>
@@ -74,7 +78,7 @@ function PointInspector({ point, className, onClose }: InspectorProps & { point:
           tone="accent"
           disabled={context === null}
           onClick={() => {
-            if (context !== null) openModelSounding(context, point);
+            if (context !== null) openModelSounding(context, point, product);
           }}
           data-testid="open-model-here"
           aria-label={context === null ? "Open model sounding here" : `Open ${context.model.label} sounding here`}

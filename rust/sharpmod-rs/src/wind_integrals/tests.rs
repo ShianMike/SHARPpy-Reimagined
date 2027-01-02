@@ -62,6 +62,50 @@ fn helicity_handles_sublevel_thin_layers_without_interior_levels() {
 }
 
 #[test]
+fn public_wind_means_select_their_own_cached_and_sampled_values() -> PyResult<()> {
+    use numpy::IntoPyArray;
+
+    let _backend = crate::lock_python_backend_test();
+    Python::initialize();
+    Python::attach(|py| {
+        let winds = PyModule::import(py, "sharpmod.sharptab.winds")?;
+        let namespace = PyModule::import(py, "types")?.getattr("SimpleNamespace")?;
+        let profile = namespace.call0()?;
+        let pressure = [1000.0_f64, 750.0, 500.0];
+        profile.setattr("pres", pressure.to_vec().into_pyarray(py))?;
+        profile.setattr("logp", pressure.map(f64::log10).to_vec().into_pyarray(py))?;
+        profile.setattr("wdir", vec![0.0; 3].into_pyarray(py))?;
+        profile.setattr("u", vec![0.0, 10.0, 40.0].into_pyarray(py))?;
+        profile.setattr("v", vec![-10.0, 5.0, 20.0].into_pyarray(py))?;
+
+        // Distinct cached values expose a mode mix-up or a cache hit for a custom increment.
+        let layer = namespace.call0()?;
+        layer.setattr("top_pressure", 500.0)?;
+        layer.setattr("mean_u", 12.0)?;
+        layer.setattr("mean_v", 3.0)?;
+        layer.setattr("mean_npw_u", 18.0)?;
+        layer.setattr("mean_npw_v", 4.0)?;
+        let workspace = namespace.call0()?;
+        workspace.setattr("layers", (layer,))?;
+        profile.setattr("_sharpmod_profile_kinematics", workspace)?;
+
+        for (name, step, u, v) in [
+            ("mean_wind", -1.0, 12.0, 3.0),
+            ("mean_wind_npw", 1.0, 18.0, 4.0),
+            ("mean_wind", 250.0, 110.0 / 9.0, 15.0 / 9.0),
+            ("mean_wind_npw", -250.0, 50.0 / 3.0, 5.0),
+        ] {
+            let (actual_u, actual_v): (f64, f64) = winds
+                .call_method1(name, (&profile, 1000.0, 500.0, step, 2.0, -3.0))?
+                .extract()?;
+            assert!((actual_u - (u - 2.0)).abs() < 1e-9, "{name} u at {step}");
+            assert!((actual_v - (v + 3.0)).abs() < 1e-9, "{name} v at {step}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn wind_integral_bindings_match_existing_python_sampling_and_masks() {
     let _backend = crate::lock_python_backend_test();
     Python::initialize();

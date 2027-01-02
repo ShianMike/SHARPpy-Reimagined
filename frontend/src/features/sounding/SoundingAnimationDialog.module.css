@@ -1,4 +1,24 @@
-.preview { aspect-ratio: var(--animation-aspect); }
+.heading[data-popover-drag] { padding-block: var(--space-3); }
+.heading > div { min-width: 0; flex: 1; }
+.heading p { margin: var(--space-1) 0 0; color: var(--text-secondary); font-size: var(--font-size-small); }
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  align-items: start;
+  gap: var(--space-6);
+  padding: var(--space-5);
+  min-height: 0;
+  overflow-y: auto;
+}
+.settings, .previewSection { display: flex; flex-direction: column; min-width: 0; gap: var(--space-3); }
+.profile { font-weight: var(--font-weight-semibold); font-size: var(--font-size-title); overflow-wrap: anywhere; }
+.previewSection .preview { aspect-ratio: var(--animation-aspect); }
+.placeholder strong { overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  .body { grid-template-columns: minmax(0, 1fr); padding: var(--space-4); }
+  .previewSection { order: -1; }
+  .preview { max-height: calc(6 * var(--control-h-lg)); }
+}
 .separator { flex: none; align-self: stretch; margin: var(--space-1) 0; border: 0; border-block-start: var(--hairline) solid var(--border-subtle); }
 .playback { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .playback input { flex: 1; min-width: 0; accent-color: var(--accent-bright); }
@@ -11,20 +31,14 @@
   font-size: var(--font-size-small);
   font-weight: var(--font-weight-semibold);
 }
-.framePanel {
-  overflow: hidden;
-  border: var(--hairline) solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--glass-inset-fill);
-}
+.framePanel { min-width: 0; }
 .frameToolbar, .frameActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .frameToolbar {
   justify-content: space-between;
-  padding: var(--space-2);
+  padding-bottom: var(--space-2);
   border-block-end: var(--hairline) solid var(--border-subtle);
-  background: var(--glass-inset-fill);
 }
-.frameActions > button { white-space: nowrap; }
+.frameActions > button { white-space: nowrap; border-radius: var(--space-1); }
 .frameCount {
   margin-inline-start: auto;
   padding-inline: var(--space-1);
@@ -39,9 +53,9 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile-min)), 1fr));
   grid-auto-rows: var(--tile-height);
-  gap: var(--space-1);
+  row-gap: var(--space-1);
   max-block-size: calc(3 * var(--tile-height) + 2 * var(--space-1) + 2 * var(--space-2));
-  padding: var(--space-2);
+  padding-block: var(--space-2);
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
@@ -54,18 +68,16 @@
   gap: var(--space-1);
   height: 100%;
   padding-inline: var(--space-1);
-  border: var(--hairline) solid transparent;
-  border-radius: var(--radius-sm);
-  background: var(--glass-inset-fill);
+  border-bottom: var(--focus-ring-width) solid var(--border-subtle);
   text-align: center;
   font-size: var(--font-size-caption);
   font-variant-numeric: tabular-nums;
 }
 .frameTile > strong { font-weight: var(--font-weight-semibold); }
 .frameTile > small { overflow: hidden; color: var(--text-secondary); font-size: inherit; text-overflow: ellipsis; white-space: nowrap; }
-.frameOption:hover > input:enabled:not(:checked) + .frameTile { background: var(--fill-hover); }
+.frameOption:hover > input:enabled + .frameTile { background: var(--fill-hover); }
 .frameOption > input:checked + .frameTile { border-color: var(--accent-bright); background: var(--accent-subtle); color: var(--accent-bright); }
-.frameOption > input:focus-visible + .frameTile { outline: var(--focus-ring-width) solid var(--accent-bright); outline-offset: 0; }
+.frameOption > input:focus-visible + .frameTile { outline: var(--focus-ring-width) solid var(--accent-bright); outline-offset: calc(-1 * var(--focus-ring-width)); }
 .frameOption > input:disabled { cursor: default; }
 .frameOption > input:disabled + .frameTile { opacity: 0.65; }
 
@@ -88,6 +100,7 @@
 }
 .actionBar, .resultBar { justify-content: space-between; }
 .actionBar > button { margin-inline-start: auto; }
+.footer button { border-radius: var(--space-2); }
 .createActions, .resultActions { justify-content: flex-end; margin-inline-start: auto; }
 .resultBar {
   padding: var(--space-2) var(--space-3);
@@ -117,4 +130,103 @@
   .previewActions, .createActions { flex: 1 0 100%; }
   .previewActions { justify-content: space-between; }
   .createActions > button { flex: 1; }
+}
+.compact[data-popover] {
+  container: sounding-export / inline-size;
+  width: min(34rem, var(--popup-width));
+  max-height: var(--popup-height);
+  overflow: clip;
+  overflow-wrap: anywhere;
+  line-height: var(--line-height-tight);
+}
+.compact .heading[data-popover-drag] {
+  gap: var(--space-2);
+  padding: var(--space-2) var(--chrome-inset);
+  min-height: var(--toolbar-h);
+}
+.compact .heading h2 { font-size: var(--font-size-subhead); }
+.compact .heading > button { min-width: var(--phone-touch); min-height: var(--phone-touch); }
+.compact .heading p {
+  margin-top: var(--space-0-5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compact .body {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  padding: var(--chrome-inset);
+  scroll-padding-block: var(--space-2);
+}
+.compact .settings, .compact .previewSection { gap: var(--space-2); }
+.compact .previewSection { order: 0; }
+.compact .preview { width: 100%; max-height: min(36dvh, calc(7 * var(--phone-touch))); }
+.compact .framePicker > legend { margin-block-end: var(--space-1); font-size: var(--font-size-body); }
+.compact .frameToolbar { padding-bottom: var(--space-1); gap: var(--space-1); }
+.compact .frameCount { white-space: normal; }
+.compact .frameActions { gap: var(--space-1); }
+.compact .frameGrid {
+  position: relative;
+  --tile-min: 8.5rem;
+  --tile-height: max(var(--phone-touch), 3rem);
+  grid-auto-rows: minmax(var(--tile-height), auto);
+  scrollbar-gutter: auto;
+  padding-block: var(--space-1);
+  scroll-padding-block: var(--space-1);
+}
+.compact .frameGrid[data-model="true"] {
+  --tile-min: max(var(--phone-touch), 3.5rem);
+  --tile-height: var(--phone-touch);
+}
+.compact .frameTile { gap: var(--space-0-5); padding: var(--space-1); }
+.compact .frameTile > strong { font-size: var(--font-size-small); }
+.compact .frameTile > small { white-space: normal; overflow: visible; }
+.compact .separator { display: none; }
+.compact .playback input { min-height: var(--phone-touch); }
+.compact .footer {
+  grid-template-columns: minmax(0, 1fr);
+  max-height: calc(var(--popup-height) * 0.45);
+  overflow-y: auto;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--chrome-inset) var(--chrome-inset);
+  background: transparent;
+}
+.compact .footer [role="status"] { font-size: var(--font-size-small); font-weight: var(--font-weight-medium); }
+.compact .actionBar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: var(--space-1);
+}
+.compact .actionBar > button:only-child { grid-column: 1 / -1; }
+.compact .previewActions, .compact .createActions { display: contents; }
+.compact :is(.footer, .frameActions, .playback) :is(button, a) {
+  min-width: 0;
+  min-height: var(--phone-touch);
+  padding: var(--space-1) var(--space-2);
+  gap: var(--space-1);
+  font-size: var(--font-size-small);
+  border-radius: var(--space-2);
+  white-space: normal;
+}
+.compact .resultBar { padding: 0; border: none; background: transparent; }
+.compact .resultIcon { display: none; }
+.compact .resultActions { flex-wrap: wrap; margin-inline-start: 0; }
+@container sounding-export (max-width: 18rem) {
+  .frameActions > button > svg { display: none; }
+  .compact .actionBar button { padding-inline: var(--space-1); }
+  .compact .resultActions { flex: 1 0 100%; }
+  .compact .resultActions > * { flex: 1; }
+}
+@media (max-height: 500px) {
+  .compact[data-popover] { width: min(42rem, var(--popup-width)); }
+  .compact .body { gap: var(--space-2); padding-block: var(--space-2); }
+  .compact .heading[data-popover-drag], .compact .footer { padding-block: var(--space-1); }
+  .compact .frameGrid { max-block-size: calc(2 * var(--tile-height) + 3 * var(--space-1)); }
+}
+@container sounding-export (min-width: 36rem) {
+  .compact .body:has(.preview) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--chrome-inset);
+  }
 }

@@ -45,7 +45,7 @@ export function SoundingExport({ view, quality, onQualityChange, ready, busy, fi
     }
   };
   return <section className={styles.exportTools} aria-label="Export">
-    <div className={styles.exportStatus} role="status" aria-label="Sounding export status" aria-busy={busy || exporting} data-ready={ready} data-error={currentNotice?.failed === true}>
+    <div className={styles.exportStatus} role="status" aria-label="Sounding export status" aria-busy={busy || exporting} data-feedback={busy || exporting ? "loading" : !ready ? "warning" : undefined} data-ready={ready} data-error={currentNotice?.failed === true}>
       <div className={styles.exportHeading}><h2>Export</h2>
         <span className={styles.exportState}>{StatusIcon === null ? null : <StatusIcon className="icon-sm" data-loading={busy || exporting} aria-hidden="true" />}{exporting ? currentNotice.text : currentNotice?.failed ? "Try again" : currentNotice?.text ?? (ready ? "Ready" : busy ? "Preparing…" : "Unavailable")}</span>
       </div>

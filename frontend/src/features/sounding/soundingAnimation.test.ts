@@ -3,9 +3,11 @@ import models from "@contracts/public/soundings/models.catalog.json";
 import rawBox from "@contracts/public/soundings/summary.box.json";
 import rawSummary from "@contracts/public/soundings/summary.example.json";
 import rawView from "@contracts/public/soundings/view.example.json";
+import rawPlot from "@contracts/public/soundings/plot.example.json";
 import { beforeEach, expect, it, vi } from "vitest";
 import { BackendClient } from "../../lib/backend/client";
 import { createTransport } from "../../lib/backend/fixtureTransport";
+import { parseSoundingPlot } from "../../lib/contracts/soundingPlot";
 import { parseModelCatalog, parseSoundingSummary } from "../../lib/contracts/soundings";
 import type { ForecastModel, SoundingSummary } from "../../types/soundings";
 import type { SoundingView } from "../../types/soundingView";
@@ -29,7 +31,7 @@ function modelSounding(model: ForecastModel, overrides: Partial<SoundingSummary>
 
 function setup(summary = modelSounding(catalogModel("hrrr"))) {
   const model = resolveSoundingAnimationModel(summary, catalog);
-  const options: SoundingAnimationOptions = { summary, model, choice: "SFC", quality: "uhd", colorStyle: "standard",
+  const options: SoundingAnimationOptions = { summary, model, choice: "SFC", quality: "uhd", colorStyle: "standard", temperature: "°F",
     view: { mode: "winter", edits: [] }, selected: soundingFrameChoices(summary, model).slice(0, 3) };
   const client = new BackendClient(createTransport());
   const events: string[] = [];
@@ -49,6 +51,41 @@ function setup(summary = modelSounding(catalogModel("hrrr"))) {
   });
   return { client, options, events, measure, render, open };
 }
+
+it.each(["winter", "severe"] as const)("keeps %s Beta axes fixed across missing omega and changing wind", async (mode) => {
+  const { client, options, measure, render } = setup();
+  const beta = await import("./beta/render");
+  const plot = parseSoundingPlot(rawPlot);
+  const plots = [null, -7.25, null].map(omega => ({ ...plot,
+    levels: plot.levels.map(level => ({ ...level, omega })),
+    severe: { ...plot.severe, relative: [[0, omega === null ? 20 : 111, 55] as const] },
+  }));
+  let index = 0;
+  const get = vi.spyOn(client, "getSoundingPlot").mockImplementation(() => Promise.resolve(plots[index++] ?? plot));
+  const draw = vi.spyOn(beta, "renderBeta").mockResolvedValue({
+    ...rawView, image: new Blob(["frame"]), width: mode === "winter" ? 5120 : 4864, height: mode === "winter" ? 2800 : 3420,
+    edits: [], options: [],
+  });
+  try {
+    const prepared = await prepareSoundingAnimation({ ...options, view: { ...options.view, mode }, layout: "beta" }, client, new AbortController().signal, () => undefined);
+    expect(prepared.frames).toHaveLength(3);
+    const axes = draw.mock.calls.map(([, request]) => request.axes);
+    expect(new Set(axes).size).toBe(1);
+    if (mode === "severe") expect(axes[0]?.relative.max).toBeGreaterThanOrEqual(111);
+    else expect(axes[0]).toBeUndefined();
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(draw.mock.calls.map(([profile]) => profile)).toEqual(plots);
+    expect(draw.mock.calls.every(([, request]) => request.reserveOmega)).toBe(true);
+    expect(draw.mock.calls.map(([, request]) => request.temperature)).toEqual(["°F", "°F", "°F"]);
+    const ranges = draw.mock.calls.map(([, request]) => request.view.animationRange);
+    expect(new Set(ranges).size).toBe(1);
+    expect(ranges[0]).toBeGreaterThanOrEqual(40);
+    expect(measure).not.toHaveBeenCalled();
+    expect(render).not.toHaveBeenCalled();
+  } finally {
+    draw.mockRestore();
+  }
+});
 
 it.each([
   { key: "gdps", label: "GDPS", runTime: "2026-10-04T12:00:00Z", latitude: -37.84, longitude: 144.61, hours: [3, 6] },
@@ -93,6 +130,8 @@ it.each([
   ["hrrr", "2026-10-03T06:00:00Z", [0, 1, 2, 3], 48],
   ["gdps", "2026-10-03T12:00:00Z", [0, 3, 6, 9], 240],
   ["gdps", "2026-10-03T01:00:00Z", [], undefined],
+  ["icon-eps", "2026-10-03T18:00:00Z", [0, 6, 12, 18], 120],
+  ["icon-eps", "2026-10-03T12:00:00Z", [0, 1, 2, 3], 180],
 ] as const)("applies the %s forecast schedule for %s", (key, runTime, firstHours, lastHour) => {
   const model = catalogModel(key);
   const choices = soundingFrameChoices(modelSounding(model, { runTime }), model);
@@ -125,6 +164,21 @@ it("rejects hours from a longer cycle before making backend requests", async () 
   expect(open).not.toHaveBeenCalled();
   expect(measure).not.toHaveBeenCalled();
   expect(render).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["reps", "reps-member-20", "reps"],
+  ["gefs", "gefs-mean", "gefs"],
+  ["gefs", "gefs-member-00", "gefs-mean"],
+  ["gefs", "gefs-member-30", "gefs-member-00"],
+])("animates %s source %s without mixing in another member or statistic", async (key, provider, other) => {
+  const model = catalogModel(key);
+  const summary = modelSounding(model, { provider, latitude: 45, longitude: -75 });
+  const { client, options, open } = setup(summary);
+  expect(options.model).toBe(model);
+  useSoundingStore.setState({ open: [{ ...summary, soundingId: "other", provider: other, forecastHour: 3 }] });
+  await prepareSoundingAnimation(options, client, new AbortController().signal, () => undefined);
+  expect(open.mock.calls.map(([request]) => request.kind === "model" && request.model)).toEqual([provider, provider]);
 });
 
 it("reuses edits from the matching model key and never from another variant with the same label", async () => {

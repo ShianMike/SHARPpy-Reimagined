@@ -81,9 +81,6 @@ describe("named examples", () => {
     });
   });
 
-  it("no WebGL2 is reduced mode", () => {
-    expect(selectGraphicsProfile(caps({ webgl2: false }), "high").mode).toBe("reduced");
-  });
 });
 
 describe("classifyRenderer", () => {

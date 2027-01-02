@@ -34,16 +34,13 @@ pub(super) fn point_dataset<'py>(
         }
         let value = np.call_method1(asarray, (value, &float64))?;
         let values_ro = value.extract::<PyReadonlyArray1<'_, f64>>()?;
+        if values_ro.as_array().len() != levels.len() {
+            return Err(error(py, "HRRR Zarr column lengths disagree"));
+        }
         let ordered = if let Ok(slice) = values_ro.as_slice() {
-            if slice.len() != levels.len() {
-                return Err(error(py, "HRRR Zarr column lengths disagree"));
-            }
             order.iter().map(|&i| slice[i]).collect::<Vec<_>>()
         } else {
             let values = values_ro.as_array();
-            if values.len() != levels.len() {
-                return Err(error(py, "HRRR Zarr column lengths disagree"));
-            }
             order.iter().map(|&i| values[i]).collect::<Vec<_>>()
         };
         data.insert(key, ordered);

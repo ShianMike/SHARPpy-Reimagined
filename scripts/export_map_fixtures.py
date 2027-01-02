@@ -339,27 +339,21 @@ def stand_ins() -> Iterator[None]:
 
     stack.enter_context(patch.object(radar_site, "fetch_frame", radar_site_frame))
 
-    def satellite_overlay(when, *, bounds, channel="infrared", **_):
-        west, east, south, north = (float(value) for value in bounds)
-        raster = OverlayRaster(
-            key="goes_context",
-            title="GOES satellite",
-            image_bytes=_radar_png(),
-            bounds=(west, east, south, north),
-            subtitle="",
-            short_name=channel,
-            valid_time=when,
-            retrieved_at=FIXED_NOW,
-            update_interval_s=300.0,
-            opacity=0.72,
-            source_url="https://noaa-goes19.s3.amazonaws.com/example.nc",
-            attribution=sat_module.ATTRIBUTION,
-        )
-        return sat_module.SatelliteOverlay(raster, when, when, "G19", channel, 0.87, 2.0)
+    def satellite_overlay(when_iso, channel, _cancel):
+        png = _radar_png()
+        return {
+            "product": channel, "satellite": "G19",
+            "label": f"G19 {sat_module.CHANNELS[channel][1]}", "units": "",
+            "bounds": {"west": -134.5, "east": -60.5, "south": 20.5, "north": 53.0},
+            "requested_time": when_iso, "retrieved_at": p.iso(FIXED_NOW),
+            "valid_time": when_iso, "update_interval_s": 300.0,
+            "coverage_fraction": 0.87, "native_resolution_km": 2.0,
+            "attribution": sat_module.ATTRIBUTION,
+            "source_url": "https://noaa-goes19.s3.amazonaws.com/example.nc",
+            "byte_length": len(png), "png_base64": base64.b64encode(png).decode("ascii"),
+        }
 
-    stack.enter_context(
-        patch.object(sat_module, "fetch_satellite_overlay", satellite_overlay)
-    )
+    stack.enter_context(patch.object(sharpmod_rs, "goes_map_frame", satellite_overlay))
 
     def report_download(**_):
         return _REPORTS_CSV, "https://mesonet.agron.iastate.edu/example"

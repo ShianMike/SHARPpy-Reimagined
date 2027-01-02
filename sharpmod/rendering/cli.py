@@ -464,7 +464,6 @@ def _install_title_override():
             valid = prof_coll.getCurrentDate()
         except Exception:
             valid = run
-        fhr = 0
         try:
             fhr = int((valid - base).total_seconds() / 3600)
         except Exception:
@@ -643,19 +642,15 @@ def render(infile: str, outfile: str | None = None,
            locator_overlay: str | None = None,
            view: dict | None = None, view_result: dict | None = None,
            show_locator: bool = True, *, color_style: str | None = None, _prepared=None) -> str:
-    """Render ``infile`` to ``outfile`` and return the output path.
+    """Render a sounding and return the requested output path.
 
-    Composes :class:`~sharppy.viz.SPCWindow.SPCWindow` with a real
-    :class:`~sharpmod.viz.SPCWindow.RenderController` (no fake parent window)
-    via :func:`sharpmod.viz.SPCWindow.compose_window`, renders headlessly via
-    the Qt ``offscreen`` platform, and writes the PNG atomically: the image is
-    produced into a temporary file in the destination directory and renamed
-    onto ``outfile`` only after a non-empty image exists. On any failure a
-    :class:`RenderError` naming ``infile`` is raised and no partial PNG is left
-    behind (Requirements 11.4, 11.7, 15.5).
+    Classic uses :func:`sharpmod.viz.SPCWindow.compose_window` offscreen
+    and replaces the destination only after a nonempty PNG is ready.
+    A rendering failure raises :class:`RenderError` naming ``infile``.
+    For Beta profile requests, Rust supplies ``view_result["profile"]`
+    after edits and the frontend draws the image.
 
-    ``_prepared`` is the serial worker's optional input cache. Omit it to use
-    the ordinary reference decoding and scientific reconstruction path.
+    ``_prepared`` is the serial worker's optional input cache.
     """
     if outfile is None:
         try:
@@ -703,6 +698,10 @@ def render(infile: str, outfile: str | None = None,
             prof_col._prof_idx = time_index
             original = original_values(prof_col.getHighlightedProf())
             apply_edits(prof_col, view["edits"])
+            if view.get("profileData") and view_result is not None:
+                from sharpmod_rs import sounding_plot_data
+                view_result["profile"] = sounding_plot_data(prof_col.getHighlightedProf(), original)
+                return outfile
 
         if model is not None:
             prof_col.setMeta("model", model)

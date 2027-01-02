@@ -1,0 +1,35 @@
+{
+  "regions": {
+    "conus":   { "name": "CONUS",              "satellite": "G19", "sector": "CMIPC", "bounds": [-134.5, -60.5, 20.5, 53] },
+    "west":    { "name": "Pacific & West Coast", "satellite": "G18", "sector": "CMIPC", "bounds": [-171, -102, 13, 54] },
+    "hawaii":  { "name": "Hawaii",             "satellite": "G18", "sector": "CMIPC", "bounds": [-163, -151, 16, 25] },
+    "alaska":  { "name": "Alaska",             "satellite": "G18", "sector": "CMIPF", "bounds": [-180, -126, 48, 73] },
+    "north":   { "name": "North Pacific",      "satellite": "G18", "sector": "CMIPF", "bounds": [-180, -105, 0, 62] },
+    "spac":    { "name": "South Pacific",      "satellite": "G18", "sector": "CMIPF", "bounds": [-180, -97, -57, 4] },
+    "nz":      { "name": "New Zealand & Fiji", "satellite": "G18", "sector": "CMIPF", "bounds": [161, 180, -50, -13] },
+    "canada":  { "name": "Canada",             "satellite": "G19", "sector": "CMIPF", "bounds": [-135, -49, 40, 70] },
+    "mexico":  { "name": "Mexico & Central America", "satellite": "G19", "sector": "CMIPF", "bounds": [-120, -76, 5, 34] },
+    "carib":   { "name": "Caribbean & Gulf",   "satellite": "G19", "sector": "CMIPF", "bounds": [-100, -55, 8, 32] },
+    "atl":     { "name": "Tropical Atlantic",  "satellite": "G19", "sector": "CMIPF", "bounds": [-85, -15, -5, 40] },
+    "south":   { "name": "South America",      "satellite": "G19", "sector": "CMIPF", "bounds": [-86, -30, -58, 15] },
+    "east":    { "name": "Americas",           "satellite": "G19", "sector": "CMIPF", "bounds": [-150, 0, -72, 72] }
+  },
+  "bands": {
+    "infrared": { "number": 13, "name": "Clean IR",            "microns": "10.3", "km": 2 },
+    "upper":    { "number": 8,  "name": "Upper water vapor",   "microns": "6.2",  "km": 2 },
+    "middle":   { "number": 9,  "name": "Mid-level water vapor", "microns": "6.9", "km": 2 },
+    "lower":    { "number": 10, "name": "Lower water vapor",   "microns": "7.3",  "km": 2 },
+    "short":    { "number": 7,  "name": "Shortwave IR",       "microns": "3.9",  "km": 2 },
+    "phase":    { "number": 11, "name": "Cloud-top phase",     "microns": "8.4",  "km": 2 },
+    "ozone":    { "number": 12, "name": "Ozone",              "microns": "9.6",  "km": 2 },
+    "ir11":     { "number": 14, "name": "Longwave IR",        "microns": "11.2", "km": 2 },
+    "ir12":     { "number": 15, "name": "Dirty IR",           "microns": "12.3", "km": 2 },
+    "co2":      { "number": 16, "name": "CO₂",                "microns": "13.3", "km": 2 },
+    "cirrus":   { "number": 4,  "name": "Cirrus",             "microns": "1.37", "km": 2 },
+    "cloud":    { "number": 6,  "name": "Cloud particle size", "microns": "2.2", "km": 2 },
+    "snow":     { "number": 5,  "name": "Snow and ice",       "microns": "1.6",  "km": 1 },
+    "veggie":   { "number": 3,  "name": "Vegetation",         "microns": "0.86", "km": 1 },
+    "blue":     { "number": 1,  "name": "Blue visible",       "microns": "0.47", "km": 1 },
+    "visible":  { "number": 2,  "name": "Visible",            "microns": "0.64", "km": 0.5 }
+  }
+}

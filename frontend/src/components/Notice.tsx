@@ -1,6 +1,5 @@
 // A notice: a title, a message, an optional muted detail line, and actions.
-// "floating" makes it its own glass surface (map notices); "flat" sits inside
-// another surface or an opaque workspace.
+// Only floating notices register an independent map glass surface.
 
 import { WarningCircleIcon, InfoIcon, WarningIcon, type Icon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
@@ -57,13 +56,13 @@ export function Notice({
   );
   if (surface === "floating") {
     return (
-      <Surface className={styles.notice} data-motion="enter" data-tone={tone} role={role} data-testid={testId}>
+      <Surface className={styles.notice} data-motion="enter" data-feedback={tone} data-tone={tone} role={role} data-testid={testId}>
         {body}
       </Surface>
     );
   }
   return (
-    <div className={styles.notice} data-motion="fade" data-tone={tone} role={role} data-testid={testId}>
+    <div className={styles.notice} data-motion="fade" data-feedback={tone} data-tone={tone} role={role} data-testid={testId}>
       {body}
     </div>
   );

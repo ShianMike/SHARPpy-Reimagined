@@ -46,8 +46,8 @@ test("records complete forecast GIF export phases and verifies the animation", a
   await turnOn(page, "model-field");
   await (await layerSettings(page, "model-field")).getByText("Details & source", { exact: true }).click();
   await expect(page.getByTestId("field-shown")).toBeVisible();
-  await page.getByRole("button", { name: /Export forecast/u }).click();
-  const dialog = page.getByRole("dialog", { name: /Export forecast/u });
+  await page.getByRole("button", { name: /Export Forecast/u }).click();
+  const dialog = page.getByRole("dialog", { name: /Export Forecast/u });
   await dialog.getByRole("button", { name: "Clear", exact: true }).click();
   for (const hour of hours) await dialog.getByRole("checkbox", { name: `Export forecast hour ${String(hour)}`, exact: true }).check();
   const resolution = dialog.getByRole("combobox", { name: /resolution/u });

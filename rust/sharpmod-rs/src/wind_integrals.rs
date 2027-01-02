@@ -112,29 +112,25 @@ impl PressureWinds {
         let mut previous = relative(lower);
         let mut positive = 0.0;
         let mut negative = 0.0;
+        let mut accumulate = |wind| {
+            let current = relative(wind);
+            let area = current[0] * previous[1] - previous[0] * current[1];
+            if area > 0.0 {
+                positive += area;
+            }
+            if area < 0.0 {
+                negative += area;
+            }
+            previous = current;
+        };
         if first <= last {
             for (&uu, &vv) in u[first..=last].iter().zip(&v[first..=last]) {
                 if uu.is_finite() && vv.is_finite() {
-                    let current = relative([uu, vv]);
-                    let area = current[0] * previous[1] - previous[0] * current[1];
-                    if area > 0.0 {
-                        positive += area;
-                    }
-                    if area < 0.0 {
-                        negative += area;
-                    }
-                    previous = current;
+                    accumulate([uu, vv]);
                 }
             }
         }
-        let current = relative(upper);
-        let area = current[0] * previous[1] - previous[0] * current[1];
-        if area > 0.0 {
-            positive += area;
-        }
-        if area < 0.0 {
-            negative += area;
-        }
+        accumulate(upper);
         Ok([positive + negative, positive, negative])
     }
 }

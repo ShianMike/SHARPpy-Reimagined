@@ -57,7 +57,7 @@ export function WpcOutlookControls({ panel, kind = "ero" }: { panel: number; kin
       />
     );
   } else if (query.data === undefined) {
-    status = <p className={layerStyles.hint}>Loading the WPC {name} outlook</p>;
+    status = <p className={layerStyles.hint} data-feedback="loading">Loading the WPC {name} outlook</p>;
   } else if (outlook === null || outlook === undefined) {
     status = (
       <p className={layerStyles.hint} data-testid={`outlook-none-${kind}`}>

@@ -42,6 +42,19 @@ it("roves through destinations, wraps, and activates only on Enter or Space", as
   expect(useAppStore.getState().activeWorkspace).toBe("settings");
 });
 
+it("roves horizontally around the phone dock without changing the current view", async () => {
+  render(<NavigationRail />);
+  const user = userEvent.setup();
+  await user.tab();
+  await user.keyboard("{ArrowLeft}");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Settings" }));
+  await user.keyboard("{ArrowRight}{ArrowRight}");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Model Viewer" }));
+  expect(useAppStore.getState().activeWorkspace).toBe("overview");
+  await user.keyboard("{Enter}");
+  expect(useAppStore.getState().activeWorkspace).toBe("map");
+});
+
 it("uses one tab stop and restores it to the active destination after leaving", async () => {
   useAppStore.getState().setActiveWorkspace("sounding");
   render(<><NavigationRail /><button type="button">after</button></>);

@@ -256,10 +256,6 @@ export function encodeTransparent(
   }
   if (bitCount > 0) {
     block[blockLen++] = bitBuf & 0xff;
-    if (blockLen === 255) {
-      out.writeSubBlock(block, 255);
-      blockLen = 0;
-    }
   }
   out.writeSubBlock(block, blockLen);
   out.writeByte(0);

@@ -88,7 +88,6 @@ def test_fetch_success_decodes_populated_profile(monkeypatch):
 
     prof = UWyo_Decoder().fetch("72558", WHEN)
 
-    # Populated core arrays covering all six reported levels.
     for name in CORE_FIELDS:
         arr = np.asarray(ma.asarray(getattr(prof, name)))
         assert arr.size == 6, f"{name!r} decoded {arr.size} levels, expected 6"
@@ -113,9 +112,7 @@ def test_fetch_uses_https_with_verification_and_30s_timeout(monkeypatch):
 
     UWyo_Decoder().fetch("72558", WHEN)
 
-    # HTTPS endpoint.
     assert captured["url"].startswith("https://"), captured["url"]
-    # The documented 30-second timeout is passed through verbatim.
     assert captured["timeout"] == UWyo_Decoder.FETCH_TIMEOUT == 30
     # Server-certificate verification is on (a default SSL context).
     ctx = captured["context"]

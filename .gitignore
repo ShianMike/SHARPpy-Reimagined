@@ -100,7 +100,6 @@ sharpmod-gui.log*
 *.grib
 *.grib2
 *.grib*.provenance.json
-*.grib*.idx
 *.idx
 
 # Local point-sounding downloads and rendered inspection previews.

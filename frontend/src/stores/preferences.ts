@@ -7,7 +7,10 @@
 // pendingStationId until the first successful catalogue load. If storage
 // throws, the preferences live in memory for the session, with one warning.
 
+import { shallow } from "zustand/shallow";
 import { useAppStore } from "./appStore";
+import { useSoundingStore } from "./soundingStore";
+import { DEFAULT_SOUNDING_PREFERENCES, soundingPreferences } from "./soundingPreferences";
 import { useGraphicsStore } from "./graphicsStore";
 import { panelLayers, useMapStore } from "./mapStore";
 import { useForecastStore } from "./forecastStore";
@@ -65,6 +68,7 @@ export function createPreferencesRepository(getStorage: () => PreferenceStorage)
 
 /** Writes loaded preferences into the stores' initial values (before the first render). */
 export function applyPreferences(preferences: Preferences): void {
+  useSoundingStore.setState({ ...preferences.sounding ?? DEFAULT_SOUNDING_PREFERENCES, workspaceControls: preferences.sounding !== null });
   useGraphicsStore.getState().setOverride(preferences.graphicsOverride);
   // Resume the chosen model with fresh data, rather than an expired saved run.
   useForecastStore.setState({ modelKey: preferences.modelKey, runTime: null, forecastHour: null, playing: false });
@@ -109,6 +113,7 @@ export function currentPreferences(): Preferences {
   const map = useMapStore.getState();
   return {
     version: 1,
+    sounding: soundingPreferences(useSoundingStore.getState()),
     graphicsOverride: useGraphicsStore.getState().override,
     modelKey: useForecastStore.getState().modelKey,
     panelLayout: map.panelLayout,
@@ -171,6 +176,7 @@ export function resetLayerSettings(): void {
 
 /** Reset preferences without discarding open work or moving the map. */
 export function resetAllSettings(): void {
+  useSoundingStore.setState({ ...DEFAULT_SOUNDING_PREFERENCES, workspaceControls: true });
   const { cameraSnapshot, focusRequest } = useMapStore.getState();
   useMapStore.setState({ ...useMapStore.getInitialState(), cameraSnapshot, focusRequest }, true);
   useForecastStore.setState({ ...useForecastStore.getInitialState(), exporting: useForecastStore.getState().exporting }, true);
@@ -196,6 +202,7 @@ export function startPreferenceSync(repository: PreferencesRepository, debounceM
     timer = setTimeout(flush, debounceMs);
   };
   const unsubscribers = [
+    useSoundingStore.subscribe(soundingPreferences, schedule, { equalityFn: shallow }),
     useGraphicsStore.subscribe((state) => state.override, schedule),
     useMapStore.subscribe(schedule),
     useForecastStore.subscribe((state) => state.modelKey, schedule),

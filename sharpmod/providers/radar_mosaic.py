@@ -546,7 +546,7 @@ def fetch_frame(
         # cached bytes rather than re-fetching them.
         if abs(cached.opacity - float(opacity)) < 1e-6:
             return cached
-        return _with_opacity(cached, opacity)
+        return cached.at_opacity(opacity)
 
     if should_cancel is not None and should_cancel():
         return None
@@ -605,11 +605,6 @@ def fetch_frame(
 
     _cache_put(key, raster, FRAME_CACHE_TTL_S)
     return raster
-
-
-def _with_opacity(raster: OverlayRaster, opacity: float) -> OverlayRaster:
-    """Return ``raster`` at a different opacity, reusing its bytes."""
-    return raster.at_opacity(opacity)
 
 
 __all__ = [

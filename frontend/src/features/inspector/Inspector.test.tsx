@@ -35,6 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
 });
 
 const inspector = (): HTMLElement | null => screen.queryByRole("complementary", { name: "Inspector" });
@@ -89,10 +90,10 @@ describe("Inspector", () => {
     expect(screen.getByRole("status", { name: "Launch availability" }).textContent).toContain("Available");
     expect(text).toContain("SourceUWyo FM35");
     expect(text).toContain("CatalogueBundled UWyo list, 934 stations");
-    const source = screen.getByText("Station & source").closest("details");
+    const source = screen.getByText("Station & Source").closest("details");
     expect(screen.getByText("UWyo reports a sounding for this launch.").closest("details")).toBe(source);
     expect(source?.open).toBe(false);
-    await userEvent.click(screen.getByText("Station & source"));
+    await userEvent.click(screen.getByText("Station & Source"));
     expect(source?.open).toBe(true);
     expect(screen.getByText("UWyo FM35")).toBeTruthy();
     const id = screen.getByText("72357");
@@ -141,11 +142,37 @@ describe("Inspector", () => {
     expect(call.mock.calls.filter(([command]) => command === "get_station_availability")).toHaveLength(2);
   });
 
-  it("offers retry after a failed check and keeps a previous result if refreshing fails", async () => {
+  it("retries a busy bridge but waits for the next ten-minute refresh after a UWyo failure", async () => {
+    vi.useFakeTimers();
+    useSoundingStore.getState().setObserved({ date: "2026-10-16", hour: 12 });
+    useAppStore.getState().selectStation("72357");
+    const context = { operation: "get_station_availability", provider: "python-bridge" };
+    const transport = scriptedTransport({
+      get_station_catalog: [catalogFull],
+      get_station_availability: [
+        { reject: { code: "INTERNAL", message: "The backend is busy.", retryable: true, context } },
+        { reject: { ...unavailable, context } },
+        { ...availability, observationTime: "2026-10-16T12:00:00Z" },
+      ],
+    });
+    renderWithBackend(<Inspector />, transport);
+    await act(async () => { await vi.advanceTimersByTimeAsync(9 * 60_000); });
+    expect(transport.calls("get_station_availability")).toBe(2);
+    expect(screen.getByText("Station availability unknown")).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(62_000); });
+    expect(transport.calls("get_station_availability")).toBe(3);
+    expect(screen.getByText("Available")).toBeTruthy();
+  });
+
+  it("offers manual retry after UWyo exhausts its attempts and keeps the last confirmed launch on refresh failure", async () => {
     useSoundingStore.getState().setObserved({ date: "2026-10-16", hour: 12 });
     useAppStore.getState().selectStation("72357");
     const report = { ...availability, observationTime: "2026-10-16T12:00:00Z" };
-    const transport = scriptedTransport({ get_station_catalog: [catalogFull], get_station_availability: [{ reject: { ...unavailable, retryable: false } }, report, { reject: { ...unavailable, retryable: false } }] });
+    const failure = { ...unavailable, context: { operation: "get_station_availability", provider: "python-bridge" } };
+    const transport = scriptedTransport({
+      get_station_catalog: [catalogFull],
+      get_station_availability: [{ reject: failure }, report, { reject: failure }],
+    });
     const { queryClient } = renderWithBackend(<Inspector />, transport);
     await screen.findByText("Station availability unknown");
     expect(screen.queryByText("Unknown")).toBeNull();
@@ -204,8 +231,7 @@ describe("Inspector", () => {
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["stations", "catalog"] });
     });
-    const aside = await screen.findByText("Station 73111 is not in the current catalogue");
-    expect(aside).toBeTruthy();
+    await screen.findByText("Station 73111 is not in the current catalogue");
     const buttons = screen.getAllByRole("button", { name: "Clear selection" });
     expect(buttons).toHaveLength(2);
     await userEvent.click(buttons[1] as HTMLElement);

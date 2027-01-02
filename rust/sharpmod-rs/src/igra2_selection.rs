@@ -269,7 +269,7 @@ pub(crate) fn resolve_station_index_core<S: AsRef<str>>(
     }
 }
 
-/// Port of ``IGRA_Decoder._ambiguous``: list up to eight matches sorted by
+/// List up to eight matches sorted by
 /// station id, then summarise whatever remains.
 fn ambiguous_station_message<S: AsRef<str>>(
     requested: &str,
@@ -336,9 +336,6 @@ pub(crate) fn select_nearest_header_index_core(
     let mut best: Option<(usize, f64)> = None;
     for (index, epoch) in header_epochs.iter().enumerate() {
         let Some(epoch) = epoch else { continue };
-        if !epoch.is_finite() {
-            continue;
-        }
         let delta = (epoch - target_epoch).abs();
         if !delta.is_finite() || delta > tolerance_seconds {
             continue;
@@ -469,9 +466,6 @@ pub(crate) fn select_surface_level_index_core(
 /// pressure must be finite and positive, values above 2000 are pascals and
 /// convert to hPa, and the minimum feeds the wind-column merge.
 pub(crate) fn normalize_surface_pressures_hpa_core(pressures: &[f64]) -> Option<f64> {
-    if pressures.is_empty() {
-        return None;
-    }
     let mut minimum: Option<f64> = None;
     for &pressure in pressures {
         if !pressure.is_finite() || pressure <= 0.0 {

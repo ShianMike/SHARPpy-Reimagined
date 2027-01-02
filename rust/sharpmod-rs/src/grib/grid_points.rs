@@ -307,17 +307,23 @@ mod tests {
         let mut ref_cache = RefCache::default();
         let mut opt_cache = GridPointCache::default();
         let mut saw_capacity_eviction = false;
+        let mut hits = 0;
+        let mut misses = 0;
 
         for step in 0_u64..1000 {
             let g = if step % 3 == 0 { g1 } else { g2 };
-            let bucket = (step.wrapping_mul(37) % 320) as i32;
+            let key_step = if step % 8 == 4 { step - 3 } else { step };
+            let bucket = (key_step.wrapping_mul(37) % 320) as i32;
             let lat = 30.0 + (bucket % 20) as f64 * 0.1;
             let lon = -100.0 + (bucket / 20) as f64 * 0.1;
             if step % 4 == 0 {
-                assert_eq!(
-                    opt_cache.get(g, lat, lon).map(|p| p.index),
-                    ref_cache.get(g, lat, lon).map(|p| p.index)
-                );
+                let expected = ref_cache.get(g, lat, lon).map(|p| p.index);
+                if expected.is_some() {
+                    hits += 1;
+                } else {
+                    misses += 1;
+                }
+                assert_eq!(opt_cache.get(g, lat, lon).map(|p| p.index), expected);
             } else {
                 let idx = if step % 59 == 0 { 600 } else { bucket };
                 let pt = GridPoint {
@@ -344,6 +350,7 @@ mod tests {
             }
         }
         assert!(saw_capacity_eviction);
+        assert!(hits > 0 && misses > 0);
         for g in [g1, g2] {
             for bucket in 0..320 {
                 let lat = 30.0 + (bucket % 20) as f64 * 0.1;

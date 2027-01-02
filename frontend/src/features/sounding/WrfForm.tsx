@@ -5,8 +5,9 @@ import { useBackendClient } from "../../lib/backend/BackendProvider";
 import { parseCoordinate } from "./ModelForm";
 import { useOpenSounding } from "./soundingQueries";
 import { SoundingErrorNotice } from "./SoundingErrorNotice";
-import { SourceSelect } from "./SourceFields";
+import { CoordinateField, SourceSelect } from "./SourceFields";
 import { formatUtc } from "./soundingTime";
+import { LoadingStatus } from "../../ui/LoadingStatus";
 import styles from "./Sounding.module.css";
 
 export function WrfForm(): ReactNode {
@@ -45,19 +46,15 @@ export function WrfForm(): ReactNode {
       <SourceSelect label="Forecast time (UTC)" inlineLabel="Time (UTC)" value={time} options={inspect.data.times.map((value) => ({ value, label: formatUtc(value) }))}
         disabled={busy} onChange={(value) => { setTime(value); open.reset(); }} />
       <div className={styles.pair}>
-        <label className={styles.field}>Latitude °N
-          <input className={styles.input} aria-label="Latitude, degrees north" inputMode="decimal" value={latitude} disabled={busy}
-            onChange={(event) => { setLatitude(event.target.value); open.reset(); }} />
-        </label>
-        <label className={styles.field}>Longitude °E
-          <input className={styles.input} aria-label="Longitude, degrees east" inputMode="decimal" value={longitude} disabled={busy}
-            onChange={(event) => { setLongitude(event.target.value); open.reset(); }} />
-        </label>
+        <CoordinateField label="Latitude °N" name="Latitude, degrees north" value={latitude} disabled={busy}
+          onChange={(value) => { setLatitude(value); open.reset(); }} />
+        <CoordinateField label="Longitude °E" name="Longitude, degrees east" value={longitude} disabled={busy}
+          onChange={(value) => { setLongitude(value); open.reset(); }} />
       </div>
       <p className={styles.hint}>Starts at the domain center. Enter a point inside this dataset’s grid.</p>
       <Action tone="accent" disabled={!valid || busy} onClick={submit}>Open WRF sounding</Action>
     </>}
-    {busy ? <span className={styles.busy} role="status">{inspect.isPending ? "Reading WRF times and domain" : "Extracting WRF point sounding"}</span> : null}
+    {busy ? <LoadingStatus>{inspect.isPending ? "Reading WRF times and domain" : "Extracting WRF point sounding"}</LoadingStatus> : null}
     {inspect.isError ? <SoundingErrorNotice error={inspect.error} operation="inspect_wrf" onRetry={() => { inspect.mutate(); }} busy={busy} testId="wrf-inspect-error" /> : null}
     {open.isError ? <SoundingErrorNotice error={open.error} operation="open_sounding" onRetry={submit} busy={busy} testId="wrf-open-error" /> : null}
   </form>;

@@ -3,8 +3,10 @@
 import type { Map as MapLibreMap } from "maplibre-gl";
 import type { CanvasLayout } from "../canvasTokens";
 
-/** The initial view when no valid camera was saved: [[west, south], [east, north]]. */
-export const CONUS_BOUNDS: [[number, number], [number, number]] = [
+export type RegionBounds = [[west: number, south: number], [east: number, north: number]];
+
+/** The initial view when no valid camera was saved. */
+export const CONUS_BOUNDS: RegionBounds = [
   [-125.0, 24.0],
   [-66.5, 50.0],
 ];

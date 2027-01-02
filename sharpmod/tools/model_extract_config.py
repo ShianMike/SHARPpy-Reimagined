@@ -153,12 +153,7 @@ class _LocalGribDataset:
                     source for source in sources
                     if any(name in source.coords for name in _LEVEL_COORDS)
                     or not point_field_names.isdisjoint(source.data_vars)
-                    or (
-                        "z" in source.data_vars
-                        and not any(
-                            name in source.coords for name in _LEVEL_COORDS
-                        )
-                    )
+                    or "z" in source.data_vars
                 )
                 if not pressure_sources:
                     raise RetrievalError(

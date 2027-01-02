@@ -130,13 +130,7 @@ impl Server {
                     break;
                 }
                 let Version { body, index, etag } = current.lock().unwrap().clone();
-                let (body, index, count, sent, inflight) = (
-                    body.clone(),
-                    index.clone(),
-                    count.clone(),
-                    sent.clone(),
-                    inflight.clone(),
-                );
+                let (count, sent, inflight) = (count.clone(), sent.clone(), inflight.clone());
                 let (probes, gate, missing) = (probes.clone(), gate.clone(), missing.clone());
                 workers.push(std::thread::spawn(move || {
                     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();

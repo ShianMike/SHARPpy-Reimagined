@@ -38,7 +38,7 @@ function MapView(): ReactNode {
   const slots = useMapOverlaySlots();
   const layout = useMapStore((state) => state.panelLayout);
   const live = useMapStore((state) => state.view === "live");
-  const toolsInPanel = !live && layout === 4;
+  const toolsInPanel = layout === 4;
   const drawing = useForecastDrawingStore((state) => state.enabled);
   const grid = useRef<HTMLDivElement & { startViewTransition?: Document["startViewTransition"] }>(null);
   const requestedLayout = useRef<PanelLayout | null>(null);
@@ -56,7 +56,7 @@ function MapView(): ReactNode {
       const focused = document.activeElement;
       flushSync(() => { useMapStore.getState().setPanelLayout(next); });
       if (focused?.hasAttribute("data-map-layout") === true && !focused.isConnected) {
-        const target = !live && next === 4 ? grid.current : slots.left;
+        const target = next === 4 ? grid.current : slots.left;
         target?.querySelector<HTMLButtonElement>(`[data-map-layout="${String(next)}"]`)?.focus({ preventScroll: true });
       }
     };
@@ -82,11 +82,11 @@ function MapView(): ReactNode {
   const mapTools = runtime === null ? null : <MapToolbar inPanel={toolsInPanel}
     feedbackTarget={slots.timelineFeedback} onLayoutChange={changeLayout}
     onZoomIn={() => { runtime.zoomBy(1); }} onZoomOut={() => { runtime.zoomBy(-1); }}
-    onResetView={() => { runtime.resetView(); }} />;
+    onRegionChange={(bounds) => { runtime.fitRegion(bounds); }} />;
 
   return (
     <div className={styles.frame}>
-      <div ref={grid} className={styles.grid} data-layout={layout} data-panel-tools={toolsInPanel || undefined}>
+      <div ref={grid} className={styles.grid} data-layout={layout}>
         {Array.from({ length: layout }, (_, panel) => (
           <MapPanel key={panel} panel={panel} layout={layout} onRuntime={panel === 0 ? setRuntime : undefined}
             mapTools={toolsInPanel && panel === 2 ? mapTools : null} />
@@ -112,7 +112,7 @@ function MapView(): ReactNode {
             </div>,
             slots.centre,
           )}
-      {slots.rightEnd === null ? null : createPortal(<LayerPanel availabilities={availabilities} />, slots.rightEnd)}
+      {slots.rightEnd === null ? null : createPortal(<LayerPanel availabilities={availabilities} onRegionChange={(bounds) => { runtime?.fitRegion(bounds); }} />, slots.rightEnd)}
     </div>
   );
 }

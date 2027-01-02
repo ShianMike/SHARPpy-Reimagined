@@ -1,7 +1,9 @@
 //! Numerical preparation for the existing height-profile chart widgets.
 mod bindings;
+mod plot;
 
 pub(crate) use bindings::register;
+pub(crate) use plot::{mover_profiles, Sample};
 
 const KTS_TO_MS: f64 = 0.514_444_444_444_444_5;
 

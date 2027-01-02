@@ -241,8 +241,6 @@ def _helicity(pres, hght, logp, u, v, sfc, top_agl, stu, stv):
     good = np.isfinite(interior_u) & np.isfinite(interior_v)
     layer_u = np.concatenate(([u1], interior_u[good], [u2]))
     layer_v = np.concatenate(([v1], interior_v[good], [v2]))
-    if layer_u.size < 2:
-        return np.nan, np.nan, np.nan
 
     storm_u = (layer_u - stu) / _KTS_PER_MS
     storm_v = (layer_v - stv) / _KTS_PER_MS

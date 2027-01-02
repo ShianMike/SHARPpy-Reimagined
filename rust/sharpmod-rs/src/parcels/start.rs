@@ -78,9 +78,7 @@ impl ParcelProfile<'_> {
         let bottom = self.surface_pressure;
         let top = bottom - 100.0;
         let top_temperature = self.temp_series.at(top);
-        let (mean_theta, mean_pressure, mean_dewpoint) = self.exact_layer_means(bottom, top);
-        let ratio = mix_ratio(mean_pressure, mean_dewpoint);
-        let dewpoint = temperature_at_mix_ratio(ratio, bottom);
+        let mixed_layer = self.mixed_layer_start();
         let forecast = ParcelStart {
             pressure: bottom,
             temperature: if top_temperature.is_finite() && top > 0.0 {
@@ -88,12 +86,7 @@ impl ParcelProfile<'_> {
             } else {
                 f64::NAN
             },
-            dewpoint,
-        };
-        let mixed_layer = ParcelStart {
-            pressure: bottom,
-            temperature: theta(1_000.0, mean_theta, bottom),
-            dewpoint,
+            dewpoint: mixed_layer.dewpoint,
         };
         (forecast, mixed_layer)
     }

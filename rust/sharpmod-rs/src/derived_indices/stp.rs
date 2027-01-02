@@ -33,9 +33,6 @@ fn mean_wind_1hpa_desc(
         return None;
     }
     let count = raw_count.ceil() as usize;
-    if count == 0 || count > MAX_ARANGE_SAMPLES {
-        return None;
-    }
 
     let mut hint_u = usize::MAX;
     let mut hint_v = usize::MAX;
@@ -77,29 +74,15 @@ fn mean_wind_1hpa_desc(
         }
     }
 
-    let mnu = if weighted {
-        if den_u == 0.0 || !den_u.is_finite() {
+    let mean = |num: f64, den: f64, count: usize| {
+        let divisor = if weighted { den } else { count as f64 };
+        if divisor == 0.0 || !divisor.is_finite() {
             f64::NAN
         } else {
-            num_u / den_u
+            num / divisor
         }
-    } else if cnt_u == 0 {
-        f64::NAN
-    } else {
-        num_u / cnt_u as f64
     };
-    let mnv = if weighted {
-        if den_v == 0.0 || !den_v.is_finite() {
-            f64::NAN
-        } else {
-            num_v / den_v
-        }
-    } else if cnt_v == 0 {
-        f64::NAN
-    } else {
-        num_v / cnt_v as f64
-    };
-    Some((mnu, mnv))
+    Some((mean(num_u, den_u, cnt_u), mean(num_v, den_v, cnt_v)))
 }
 
 fn stp_cin_value(mlcape: f64, esrh: f64, ebwd_ms: f64, mllcl: f64, mlcinh: f64) -> f64 {
@@ -240,59 +223,31 @@ pub(crate) fn compute_fast_effective_stp_cin(
     let base_agl = h_bot_msl - sfc_hght;
 
     let d = 7.5 * SHARPPY_MS2KTS;
-    let (rstu, rstv, lstu, lstv) = if mu_cape > 100.0 && qc_number(mu_el_height, missing) {
+    let (bottom, ptop, weighted) = if mu_cape > 100.0 && qc_number(mu_el_height, missing) {
         let htop = base_agl + (mu_el_height - base_agl) * 0.65;
-        let ptop = interp_pres(sfc_hght + htop);
-        if !qc_number(effective_bottom, missing) || !qc_number(ptop, missing) {
-            return Ok(None);
-        }
-        let Some((mnu, mnv)) = mean_wind_1hpa_desc(
-            effective_bottom,
-            ptop,
-            true,
-            &logp_to_u,
-            &logp_to_v,
-            missing,
-        ) else {
-            return Ok(None);
-        };
-        let (ubot, vbot) = interp_comp(effective_bottom);
-        let (utop, vtop) = interp_comp(ptop);
-        let sru = utop - ubot;
-        let srv = vtop - vbot;
-        let srmag = sru.hypot(srv);
-        if ![mnu, mnv, srmag].iter().all(|x| x.is_finite()) || srmag == 0.0 {
-            return Ok(None);
-        }
-        let uchg = d / srmag * srv;
-        let vchg = d / srmag * sru;
-        (mnu + uchg, mnv - vchg, mnu - uchg, mnv + vchg)
+        (effective_bottom, interp_pres(sfc_hght + htop), true)
     } else {
-        let p6km = interp_pres(sfc_hght + 6000.0);
-        if !qc_number(sfc_pres, missing) || !qc_number(p6km, missing) {
-            return Ok(None);
-        }
-        let Some((mnu6, mnv6)) =
-            mean_wind_1hpa_desc(sfc_pres, p6km, false, &logp_to_u, &logp_to_v, missing)
-        else {
-            return Ok(None);
-        };
-        let (ubot, vbot) = interp_comp(sfc_pres);
-        let (utop, vtop) = interp_comp(p6km);
-        let shru = utop - ubot;
-        let shrv = vtop - vbot;
-        let mag = shru.hypot(shrv);
-        if ![mnu6, mnv6, mag].iter().all(|x| x.is_finite()) || mag == 0.0 {
-            return Ok(None);
-        }
-        let tmp = d / mag;
-        (
-            mnu6 + tmp * shrv,
-            mnv6 - tmp * shru,
-            mnu6 - tmp * shrv,
-            mnv6 + tmp * shru,
-        )
+        (sfc_pres, interp_pres(sfc_hght + 6000.0), false)
     };
+    if !qc_number(bottom, missing) || !qc_number(ptop, missing) {
+        return Ok(None);
+    }
+    let Some((mnu, mnv)) =
+        mean_wind_1hpa_desc(bottom, ptop, weighted, &logp_to_u, &logp_to_v, missing)
+    else {
+        return Ok(None);
+    };
+    let (ubot, vbot) = interp_comp(bottom);
+    let (utop, vtop) = interp_comp(ptop);
+    let sru = utop - ubot;
+    let srv = vtop - vbot;
+    let srmag = sru.hypot(srv);
+    if ![mnu, mnv, srmag].iter().all(|x| x.is_finite()) || srmag == 0.0 {
+        return Ok(None);
+    }
+    let uchg = d / srmag * srv;
+    let vchg = d / srmag * sru;
+    let (rstu, rstv, lstu, lstv) = (mnu + uchg, mnv - vchg, mnu - uchg, mnv + vchg);
 
     let h_top_msl = interp_hght(effective_top);
     if !h_top_msl.is_finite() {

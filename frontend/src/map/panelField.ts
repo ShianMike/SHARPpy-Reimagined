@@ -11,6 +11,7 @@ import { useForecastStore } from "../stores/forecastStore";
 import { panelLayers, panelProduct, useMapStore } from "../stores/mapStore";
 import type { FieldFrame, FieldProduct, FieldVariant, MapCatalog } from "../types/map";
 import { useComparisonCatalog, useSupportedMapCatalog } from "./catalogQuery";
+import { matchesProduct } from "./mapParameters";
 import { useFieldFrame, useMapCatalog, type FrameRequest } from "./mapQueries";
 
 /**
@@ -24,6 +25,12 @@ export function defaultProductFor(catalog: MapCatalog, panel: number): FieldProd
     return fallback;
   }
   const regular = catalog.products.filter((product) => product.forecastHours === undefined);
+  const spread = regular.find((product) => product.key === "temp-spread");
+  if (spread !== undefined) {
+    if (panel === 1) return spread;
+    const alternate = panel === 2 ? "wind-10m" : "mslp";
+    return regular.find((product) => product.key === alternate) ?? (panel === 2 ? fallback : spread);
+  }
   const categories = catalog.categories.filter((category) => regular.some((product) => product.category === category));
   if (categories.length === 0) return fallback;
   const start = Math.max(0, categories.indexOf(fallback.category));
@@ -55,7 +62,8 @@ export interface DrawnField {
 
 /** The product a panel shows: its choice (or one of its variants) when listed, else its default. */
 export function productOf(catalog: MapCatalog | undefined, chosen: string | null, panel: number): FieldProduct | null {
-  return exactProductOf(catalog, chosen) ?? (catalog === undefined ? null : defaultProductFor(catalog, panel) ?? null);
+  if (catalog === undefined) return null;
+  return catalog.products.find((product) => matchesProduct(product, chosen)) ?? defaultProductFor(catalog, panel) ?? null;
 }
 
 function exactProductOf(catalog: MapCatalog | undefined, chosen: string | null): FieldProduct | undefined {
@@ -147,6 +155,7 @@ export function usePanelField(panel: number): PanelField {
   const eligible =
     productBlock === null && !catalog.isPlaceholderData && product !== null && context !== null
       && runTime !== undefined && forecastHour !== undefined && forecastHour >= product.minimumForecastHour
+      && (product.forecastHours?.includes(forecastHour) ?? true)
       ? { model: context.model.key, product: variant?.key ?? product.key, runTime, forecastHour }
       : null;
   // The backend can synthesize a zero accumulation at initialization without reading a forecast.

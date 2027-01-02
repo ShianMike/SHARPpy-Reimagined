@@ -1,3 +1,4 @@
+import { ensembleMemberKey } from "./mapParameters";
 import type { QueryClient } from "@tanstack/react-query";
 import { addHours } from "../features/sounding/soundingTime";
 import type { BackendClient } from "../lib/backend/client";
@@ -9,7 +10,7 @@ import { queryFrame } from "./queryFrame";
 
 /** Load the exact overlays drawn at this time with the panel's own layer settings. */
 export function forecastOverlayLoads(client: BackendClient, queryClient: QueryClient, map: MapState,
-  panel: number, frame: Omit<FrameRequest, "product">, pressureAvailable: boolean, signal: AbortSignal, keepUntil?: AbortSignal): Promise<unknown>[] {
+  panel: number, frame: Omit<FrameRequest, "product"> & { product?: string | undefined }, pressureAvailable: boolean, signal: AbortSignal, keepUntil?: AbortSignal): Promise<unknown>[] {
   const layers = panelLayers(map, panel);
   const validTime = addHours(frame.runTime, frame.forecastHour);
   const loads: Promise<unknown>[] = OUTLOOK_KEYS.filter((key) => layers[`spc-${key}`].visible)
@@ -25,7 +26,7 @@ export function forecastOverlayLoads(client: BackendClient, queryClient: QueryCl
     loads.push(queryFrame(queryClient, reportQueryOptions(client, validTime, reportWindowS, reportFilter), signal, { keepUntil }));
   }
   if (pressureAvailable && layers.isobars.visible) {
-    loads.push(queryFrame(queryClient, contourQueryOptions(client, queryClient, { ...frame, product: "mslp" }), signal, { keepUntil }));
+    loads.push(queryFrame(queryClient, contourQueryOptions(client, queryClient, { ...frame, product: ensembleMemberKey("mslp", frame.product) }), signal, { keepUntil }));
   }
   return loads;
 }

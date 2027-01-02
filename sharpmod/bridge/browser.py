@@ -142,7 +142,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
             binary = isinstance(result, bytes)
             self._reply(
                 200,
-                result if binary else encode_frame(result),
+                result if binary else encode_frame(result, browser_command=command),
                 "application/octet-stream" if binary else "application/json",
             )
             if command != "get_backend_health":

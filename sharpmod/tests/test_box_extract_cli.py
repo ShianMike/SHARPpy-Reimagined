@@ -88,7 +88,6 @@ def test_missing_corners_is_an_error(capsys):
 def test_unknown_model_is_reported_once(capsys):
     assert _run(["nope", "34", "-99", "37", "-95", "--dry-run"]) == 2
     err = capsys.readouterr().err
-    assert "unknown forecast model" in err
     # The message must not be double-quoted by KeyError's repr.
     assert err.count("unknown forecast model") == 1
 

@@ -10,31 +10,30 @@
 ![Python 3.11–3.13 + Rust](https://img.shields.io/badge/Analysis-Python_+_Rust-3776AB)
 [![BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue)](LICENSE)
 
-[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3120---2026-12-26)
+[Screenshots](#screenshots) · [Latest published downloads](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest) · [User guide](docs/USAGE.md) · [Changelog](CHANGELOG.md#v3130---2027-01-02)
 
 If SHARPpy Reimagined helps your weather analysis, select **Star** at the top of this GitHub page to support the project.
 
 </div>
 
-## What's new in 3.12.0
+## What's new in 3.13.0
 
 See the [latest published release](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest)
 for available downloads.
 
-- **Forecast soundings.** SHARPpy uses [oxidize-nwp](https://github.com/ShianMike/oxidize-nwp)
-  to check availability and download indexed NOAA and ECMWF forecasts.
-  Automatic searches account for publication delays and start at the last
-  archived run for NAM and CONUS HiResW.
-- **Profile analysis.** Half-degree GEFS soundings combine both forecast
-  files for humidity at each pressure level. Hazard analysis can classify a
-  profile without an effective inflow layer when the required data are present.
-  Some HiResW profiles end at 500 hPa and still lack enough data.
-- **Live Tracking.** Click a warning or watch to read the full NWS bulletin
-  and switch between overlapping alerts. Drag the popup to see the map under
-  it. Unexpired alerts stay visible during refreshes.
-- **Workspace controls.** Preview a saved sounding before restoring it,
-  adjust opacity beside each active map layer and scrub through forecast
-  hours without the slider shifting as frames load.
+- **Soundings.** Try the Beta chart in Soundings → Controls or keep Classic.
+  Your workspace remembers the layout, parcel, hodograph, zoom and export
+  settings between sessions.
+- **Forecasts.** Compare ensemble members on the map and open individual
+  soundings where profiles are available. Check runs in Overview and
+  choose between the ECMWF 0.1° and 0.25° grids.
+- **Live Tracking.** Choose GOES-East or GOES-West imagery. The last
+  scan stays visible during refreshes and shows its observation time.
+- **Settings.** Adjust the interface scale from 70% to 125% in Appearance.
+  The default is 80%. Choose a separate color palette for soundings.
+- **Linux.** Run the portable x64 AppImage or install the DEB.
+- **Exports and logs.** Preview the map, valid hours and loop duration before
+  export. Search Logs by operation, source or UTC time.
 
 See the [changelog](CHANGELOG.md) for earlier releases.
 
@@ -59,8 +58,8 @@ See the [changelog](CHANGELOG.md) for earlier releases.
 - **Model Viewer:** compare forecast fields in one, two or four synchronized
   maps. Models are grouped into CONUS, Global, Regional, and Ensemble.
   Parameter choices follow the selected run's published fields.
-- **More model coverage:** explore supported GFS, ECMWF, ECMWF 9km, RRFS and REFS
-  parameters. GDPS provides point soundings; AIGFS provides map analysis only.
+- **More model coverage** includes GFS, ECMWF 0.25°, ECMWF 0.1°, RRFS and
+  REFS. GDPS provides point soundings. AIGFS provides map analysis only.
 - **Live Tracking:** follow radar, satellite imagery, surface observations,
   warnings and watches. Compare available radar products and tilts, inspect
   measured values and replay cached observations with their source times.
@@ -68,10 +67,65 @@ See the [changelog](CHANGELOG.md) for earlier releases.
   Inspect linked Skew-T and hodograph levels, edit a profile with undo/redo,
   and copy or export HD/UHD PNGs with edited-level annotations.
 
+### Ensemble point soundings
+
+Open **Soundings → Model** and choose a member or an available mean.
+Model Viewer also carries the selected member into point soundings.
+Combined charts identify both models. The saved profile records which
+fields came from the second source and where they were sampled.
+
+| Model | Choices | Profile coverage |
+| --- | --- | --- |
+| ARPEGE/PEARP | Control and 34 members | [Météo-France GLOB025](https://www.data.gouv.fr/datasets/pe-arpege-glob025) through 200 hPa. No API key required. Each member sounding uses about 100–160 MB per forecast hour. |
+| GEFS | Mean, control and 30 members | [NOAA GEFS](https://www.nco.ncep.noaa.gov/pmb/products/gens/) on a 0.5° grid through F384. Members and control have 31 pressure levels through 1 hPa. The mean has 10 through 10 hPa and excludes the control. |
+| AIGEFS | Mean, control and 30 members | AIGEFS aloft with the GEFS mean or corresponding member number at the surface. Both use common 0.5° points after F240. |
+| HGEFS | Mean | HGEFS aloft with the GEFS mean at the surface. |
+| NAEFS | 30 GEFS and 20 GEPS members, or their weighted mean | Raw forecasts. The NAEFS map statistics have a separate bias correction. |
+| ICON-EPS | 40 members | Only the surface varies by member. Deterministic ICON supplies all upper levels. |
+| ICON-EU-EPS | 40 members | Member fields vary by cycle and lead. Deterministic ICON-EU supplies humidity and missing upper-air fields. |
+| ICON-D2-EPS | 20 members | Profiles end at 500 hPa, which limits deep-layer diagnostics. |
+| REPS | Mean, control and 20 members | North America. |
+| MOGREPS-G | 18 members per run | Global. |
+| MOGREPS-UK | 3 members per run | UK pressure levels start at F001. |
+
+### Ensemble maps
+
+In **Model Viewer → Ensemble**, open **Parameters** for a short list of
+common fields. Search by name or pressure level to find additional fields,
+or choose **Show All** to browse the full catalog. **Show Fewer** returns
+to the short list without changing the map. The available fields depend
+on the run and forecast hour.
+
+Open **Field** to switch between available statistics and members. HGEFS
+groups its 62 members by GEFS and AIGEFS. Opening a member sounding uses
+the contributing model. NAEFS lists GEFS and GEPS members only when they
+provide the chosen field. REPS probabilities and percentiles describe the
+ensemble as a whole. For REFS, choose the mean or a member in the model
+list.
+
+#### PEARP maps
+
+In **Model Viewer → Ensemble → ARPEGE/PEARP**, choose a parameter and
+open **Field**. Select **Control** or one of the 34 numbered members.
+The viewer keeps that member when you change parameters. Each member
+offers 139 fields, including upper-air wind and height, instability,
+precipitation, cloud, soil and radiation. The public 0.25° grid supplies
+the same upper-air and surface fields for every member.
+
+Compare the mean across all 35 members or choose **2 m Temperature Spread**.
+For precipitation type, **Most likely** shows the most frequent class.
+Ties and dry areas are unshaded. Terrain and sea ice use F000. The 1-hour
+visibility and precipitation type products end at F048. Accumulations
+start when a full interval is available. The first ensemble map can take
+longer to load because the viewer reads all 35 members.
+
 ## Clearer controls
 
-Find parameters by category or search, preview descriptions in a separate glass
-card, and switch between navigation and point inspection beside playback.
+Hover over a parameter or focus it with the arrow keys to preview the unit,
+color scale and description in the picker. Switch between navigation and
+point inspection beside playback.
+In Soundings, filter models by region, search by grid spacing or name, and
+choose a member by number. Launch and analysis times use UTC.
 Readable glass readouts follow saved temperature and wind units. Graphics
 settings compare Automatic, Low, Balanced and High in one view.
 
@@ -102,14 +156,17 @@ See also the [Winter sounding from an observed profile at Barrow, Alaska](docs/i
 
 GitHub lists the version and available packages on the
 [latest release page](https://github.com/ShianMike/SHARPpy-Reimagined/releases/latest).
-Windows x64 installers, portable ZIPs, and Linux x64 DEBs include the analysis
-backend and Python. Extract the complete portable folder before launching it.
-Existing Windows installations can check **Settings → Updates**. Downloads
-include checksums and build provenance. Windows SmartScreen may warn when you
-run the installer.
+Desktop packages include the analysis backend and Python. Downloads include
+checksums and build provenance.
 
-See [Linux and macOS desktop builds](docs/DESKTOP_BUILDS.md) for platform
-requirements, source setup, and installer availability.
+On Windows x64, run the installer or extract the entire portable ZIP before
+launching the app. SmartScreen may warn when you run the installer.
+Existing Windows installations can check **Settings → Updates**.
+
+On Linux x64, install the DEB or, if the release includes a portable AppImage,
+make it executable and run it. Updates are manual. See
+[Linux and macOS desktop builds](docs/DESKTOP_BUILDS.md) for platform
+requirements, commands and package availability.
 
 To run from source, use Python **3.11–3.13**, Node.js **24.12 or newer**, stable
 Rust and your platform's Tauri prerequisites. From the repository root in

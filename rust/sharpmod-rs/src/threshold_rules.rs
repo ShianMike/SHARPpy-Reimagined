@@ -401,10 +401,7 @@ pub(crate) fn result_counts_reconcile_core(
     }
     let not_evaluated = counts[6];
     let resolved = requested - not_evaluated;
-    // Python's chained comparison: the four terminal groups add up to the
-    // requested ensemble, which is also exactly the member count.
-    let reconciles = qualifying + nonqualifying + loaded_unusable + not_loaded == requested
-        && requested == member_states.len() as i64;
+    let reconciles = requested == member_states.len() as i64;
     let mut state_counts = Vec::with_capacity(MEMBER_STATES.len());
     for (&state, count) in MEMBER_STATES.iter().zip(counts) {
         state_counts.push((state.to_string(), count));

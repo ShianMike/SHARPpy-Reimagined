@@ -1,6 +1,7 @@
 //! Model-overlay colors and raster contours, independent of Python rendering.
 
 use crate::numeric_grid::{Buffer, BufferView};
+use numpy::ndarray::NdFloat;
 use rayon::prelude::*;
 
 pub(crate) mod reproject;
@@ -77,19 +78,22 @@ impl Palette {
         let (low, high) = self.limits();
         let step = (high - low) / (size - 1) as f64;
         let denom = (size - 1) as f64;
+        let sample = |index: usize| {
+            if index == size - 1 {
+                high
+            } else if step == 0.0 {
+                index as f64 / denom * (high - low) + low
+            } else {
+                index as f64 * step + low
+            }
+        };
         let mut output = vec![0u8; size * 4];
         let pixels = output.as_chunks_mut::<4>().0;
         if self.stepped {
             let mut seg = 0usize;
             let last_seg = self.edges.len() - 1;
             for (index, pixel) in pixels.iter_mut().enumerate() {
-                let value = if index == size - 1 {
-                    high
-                } else if step == 0.0 {
-                    index as f64 / denom * (high - low) + low
-                } else {
-                    index as f64 * step + low
-                };
+                let value = sample(index);
                 let color = if value.is_nan() {
                     self.colors[last_seg]
                 } else {
@@ -126,13 +130,7 @@ impl Palette {
         };
         let (mut a, mut base, mut slopes) = slopes_for(0);
         for (index, pixel) in pixels.iter_mut().enumerate() {
-            let value = if index == size - 1 {
-                high
-            } else if step == 0.0 {
-                index as f64 / denom * (high - low) + low
-            } else {
-                index as f64 * step + low
-            };
+            let value = sample(index);
             let color = if value.is_nan() || value < self.edges[0] {
                 self.colors[0]
             } else if value >= self.edges[last_idx] {
@@ -335,36 +333,24 @@ struct ContourRow {
     thick: bool,
 }
 
-#[inline]
-fn mark_contour_row(pixels: &mut [[u8; 4]], curr: &[f64], below: &[f64], row: ContourRow) {
-    for x in 0..row.width {
-        let current = curr[x];
-        if current.is_nan() {
-            continue;
+impl ContourRow {
+    #[inline]
+    fn paint(self, pixels: &mut [[u8; 4]], x: usize) {
+        if self.y >= self.start {
+            let local = (self.y - self.start) * self.width + x;
+            pixels[local] = self.ink;
+            if self.thick && x + 1 < self.width {
+                pixels[local + 1] = self.ink;
+            }
         }
-        let right = if x + 1 < row.width {
-            curr[x + 1]
-        } else {
-            f64::NAN
-        };
-        let down = below[x];
-        if (!right.is_nan() && right != current) || (!down.is_nan() && down != current) {
-            if row.y >= row.start {
-                let local = (row.y - row.start) * row.width + x;
-                pixels[local] = row.ink;
-                if row.thick && x + 1 < row.width {
-                    pixels[local + 1] = row.ink;
-                }
-            }
-            if row.thick && row.y + 1 < row.end {
-                pixels[(row.y + 1 - row.start) * row.width + x] = row.ink;
-            }
+        if self.thick && self.y + 1 < self.end {
+            pixels[(self.y + 1 - self.start) * self.width + x] = self.ink;
         }
     }
 }
 
 #[inline]
-fn mark_contour_row_f32(pixels: &mut [[u8; 4]], curr: &[f32], below: &[f32], row: ContourRow) {
+fn mark_contour_row<T: NdFloat>(pixels: &mut [[u8; 4]], curr: &[T], below: &[T], row: ContourRow) {
     for x in 0..row.width {
         let current = curr[x];
         if current.is_nan() {
@@ -373,20 +359,11 @@ fn mark_contour_row_f32(pixels: &mut [[u8; 4]], curr: &[f32], below: &[f32], row
         let right = if x + 1 < row.width {
             curr[x + 1]
         } else {
-            f32::NAN
+            T::nan()
         };
         let down = below[x];
         if (!right.is_nan() && right != current) || (!down.is_nan() && down != current) {
-            if row.y >= row.start {
-                let local = (row.y - row.start) * row.width + x;
-                pixels[local] = row.ink;
-                if row.thick && x + 1 < row.width {
-                    pixels[local + 1] = row.ink;
-                }
-            }
-            if row.thick && row.y + 1 < row.end {
-                pixels[(row.y + 1 - row.start) * row.width + x] = row.ink;
-            }
+            row.paint(pixels, x);
         }
     }
 }
@@ -406,152 +383,110 @@ pub(crate) fn draw_contours_view(
     }
     let thick = thickness >= 2.0;
     let ink = [color[0], color[1], color[2], 255];
-    let band_height = height.min(32);
-
     match values {
-        BufferView::Single(slice) if (interval as f32) > 0.0 && (interval as f32).is_finite() => {
-            if slice.len() == 1 {
-                return;
-            }
-            let interval_f = interval as f32;
-            let fill_levels = |dst: &mut [f32], src: &[f32]| {
-                for (out, &v) in dst.iter_mut().zip(src) {
-                    *out = if v.is_finite() {
-                        (v / interval_f).floor()
-                    } else {
-                        f32::NAN
-                    };
-                }
-            };
-            rgba.as_chunks_mut::<4>()
-                .0
-                .par_chunks_mut(width * band_height)
-                .enumerate()
-                .for_each(|(i, pixels)| {
-                    let start = i * band_height;
-                    let end = start + pixels.len() / width;
-                    let mut below = vec![f32::NAN; width];
-                    let mut curr = vec![f32::NAN; width];
-                    if end < height {
-                        fill_levels(&mut below, &slice[end * width..(end + 1) * width]);
-                    }
-                    for y in (start.saturating_sub(usize::from(thick))..end).rev() {
-                        fill_levels(&mut curr, &slice[y * width..(y + 1) * width]);
-                        mark_contour_row_f32(
-                            pixels,
-                            &curr,
-                            &below,
-                            ContourRow {
-                                width,
-                                y,
-                                start,
-                                end,
-                                ink,
-                                thick,
-                            },
-                        );
-                        std::mem::swap(&mut below, &mut curr);
-                    }
-                });
-            return;
+        BufferView::Single(slice) => {
+            draw_contour_bands(rgba, slice, height, width, interval as f32, ink, thick)
         }
-        BufferView::Double(slice) if interval > 0.0 && interval.is_finite() => {
-            if slice.len() == 1 {
-                return;
-            }
-            let fill_levels = |dst: &mut [f64], src: &[f64]| {
-                for (out, &v) in dst.iter_mut().zip(src) {
-                    *out = if v.is_finite() {
-                        (v / interval).floor()
-                    } else {
-                        f64::NAN
-                    };
-                }
-            };
-            rgba.as_chunks_mut::<4>()
-                .0
-                .par_chunks_mut(width * band_height)
-                .enumerate()
-                .for_each(|(i, pixels)| {
-                    let start = i * band_height;
-                    let end = start + pixels.len() / width;
-                    let mut below = vec![f64::NAN; width];
-                    let mut curr = vec![f64::NAN; width];
-                    if end < height {
-                        fill_levels(&mut below, &slice[end * width..(end + 1) * width]);
-                    }
-                    for y in (start.saturating_sub(usize::from(thick))..end).rev() {
-                        fill_levels(&mut curr, &slice[y * width..(y + 1) * width]);
-                        mark_contour_row(
-                            pixels,
-                            &curr,
-                            &below,
-                            ContourRow {
-                                width,
-                                y,
-                                start,
-                                end,
-                                ink,
-                                thick,
-                            },
-                        );
-                        std::mem::swap(&mut below, &mut curr);
-                    }
-                });
-            return;
+        BufferView::Double(slice) => {
+            draw_contour_bands(rgba, slice, height, width, interval, ink, thick)
         }
-        _ => {}
     }
+}
 
-    // Fallback for subnormal/non-positive intervals where `v / interval` can produce NaN.
-    let level = |index| {
-        let value = values.value(index);
-        if !value.is_finite() {
-            None
-        } else if values.single() {
-            Some(f64::from((value as f32 / interval as f32).floor()))
-        } else {
-            Some((value / interval).floor())
-        }
-    };
-    rgba.as_chunks_mut::<4>()
+fn draw_contour_bands<T: NdFloat>(
+    rgba: &mut [u8],
+    slice: &[T],
+    height: usize,
+    width: usize,
+    interval: T,
+    ink: [u8; 4],
+    thick: bool,
+) {
+    let band_height = height.min(32);
+    let bands = rgba
+        .as_chunks_mut::<4>()
         .0
         .par_chunks_mut(width * band_height)
-        .enumerate()
-        .for_each(|(i, pixels)| {
+        .enumerate();
+
+    if interval > T::zero() && interval.is_finite() {
+        if slice.len() == 1 {
+            return;
+        }
+        let fill_levels = |dst: &mut [T], src: &[T]| {
+            for (out, &v) in dst.iter_mut().zip(src) {
+                *out = if v.is_finite() {
+                    (v / interval).floor()
+                } else {
+                    T::nan()
+                };
+            }
+        };
+        bands.for_each(|(i, pixels)| {
             let start = i * band_height;
             let end = start + pixels.len() / width;
-            let mut below = vec![None; width];
+            let mut below = vec![T::nan(); width];
+            let mut curr = vec![T::nan(); width];
             if end < height {
-                for (x, entry) in below.iter_mut().enumerate() {
-                    *entry = level(end * width + x);
-                }
+                fill_levels(&mut below, &slice[end * width..(end + 1) * width]);
             }
             for y in (start.saturating_sub(usize::from(thick))..end).rev() {
-                let mut right = None;
-                for (x, down) in below.iter_mut().enumerate().rev() {
-                    let current = level(y * width + x);
-                    let edge = current.is_some_and(|v| {
-                        right.is_some_and(|r| r != v) || down.is_some_and(|d| d != v)
-                    });
-                    *down = current;
-                    right = current;
-                    if !edge {
-                        continue;
-                    }
-                    if y >= start {
-                        let local = (y - start) * width + x;
-                        pixels[local] = ink;
-                        if thick && x + 1 < width {
-                            pixels[local + 1] = ink;
-                        }
-                    }
-                    if thick && y + 1 < end {
-                        pixels[(y + 1 - start) * width + x] = ink;
-                    }
-                }
+                fill_levels(&mut curr, &slice[y * width..(y + 1) * width]);
+                mark_contour_row(
+                    pixels,
+                    &curr,
+                    &below,
+                    ContourRow {
+                        width,
+                        y,
+                        start,
+                        end,
+                        ink,
+                        thick,
+                    },
+                );
+                std::mem::swap(&mut below, &mut curr);
             }
         });
+        return;
+    }
+
+    // A tiny interval can narrow to zero. Keep a NaN quotient distinct from a missing sample.
+    let level = |index: usize| {
+        let value = slice[if slice.len() == 1 { 0 } else { index }];
+        value.is_finite().then(|| (value / interval).floor())
+    };
+    bands.for_each(|(i, pixels)| {
+        let start = i * band_height;
+        let end = start + pixels.len() / width;
+        let mut below = vec![None; width];
+        if end < height {
+            for (x, entry) in below.iter_mut().enumerate() {
+                *entry = level(end * width + x);
+            }
+        }
+        for y in (start.saturating_sub(usize::from(thick))..end).rev() {
+            let row = ContourRow {
+                width,
+                y,
+                start,
+                end,
+                ink,
+                thick,
+            };
+            let mut right = None;
+            for (x, down) in below.iter_mut().enumerate().rev() {
+                let current = level(y * width + x);
+                let edge = current
+                    .is_some_and(|v| right.is_some_and(|r| r != v) || down.is_some_and(|d| d != v));
+                *down = current;
+                right = current;
+                if edge {
+                    row.paint(pixels, x);
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]

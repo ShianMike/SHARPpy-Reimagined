@@ -119,7 +119,7 @@ fn eval_stp_surface_lcl<T: NdFloat>(v0: T, v1: T, v2: T, v3: T, v4: T, v5: T, v6
 }
 
 #[inline]
-fn eval_lapse<T: NdFloat>(v0: T, v1: T, v2: T, v3: T) -> T {
+pub(crate) fn eval_lapse<T: NdFloat>(v0: T, v1: T, v2: T, v3: T) -> T {
     let n = |value| T::from(value).expect("finite diagnostic constant");
     let depth = (v3 - v2) / n(1000.0);
     if depth > n(0.1) {
@@ -130,7 +130,7 @@ fn eval_lapse<T: NdFloat>(v0: T, v1: T, v2: T, v3: T) -> T {
 }
 
 #[inline]
-fn eval_theta_e<T: NdFloat>(v0: T, v1: T, v2: T) -> T {
+pub(crate) fn eval_theta_e<T: NdFloat>(v0: T, v1: T, v2: T) -> T {
     let n = |value| T::from(value).expect("finite diagnostic constant");
     let p = v0.to_f64().unwrap();
     let t = v1.to_f64().unwrap();
@@ -171,69 +171,46 @@ fn slice_at_f32(view: BufferView<'_>, index: usize) -> f32 {
 fn evaluate_f32_full(kind: Diagnostic, slices: &[&[f32]], cells: usize) -> Vec<f32> {
     const CHUNK: usize = 4096;
     let mut out = vec![0.0_f32; cells];
+    fn two(slices: &[&[f32]], out: &mut [f32], evaluate: impl Fn(f32, f32) -> f32 + Sync) {
+        let (s0, s1) = (slices[0], slices[1]);
+        out.par_chunks_mut(CHUNK)
+            .enumerate()
+            .for_each(|(chunk_idx, dst)| {
+                let base = chunk_idx * CHUNK;
+                let n = dst.len();
+                let (a, b) = (&s0[base..base + n], &s1[base..base + n]);
+                for i in 0..n {
+                    dst[i] = evaluate(a[i], b[i]);
+                }
+            });
+    }
+    fn four(
+        slices: &[&[f32]],
+        out: &mut [f32],
+        evaluate: impl Fn(f32, f32, f32, f32) -> f32 + Sync,
+    ) {
+        let (s0, s1, s2, s3) = (slices[0], slices[1], slices[2], slices[3]);
+        out.par_chunks_mut(CHUNK)
+            .enumerate()
+            .for_each(|(chunk_idx, dst)| {
+                let base = chunk_idx * CHUNK;
+                let n = dst.len();
+                let (a, b, c, d) = (
+                    &s0[base..base + n],
+                    &s1[base..base + n],
+                    &s2[base..base + n],
+                    &s3[base..base + n],
+                );
+                for i in 0..n {
+                    dst[i] = evaluate(a[i], b[i], c[i], d[i]);
+                }
+            });
+    }
     match kind {
-        Diagnostic::Ehi => {
-            let (s0, s1) = (slices[0], slices[1]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    let n = dst.len();
-                    let (a, b) = (&s0[base..base + n], &s1[base..base + n]);
-                    for i in 0..n {
-                        dst[i] = eval_ehi(a[i], b[i]);
-                    }
-                });
-        }
-        Diagnostic::SurfaceLcl => {
-            let (s0, s1) = (slices[0], slices[1]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    let n = dst.len();
-                    let (a, b) = (&s0[base..base + n], &s1[base..base + n]);
-                    for i in 0..n {
-                        dst[i] = surface_lcl_m(a[i], b[i]);
-                    }
-                });
-        }
-        Diagnostic::Scp => {
-            let (s0, s1, s2, s3) = (slices[0], slices[1], slices[2], slices[3]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    let n = dst.len();
-                    let (a, b, c, d) = (
-                        &s0[base..base + n],
-                        &s1[base..base + n],
-                        &s2[base..base + n],
-                        &s3[base..base + n],
-                    );
-                    for i in 0..n {
-                        dst[i] = eval_scp(a[i], b[i], c[i], d[i]);
-                    }
-                });
-        }
-        Diagnostic::Lapse => {
-            let (s0, s1, s2, s3) = (slices[0], slices[1], slices[2], slices[3]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    let n = dst.len();
-                    let (a, b, c, d) = (
-                        &s0[base..base + n],
-                        &s1[base..base + n],
-                        &s2[base..base + n],
-                        &s3[base..base + n],
-                    );
-                    for i in 0..n {
-                        dst[i] = eval_lapse(a[i], b[i], c[i], d[i]);
-                    }
-                });
-        }
+        Diagnostic::Ehi => two(slices, &mut out, eval_ehi),
+        Diagnostic::SurfaceLcl => two(slices, &mut out, surface_lcl_m),
+        Diagnostic::Scp => four(slices, &mut out, eval_scp),
+        Diagnostic::Lapse => four(slices, &mut out, eval_lapse),
         Diagnostic::Stp => {
             let (s0, s1, s2, s3, s4, s5) = (
                 slices[0], slices[1], slices[2], slices[3], slices[4], slices[5],
@@ -279,19 +256,9 @@ fn evaluate_f32_full(kind: Diagnostic, slices: &[&[f32]], cells: usize) -> Vec<f
                     }
                 });
         }
-        Diagnostic::PrecipitationType => {
-            let (s0, s1) = (slices[0], slices[1]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    let n = dst.len();
-                    let (a, b) = (&s0[base..base + n], &s1[base..base + n]);
-                    for i in 0..n {
-                        dst[i] = precipitation_type(a[i], f64::from(b[i]));
-                    }
-                });
-        }
+        Diagnostic::PrecipitationType => two(slices, &mut out, |rate, flag| {
+            precipitation_type(rate, f64::from(flag))
+        }),
         Diagnostic::ThetaE => {
             let (s0, s1, s2) = (slices[0], slices[1], slices[2]);
             out.par_chunks_mut(CHUNK)
@@ -313,6 +280,91 @@ fn evaluate_f32_full(kind: Diagnostic, slices: &[&[f32]], cells: usize) -> Vec<f
     out
 }
 
+fn evaluate_broadcast<'a, T: NdFloat>(
+    kind: Diagnostic,
+    views: &[BufferView<'a>],
+    cells: usize,
+    read: impl Fn(BufferView<'a>, usize) -> T + Sync,
+) -> Vec<T> {
+    fn map_cells<T: NdFloat>(cells: usize, evaluate: impl Fn(usize) -> T + Sync) -> Vec<T> {
+        const CHUNK: usize = 4096;
+        let mut out = vec![T::zero(); cells];
+        out.par_chunks_mut(CHUNK)
+            .enumerate()
+            .for_each(|(chunk_idx, dst)| {
+                let base = chunk_idx * CHUNK;
+                for (i, slot) in dst.iter_mut().enumerate() {
+                    *slot = evaluate(base + i);
+                }
+            });
+        out
+    }
+
+    match kind {
+        Diagnostic::PrecipitationType => {
+            let (v0, v1) = (views[0], views[1]);
+            // A double flag must be exactly 0 or 1 before the rate's precision is applied.
+            map_cells(cells, |i| precipitation_type(read(v0, i), v1.value(i)))
+        }
+        Diagnostic::Ehi => {
+            let (v0, v1) = (views[0], views[1]);
+            map_cells(cells, |i| eval_ehi(read(v0, i), read(v1, i)))
+        }
+        Diagnostic::SurfaceLcl => {
+            let (v0, v1) = (views[0], views[1]);
+            map_cells(cells, |i| surface_lcl_m(read(v0, i), read(v1, i)))
+        }
+        Diagnostic::Scp => {
+            let (v0, v1, v2, v3) = (views[0], views[1], views[2], views[3]);
+            map_cells(cells, |i| {
+                eval_scp(read(v0, i), read(v1, i), read(v2, i), read(v3, i))
+            })
+        }
+        Diagnostic::Lapse => {
+            let (v0, v1, v2, v3) = (views[0], views[1], views[2], views[3]);
+            map_cells(cells, |i| {
+                eval_lapse(read(v0, i), read(v1, i), read(v2, i), read(v3, i))
+            })
+        }
+        Diagnostic::Stp => {
+            let (v0, v1, v2, v3, v4, v5) =
+                (views[0], views[1], views[2], views[3], views[4], views[5]);
+            map_cells(cells, |i| {
+                eval_stp(
+                    read(v0, i),
+                    read(v1, i),
+                    read(v2, i),
+                    read(v3, i),
+                    read(v4, i),
+                    read(v5, i),
+                )
+            })
+        }
+        Diagnostic::StpSurfaceLcl => {
+            let (v0, v1, v2, v3, v4, v5, v6) = (
+                views[0], views[1], views[2], views[3], views[4], views[5], views[6],
+            );
+            map_cells(cells, |i| {
+                eval_stp_surface_lcl(
+                    read(v0, i),
+                    read(v1, i),
+                    read(v2, i),
+                    read(v3, i),
+                    read(v4, i),
+                    read(v5, i),
+                    read(v6, i),
+                )
+            })
+        }
+        Diagnostic::ThetaE => {
+            let (v0, v1, v2) = (views[0], views[1], views[2]);
+            map_cells(cells, |i| {
+                eval_theta_e(read(v0, i), read(v1, i), read(v2, i))
+            })
+        }
+    }
+}
+
 pub(crate) fn evaluate_views(
     kind: Diagnostic,
     views: &[BufferView<'_>],
@@ -327,7 +379,6 @@ pub(crate) fn evaluate_views(
         };
     }
 
-    const CHUNK: usize = 4096;
     if single {
         if views
             .iter()
@@ -342,260 +393,10 @@ pub(crate) fn evaluate_views(
             return OutputBuffer::Single(evaluate_f32_full(kind, &slices[..views.len()], cells));
         }
 
-        let mut out = vec![0.0_f32; cells];
-        match kind {
-            Diagnostic::PrecipitationType => {
-                let (v0, v1) = (views[0], views[1]);
-                out.par_chunks_mut(CHUNK)
-                    .enumerate()
-                    .for_each(|(chunk_idx, dst)| {
-                        let base = chunk_idx * CHUNK;
-                        for (i, slot) in dst.iter_mut().enumerate() {
-                            let idx = base + i;
-                            *slot = precipitation_type(slice_at_f32(v0, idx), v1.value(idx));
-                        }
-                    });
-            }
-            Diagnostic::Ehi => {
-                let (v0, v1) = (views[0], views[1]);
-                out.par_chunks_mut(CHUNK)
-                    .enumerate()
-                    .for_each(|(chunk_idx, dst)| {
-                        let base = chunk_idx * CHUNK;
-                        for (i, slot) in dst.iter_mut().enumerate() {
-                            let idx = base + i;
-                            *slot = eval_ehi(slice_at_f32(v0, idx), slice_at_f32(v1, idx));
-                        }
-                    });
-            }
-            Diagnostic::SurfaceLcl => {
-                let (v0, v1) = (views[0], views[1]);
-                out.par_chunks_mut(CHUNK)
-                    .enumerate()
-                    .for_each(|(chunk_idx, dst)| {
-                        let base = chunk_idx * CHUNK;
-                        for (i, slot) in dst.iter_mut().enumerate() {
-                            let idx = base + i;
-                            *slot = surface_lcl_m(slice_at_f32(v0, idx), slice_at_f32(v1, idx));
-                        }
-                    });
-            }
-            Diagnostic::Scp => {
-                let (v0, v1, v2, v3) = (views[0], views[1], views[2], views[3]);
-                out.par_chunks_mut(CHUNK)
-                    .enumerate()
-                    .for_each(|(chunk_idx, dst)| {
-                        let base = chunk_idx * CHUNK;
-                        for (i, slot) in dst.iter_mut().enumerate() {
-                            let idx = base + i;
-                            *slot = eval_scp(
-                                slice_at_f32(v0, idx),
-                                slice_at_f32(v1, idx),
-                                slice_at_f32(v2, idx),
-                                slice_at_f32(v3, idx),
-                            );
-                        }
-                    });
-            }
-            Diagnostic::Lapse => {
-                let (v0, v1, v2, v3) = (views[0], views[1], views[2], views[3]);
-                out.par_chunks_mut(CHUNK)
-                    .enumerate()
-                    .for_each(|(chunk_idx, dst)| {
-                        let base = chunk_idx * CHUNK;
-                        for (i, slot) in dst.iter_mut().enumerate() {
-                            let idx = base + i;
-                            *slot = eval_lapse(
-                                slice_at_f32(v0, idx),
-                                slice_at_f32(v1, idx),
-                                slice_at_f32(v2, idx),
-                                slice_at_f32(v3, idx),
-                            );
-                        }
-                    });
-            }
-            Diagnostic::Stp => {
-                let (v0, v1, v2, v3, v4, v5) =
-                    (views[0], views[1], views[2], views[3], views[4], views[5]);
-                out.par_chunks_mut(CHUNK)
-                    .enumerate()
-                    .for_each(|(chunk_idx, dst)| {
-                        let base = chunk_idx * CHUNK;
-                        for (i, slot) in dst.iter_mut().enumerate() {
-                            let idx = base + i;
-                            *slot = eval_stp(
-                                slice_at_f32(v0, idx),
-                                slice_at_f32(v1, idx),
-                                slice_at_f32(v2, idx),
-                                slice_at_f32(v3, idx),
-                                slice_at_f32(v4, idx),
-                                slice_at_f32(v5, idx),
-                            );
-                        }
-                    });
-            }
-            Diagnostic::StpSurfaceLcl => {
-                let (v0, v1, v2, v3, v4, v5, v6) = (
-                    views[0], views[1], views[2], views[3], views[4], views[5], views[6],
-                );
-                out.par_chunks_mut(CHUNK)
-                    .enumerate()
-                    .for_each(|(chunk_idx, dst)| {
-                        let base = chunk_idx * CHUNK;
-                        for (i, slot) in dst.iter_mut().enumerate() {
-                            let idx = base + i;
-                            *slot = eval_stp_surface_lcl(
-                                slice_at_f32(v0, idx),
-                                slice_at_f32(v1, idx),
-                                slice_at_f32(v2, idx),
-                                slice_at_f32(v3, idx),
-                                slice_at_f32(v4, idx),
-                                slice_at_f32(v5, idx),
-                                slice_at_f32(v6, idx),
-                            );
-                        }
-                    });
-            }
-            Diagnostic::ThetaE => {
-                let (v0, v1, v2) = (views[0], views[1], views[2]);
-                out.par_chunks_mut(CHUNK)
-                    .enumerate()
-                    .for_each(|(chunk_idx, dst)| {
-                        let base = chunk_idx * CHUNK;
-                        for (i, slot) in dst.iter_mut().enumerate() {
-                            let idx = base + i;
-                            *slot = eval_theta_e(
-                                slice_at_f32(v0, idx),
-                                slice_at_f32(v1, idx),
-                                slice_at_f32(v2, idx),
-                            );
-                        }
-                    });
-            }
-        }
-        return OutputBuffer::Single(out);
+        OutputBuffer::Single(evaluate_broadcast(kind, views, cells, slice_at_f32))
+    } else {
+        OutputBuffer::Double(evaluate_broadcast(kind, views, cells, BufferView::value))
     }
-
-    let mut out = vec![0.0_f64; cells];
-    match kind {
-        Diagnostic::PrecipitationType => {
-            let (v0, v1) = (views[0], views[1]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    for (i, slot) in dst.iter_mut().enumerate() {
-                        let idx = base + i;
-                        *slot = precipitation_type(v0.value(idx), v1.value(idx));
-                    }
-                });
-        }
-        Diagnostic::Ehi => {
-            let (v0, v1) = (views[0], views[1]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    for (i, slot) in dst.iter_mut().enumerate() {
-                        let idx = base + i;
-                        *slot = eval_ehi(v0.value(idx), v1.value(idx));
-                    }
-                });
-        }
-        Diagnostic::SurfaceLcl => {
-            let (v0, v1) = (views[0], views[1]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    for (i, slot) in dst.iter_mut().enumerate() {
-                        let idx = base + i;
-                        *slot = surface_lcl_m(v0.value(idx), v1.value(idx));
-                    }
-                });
-        }
-        Diagnostic::Scp => {
-            let (v0, v1, v2, v3) = (views[0], views[1], views[2], views[3]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    for (i, slot) in dst.iter_mut().enumerate() {
-                        let idx = base + i;
-                        *slot =
-                            eval_scp(v0.value(idx), v1.value(idx), v2.value(idx), v3.value(idx));
-                    }
-                });
-        }
-        Diagnostic::Lapse => {
-            let (v0, v1, v2, v3) = (views[0], views[1], views[2], views[3]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    for (i, slot) in dst.iter_mut().enumerate() {
-                        let idx = base + i;
-                        *slot =
-                            eval_lapse(v0.value(idx), v1.value(idx), v2.value(idx), v3.value(idx));
-                    }
-                });
-        }
-        Diagnostic::Stp => {
-            let (v0, v1, v2, v3, v4, v5) =
-                (views[0], views[1], views[2], views[3], views[4], views[5]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    for (i, slot) in dst.iter_mut().enumerate() {
-                        let idx = base + i;
-                        *slot = eval_stp(
-                            v0.value(idx),
-                            v1.value(idx),
-                            v2.value(idx),
-                            v3.value(idx),
-                            v4.value(idx),
-                            v5.value(idx),
-                        );
-                    }
-                });
-        }
-        Diagnostic::StpSurfaceLcl => {
-            let (v0, v1, v2, v3, v4, v5, v6) = (
-                views[0], views[1], views[2], views[3], views[4], views[5], views[6],
-            );
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    for (i, slot) in dst.iter_mut().enumerate() {
-                        let idx = base + i;
-                        *slot = eval_stp_surface_lcl(
-                            v0.value(idx),
-                            v1.value(idx),
-                            v2.value(idx),
-                            v3.value(idx),
-                            v4.value(idx),
-                            v5.value(idx),
-                            v6.value(idx),
-                        );
-                    }
-                });
-        }
-        Diagnostic::ThetaE => {
-            let (v0, v1, v2) = (views[0], views[1], views[2]);
-            out.par_chunks_mut(CHUNK)
-                .enumerate()
-                .for_each(|(chunk_idx, dst)| {
-                    let base = chunk_idx * CHUNK;
-                    for (i, slot) in dst.iter_mut().enumerate() {
-                        let idx = base + i;
-                        *slot = eval_theta_e(v0.value(idx), v1.value(idx), v2.value(idx));
-                    }
-                });
-        }
-    }
-    OutputBuffer::Double(out)
 }
 
 #[cfg(test)]

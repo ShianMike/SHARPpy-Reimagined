@@ -365,6 +365,20 @@ async fn rejects_ignored_misaligned_and_truncated_ranges() {
 }
 
 #[tokio::test]
+async fn whole_file_requests_reject_unsolicited_partial_content() {
+    let server = Server::new(|request| {
+        assert!(!request.headers.contains_key("range"));
+        let mut reply = Reply::new(206, b"GRIB");
+        reply.headers.push(("Content-Range", "bytes 0-3/16".into()));
+        reply
+    });
+    assert!(matches!(
+        client().fetch_once(&server.url, 1., 128).await,
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[tokio::test]
 async fn budgets_are_enforced_with_and_without_content_length() {
     for close in [false, true] {
         let server = Server::new(move |_| Reply {
@@ -526,7 +540,7 @@ async fn retains_all_connections_between_concurrent_bursts() {
         let barrier = Arc::new(Barrier::new(workers));
         let server = Server::new(move |_| {
             barrier.wait();
-            Reply::new(206, b"GRIB")
+            Reply::new(200, b"GRIB")
         });
         let client = Arc::new(client());
         for _ in 0..2 {
@@ -619,6 +633,44 @@ async fn mirror_failures_require_206_and_a_numeric_total_without_retrying() {
         ModelClient::probe_sources(vec!["file:///wrong".into()]).await[0],
         None
     );
+}
+
+#[tokio::test]
+async fn mirror_probes_reject_wrong_spans_and_incomplete_bodies() {
+    let client = client().client.unwrap();
+    for range in [
+        "bogus/100",
+        "bytes 4-7/100",
+        "bytes 0-3/3",
+        "bytes 0-3/0",
+        "bytes 0-4/100",
+        "bytes 0-2/100",
+        "bytes 0-65536/100000",
+    ] {
+        let server = Server::new(move |_| {
+            let mut reply = Reply::new(206, b"GRIB");
+            reply.headers.push(("Content-Range", range.into()));
+            reply
+        });
+        assert_eq!(probe_range(&client, &server.url).await, None, "{range}");
+    }
+}
+
+#[tokio::test]
+async fn mirror_probes_check_the_last_chunk_too() {
+    let client = client().client.unwrap();
+    for (last, available) in [(3, true), (4, false), (2, false)] {
+        let server = Server::new(move |_| {
+            let mut reply = Reply::new(206, b"2\r\nGR\r\n2\r\nIB\r\n0\r\n\r\n");
+            reply.close = true;
+            reply.headers.push(("Transfer-Encoding", "chunked".into()));
+            reply
+                .headers
+                .push(("Content-Range", format!("bytes 0-{last}/100")));
+            reply
+        });
+        assert_eq!(probe_range(&client, &server.url).await.is_some(), available);
+    }
 }
 
 #[tokio::test]
@@ -816,7 +868,6 @@ async fn range_headers_timeouts_and_identity_checks_match_e898e956_reference() {
     let multi_payload: Vec<u8> = (0..(32 * 1024)).map(|idx| (idx % 241) as u8).collect();
     let single_body = single_payload.clone();
     let sized_body = multi_payload.clone();
-    let unsized_body = multi_payload.clone();
     let body_server = Server::new(move |request| match request.path.as_str() {
         "/single" => Reply::new(200, single_body.clone()),
         "/sized-multi" => {
@@ -826,7 +877,7 @@ async fn range_headers_timeouts_and_identity_checks_match_e898e956_reference() {
             reply
         }
         "/unsized-multi" => {
-            let mut reply = Reply::new(200, unsized_body.clone());
+            let mut reply = Reply::new(200, sized_body.clone());
             reply.chunks = 4;
             reply.pause = Duration::from_millis(2);
             reply.close = true;

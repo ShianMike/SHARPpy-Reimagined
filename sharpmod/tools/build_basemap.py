@@ -86,9 +86,8 @@ def _bbox_area(points) -> float:
     """Return the area of a ring's bounding box in square degrees."""
     if not points:
         return 0.0
-    lons = [point[0] for point in points]
-    lats = [point[1] for point in points]
-    return (max(lons) - min(lons)) * (max(lats) - min(lats))
+    west, east, south, north = _ring_bounds(points)
+    return (east - west) * (north - south)
 
 
 def _ring_bounds(points) -> tuple:
@@ -106,8 +105,7 @@ def _point_in_ring(lon: float, lat: float, points) -> bool:
     for current in range(count):
         x_current, y_current = points[current]
         x_previous, y_previous = points[previous]
-        if ((y_current > lat) != (y_previous > lat)
-                and y_previous != y_current):
+        if (y_current > lat) != (y_previous > lat):
             crossing = (x_current + (lat - y_current)
                         * (x_previous - x_current)
                         / (y_previous - y_current))

@@ -8,9 +8,13 @@ new or differently worded warnings to remain visible and fail strict tests.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from threading import RLock
 import warnings
 
 
+# CPython's warning filters can be process-wide. Profile construction calls
+# guarded routines recursively, so overlapping contexts must exit in order.
+_SHARPPY_WARNING_LOCK = RLock()
 _SHARPPY_NUMERICAL_WARNINGS = (
     (
         r"divide by zero encountered in scalar divide",
@@ -34,7 +38,7 @@ _SHARPPY_NUMERICAL_WARNINGS = (
 @contextmanager
 def known_sharppy_numerical_warnings():
     """Contain understood SHARPpy/NumPy edge warnings around oracle calls."""
-    with warnings.catch_warnings():
+    with _SHARPPY_WARNING_LOCK, warnings.catch_warnings():
         # SHARPpy passes ma.masked as both np.interp bounds, then explicitly
         # restores the NaN results to a mask in generic_interp_pres.
         warnings.filterwarnings(

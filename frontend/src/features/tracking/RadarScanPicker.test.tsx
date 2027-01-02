@@ -44,9 +44,10 @@ it("shows the actual latest scan automatically, including its age and delay", as
   act(() => { queryClient.setQueryData(mapKeys.radar(null), { validTime: "2026-10-17T07:41:00Z" }); });
   const trigger = screen.getByRole("button", { name: "Radar scan time" });
   await waitFor(() => { expect(trigger.textContent).toContain("07:41 UTC"); });
+  expect(trigger.getAttribute("aria-description")).toBe("2026-10-17 07:41:00 UTC");
   fireEvent.click(trigger);
-  const dialog = screen.getByRole("dialog", { name: "Radar time" });
-  expect(within(dialog).getByText("Latest scan")).toBeTruthy();
+  const dialog = screen.getByRole("dialog", { name: "Radar Time" });
+  expect(within(dialog).getByText("Latest Scan")).toBeTruthy();
   expect(within(dialog).getByText("2026-10-17 07:41:00 UTC")).toBeTruthy();
   expect(within(dialog).getByText("19 min old · Delayed scan")).toBeTruthy();
   expect(within(dialog).queryByRole("textbox")).toBeNull();
@@ -54,14 +55,16 @@ it("shows the actual latest scan automatically, including its age and delay", as
   expect(call.mock.calls.filter(([command]) => command === "get_radar_frame" || command === "get_radar_site_frame")).toHaveLength(0);
   act(() => { queryClient.setQueryData(mapKeys.radar(null), { validTime: "2026-10-17T07:57:00Z" }); });
   await waitFor(() => { expect(within(dialog).getByText("2026-10-17 07:57:00 UTC")).toBeTruthy(); });
+  expect(trigger.getAttribute("aria-description")).toBe("2026-10-17 07:57:00 UTC");
   expect(within(dialog).getByText("3 min old")).toBeTruthy();
   view.unmount(); queryClient.clear();
 });
 
 it("identifies an unavailable scan without inventing a timestamp", () => {
   const { view, queryClient } = renderWithBackend(<Playback />, createTransport());
+  expect(screen.getByRole("button", { name: "Radar scan time" }).getAttribute("aria-description")).toBe("No radar scan loaded");
   fireEvent.click(screen.getByRole("button", { name: "Radar scan time" }));
-  const dialog = screen.getByRole("dialog", { name: "Radar time" });
+  const dialog = screen.getByRole("dialog", { name: "Radar Time" });
   expect(within(dialog).getByText("Scan time unavailable")).toBeTruthy();
   expect(within(dialog).getByRole("status").textContent).toContain("No radar scan loaded");
   view.unmount(); queryClient.clear();
@@ -73,11 +76,11 @@ it("shows the actual historical scan and returns to automatic live updates", asy
   act(() => { queryClient.setQueryData(mapKeys.radar(null, liveTimestamp(now - 30 * LIVE_MINUTE)), { validTime: "2026-10-17T07:26:00Z" }); });
   const trigger = screen.getByRole("button", { name: "Radar scan time" });
   fireEvent.click(trigger);
-  const dialog = screen.getByRole("dialog", { name: "Radar time" });
+  const dialog = screen.getByRole("dialog", { name: "Radar Time" });
   await waitFor(() => { expect(within(dialog).getByText("2026-10-17 07:26:00 UTC")).toBeTruthy(); });
   expect(within(dialog).getByText("Viewing 2026-10-17 07:30:00 UTC")).toBeTruthy();
   fireEvent.click(within(dialog).getByRole("button", { name: "Return to Live" }));
-  await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Radar time" })).toBeNull(); });
+  await waitFor(() => { expect(screen.queryByRole("dialog", { name: "Radar Time" })).toBeNull(); });
   expect(document.activeElement).toBe(trigger);
   expect(useLiveTrackingStore.getState()).toMatchObject({ selectedTime: null, playing: false });
   view.unmount(); queryClient.clear();

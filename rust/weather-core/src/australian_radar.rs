@@ -251,7 +251,7 @@ fn parse_listing(bytes: &[u8], site: &str) -> Vec<(OffsetDateTime, String)> {
         let suffix_part = &file[site.len()..];
         let parsed = if let Some(stamp) = suffix_part
             .strip_prefix('_')
-            .and_then(|s| s.strip_suffix(".ar2v"))
+            .and_then(|s| s.strip_suffix(".ar2v").or_else(|| s.strip_suffix(".bz2")))
         {
             match stamp.len() {
                 15 => crate::radar_time::parse_ymdhms_bytes(stamp.as_bytes(), true),

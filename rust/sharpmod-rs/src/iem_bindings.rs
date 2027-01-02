@@ -108,36 +108,28 @@ fn iem_sounding_columns<'py>(
         let Some(pressure) = row.get_item("pres")?.filter(|pressure| !pressure.is_none()) else {
             continue;
         };
-        let pressure = number(&pressure).map_err(|error| {
-            if error.is_instance_of::<PyTypeError>(py) || error.is_instance_of::<PyValueError>(py) {
-                observed_error(
-                    py,
-                    "ObservedParseError",
-                    format!("IEM sounding level {index} has invalid pressure"),
-                )
-            } else {
-                error
-            }
-        })?;
-        columns[0].push(pressure);
+        let parse = |value: &Bound<'_, PyAny>, field: &str| {
+            number(value).map_err(|error| {
+                if error.is_instance_of::<PyTypeError>(py)
+                    || error.is_instance_of::<PyValueError>(py)
+                {
+                    observed_error(
+                        py,
+                        "ObservedParseError",
+                        format!("IEM sounding level {index} has invalid {field}"),
+                    )
+                } else {
+                    error
+                }
+            })
+        };
+        columns[0].push(parse(&pressure, "pressure")?);
         for column in 1..6 {
             let value = match row
                 .get_item(inputs[column])?
                 .filter(|value| !value.is_none())
             {
-                Some(value) => number(&value).map_err(|error| {
-                    if error.is_instance_of::<PyTypeError>(py)
-                        || error.is_instance_of::<PyValueError>(py)
-                    {
-                        observed_error(
-                            py,
-                            "ObservedParseError",
-                            format!("IEM sounding level {index} has invalid {}", inputs[column]),
-                        )
-                    } else {
-                        error
-                    }
-                })?,
+                Some(value) => parse(&value, inputs[column])?,
                 None => missing,
             };
             columns[column].push(value);

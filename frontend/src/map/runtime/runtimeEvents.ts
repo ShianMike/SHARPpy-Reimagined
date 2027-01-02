@@ -10,6 +10,7 @@ import { useGraphicsStore } from "../../stores/graphicsStore";
 import { useBoxSoundingStore } from "../../stores/boxSoundingStore";
 import { mapProjection, panelLayers, useMapStore } from "../../stores/mapStore";
 import { wrapLongitude } from "../box/boxGeometry";
+import { STATIONS_LAYER_ID, STATION_LABELS_LAYER_ID } from "../layers/StationLayer";
 import type { CanvasTokens } from "../canvasTokens";
 import { useHoverStore } from "../hover/hoverStore";
 import { attachMapEvents } from "./mapEvents";
@@ -97,18 +98,19 @@ export function wireMapEvents(map: MapLibreMap, target: RuntimeEventTarget): voi
 
 function normalizeOverlayPick(map: MapLibreMap | null | undefined, info: PickingInfo): PickingInfo {
   const at = info.coordinate;
-  if (at === undefined) return info;
-  const lon = wrapLongitude(at[0] ?? Number.NaN), lat = at[1] ?? Number.NaN;
-  const stripCoordinate = (): PickingInfo => {
-    const stripped: PickingInfo = { ...info };
+  const miss = (): PickingInfo => {
+    const stripped: PickingInfo = { ...info, object: null, picked: false, index: -1 };
     delete stripped.coordinate;
     return stripped;
   };
-  if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90) return stripCoordinate();
-  if (map != null && mapProjection(useMapStore.getState()) === "globe" && typeof map.project === "function") {
+  const globe = map != null && mapProjection(useMapStore.getState()) === "globe";
+  if (at === undefined) return globe ? miss() : info;
+  const lon = wrapLongitude(at[0] ?? Number.NaN), lat = at[1] ?? Number.NaN;
+  if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90) return miss();
+  if (globe && typeof map.project === "function") {
     const projected = map.project([lon, lat]);
     if (Math.abs(lat) >= 90 || !Number.isFinite(projected.x) || !Number.isFinite(projected.y)
-      || Math.hypot(projected.x - info.x, projected.y - info.y) > 2) return stripCoordinate();
+      || Math.hypot(projected.x - info.x, projected.y - info.y) > 2) return miss();
   }
   return { ...info, coordinate: [lon, lat] };
 }
@@ -166,15 +168,17 @@ export function createPanelOverlay(tokens: CanvasTokens, pixelRatio: number, tar
   return overlay;
 }
 
+// Radar reads the pointer coordinates. Only sounding stations need a hover pick in Live Tracking.
+const LIVE_HOVER_LAYERS = [STATIONS_LAYER_ID, STATION_LABELS_LAYER_ID];
+
 /** Interleaved overlays do not forward input. Pick once per animation frame, using MapLibre's coordinates. */
 export function wireOverlayEvents(map: MapLibreMap, overlay: MapLibreOverlay, target: RuntimeEventTarget, radius: number): () => void {
   let pending: MapMouseEvent | null = null;
   let frame: number | null = null;
-  let hadGpuHit = false;
   const origin = createOriginCache(target.container);
-  const pick = (event: MapMouseEvent, gpu: boolean): PickingInfo => ({
+  const pick = (event: MapMouseEvent, gpu: boolean, layerIds?: string[]): PickingInfo => ({
     // Deck's picking resources are initialized asynchronously, before its first render.
-    ...(target.overlayReady && gpu ? overlay.pickObject({ x: event.point.x, y: event.point.y, radius }) : null),
+    ...(target.overlayReady && gpu ? overlay.pickObject({ x: event.point.x, y: event.point.y, radius, ...(layerIds && { layerIds }) }) : null),
     x: event.point.x, y: event.point.y,
     coordinate: [wrapLongitude(event.lngLat.lng), event.lngLat.lat],
   }) as PickingInfo;
@@ -182,7 +186,6 @@ export function wireOverlayEvents(map: MapLibreMap, overlay: MapLibreOverlay, ta
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
     pending = null;
-    hadGpuHit = false;
     useHoverStore.getState().clear(keepPinned);
   };
   const clearReadouts = (): void => { clear(true); };
@@ -198,10 +201,8 @@ export function wireOverlayEvents(map: MapLibreMap, overlay: MapLibreOverlay, ta
       if (latest === null || target.dragging || map.isMoving() || !useHoverStore.getState().inspecting) return;
       const scene = target.scene;
       const gpu = target.overlayReady
-        && (scene?.needsGpuHoverPick === undefined || hadGpuHit
-          || scene.needsGpuHoverPick(map, latest.point.x, latest.point.y, radius));
-      const info = pick(latest, gpu);
-      hadGpuHit = gpu && info.object != null;
+        && (scene?.needsGpuHoverPick?.(map, latest.point.x, latest.point.y, radius) ?? true);
+      const info = pick(latest, gpu, useMapStore.getState().view === "live" ? LIVE_HOVER_LAYERS : undefined);
       hoverFromPick(info, target.panel, origin.current());
     }));
   });

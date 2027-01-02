@@ -1,19 +1,18 @@
-// A popover anchored to an element (PLAN P11, DESIGN-frontend F8, DR6-5).
-// - Portal at the end of <body>, at --z-popover, clamped inside the viewport.
-// - Takes a role, a label, and an initial-focus rule. A dialog is non-modal.
-// - Esc, or Tab past the last focusable element (Shift+Tab before the first),
-//   closes it and returns focus to the anchor.
-// - A pointer press outside it and its anchor closes it without moving focus.
-// It starts a new glass context: it floats as its own surface.
-
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Surface } from "../ui/Surface";
 import { GlassContextBoundary } from "./GlassSurface";
+import { trackPopoverViewport } from "./popoverViewport";
 import { cx } from "../lib/cx";
 import { firstPopoverFocus, focusables, isInsidePopoverTree, isTopmostPopoverEscape, popoverTrigger, registerPopoverAnchor } from "./popoverFocus";
 import styles from "./Popover.module.css";
 import { useUiStore } from "../stores/uiStore";
+
+function spacingPx(element: HTMLElement, token: "--chrome-gap" | "--space-5"): number {
+  const raw = getComputedStyle(element).getPropertyValue(token).trim();
+  const factor = raw.endsWith("rem") ? parseFloat(getComputedStyle(document.documentElement).fontSize) : 1;
+  return parseFloat(raw) * factor;
+}
 
 export type PopoverCloseReason = "escape" | "tab" | "outside";
 
@@ -38,13 +37,14 @@ export interface PopoverProps {
   testId?: string;
   /** Header marked data-popover-drag; a data-popover-move button supports keyboard movement. */
   movable?: boolean;
+  /** Keep a movable header in place as the content below it changes height. */
+  keepPosition?: boolean;
   /** Group separate surfaces under the same positioning and focus boundary. */
   unframed?: boolean;
   /** Soften the workspace behind a focused popup. */
   backdrop?: boolean;
-  children: ReactNode;
+  children: ReactNode | (() => ReactNode);
 }
-
 
 export function Popover({
   open,
@@ -61,6 +61,7 @@ export function Popover({
   className,
   testId,
   movable = false,
+  keepPosition = false,
   unframed = false,
   backdrop = false,
   children,
@@ -98,13 +99,14 @@ export function Popover({
     // Child menus are portalled beside their parent, so they need an explicit stacking level.
     const parent = anchor.closest<HTMLElement>("[data-popover]");
     element.dataset.nested = String(parent !== null);
+    element.toggleAttribute("data-over-workspace", anchor.closest("[data-workspace]") !== null);
     element.style.setProperty("--popover-depth", String(parent === null ? 0 : Number(parent.style.getPropertyValue("--popover-depth")) + 1));
     drag.current = null;
     const place = (): void => {
       const rect = anchor.getBoundingClientRect();
       // The trigger can still be returning from its pressed scale when the popup opens.
       const scale = movable ? 1 : Number.parseFloat(getComputedStyle(anchor).scale) || 1;
-      const gap = parseFloat(getComputedStyle(element).getPropertyValue("--chrome-gap")) || 0;
+      const gap = spacingPx(element, "--chrome-gap") || 0;
       const boxWidth = element.offsetWidth, boxHeight = element.offsetHeight;
       const viewW = window.innerWidth, viewH = window.innerHeight;
       const centerX = rect.left + rect.width / 2, centerY = rect.top + rect.height / 2;
@@ -117,8 +119,7 @@ export function Popover({
       const beside = flipped ? left - boxWidth - gap : right + gap;
       const x = moved.current?.x ?? (movable ? (viewW - boxWidth) / 2 : side === "right" ? beside : align === "end" ? right - boxWidth : left);
       const y = moved.current?.y ?? (movable ? (viewH - boxHeight) / 2 : side === "top" ? top - boxHeight - gap : side === "right" ? top : bottom);
-      // Keep grouped cards steady when the description changes size.
-      if (movable && unframed) moved.current = { x, y };
+      if (movable && (unframed || keepPosition)) moved.current = { x, y };
       if (width === "anchor") element.style.setProperty("--popover-anchor-w", `${String(targetWidth)}px`);
       element.style.setProperty("--popover-bottom", `${String(viewH - top + gap)}px`);
       if (!movable) {
@@ -133,7 +134,7 @@ export function Popover({
       element.style.setProperty("--popover-measured-h", `${String(boxHeight)}px`);
     };
     placeRef.current = place;
-    place();
+    const stopTracking = trackPopoverViewport(element, place);
     let frame: number | null = null;
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
       // Positioning can resize this popup; wait until resize delivery has finished.
@@ -145,15 +146,14 @@ export function Popover({
       if (event.target instanceof Node && element.contains(event.target)) return;
       place();
     };
-    window.addEventListener("resize", place);
     if (!movable) window.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => {
       observer?.disconnect();
       if (frame !== null) cancelAnimationFrame(frame);
-      window.removeEventListener("resize", place);
+      stopTracking();
       if (!movable) window.removeEventListener("scroll", onScroll, { capture: true });
     };
-  }, [open, anchor, align, side, width, movable, unframed, id]);
+  }, [open, anchor, align, side, width, movable, unframed, keepPosition, id]);
 
   // Initial focus when it opens.
   useEffect(() => {
@@ -195,7 +195,7 @@ export function Popover({
       return;
     }
     if (movable && event.target instanceof HTMLElement && element.contains(event.target) && event.target.hasAttribute("data-popover-move")) {
-      const step = parseFloat(getComputedStyle(element).getPropertyValue("--space-5")) || 1;
+      const step = spacingPx(element, "--space-5") || 1;
       const delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key];
       if (delta !== undefined || event.key === "Home") {
         event.preventDefault();
@@ -220,7 +220,7 @@ export function Popover({
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>): void => {
     const target = event.target;
-    if (!movable || event.button !== 0 || !(target instanceof Element)) return;
+    if (drag.current !== null || !movable || event.button !== 0 || !(target instanceof Element)) return;
     const handle = target.closest("[data-popover-drag]");
     if (handle === null || !event.currentTarget.contains(handle)) return;
     const control = target.closest("button, input, select, a");
@@ -232,14 +232,14 @@ export function Popover({
       offsetY: event.clientY - box.top,
       width: el.offsetWidth,
       height: el.offsetHeight,
-      gap: parseFloat(getComputedStyle(el).getPropertyValue("--chrome-gap")) || 0,
+      gap: spacingPx(el, "--chrome-gap") || 0,
       pointer: event.pointerId,
     };
     el.setPointerCapture(event.pointerId);
     el.dataset.dragging = "true";
   };
   const endDrag = (event: ReactPointerEvent<HTMLElement>): void => {
-    if (drag.current === null) return;
+    if (drag.current === null || drag.current.pointer !== event.pointerId) return;
     if (id !== undefined) useUiStore.getState().setPopupPosition(id, moved.current);
     drag.current = null;
     delete event.currentTarget.dataset.dragging;
@@ -283,9 +283,14 @@ export function Popover({
         }}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        onLostPointerCapture={(event) => { drag.current = null; delete event.currentTarget.dataset.dragging; }}
+        onLostPointerCapture={(event) => {
+          if (event.target === event.currentTarget && drag.current?.pointer === event.pointerId) {
+            drag.current = null;
+            delete event.currentTarget.dataset.dragging;
+          }
+        }}
       >
-        {children}
+        {typeof children === "function" ? children() : children}
     </Container>
     </GlassContextBoundary>,
     document.body,

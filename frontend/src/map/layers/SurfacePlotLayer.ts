@@ -46,10 +46,14 @@ const surfaceExtensions = [surfaceHorizon];
 /** Clip globe-projected markers, labels, and barbs at the sphere horizon alongside flat depth overrides. */
 export function withGlobeHorizon(layer: Layer): Layer {
   const existing = layer.props.extensions;
+  if (!(layer instanceof ScatterplotLayer || layer instanceof IconLayer || layer instanceof TextLayer)) return layer;
   const extensions = existing.some((ext) => ext instanceof SurfaceHorizonExtension)
     ? existing
     : [...existing, surfaceHorizon];
   return layer.clone({
+    // Test the anchor before pixel offsets. Clipping individual corners stretches
+    // partially hidden station quads into triangles across the globe.
+    ...(layer instanceof ScatterplotLayer ? { billboard: true } : {}),
     extensions,
     parameters: { cullMode: "none", depthCompare: "always", depthWriteEnabled: false },
   }) as Layer;

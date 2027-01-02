@@ -287,8 +287,6 @@ class ProfileMetricsEngine:
                 # An in-flight native call cannot be interrupted. Keep every
                 # completed contribution even if Cancel arrived during it.
                 batched = dict(zip((member for member, _profile in candidates), rows))
-            except _api.ProfileMetricsError:
-                batched = None
             except Exception:
                 # Batch packing and native execution are optional optimizations;
                 # the established per-profile path retains failure isolation.

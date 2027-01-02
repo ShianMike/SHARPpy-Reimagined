@@ -2,7 +2,7 @@ import { canWriteClipboardImage } from "../../lib/imageClipboard";
 import { useAppStore } from "../../stores/appStore";
 
 export function useCanCopyGif(): boolean {
-  return useAppStore((state) => state.platform === "windows" || state.platform === "browser");
+  return useAppStore((state) => state.platform === "windows" || (state.platform === "browser" && canWriteClipboardImage("image/gif")));
 }
 
 /** Copy the encoded animation itself; never substitute a still PNG. */

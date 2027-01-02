@@ -42,7 +42,6 @@ impl Supervisor {
                 events: events_tx.clone(),
                 kill: Arc::clone(&kill),
                 exit: exit_rx,
-                up_since: None,
                 ping_in_flight: false,
             });
             inner.generation

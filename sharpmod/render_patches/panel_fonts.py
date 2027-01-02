@@ -15,13 +15,8 @@ from sharpmod.rendering import cli as _render_api
 def enlarge_charts(spc_widget):
     """Give the skew-T and hodograph the majority of the window real estate.
 
-    Sets stretch factors on the vendored ``SPCWidget``'s OUTER ``grid`` only
-    (it ships with none): the three chart rows dominate the bottom table band
-    and the skew-T column is balanced against the upper-right hodograph panel.
-    The inner ``grid2`` is intentionally NOT touched, so the hodograph's
-    neighbor strips (wind speed, temperature advection) and bottom insets
-    (storm slinky, theta-e, SR winds) keep their vendored proportions and stay
-    legible while the whole panel -- hodograph included -- grows. Stretch
+    Allocate more rows to the charts than the tables. Rebalance the inner
+    grid columns without changing its row heights. Stretch
     factors govern how *surplus* space is distributed, so this is applied once
     and survives the later canvas grow. Fully guarded: a missing layout or
     renamed attribute never aborts a render.
@@ -442,13 +437,7 @@ def _install_conditional_prob_panel_fit():
                         _draw_x_label(qp, self, _QtCoreS, _QtGuiS,
                                       centers[i], width, text)
 
-                    series = [
-                        ("EF1+", legend_colors["EF1+"]),
-                        ("EF2+", legend_colors["EF2+"]),
-                        ("EF3+", legend_colors["EF3+"]),
-                        ("EF4+", legend_colors["EF4+"]),
-                    ]
-                    for key, color in series:
+                    for key, color in legend_colors.items():
                         vals = data[key]
                         qp.setPen(_QtGuiS.QPen(_QtGuiS.QColor(color), 3,
                                                _QtCoreS.Qt.SolidLine))

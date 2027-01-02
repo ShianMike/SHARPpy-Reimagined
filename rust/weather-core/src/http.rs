@@ -1,6 +1,20 @@
 //! Enforce response budgets while streaming, including responses without a length.
 
 use std::time::Duration;
+use time::{format_description::well_known::Rfc2822, OffsetDateTime};
+
+pub(crate) fn retry_after(value: Option<&reqwest::header::HeaderValue>) -> Option<Duration> {
+    let value = value?.to_str().ok()?.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let moment = OffsetDateTime::parse(value, &Rfc2822).ok()?;
+    Some(
+        (moment - OffsetDateTime::now_utc())
+            .try_into()
+            .unwrap_or(Duration::ZERO),
+    )
+}
 
 pub(crate) fn parse_remote_timeout(raw: Option<&str>, default: Duration) -> Duration {
     raw.and_then(|v| v.parse::<f64>().ok())
@@ -15,17 +29,40 @@ pub(crate) fn remote_timeout(default: Duration) -> Duration {
     parse_remote_timeout(raw.as_deref(), default)
 }
 
-pub(crate) async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) enum BodyError {
+    TooLarge,
+    Read(reqwest::Error),
+}
+
+impl std::fmt::Display for BodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge => f.write_str("response exceeded its byte budget"),
+            Self::Read(error) => error.fmt(f),
+        }
+    }
+}
+
+pub(crate) async fn body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+    read_body(response, limit)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn read_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, BodyError> {
     if response
         .content_length()
         .is_some_and(|size| size > limit as u64)
     {
-        return Err("response exceeded its byte budget".into());
+        return Err(BodyError::TooLarge);
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+    while let Some(chunk) = response.chunk().await.map_err(BodyError::Read)? {
         if chunk.len() > limit - body.len() {
-            return Err("response exceeded its byte budget".into());
+            return Err(BodyError::TooLarge);
         }
         body.extend_from_slice(&chunk);
     }

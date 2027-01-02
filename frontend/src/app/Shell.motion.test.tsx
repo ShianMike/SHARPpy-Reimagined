@@ -44,7 +44,9 @@ function pendingExit(element: HTMLElement) {
 it("keeps a drawn map mounted through recoverable errors and falls back for startup failure", async () => {
   useAppStore.getState().setActiveWorkspace("map");
   const { queryClient } = renderWithBackend(<Shell />, createTransport());
-  expect(screen.getByRole("status", { name: "Loading map" }).textContent).toContain("Preparing your weather workspace");
+  const loading = screen.getByRole("status", { name: "Loading map" });
+  expect(loading.getAttribute("data-feedback")).toBe("loading");
+  expect(loading.textContent).toContain("Preparing your weather workspace");
   const canvas = await screen.findByTestId("map-canvas");
   expect(screen.getByRole("status", { name: "Loading map" })).toBeTruthy();
   act(() => { useGraphicsStore.getState().setRendererReady(); });
@@ -74,7 +76,7 @@ it("hides Point controls only in Live Tracking and returns focus to Layers after
   expect(screen.getByRole("button", { name: "Point details" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Point details" }));
   expect(document.getElementById("map-details")?.querySelector('[data-testid="inspector"]')).toBeNull();
-  expect(screen.getByRole("heading", { name: "Explore a forecast point" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Explore a Forecast Point" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Live Tracking" }));
   expect(screen.queryByRole("button", { name: "Point details" })).toBeNull();
   const layers = screen.getByRole("button", { name: "Layers" });
@@ -190,23 +192,23 @@ it("keeps the selected point and inspector state across model, parameter, layout
     act(() => { useAppStore.getState().selectPoint({ latitude: 35.2345678901, longitude: -97.4567890123 }); });
     const selected = useAppStore.getState().selectedPoint;
     const user = userEvent.setup();
-    await user.click(await screen.findByText("Forecast & source"));
-    expect(screen.getByText("Forecast & source").closest("details")?.open).toBe(true);
+    await user.click(await screen.findByText("Forecast & Source"));
+    expect(screen.getByText("Forecast & Source").closest("details")?.open).toBe(true);
     act(() => { useForecastStore.getState().setModel("rap"); });
-    expect(screen.getByText("Forecast & source").closest("details")?.open).toBe(true);
-    expect(screen.getByText("Forecast & source").closest("details")?.textContent).toContain("RAP");
+    expect(screen.getByText("Forecast & Source").closest("details")?.open).toBe(true);
+    expect(screen.getByText("Forecast & Source").closest("details")?.textContent).toContain("RAP");
     release();
-    await waitFor(() => { expect(screen.getByText("Forecast & source").closest("details")?.open).toBe(true); });
+    await waitFor(() => { expect(screen.getByText("Forecast & Source").closest("details")?.open).toBe(true); });
     for (const layout of [2, 4, 1] as const) {
       act(() => { useMapStore.getState().setProduct("tmp-2m"); useMapStore.getState().setPanelLayout(layout); });
-      expect(screen.getByText("Forecast & source").closest("details")?.open).toBe(true);
+      expect(screen.getByText("Forecast & Source").closest("details")?.open).toBe(true);
     }
     for (const workspace of ["overview", "settings", "status", "sounding", "live", "map"] as const) {
       act(() => { useAppStore.getState().setActiveWorkspace(workspace); });
       expect(useAppStore.getState().selectedPoint).toBe(selected);
       expect(useMapStore.getState().cameraSnapshot).toEqual(snapshot);
     }
-    await waitFor(() => { expect(screen.getByText("Forecast & source").closest("details")?.open).toBe(true); });
+    await waitFor(() => { expect(screen.getByText("Forecast & Source").closest("details")?.open).toBe(true); });
     expect(screen.getByRole("button", { name: "Point details" }).getAttribute("aria-expanded")).toBe("true");
     await user.click(screen.getByRole("button", { name: "Close map details" }));
     act(() => {
@@ -215,6 +217,19 @@ it("keeps the selected point and inspector state across model, parameter, layout
     });
     act(() => { useAppStore.getState().setActiveWorkspace("map"); });
     expect(screen.getByRole("button", { name: "Point details" }).getAttribute("aria-expanded")).toBe("false");
+    expect(useAppStore.getState().selectedPoint).toBe(selected);
+  } finally { view.unmount(); queryClient.clear(); }
+});
+
+it("retains Layers across workspace changes and restores focus without clearing the point", async () => {
+  useAppStore.getState().setActiveWorkspace("map");
+  const { view, queryClient } = renderWithBackend(<Shell />, createTransport("field-error"));
+  try {
+    await screen.findByTestId("map-canvas");
+    act(() => { useAppStore.getState().selectPoint({ latitude: 35.23, longitude: -97.46 }); });
+    const selected = useAppStore.getState().selectedPoint;
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Close map details" }));
     await user.click(screen.getByRole("button", { name: "Layers" }));
     act(() => { useAppStore.getState().setActiveWorkspace("sounding"); });
     act(() => { useAppStore.getState().setActiveWorkspace("map"); });

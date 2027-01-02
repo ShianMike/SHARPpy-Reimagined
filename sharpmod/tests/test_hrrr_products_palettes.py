@@ -534,4 +534,3 @@ def test_a_height_wind_chip_names_the_filled_quantity(level):
     chip = hrrr_products.PRODUCTS["hgt-wind-%d" % level].short_label
 
     assert chip == "%d mb Wind" % level
-    assert "Hgt" not in chip

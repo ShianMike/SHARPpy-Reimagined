@@ -71,17 +71,26 @@ fn fixture(count: usize) -> Fixture {
 #[tokio::test]
 async fn nearest_observation_can_be_on_a_later_page() {
     let mut source = fixture(1);
-    let next = format!("{BASE}/stations/K000/observations?cursor=older");
+    let station = format!("{BASE}/stations/K000/observations");
+    let window =
+        format!("{station}?start=2026-09-13T00%3A45%3A00Z&end=2026-09-13T02%3A45%3A00Z&limit=50");
     let payloads = Arc::make_mut(&mut source.payloads);
     payloads.insert(
-        format!("{BASE}/stations/K000/observations"),
+        window.clone(),
         Ok(json!({
             "features": [{"properties":{"timestamp":"2026-09-13T02:30:00Z"}}],
-            "pagination":{"next":next},
+            "pagination":{"next":format!("{station}?cursor=older")},
         })),
     );
     payloads.insert(
-        next,
+        format!("{window}&cursor=older"),
+        Ok(json!({
+            "features": [{"properties":{"timestamp":"2026-09-13T02:00:00Z"}}],
+            "pagination":{"next":"?cursor=last&start=wrong&end=wrong&limit=500"},
+        })),
+    );
+    payloads.insert(
+        station,
         Ok(json!({"features":[{"properties":{"timestamp":"2026-09-13T01:40:00Z"}}]})),
     );
     let result = fetch(source.clone(), request(), || Ok(false))
@@ -89,7 +98,10 @@ async fn nearest_observation_can_be_on_a_later_page() {
         .unwrap();
     assert_eq!(result.matched[0].1.observed_at.hour(), 1);
     assert_eq!(result.matched[0].1.observed_at.minute(), 40);
-    assert_eq!(source.hits.lock().unwrap().len(), 4);
+    let hits = source.hits.lock().unwrap();
+    assert_eq!(hits.len(), 5);
+    assert_eq!(hits[3], format!("{window}&cursor=older"));
+    assert_eq!(hits[4], format!("{window}&cursor=last"));
 }
 
 #[tokio::test]
@@ -276,28 +288,46 @@ async fn truncates_nws_query_precision_to_microseconds() {
 #[ignore = "live NWS station collection and observation schemas; run explicitly"]
 async fn fetches_live_nearby_observations() {
     let started = std::time::Instant::now();
-    let result = fetch(
-        SurfaceClient::default(),
-        Request {
-            lat: 35.22,
-            lon: -97.44,
-            requested: OffsetDateTime::now_utc(),
-            max_stations: 3,
-            workers: 3,
-            ..request()
-        },
-        || Ok(false),
-    )
-    .await
-    .unwrap();
+    let client = SurfaceClient::default();
+    let fetch_at = |requested| {
+        fetch(
+            client.clone(),
+            Request {
+                lat: 35.22,
+                lon: -97.44,
+                requested,
+                max_stations: 3,
+                workers: 3,
+                ..request()
+            },
+            || Ok(false),
+        )
+    };
+    let now = OffsetDateTime::now_utc();
+    let mut result = fetch_at(now).await.unwrap();
     assert_eq!(result.queried.len(), 3);
-    assert!(!result.matched.is_empty());
+    // All three stations can lag beyond the tolerance. Exercise the live
+    // schema in a completed window only if the current requests succeeded.
+    if result.matched.is_empty() && result.failed.is_empty() {
+        assert_eq!(result.unmatched.len(), 3);
+        println!("No matches at {now}. Checking the preceding six-hour mark.");
+        result = fetch_at(now - time::Duration::hours(6)).await.unwrap();
+        assert_eq!(result.queried.len(), 3);
+    }
+    assert!(
+        !result.matched.is_empty(),
+        "No nearby observations within an hour of {} ({} of {} stations failed)",
+        result.requested,
+        result.failed.len(),
+        result.queried.len()
+    );
     assert!(result
         .matched
         .iter()
         .all(|(_, row)| (row.observed_at - result.requested).abs() <= time::Duration::hours(1)));
     println!(
-        "Native NWS surface fetch: {:?}, {} matched, {} failed",
+        "Native NWS surface fetch for {}: {:?}, {} matched, {} failed",
+        result.requested,
         started.elapsed(),
         result.matched.len(),
         result.failed.len()

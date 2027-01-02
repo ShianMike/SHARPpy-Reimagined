@@ -191,9 +191,8 @@ class TimelineCoverage:
         stored = _meta(collection, _META_FRAMES)
         run_time = _meta(collection, _META_RUN)
         if not isinstance(run_time, datetime):
-            run_time = _meta(collection, "run") if isinstance(
-                _meta(collection, "run"), datetime
-            ) else None
+            fallback = _meta(collection, "run")
+            run_time = fallback if isinstance(fallback, datetime) else None
         if isinstance(stored, (list, tuple)) and stored:
             frames = []
             for item in stored:

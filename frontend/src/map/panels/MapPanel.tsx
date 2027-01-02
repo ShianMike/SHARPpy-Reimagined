@@ -2,21 +2,22 @@
 // and its chip, scale and cursor value. With two or four panels the chip opens
 // the parameter picker for that panel.
 
+import { CaretDownIcon } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cx } from "../../lib/cx";
 import { failureOf } from "../../lib/backend/errors";
-import { Notice } from "../../components/Notice";
-import { Action } from "../../ui/Controls";
+import { PanelFeedback } from "./PanelFeedback";
 import { Surface } from "../../ui/Surface";
 import { useGraphicsStore } from "../../stores/graphicsStore";
 import { useAppStore } from "../../stores/appStore";
 import { useBoxSoundingStore } from "../../stores/boxSoundingStore";
 import { useForecastDrawingStore } from "../../stores/forecastDrawingStore";
 import { boxBetween, wrapLongitude } from "../box/boxGeometry";
+import { satelliteTitle } from "../../types/satellite";
 import { mapProjection, panelLayers, panelWeather, useMapStore, type PanelLayout } from "../../stores/mapStore";
 import { RadarScale } from "../../features/tracking/RadarScale";
 import { useMapCatalog, usePanelRadar } from "../mapQueries";
-import { compactUtc, forecastLabel } from "../../features/sounding/soundingTime";
+import { compactUtc, forecastLabel, formatUtc } from "../../features/sounding/soundingTime";
 import { useForecastContext } from "../../features/forecast/useForecast";
 import { ParameterPicker } from "../../features/toolbar/ParameterPicker";
 import { Popover } from "../../components/Popover";
@@ -33,90 +34,75 @@ import styles from "./MapPanel.module.css";
 
 export const MAP_HINT_ID = "map-keyboard-hint";
 
-/** The chip's status line for the panel's field. */
-export function fieldStatus(field: PanelField): string | null {
+/** Keep progress available to assistive technology without changing the title height. */
+function fieldStatus(field: PanelField): { description?: string; busy?: boolean; problem?: string } {
   switch (field.blocked) {
     case "hidden":
-      return "Model field off";
+      return { description: "Model field off" };
     case "no-catalog":
-      return field.catalog.isError ? "Map products could not be loaded" : "Loading map products";
+      return field.catalog.isError ? { problem: "Map products could not be loaded" } : { description: "Loading map products", busy: true };
     case "loading-models":
-      return "Loading the forecast models";
+      return { description: "Loading the forecast models", busy: true };
     case "other-model":
-      return "Map fields are not available for this model";
+      return { problem: "Map fields are not available for this model" };
     case "comparison-unavailable":
-      return field.comparison?.target == null ? "Comparison run unavailable" : "Frame unavailable at this valid time";
+      return { problem: field.comparison?.target == null ? "Comparison run unavailable" : "Frame unavailable at this valid time" };
     case "checking-run":
-      return "Checking run availability";
-    case null:
-      break;
+      return { description: "Checking run availability", busy: true };
   }
-  const { comparison, request } = field;
+  const { comparison, request, frame } = field;
   const wanted = request?.forecastHour ?? comparison?.target?.forecastHour ?? 0;
-  const shown = field.frame.data;
-  if (field.frame.isError) {
-    if (comparison !== null && failureOf(field.frame.error)?.code === "FIELD_UNAVAILABLE") return "Frame unavailable at this valid time";
-    return `${forecastLabel(wanted)} could not be loaded`;
+  if (frame.isError) {
+    if (comparison !== null && failureOf(frame.error)?.code === "FIELD_UNAVAILABLE") return { problem: "Frame unavailable at this valid time" };
+    return { problem: `${forecastLabel(wanted)} could not be loaded` };
   }
-  if (shown === undefined) {
-    return `Loading ${forecastLabel(wanted)}`;
-  }
-  return shown.forecastHour === wanted ? null : `Loading ${forecastLabel(wanted)}`;
+  return frame.data?.forecastHour === wanted ? {} : { description: `Loading ${forecastLabel(wanted)}`, busy: true };
 }
 
-function PanelChip({ panel, layout, field, mapTools }: { panel: number; layout: PanelLayout; field: PanelField; mapTools: ReactNode }): ReactNode {
+function PanelNumber({ panel }: { panel: number }): ReactNode {
+  return <span aria-hidden="true" className={cx(styles.number, "tabular")}>{String(panel + 1).padStart(2, "0")}</span>;
+}
+
+function PanelChip({ panel, field }: { panel: number; field: PanelField }): ReactNode {
   const active = useMapStore((state) => state.activePanel === panel);
   const context = useForecastContext();
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
-  if (layout === 1) {
-    return null;
-  }
   const comparison = field.comparison;
-  const name = field.product === null ? comparison?.product ?? "Model field"
-    : field.variant === null ? field.product.label : `${field.product.shortLabel} · ${field.variant.label}`;
+  const { product, variant } = field;
+  const name = product?.label ?? comparison?.product ?? "Model field";
+  const variantLabel = variant === null ? "" : ` · ${variant.label}`;
+  const title = (name.length > 23 || variant !== null ? product?.shortLabel ?? name : name) + variantLabel;
   const target = comparison?.target;
   const run = target == null ? null : `Run ${compactUtc(target.runTime)} · ${forecastLabel(target.forecastHour)}`;
-  const status = fieldStatus(field);
+  const { description, busy, problem } = fieldStatus(field);
   const products = comparison === null ? field.catalog.data?.products : field.selectableProducts;
   const canPick = comparison === null ? products !== undefined && context?.fieldsAvailable === true : field.selectableProducts.length > 0;
-  const body = (
-    <>
-      <span className={styles.product}>{`${String(panel + 1)} • ${name}`}</span>
-      {run === null ? null : <span className={cx(styles.status, "tabular")}>{run}</span>}
-      {status === null ? null : <span className={cx(styles.status, "tabular")}>{status}</span>}
-    </>
-  );
   return (
     <>
-      <div className={styles.headingStack} data-motion="fade">
-        <div className={styles.heading} role="group" aria-label={`Panel ${String(panel + 1)} controls`}>
-          <Surface elevation="chrome" className={styles.chipSurface}>
-            <button
-              type="button"
-              className={styles.chip}
-              aria-pressed={active}
-              aria-label={`Panel ${String(panel + 1)}: ${name}. Choose parameter.`}
-              aria-description={comparison === null ? undefined : [run, status].filter(Boolean).join(". ")}
-              aria-haspopup="dialog"
-              aria-expanded={anchor !== null && canPick}
-              disabled={!canPick}
-              data-testid={`panel-chip-${String(panel + 1)}`}
-              onClick={(event) => {
-                useMapStore.getState().setActivePanel(panel);
-                setAnchor(anchor === null ? event.currentTarget : null);
-              }}
-            >
-              {body}
-            </button>
-          </Surface>
-          {field.product !== null && (comparison !== null || context?.fieldsAvailable === true)
-            ? <Surface elevation="chrome" className={styles.toggleSurface}><ModelLayerButton panel={panel} field={field} className={styles.layerToggle} hintSide="right" /></Surface>
-            : null}
-        </div>
-        {mapTools}
-      </div>
+      <Surface elevation="chrome" className={styles.heading} role="group" aria-label={`Panel ${String(panel + 1)} controls`}>
+        <button type="button" className={styles.chip} aria-pressed={active}
+          aria-label={`Panel ${String(panel + 1)}: ${name}${variantLabel}. Choose parameter.`}
+          title={name + variantLabel} aria-busy={busy}
+          aria-description={[run, description, problem].filter(Boolean).join(". ") || undefined}
+          aria-haspopup="dialog" aria-expanded={anchor !== null && canPick} disabled={!canPick}
+          data-testid={`panel-chip-${String(panel + 1)}`}
+          onClick={(event) => {
+            useMapStore.getState().setActivePanel(panel);
+            setAnchor(anchor === null ? event.currentTarget : null);
+          }}>
+          <PanelNumber panel={panel} />
+          <span className={styles.copy}>
+            <span className={styles.product}>{title}</span>
+            {run === null ? null : <span className={cx(styles.status, "tabular")}>{run}</span>}
+            {problem !== undefined ? <span className={styles.status}>{problem}</span> : null}
+          </span>
+          <CaretDownIcon className={styles.caret} aria-hidden="true" />
+        </button>
+        {field.product !== null && (comparison !== null || context?.fieldsAvailable === true)
+          ? <ModelLayerButton panel={panel} field={field} className={styles.layerToggle} hintSide="right" /> : null}
+      </Surface>
       <Popover id={`panel-${String(panel)}-parameters`} open={anchor !== null && canPick} movable unframed anchor={anchor} onClose={() => { setAnchor(null); }} role="dialog" label="Parameters" initialFocus="first" align="start" width="content" className={pickerStyles.parameterPicker}>
-        {products === undefined ? null : <ParameterPicker panel={panel} products={products}
+        {products === undefined ? null : <ParameterPicker model={field.catalog.data?.fieldModel ?? context?.model.key ?? ""} panel={panel} products={products}
           selected={comparison?.product ?? field.variant?.key ?? field.product?.key ?? null} anchor={anchor} onClose={() => { setAnchor(null); }} />}
       </Popover>
     </>
@@ -131,7 +117,7 @@ export interface MapPanelProps {
   onRuntime?: ((runtime: MapRuntime | null) => void) | undefined;
 }
 
-function LivePanelChip({ panel, layout }: { panel: number; layout: PanelLayout }): ReactNode {
+function LivePanelChip({ panel }: { panel: number }): ReactNode {
   const active = useMapStore((state) => state.activePanel === panel);
   const radarVisible = useMapStore((state) => panelLayers(state, panel).radar.visible);
   const satelliteVisible = useMapStore((state) => panelLayers(state, panel).satellite.visible);
@@ -140,11 +126,17 @@ function LivePanelChip({ panel, layout }: { panel: number; layout: PanelLayout }
   const catalog = useMapCatalog().data;
   const products = options.radarScope === "site" ? catalog?.siteProducts : catalog?.radarProducts;
   const product = products?.find((item) => item.key === radar.product) ?? products?.[0];
-  const title = radarVisible ? product?.label ?? "Radar" : satelliteVisible ? `GOES ${options.satelliteChannel}` : "Live layers";
-  if (layout === 1) return null;
-  return <div className={styles.headingStack} data-motion="fade"><Surface elevation="chrome" className={styles.chipSurface}><button type="button" className={styles.chip} aria-pressed={active} aria-label={`Panel ${String(panel + 1)}: ${title}. Select panel.`} data-testid={`panel-chip-${String(panel + 1)}`} onClick={() => {
-    useMapStore.getState().setActivePanel(panel);
-  }}><span className={styles.product}>{String(panel + 1)} • {title}</span></button></Surface></div>;
+  const title = radarVisible ? product?.label ?? "Radar" : satelliteVisible ? satelliteTitle(options.satelliteChannel) : "Live layers";
+  return (
+    <Surface elevation="chrome" className={styles.heading}>
+      <button type="button" className={styles.chip} aria-pressed={active} title={title}
+        aria-label={`Panel ${String(panel + 1)}: ${title}. Select panel.`} data-testid={`panel-chip-${String(panel + 1)}`}
+        onClick={() => { useMapStore.getState().setActivePanel(panel); }}>
+        <PanelNumber panel={panel} />
+        <span className={styles.product}>{title}</span>
+      </button>
+    </Surface>
+  );
 }
 
 export function MapPanel({ panel, layout, onRuntime, mapTools }: MapPanelProps): ReactNode {
@@ -180,11 +172,20 @@ export function MapPanel({ panel, layout, onRuntime, mapTools }: MapPanelProps):
     if (container === null) {
       return;
     }
-    const created = new MapRuntime(container, panel);
-    setRuntime(created);
-    onRuntime?.(created);
+    let cancelled = false;
+    let created: MapRuntime | undefined;
+    const mount = (): void => {
+      if (cancelled) return;
+      created = new MapRuntime(container, panel);
+      setRuntime(created);
+      onRuntime?.(created);
+    };
+    // Let superseded layouts and StrictMode's effect replay cancel before allocating extra WebGL contexts.
+    if (panel === 0) mount();
+    else queueMicrotask(mount);
     return () => {
-      created.dispose();
+      cancelled = true;
+      created?.dispose();
       onRuntime?.(null);
     };
   }, [panel, onRuntime, projection]);
@@ -231,26 +232,24 @@ export function MapPanel({ panel, layout, onRuntime, mapTools }: MapPanelProps):
           useMapStore.getState().setActivePanel(panel);
         }}
       />
+      {layout > 1 && ((isMap && !live) || (isLive && live)) ? <div className={styles.headingStack} data-motion="fade">
+        {live ? <LivePanelChip panel={panel} /> : <PanelChip panel={panel} field={field} />}
+        {mapTools}
+      </div> : null}
       {isMap && !live ? <>
         <ParameterScale panel={panel} layout={layout} field={field} />
-        <PanelChip panel={panel} layout={layout} field={field} mapTools={mapTools} />
         <FieldTooltip panel={panel} field={field} />
       </> : null}
       {isLive && live ? <>
+        {field.retainedSatelliteTime && rendererError === undefined && field.issues.length === 0 ?
+          <Surface className={styles.notice} role="status" aria-label="GOES scan">
+            <div className={styles.panelName}>Updating GOES. Showing {formatUtc(field.retainedSatelliteTime)}.</div>
+          </Surface> : null}
         <RadarScale panel={panel} />
-        <LivePanelChip panel={panel} layout={layout} />
         <RadarTooltip panel={panel} />
         <WeatherAlertPopup panel={panel} alerts={field.alerts} />
       </> : null}
-      {rendererError === undefined ? null : <div className={styles.notice}>
-        <Notice tone="danger" surface="floating" role="alert" title={`Panel ${String(panel + 1)} drawing stopped`}
-          message="Reload maps to restore this panel."
-          actions={<Action onClick={() => { useGraphicsStore.getState().retryMap(); }}>Reload maps</Action>} />
-      </div>}
-      {rendererError !== undefined || field.issues.length === 0 ? null : <div className={styles.notice}>
-        <Notice tone="warning" surface="floating" role="alert" title={`Panel ${String(panel + 1)} · Missing layers`}
-          message={field.issues.join(" ")} actions={<Action onClick={field.retry}>Retry layers</Action>} />
-      </div>}
+      {isMap || isLive ? <PanelFeedback panel={panel} layout={layout} stopped={rendererError !== undefined} issues={field.issues} /> : null}
     </div>
   );
 }

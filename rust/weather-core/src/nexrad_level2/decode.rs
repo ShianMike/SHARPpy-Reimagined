@@ -45,7 +45,7 @@ impl MomentKind {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct MomentGeometry {
     num_gates: usize,
     first_gate_m: f64,
@@ -242,13 +242,7 @@ pub(super) fn decode_volume(
                 Some(prev) => (num_gates, sweep_time) > (prev.geometry.num_gates, prev.when),
             };
             if replace {
-                let geom = MomentGeometry {
-                    num_gates: geometry.num_gates,
-                    first_gate_m: geometry.first_gate_m,
-                    gate_spacing_m: geometry.gate_spacing_m,
-                    scale: geometry.scale,
-                    offset: geometry.offset,
-                };
+                let geom = geometry.clone();
                 selected.insert(
                     (moment_kind, tilt),
                     PendingCut {

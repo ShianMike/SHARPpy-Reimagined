@@ -1,7 +1,7 @@
 {
   "name": "sharppy-reimagined-frontend",
   "private": true,
-  "version": "3.12.0",
+  "version": "3.13.0",
   "type": "module",
   "engines": {
     "node": ">=24.12.0"
@@ -17,6 +17,7 @@
     "preview:fixture": "vite preview --mode fixture --outDir dist-fixture",
     "typecheck": "tsc -b",
     "lint": "eslint . && node scripts/check-boundaries.mjs",
+    "lint:quick": "eslint . --cache --cache-strategy content --cache-location node_modules/.cache/sharppy-eslint && node scripts/check-boundaries.mjs",
     "test": "node --test ../packaging/release-policy.test.mjs && vitest run",
     "test:performance": "vitest run --mode performance --maxWorkers=1",
     "e2e": "playwright test",
@@ -47,13 +48,13 @@
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.1.1",
-    "eslint": "10.12.0",
+    "eslint": "10.15.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.13.0",
     "jsdom": "29.1.1",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.71.0",
-    "vite": "8.3.5",
+    "typescript-eslint": "8.73.0",
+    "vite": "8.3.7",
     "vitest": "5.0.3"
   }
 }

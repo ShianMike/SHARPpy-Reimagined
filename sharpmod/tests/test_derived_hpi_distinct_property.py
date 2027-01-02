@@ -167,8 +167,6 @@ def test_hpi_distinct_from_lrghail_and_ship_on_hail_sounding():
     assert ship is not None, "deterministic hail sounding must produce SHIP"
 
     fhpi, flrg, fship = float(hpi), float(lrghail), float(ship)
-    # Record for the cross-example non-identity assertion too.
-    _COLLECTED.append((fhpi, flrg, fship))
 
     assert fhpi != flrg, (
         f"HPI ({fhpi!r}) must not be defined equal to LRGHAIL ({flrg!r})"

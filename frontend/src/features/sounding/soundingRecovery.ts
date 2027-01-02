@@ -89,7 +89,9 @@ export function createSoundingRecovery(client: RecoveryClient, repository: Recov
           .map(([key, value]) => [`${newId}${key.slice(oldId.length)}`, value])));
         previousOverride = null;
         useSoundingStore.setState({ open: [...restored, ...current.open], activeId: ids.get(session.activeId ?? "") ?? restored[0]?.soundingId ?? null,
-          mode: session.mode, choice: session.choice, views: { ...current.views, ...views },
+          // Older sessions predate workspace controls. Import their selections only on first use.
+          ...(current.workspaceControls ? {} : { mode: session.mode, choice: session.choice }),
+          views: { ...current.views, ...views },
           timeIndices: { ...current.timeIndices, ...Object.fromEntries(Object.entries(session.timeIndices).map(([id, value]) => [ids.get(id) ?? "", value])) } });
         recovery.setState({ previous: null, prompt: false });
         useAppStore.getState().setActiveWorkspace("sounding");

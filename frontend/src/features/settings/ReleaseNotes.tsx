@@ -1,14 +1,29 @@
-import type { ReactNode } from "react";
+import { CaretDownIcon } from "@phosphor-icons/react";
+import { useId, type ReactNode } from "react";
 import notes from "../../../release-notes.json";
-import styles from "./SettingsView.module.css";
+import styles from "./WhatsNew.module.css";
 
-const RELEASES: Readonly<Record<string, { summary: string; highlights: readonly { title: string; description: string }[] }>> = notes;
+type Highlight = { section?: string; title: string; description: string };
+const RELEASES: Readonly<Record<string, { summary: string; highlights: readonly Highlight[] }>> = notes;
 
-export function ReleaseNotes({ version }: { version: string }): ReactNode {
+export function ReleaseNotes({ version, summaryOnly = false }: { version: string; summaryOnly?: boolean }): ReactNode {
+  const group = useId();
   const release = RELEASES[version];
-  if (release === undefined) return <p className={styles.hint}>Highlights weren’t included with this version.</p>;
-  return <div className={styles.releaseNotes}>
-    <p className={styles.releaseIntro}>{release.summary}</p>
-    <ul className={styles.releaseHighlights}>{release.highlights.map((item) => <li key={item.title}><strong>{item.title}</strong><p>{item.description}</p></li>)}</ul>
+  if (release === undefined) return <p className={styles.intro}>Highlights weren’t included with this version.</p>;
+  const intro = <p className={styles.intro}>{release.summary}</p>;
+  if (summaryOnly) return intro;
+  return <div className={styles.notes}>
+    {intro}
+    {release.highlights.map((item) =>
+      <details key={item.title} className={styles.highlight} name={group} onToggle={({ currentTarget }) => {
+        if (currentTarget.open && currentTarget.clientHeight) currentTarget.scrollIntoView({ block: "nearest" });
+      }}>
+        <summary>
+          {item.section ? <span>{item.section}</span> : null}
+          <strong>{item.title}</strong>
+          <CaretDownIcon className="icon-sm" aria-hidden="true" />
+        </summary>
+        <p>{item.description}</p>
+      </details>)}
   </div>;
 }

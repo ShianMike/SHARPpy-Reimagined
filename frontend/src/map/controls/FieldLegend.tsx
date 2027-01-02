@@ -8,8 +8,10 @@ import { cx } from "../../lib/cx";
 import { convertUnit, displayUnit, formatUnit } from "../../lib/displayUnits";
 import { useUiStore } from "../../stores/uiStore";
 import { buildLut, LUT_SIZE, paletteRange, ptypePaletteGroups, ptypePaletteTicks } from "../field/colourize";
+import { PEARP_TYPE, pearpBands } from "../field/pearpTypes";
 import { PRECIPITATION_ICON_PATHS } from "../field/precipitationIcons";
-import styles from "./LayerPanel.module.css";
+import styles from "./FieldLegend.module.css";
+import panel from "./LayerPanel.module.css";
 import hints from "../../ui/HoverHint.module.css";
 
 /** The least distance between two drawn ticks, as a fraction of the scale: room for a label. */
@@ -64,6 +66,14 @@ export function FieldLegend({ palette, vertical = false, description, compact = 
     if (vertical) new Uint32Array(pixels.buffer).reverse();
     context.putImageData(new ImageData(pixels, vertical ? 1 : LUT_SIZE, vertical ? LUT_SIZE : 1), 0, 0);
   }, [palette, vertical]);
+  if (palette.units === PEARP_TYPE) {
+    return <figure className={styles.types} data-categorical="true" data-testid="field-legend" data-orientation={vertical ? "vertical" : "horizontal"}>
+      <ol aria-label="Precipitation types">{pearpBands(palette).map(({ name, compact, color }) =>
+        <li key={name} title={name} aria-label={name} style={{ "--ptype-band": color } as CSSProperties}>
+          <span>{vertical ? compact : name}</span>
+        </li>)}</ol>
+    </figure>;
+  }
   const { low, high } = ptypeStops !== null
     ? { low: ptypeStops[0]?.[0] ?? 0.01, high: ptypeStops.at(-1)?.[0] ?? 0.5 }
     : paletteRange(palette);
@@ -182,7 +192,7 @@ export function FieldLegend({ palette, vertical = false, description, compact = 
       {verticalRamp === null ? <>{ramp}{ptypeGroups === null ? tickList : null}</>
         : ptypeGroups === null ? verticalRamp : <div className={styles.ptypeVerticalScale}>{verticalRamp}</div>}
       {vertical && fixedTicks ? <figcaption className={styles.verticalUnit}>{unit}</figcaption> : null}
-      {vertical ? null : compact ? <figcaption className={styles.compactUnit}>{unit || "Unitless"}<VisuallyHidden id={descriptionId}>{hidden}</VisuallyHidden></figcaption> : <figcaption className={styles.hint}>{`${unit === "" ? "No units" : unit}. ${hidden}`}</figcaption>}
+      {vertical ? null : compact ? <figcaption className={styles.compactUnit}>{unit || "Unitless"}<VisuallyHidden id={descriptionId}>{hidden}</VisuallyHidden></figcaption> : <figcaption className={panel.hint}>{`${unit === "" ? "No units" : unit}. ${hidden}`}</figcaption>}
     </figure>
   );
 }

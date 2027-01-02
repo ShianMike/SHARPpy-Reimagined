@@ -137,6 +137,16 @@ pub(super) enum SampleKind {
 }
 
 #[inline]
+fn scale_float(value: f64, tolerance: f64, fill: Option<f64>, scale: f64, offset: f64) -> f64 {
+    if !value.is_finite() || fill.is_some_and(|f| (value - f).abs() <= tolerance * f.abs().max(1.0))
+    {
+        f64::NAN
+    } else {
+        value * scale + offset
+    }
+}
+
+#[inline]
 fn decode_raw_sample(
     raw: &[u8],
     kind: SampleKind,
@@ -145,15 +155,6 @@ fn decode_raw_sample(
     scale: f64,
     offset: f64,
 ) -> f64 {
-    let scale_float = |value: f64, tolerance: f64| {
-        if !value.is_finite()
-            || fill.is_some_and(|f| (value - f).abs() <= tolerance * f.abs().max(1.0))
-        {
-            f64::NAN
-        } else {
-            value * scale + offset
-        }
-    };
     let value = match kind {
         SampleKind::U8 => f64::from(raw[index]),
         SampleKind::I8 => f64::from(raw[index] as i8),
@@ -177,7 +178,7 @@ fn decode_raw_sample(
                 ByteOrder::LittleEndian => f32::from_le_bytes(bytes),
                 ByteOrder::BigEndian => f32::from_be_bytes(bytes),
             });
-            return scale_float(v, 1e-6);
+            return scale_float(v, 1e-6, fill, scale, offset);
         }
         SampleKind::F64(order) => {
             let bytes = raw.as_chunks::<8>().0[index];
@@ -185,7 +186,7 @@ fn decode_raw_sample(
                 ByteOrder::LittleEndian => f64::from_le_bytes(bytes),
                 ByteOrder::BigEndian => f64::from_be_bytes(bytes),
             };
-            return scale_float(v, 1e-12);
+            return scale_float(v, 1e-12, fill, scale, offset);
         }
     };
     if fill == Some(value) {
@@ -370,18 +371,27 @@ pub(super) struct GridSamples {
 
 impl GridSamples {
     #[inline]
-    pub(super) fn value(&self, index: usize) -> f64 {
-        let scale_float = |value: f64, tolerance: f64| {
-            if !value.is_finite()
-                || self
-                    .fill
-                    .is_some_and(|f| (value - f).abs() <= tolerance * f.abs().max(1.0))
-            {
-                f64::NAN
+    fn lut_value(&self, i: usize, len: usize, signed: bool) -> Option<f64> {
+        let raw_f = if len == 256 {
+            if signed {
+                f64::from(i as i8)
             } else {
-                value * self.scale + self.offset
+                f64::from(i as u8)
             }
+        } else if signed {
+            f64::from(i as i16)
+        } else {
+            f64::from(i as u16)
         };
+        if self.fill == Some(raw_f) {
+            return None;
+        }
+        let val = raw_f * self.scale + self.offset;
+        val.is_finite().then_some(val)
+    }
+
+    #[inline]
+    pub(super) fn value(&self, index: usize) -> f64 {
         let value = match &self.data {
             TypedData::U8(v) => f64::from(v[index]),
             TypedData::I8(v) => {
@@ -399,8 +409,18 @@ impl GridSamples {
                     f64::from(v[index])
                 }
             }
-            TypedData::F32(v) => return scale_float(f64::from(v[index]), 1e-6),
-            TypedData::F64(v) => return scale_float(v[index], 1e-12),
+            TypedData::F32(v) => {
+                return scale_float(
+                    f64::from(v[index]),
+                    1e-6,
+                    self.fill,
+                    self.scale,
+                    self.offset,
+                )
+            }
+            TypedData::F64(v) => {
+                return scale_float(v[index], 1e-12, self.fill, self.scale, self.offset)
+            }
             TypedData::Raw { bytes, kind } => {
                 return decode_raw_sample(bytes, *kind, index, self.fill, self.scale, self.offset);
             }
@@ -495,7 +515,7 @@ impl GridSamples {
         }
     }
 
-    pub(super) fn build_visible_lut(&self, total_pixels: usize) -> Option<Vec<[u8; 2]>> {
+    fn lut_layout(&self, total_pixels: usize) -> Option<(usize, bool)> {
         let (len, signed) = match &self.data {
             TypedData::U8(_)
             | TypedData::Raw {
@@ -519,26 +539,16 @@ impl GridSamples {
             } if total_pixels >= 65_536 => (65_536, true),
             _ => return None,
         };
+        Some((len, signed))
+    }
+
+    pub(super) fn build_visible_lut(&self, total_pixels: usize) -> Option<Vec<[u8; 2]>> {
+        let (len, signed) = self.lut_layout(total_pixels)?;
         let mut lut = vec![[0_u8; 2]; len];
         for (i, slot) in lut.iter_mut().enumerate() {
-            let raw_f = if len == 256 {
-                if signed {
-                    f64::from(i as i8)
-                } else {
-                    f64::from(i as u8)
-                }
-            } else if signed {
-                f64::from(i as i16)
-            } else {
-                f64::from(i as u16)
+            let Some(val) = self.lut_value(i, len, signed) else {
+                continue;
             };
-            if self.fill == Some(raw_f) {
-                continue;
-            }
-            let val = raw_f * self.scale + self.offset;
-            if !val.is_finite() {
-                continue;
-            }
             let grey = if val <= 0.0 {
                 0
             } else if val >= 1.2 {
@@ -552,49 +562,12 @@ impl GridSamples {
     }
 
     pub(super) fn build_infrared_lut(&self, total_pixels: usize) -> Option<Vec<[u8; 4]>> {
-        let (len, signed) = match &self.data {
-            TypedData::U8(_)
-            | TypedData::Raw {
-                kind: SampleKind::U8,
-                ..
-            } => (256, false),
-            TypedData::I8(_) => (256, !self.unsigned_attr),
-            TypedData::Raw {
-                kind: SampleKind::I8,
-                ..
-            } => (256, true),
-            TypedData::U16(_)
-            | TypedData::Raw {
-                kind: SampleKind::U16(_),
-                ..
-            } if total_pixels >= 65_536 => (65_536, false),
-            TypedData::I16(_) if total_pixels >= 65_536 => (65_536, !self.unsigned_attr),
-            TypedData::Raw {
-                kind: SampleKind::I16(_),
-                ..
-            } if total_pixels >= 65_536 => (65_536, true),
-            _ => return None,
-        };
+        let (len, signed) = self.lut_layout(total_pixels)?;
         let mut lut = vec![[0_u8; 4]; len];
         for (i, slot) in lut.iter_mut().enumerate() {
-            let raw_f = if len == 256 {
-                if signed {
-                    f64::from(i as i8)
-                } else {
-                    f64::from(i as u8)
-                }
-            } else if signed {
-                f64::from(i as i16)
-            } else {
-                f64::from(i as u16)
+            let Some(val) = self.lut_value(i, len, signed) else {
+                continue;
             };
-            if self.fill == Some(raw_f) {
-                continue;
-            }
-            let val = raw_f * self.scale + self.offset;
-            if !val.is_finite() {
-                continue;
-            }
             let rgb = if val >= 310.0 {
                 [15, 20, 30]
             } else if val <= 190.0 {
@@ -916,6 +889,19 @@ pub(super) struct RegionPlanSpec<'a> {
     pub(super) is_full_dataset: bool,
 }
 
+fn largest_fitting_group(mut hi: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let mut lo = 1_usize;
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn plan_region_read(
     spec: RegionPlanSpec<'_>,
@@ -1107,16 +1093,9 @@ pub(super) fn plan_region_read(
                         if scratch_for_cr(1).0 > parallel_scratch_budget {
                             continue;
                         }
-                        let mut lo = 1_usize;
-                        let mut hi = cr_per_band;
-                        while lo < hi {
-                            let mid = lo + (hi - lo).div_ceil(2);
-                            if scratch_for_cr(mid).0 <= parallel_scratch_budget {
-                                lo = mid;
-                            } else {
-                                hi = mid - 1;
-                            }
-                        }
+                        let lo = largest_fitting_group(cr_per_band, |mid| {
+                            scratch_for_cr(mid).0 <= parallel_scratch_budget
+                        });
                         let (worker_scratch, planned_calls, retained_index_bytes) =
                             scratch_for_cr(lo);
                         if max_calls.is_some_and(|limit| planned_calls > limit) {
@@ -1168,17 +1147,9 @@ pub(super) fn plan_region_read(
                     if worker_cost(1, candidate_workers).0 > parallel_scratch_budget {
                         continue;
                     }
-                    let mut lo = 1_usize;
-                    let mut hi = max_group_cols;
-                    while lo < hi {
-                        let mid = lo + (hi - lo).div_ceil(2);
-                        if worker_cost(mid, candidate_workers).0 <= parallel_scratch_budget {
-                            lo = mid;
-                        } else {
-                            hi = mid - 1;
-                        }
-                    }
-                    let max_cc_per_group = lo;
+                    let max_cc_per_group = largest_fitting_group(max_group_cols, |mid| {
+                        worker_cost(mid, candidate_workers).0 <= parallel_scratch_budget
+                    });
                     let mut target_col_groups =
                         (candidate_workers * 4).div_ceil(num_cr).min(num_cc);
                     if let Some(limit) = max_calls {
@@ -1292,16 +1263,7 @@ pub(super) fn plan_region_read(
                     (retained.saturating_add(per_worker), retained)
                 };
                 if cost_1w(1).0 <= scratch_cap {
-                    let mut lo = 1_usize;
-                    let mut hi = max_cr;
-                    while lo < hi {
-                        let mid = lo + (hi - lo).div_ceil(2);
-                        if cost_1w(mid).0 <= scratch_cap {
-                            lo = mid;
-                        } else {
-                            hi = mid - 1;
-                        }
-                    }
+                    let lo = largest_fitting_group(max_cr, |mid| cost_1w(mid).0 <= scratch_cap);
                     let (worker_scratch, retained_index_bytes) = cost_1w(lo);
                     let planned_calls = num_cr.div_ceil(lo);
                     let peak_bytes = total_bytes.saturating_add(worker_scratch);
@@ -1347,16 +1309,7 @@ pub(super) fn plan_region_read(
                     (retained.saturating_add(per_worker), retained)
                 };
                 if cost_1w(1).0 <= scratch_cap {
-                    let mut lo = 1_usize;
-                    let mut hi = max_cols;
-                    while lo < hi {
-                        let mid = lo + (hi - lo).div_ceil(2);
-                        if cost_1w(mid).0 <= scratch_cap {
-                            lo = mid;
-                        } else {
-                            hi = mid - 1;
-                        }
-                    }
+                    let lo = largest_fitting_group(max_cols, |mid| cost_1w(mid).0 <= scratch_cap);
                     let (worker_scratch, retained_index_bytes) = cost_1w(lo);
                     let num_col_groups = num_cc.div_ceil(lo);
                     let total_items = num_cr.saturating_mul(num_col_groups);
@@ -1853,7 +1806,6 @@ pub(super) fn iter_stream_tiles(
                 .saturating_add(blocks)
                 .saturating_mul(cd)
                 .min(limit)
-                .max(pos.saturating_add(1).min(limit))
         } else {
             pos.saturating_add(step.max(1)).min(limit)
         }
@@ -2354,96 +2306,35 @@ pub(super) fn plan_cmi_dqf_reads(
                     .ok()
                     .zip(plan_region_read(dqf, y0, y1, x0, x1, dqf_w, dqf_budget).ok())
             }
-            (true, false) => {
-                let dqf_max = dqf_dest_bytes.saturating_add(combined_scratch);
-                let dqf_budget = ReadBudget {
-                    parallel_total_bytes: 0,
-                    parallel_scratch_bytes: combined_scratch,
-                    serial_slice_peak_bytes: budget.serial_slice_peak_bytes.min(dqf_max),
-                    max_peak_bytes: dqf_max,
+            _ => {
+                // Plan the contiguous read first. Only its unused scratch can go to the second read.
+                let (first, first_dest, second, second_dest) = if cmi_chunked {
+                    (dqf, dqf_dest_bytes, cmi, cmi_dest_bytes)
+                } else {
+                    (cmi, cmi_dest_bytes, dqf, dqf_dest_bytes)
                 };
-                plan_region_read(dqf, y0, y1, x0, x1, 1, dqf_budget)
-                    .ok()
-                    .and_then(|dqf_plan| {
-                        let dqf_used_scratch = dqf_plan.peak_bytes().saturating_sub(dqf_dest_bytes);
-                        let cmi_scratch = combined_scratch.saturating_sub(dqf_used_scratch);
-                        let cmi_b = cmi_dest_bytes.saturating_add(cmi_scratch);
-                        let cmi_budget = ReadBudget {
-                            parallel_total_bytes: cmi_b,
-                            parallel_scratch_bytes: cmi_scratch,
-                            serial_slice_peak_bytes: budget.serial_slice_peak_bytes.min(cmi_b),
-                            max_peak_bytes: cmi_b,
-                        };
-                        plan_region_read(
-                            cmi,
-                            y0,
-                            y1,
-                            x0,
-                            x1,
-                            io_workers.saturating_sub(1).max(1),
-                            cmi_budget,
-                        )
-                        .ok()
-                        .map(|cmi_plan| (cmi_plan, dqf_plan))
-                    })
-            }
-            (false, true) => {
-                let cmi_max = cmi_dest_bytes.saturating_add(combined_scratch);
-                let cmi_budget = ReadBudget {
-                    parallel_total_bytes: 0,
-                    parallel_scratch_bytes: combined_scratch,
-                    serial_slice_peak_bytes: budget.serial_slice_peak_bytes.min(cmi_max),
-                    max_peak_bytes: cmi_max,
+                let plan = |spec, dest: usize, scratch: usize, chunked| {
+                    let peak = dest.saturating_add(scratch);
+                    let workers = if chunked { io_workers - 1 } else { 1 };
+                    let limits = ReadBudget {
+                        parallel_total_bytes: if chunked { peak } else { 0 },
+                        parallel_scratch_bytes: scratch,
+                        serial_slice_peak_bytes: budget.serial_slice_peak_bytes.min(peak),
+                        max_peak_bytes: peak,
+                    };
+                    plan_region_read(spec, y0, y1, x0, x1, workers, limits).ok()
                 };
-                plan_region_read(cmi, y0, y1, x0, x1, 1, cmi_budget)
-                    .ok()
-                    .and_then(|cmi_plan| {
-                        let cmi_used_scratch = cmi_plan.peak_bytes().saturating_sub(cmi_dest_bytes);
-                        let dqf_scratch = combined_scratch.saturating_sub(cmi_used_scratch);
-                        let dqf_b = dqf_dest_bytes.saturating_add(dqf_scratch);
-                        let dqf_budget = ReadBudget {
-                            parallel_total_bytes: dqf_b,
-                            parallel_scratch_bytes: dqf_scratch,
-                            serial_slice_peak_bytes: budget.serial_slice_peak_bytes.min(dqf_b),
-                            max_peak_bytes: dqf_b,
-                        };
-                        plan_region_read(
-                            dqf,
-                            y0,
-                            y1,
-                            x0,
-                            x1,
-                            io_workers.saturating_sub(1).max(1),
-                            dqf_budget,
-                        )
-                        .ok()
-                        .map(|dqf_plan| (cmi_plan, dqf_plan))
+                plan(first, first_dest, combined_scratch, false).and_then(|first_plan| {
+                    let used = first_plan.peak_bytes().saturating_sub(first_dest);
+                    let remaining = combined_scratch.saturating_sub(used);
+                    let second_plan =
+                        plan(second, second_dest, remaining, cmi_chunked || dqf_chunked)?;
+                    Some(if cmi_chunked {
+                        (second_plan, first_plan)
+                    } else {
+                        (first_plan, second_plan)
                     })
-            }
-            (false, false) => {
-                let cmi_max = cmi_dest_bytes.saturating_add(combined_scratch);
-                let cmi_budget = ReadBudget {
-                    parallel_total_bytes: 0,
-                    parallel_scratch_bytes: combined_scratch,
-                    serial_slice_peak_bytes: budget.serial_slice_peak_bytes.min(cmi_max),
-                    max_peak_bytes: cmi_max,
-                };
-                plan_region_read(cmi, y0, y1, x0, x1, 1, cmi_budget)
-                    .ok()
-                    .and_then(|cmi_plan| {
-                        let cmi_used_scratch = cmi_plan.peak_bytes().saturating_sub(cmi_dest_bytes);
-                        let dqf_scratch = combined_scratch.saturating_sub(cmi_used_scratch);
-                        let dqf_b = dqf_dest_bytes.saturating_add(dqf_scratch);
-                        let dqf_budget = ReadBudget {
-                            parallel_total_bytes: 0,
-                            parallel_scratch_bytes: dqf_scratch,
-                            serial_slice_peak_bytes: budget.serial_slice_peak_bytes.min(dqf_b),
-                            max_peak_bytes: dqf_b,
-                        };
-                        plan_region_read(dqf, y0, y1, x0, x1, 1, dqf_budget)
-                            .ok()
-                            .map(|dqf_plan| (cmi_plan, dqf_plan))
-                    })
+                })
             }
         };
 
@@ -2852,6 +2743,31 @@ fn read_slice_2d<T: H5Type>(
     }
 }
 
+fn run_read_workers(
+    extra_workers: usize,
+    run_worker: impl Fn() -> Result<(), String> + Copy + Send,
+    panic_message: &'static str,
+) -> Result<(), String> {
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(extra_workers);
+        for _ in 0..extra_workers {
+            // If spawning fails, the caller and started workers can drain the budgeted queue.
+            match spawn_scoped_worker(scope, run_worker) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => break,
+            }
+        }
+        let mut result = run_worker();
+        for handle in handles {
+            let joined = handle
+                .join()
+                .unwrap_or_else(|_| Err(panic_message.to_owned()));
+            result = result.and(joined);
+        }
+        result
+    })
+}
+
 pub(super) fn execute_read_plan<T, F>(
     plan: &ReadPlan,
     y0: usize,
@@ -2955,29 +2871,7 @@ where
                 Ok(())
             };
 
-            // If worker spawning fails, keep the already-budgeted bands and drain the remaining
-            // queue sequentially on the calling thread instead of issuing a whole-window read.
-            let results = std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(extra_workers);
-                for _ in 0..extra_workers {
-                    match spawn_scoped_worker(scope, run_worker) {
-                        Ok(handle) => handles.push(handle),
-                        Err(_) => break,
-                    }
-                }
-                let mut results = Vec::with_capacity(handles.len() + 1);
-                results.push(run_worker());
-                for h in handles {
-                    let res = h
-                        .join()
-                        .unwrap_or_else(|_| Err("hdf5 band worker panicked".to_owned()));
-                    results.push(res);
-                }
-                results
-            });
-            for res in results {
-                res?;
-            }
+            run_read_workers(extra_workers, run_worker, "hdf5 band worker panicked")?;
             Ok(out)
         }
         ReadPlan::Tiles {
@@ -3053,29 +2947,7 @@ where
                 Ok(())
             };
 
-            // On spawn failure, cooperatively drain the remaining already-budgeted tiles on the
-            // calling thread (plus any spawned workers) instead of issuing a whole-window read.
-            let results = std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(active_workers - 1);
-                for _ in 1..active_workers {
-                    match spawn_scoped_worker(scope, run_worker) {
-                        Ok(handle) => handles.push(handle),
-                        Err(_) => break,
-                    }
-                }
-                let mut results = Vec::with_capacity(handles.len() + 1);
-                results.push(run_worker());
-                for h in handles {
-                    let res = h
-                        .join()
-                        .unwrap_or_else(|_| Err("hdf5 tile worker panicked".to_owned()));
-                    results.push(res);
-                }
-                results
-            });
-            for res in results {
-                res?;
-            }
+            run_read_workers(active_workers - 1, run_worker, "hdf5 tile worker panicked")?;
             Ok(out.into_inner().unwrap_or_else(|e| e.into_inner()))
         }
     }

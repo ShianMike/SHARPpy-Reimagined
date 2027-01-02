@@ -75,6 +75,22 @@ fn identical_columns_and_a_single_column_preserve_the_original_profile() {
 }
 
 #[test]
+fn supersaturated_area_identifies_the_level_and_preserves_the_quality_check() {
+    let mut profile = point(
+        &[1000.0, 300.0],
+        &[100.0, 9000.0],
+        &[20.0, -41.8755],
+        0.004,
+        10.0,
+    );
+    profile.matrix[7] = -41.8735;
+    let Err(Error::Data(message)) = run(&[column(&profile, 1.0)], 1.0) else {
+        panic!("supersaturation must be rejected");
+    };
+    assert!(message.contains("supersaturated at 300.0 hPa"));
+}
+
+#[test]
 fn averages_water_mass_and_wind_vectors_with_physical_overlap_weights() {
     let dry = point(
         &[1000.0, 800.0],

@@ -493,24 +493,22 @@ mod tests {
 
     #[test]
     fn accepts_every_runtime_unicode_decimal_digit_block() {
-        assert_eq!(UNICODE_DECIMAL_ZEROS.len(), 66);
-        for zero in UNICODE_DECIMAL_ZEROS {
+        let check = |zero: &u32| {
             let one = char::from_u32(zero + 1).unwrap();
             let two = char::from_u32(zero + 2).unwrap();
             let token = format!("{one}_{two}");
             let text = format!("{token},100,20,15,180,10");
             let rows = parse_sounding_rows(&text, MISSING).unwrap();
             assert_eq!(rows[0][0], 12.0, "decimal block starts at U+{zero:04X}");
+        };
+        assert_eq!(UNICODE_DECIMAL_ZEROS.len(), 66);
+        for zero in UNICODE_DECIMAL_ZEROS {
+            check(zero);
         }
 
         #[cfg(Py_3_12)]
         for zero in UNICODE_15_ADDITIONAL_DECIMAL_ZEROS {
-            let one = char::from_u32(zero + 1).unwrap();
-            let two = char::from_u32(zero + 2).unwrap();
-            let token = format!("{one}_{two}");
-            let text = format!("{token},100,20,15,180,10");
-            let rows = parse_sounding_rows(&text, MISSING).unwrap();
-            assert_eq!(rows[0][0], 12.0, "decimal block starts at U+{zero:04X}");
+            check(zero);
         }
     }
 

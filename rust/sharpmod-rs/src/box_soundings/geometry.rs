@@ -81,6 +81,12 @@ impl Bounds {
         let width = self.width();
         let east_unwrapped = self.west + width;
         let center = self.west + width * 0.5;
+        let edges = [
+            (0, self.west, true),
+            (0, east_unwrapped, false),
+            (1, self.south, true),
+            (1, self.north, false),
+        ];
 
         // Fast stack path for standard 4-corner regular cells and 32-vertex Lambert cells.
         // Each of the 4 axis-aligned half-plane clips adds at most one vertex on convex
@@ -116,12 +122,6 @@ impl Bounds {
             }
 
             let mut len = polygon.len();
-            let edges = [
-                (0, self.west, true),
-                (0, east_unwrapped, false),
-                (1, self.south, true),
-                (1, self.north, false),
-            ];
             let mut overflowed = false;
             'stack_clip: for (pass, (axis, edge, above)) in edges.into_iter().enumerate() {
                 if len == 0 {
@@ -178,12 +178,7 @@ impl Bounds {
             })
             .collect();
         let mut scratch = Vec::with_capacity(clipped.len() + 8);
-        for (axis, edge, above) in [
-            (0, self.west, true),
-            (0, east_unwrapped, false),
-            (1, self.south, true),
-            (1, self.north, false),
-        ] {
+        for (axis, edge, above) in edges {
             if clipped.is_empty() {
                 return 0.0;
             }

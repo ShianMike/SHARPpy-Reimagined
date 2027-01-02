@@ -330,11 +330,6 @@ fn acquire_parallel_pool_creates_isolated_pool_when_pid_changes() {
     assert_eq!(value, 42);
 
     let child_pid = std::process::id().wrapping_add(1).max(1);
-    let child_pid = if child_pid == std::process::id() {
-        std::process::id().wrapping_add(2)
-    } else {
-        child_pid
-    };
     let forked = acquire_parallel_pool_for_pid(child_pid).unwrap();
     assert!(matches!(forked, ParallelPool::Owned(_)));
     assert_eq!(forked.install(|| 7usize * 6), 42);

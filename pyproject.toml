@@ -54,7 +54,7 @@ dependencies = [
     # SHARPpy's declared runtime need (used by its datasources import chain).
     "requests>=2.28,<3.0",
     # Animation exports use Pillow's deterministic GIF encoder.
-    "Pillow>=10,<14",
+    "Pillow>=13.1.0,<14",
     # Satellite context reads CF/netCDF fixed-grid files and
     # performs the documented geostationary projection before display.
     "netCDF4>=1.7,<2.0",
@@ -108,7 +108,7 @@ dev = [
 quality = [
     "pip-audit==2.10.1",
     "pytest-cov==7.1.0",
-    "ruff==0.17.7",
+    "ruff==0.17.8",
 ]
 # Build frontend for the optional local Rust extension. This does not install
 # Rust itself or make the extension a requirement of the Python package.

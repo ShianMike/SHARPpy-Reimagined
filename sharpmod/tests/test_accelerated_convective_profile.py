@@ -164,6 +164,7 @@ def test_mmp_uses_the_validated_shear_pairs(monkeypatch):
 def test_mmp_reused_endpoints_match_scalar_shear_pairs(monkeypatch, gap):
     from sharppy.sharptab import interp, params, profile, utils, winds
     from sharpmod.sharptab import derived
+    from sharpmod.upstream.upstream_warnings import known_sharppy_numerical_warnings
 
     collection, _ = decoder.load_npz(str(SAMPLE))
     raw = next(iter(collection._profs.values()))[0]
@@ -177,10 +178,13 @@ def test_mmp_reused_endpoints_match_scalar_shear_pairs(monkeypatch, gap):
     elif gap == "height":
         prof.hght[2] = np.ma.masked
     agl = np.asarray(interp.to_agl(prof, prof.hght))
-    pbots = np.atleast_1d(interp.pres(prof, prof.hght[agl <= 1000.0]))
-    ptops = np.atleast_1d(interp.pres(prof, prof.hght[(agl >= 6000.0) & (agl < 10000.0)]))
-    magnitudes = [derived._finite_or_none(utils.mag(*winds.wind_shear(prof, pbot, ptop)))
-                  for pbot in pbots for ptop in ptops]
+    with known_sharppy_numerical_warnings():
+        pbots = np.atleast_1d(interp.pres(prof, prof.hght[agl <= 1000.0]))
+        ptops = np.atleast_1d(interp.pres(prof, prof.hght[(agl >= 6000.0) & (agl < 10000.0)]))
+        magnitudes = [
+            derived._finite_or_none(utils.mag(*winds.wind_shear(prof, pbot, ptop)))
+            for pbot in pbots for ptop in ptops
+        ]
     usable = [value for value in magnitudes if value is not None]
     monkeypatch.setattr(params, "lapse_rate", lambda *_args, **_kwargs: 7.0)
     monkeypatch.setattr(winds, "mean_wind", lambda *_args, **_kwargs: (30.0, 40.0))

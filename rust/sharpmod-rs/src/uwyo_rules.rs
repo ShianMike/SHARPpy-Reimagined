@@ -66,9 +66,7 @@ pub(crate) fn pressure_spaced_indices_core(pres: &[f64], min_dp: f64) -> Vec<usi
     }
     // Ensure the topmost valid level (lowest pressure) is present.
     if let Some(last_finite) = pres.iter().rposition(|value| value.is_finite()) {
-        if keep.last() != Some(&last_finite)
-            && last_p.is_none_or(|previous| pres[last_finite] < previous)
-        {
+        if last_p.is_some_and(|previous| pres[last_finite] < previous) {
             keep.push(last_finite);
         }
     }
@@ -112,12 +110,8 @@ pub(crate) fn subsample_indices_core(indices: &[usize], max_count: usize) -> Vec
             position.round_ties_even() as usize
         })
         .collect();
-    chosen.sort_unstable();
     chosen.dedup();
-    // Guarantee both endpoints survive the rounding/dedup.
-    if chosen.first() != Some(&0) {
-        chosen.insert(0, 0);
-    }
+    // Preserve the final endpoint if rounding fell short.
     if chosen.last() != Some(&(count - 1)) {
         chosen.push(count - 1);
     }
@@ -366,16 +360,6 @@ fn skip_whitespace(chars: &[char], pos: &mut usize) -> bool {
     *pos > start
 }
 
-/// Consume zero-or-more whitespace characters (a regex ``\s*``).
-fn skip_whitespace_optional(chars: &[char], pos: &mut usize) {
-    while chars
-        .get(*pos)
-        .is_some_and(|character| character.is_whitespace())
-    {
-        *pos += 1;
-    }
-}
-
 /// Match a case-insensitive ASCII literal (``strptime`` compiles its format
 /// regex with ``re.IGNORECASE``, so literals like ``UTC`` and ``Z`` match
 /// any casing).
@@ -440,19 +424,7 @@ fn take_day(chars: &[char], pos: &mut usize) -> Option<u32> {
 /// abbreviations, returning the month number.
 fn take_month(chars: &[char], pos: &mut usize) -> Option<u32> {
     for (index, abbreviation) in MONTH_ABBREVIATIONS.iter().enumerate() {
-        let mut offset = 0;
-        let mut matched = true;
-        for expected in abbreviation.chars() {
-            match chars.get(*pos + offset) {
-                Some(&actual) if actual.eq_ignore_ascii_case(&expected) => offset += 1,
-                _ => {
-                    matched = false;
-                    break;
-                }
-            }
-        }
-        if matched {
-            *pos += offset;
+        if match_literal_ci(chars, pos, abbreviation) {
             return Some(index as u32 + 1);
         }
     }
@@ -514,20 +486,23 @@ fn parse_h1_stamp(when: &str) -> Option<String> {
     if !match_literal_ci(&chars, &mut pos, "UTC") {
         return None;
     }
-    if !skip_whitespace(&chars, &mut pos) {
+    parse_stamp_date(&chars, pos, hour)
+}
+
+fn parse_stamp_date(chars: &[char], mut pos: usize, hour: u32) -> Option<String> {
+    if !skip_whitespace(chars, &mut pos) {
         return None;
     }
-    let day = take_day(&chars, &mut pos)?;
-    if !skip_whitespace(&chars, &mut pos) {
+    let day = take_day(chars, &mut pos)?;
+    if !skip_whitespace(chars, &mut pos) {
         return None;
     }
-    let month = take_month(&chars, &mut pos)?;
-    if !skip_whitespace(&chars, &mut pos) {
+    let month = take_month(chars, &mut pos)?;
+    if !skip_whitespace(chars, &mut pos) {
         return None;
     }
-    let year = take_year(&chars, &mut pos)?;
+    let year = take_year(chars, &mut pos)?;
     if pos != chars.len() {
-        // strptime rejects unconverted data remains.
         return None;
     }
     compose_iso_stamp(hour, month, day, year)
@@ -541,22 +516,7 @@ fn parse_h2_stamp(when: &str) -> Option<String> {
     if !match_literal_ci(&chars, &mut pos, "Z") {
         return None;
     }
-    if !skip_whitespace(&chars, &mut pos) {
-        return None;
-    }
-    let day = take_day(&chars, &mut pos)?;
-    if !skip_whitespace(&chars, &mut pos) {
-        return None;
-    }
-    let month = take_month(&chars, &mut pos)?;
-    if !skip_whitespace(&chars, &mut pos) {
-        return None;
-    }
-    let year = take_year(&chars, &mut pos)?;
-    if pos != chars.len() {
-        return None;
-    }
-    compose_iso_stamp(hour, month, day, year)
+    parse_stamp_date(&chars, pos, hour)
 }
 
 /// Scan the ``latitude:\s*(-?\d+(?:\.\d+)?)\s*longitude:\s*(-?\d+(?:\.\d+)?)``
@@ -566,13 +526,13 @@ fn match_lat_lon_at(chars: &[char], start: usize) -> Option<(f64, f64)> {
     if !match_literal_exact(chars, &mut pos, "latitude:") {
         return None;
     }
-    skip_whitespace_optional(chars, &mut pos);
+    skip_whitespace(chars, &mut pos);
     let latitude = take_plain_number(chars, &mut pos)?;
-    skip_whitespace_optional(chars, &mut pos);
+    skip_whitespace(chars, &mut pos);
     if !match_literal_exact(chars, &mut pos, "longitude:") {
         return None;
     }
-    skip_whitespace_optional(chars, &mut pos);
+    skip_whitespace(chars, &mut pos);
     let longitude = take_plain_number(chars, &mut pos)?;
     Some((latitude, longitude))
 }
@@ -694,7 +654,6 @@ fn python_float(raw: &str) -> Option<f64> {
     if lowered == "nan" {
         return Some(f64::NAN);
     }
-    let chars = rest.chars().collect::<Vec<char>>();
     let len = chars.len();
     let mut pos = 0;
     let mut seen_digits = false;
@@ -980,10 +939,7 @@ pub(crate) fn resolve_station_core(
     stations: &[(String, String)],
     query: Option<&str>,
 ) -> (Option<usize>, String, Vec<String>) {
-    let Some(query) = query else {
-        return (None, "empty".to_string(), vec![]);
-    };
-    let trimmed = python_strip(query);
+    let trimmed = python_strip(query.unwrap_or_default());
     if trimmed.is_empty() {
         return (None, "empty".to_string(), vec![]);
     }

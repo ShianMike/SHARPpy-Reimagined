@@ -7,6 +7,7 @@ import { createTransport } from "../../lib/backend/fixtureTransport";
 import { useAppStore } from "../../stores/appStore";
 import { useForecastStore } from "../../stores/forecastStore";
 import { useMapStore } from "../../stores/mapStore";
+import { useSoundingStore } from "../../stores/soundingStore";
 import { useUiStore } from "../../stores/uiStore";
 import { renderWithBackend } from "../../test/backendHarness";
 import { Inspector } from "./Inspector";
@@ -42,6 +43,35 @@ it("selects a panel from its readout by mouse or keyboard while keeping the chos
   expect(useAppStore.getState().selectedPoint).toEqual({ latitude: 35.18, longitude: -97.44 });
   expect(useForecastStore.getState().forecastHour).toBe(6);
   queryClient.clear();
+});
+
+it.each([
+  ["hgefs", "tmp-2m", "hgefs"],
+  ["hgefs", "tmp-2m-member-00", "gefs-member-00"],
+  ["hgefs", "tmp-2m-member-30", "gefs-member-30"],
+  ["hgefs", "tmp-2m-member-31", "aigefs-member-00"],
+  ["hgefs", "tmp-2m-member-61", "aigefs-member-30"],
+  ["reps", "tmp-2m-member-20", "reps-member-20"],
+  ["gefs", "tmp-2m", "gefs-mean"],
+  ["gefs", "tmp-2m-member-00", "gefs-member-00"],
+  ["gefs", "hgt-wind-500-member-30", "gefs-member-30"],
+])("carries the active panel's %s %s into the sounding form", async (model, product, modelKey) => {
+  const previous = useSoundingStore.getState();
+  useForecastStore.getState().setModel(model);
+  useForecastStore.getState().setHour(6);
+  const map = useMapStore.getState();
+  map.setPanelLayout(2);
+  map.setProduct("tmp-2m-member-00");
+  map.setActivePanel(1);
+  useMapStore.getState().setProduct(product);
+  const { queryClient } = renderWithBackend(<Inspector />, createTransport());
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: `Open ${model.toUpperCase()} sounding here` }));
+    expect(useSoundingStore.getState().model).toMatchObject({ modelKey, forecastHour: 6 });
+  } finally {
+    queryClient.clear();
+    useSoundingStore.setState(previous, true);
+  }
 });
 
 it("copies decimal coordinates and confirms success only after the clipboard write finishes", async () => {

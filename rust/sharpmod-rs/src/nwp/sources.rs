@@ -113,11 +113,20 @@ pub(super) fn resolve(
             .resolve()
             .map_err(|e| e.to_string());
     }
-    Query::new(model, run, hour)
+    let mut sources = Query::new(model, run, hour)
         .product(product)
         .member(member)
         .resolve()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    for source in &mut sources {
+        if source.name == "nomads" {
+            crate::nomads::route_catalog_url(&mut source.url, &crate::nomads::ORIGIN);
+            if let Some(index) = &mut source.index {
+                crate::nomads::route_catalog_url(index, &crate::nomads::ORIGIN);
+            }
+        }
+    }
+    Ok(sources)
 }
 
 /// Race eligible mirrors before parsing an inventory. Once a file and its
@@ -329,6 +338,9 @@ mod tests {
                 "{model}"
             );
             for source in sources {
+                if source.name == "nomads" {
+                    assert!(source.url.starts_with(*crate::nomads::ORIGIN));
+                }
                 assert!(source.url.ends_with(suffix), "{}", source.url);
                 let index = if ecmwf {
                     source.url.replace(".grib2", ".index")

@@ -13,6 +13,7 @@ import { LIVE_MINUTE, liveTimestamp, useLiveTrackingStore } from "../../stores/l
 import { useMapStore } from "../../stores/mapStore";
 import { renderWithBackend } from "../../test/backendHarness";
 import { LiveTimeline } from "./LiveTimeline";
+import { trimLiveCache } from "./liveRequests";
 import { setupLivePlaybackTests } from "./livePlaybackTestSetup";
 
 setupLivePlaybackTests();
@@ -34,7 +35,7 @@ function renderAlerts(refresh: () => Promise<unknown>, first = fixture) {
   const runtime = { setScene: (patch: Partial<SceneData>) => { Object.assign(scene, patch); }, setStations: vi.fn() } as unknown as MapRuntime;
   function Panel() {
     const panel = usePanelScene(runtime, 0);
-    return <output data-testid="issues">{panel.issues.join(" ")}</output>;
+    return <output data-testid="issues">{panel.issues.map((issue) => issue.title).join(" ")}</output>;
   }
   const harness = renderWithBackend(<><Panel /><LiveTimeline /><WeatherAlertStatus kind="warning" />
     <WeatherLegend active={["warnings", "watches"]} panel={0} availabilities={new Set()} /></>, transport);
@@ -79,6 +80,60 @@ it("excludes expired polygons and never substitutes live data for a missing hist
   view.unmount(); queryClient.clear();
 });
 
+it("uses a late snapshot immediately when the next minute is still loading", async () => {
+  let finish: () => void = () => undefined;
+  const refresh = vi.fn().mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => { resolve({ validTime: next, fetchedAt: next, alerts: [] }); };
+  })).mockImplementation(() => new Promise(() => undefined));
+  const { view, queryClient, scene } = renderAlerts(refresh);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_MINUTE); });
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(scene.alerts).toHaveLength(2);
+  await act(async () => { finish(); await vi.advanceTimersByTimeAsync(1); });
+  expect(scene.alerts).toEqual([]);
+  expect(screen.queryByText("Tornado Watch")).toBeNull();
+  expect(queryClient.getQueryData(mapKeys.alerts(liveTimestamp(start + 2 * LIVE_MINUTE)))).toBeUndefined();
+  view.unmount(); queryClient.clear();
+});
+
+it("protects the displayed fallback from eviction but drops it when the user clears history", async () => {
+  const { view, queryClient, scene } = renderAlerts(() => new Promise(() => undefined));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  const key = mapKeys.alerts(fixture.validTime);
+  act(() => { trimLiveCache(queryClient, 1); });
+  expect(queryClient.getQueryData(key)).toBeDefined();
+  expect(scene.alerts).toHaveLength(2);
+  act(() => { queryClient.removeQueries({ queryKey: key, exact: true }); });
+  expect(scene.alerts).toBeNull();
+  expect(screen.queryByText("Tornado Watch")).toBeNull();
+  view.unmount(); queryClient.clear();
+});
+
+it("shares unchanged boundaries across minutes without reusing old metadata or moved vertices", async () => {
+  const update = structuredClone(fixture);
+  update.validTime = update.fetchedAt = next;
+  const warning = update.alerts[0], watch = update.alerts[1];
+  const point = watch?.polygons[0]?.[0]?.[1];
+  if (!warning || !watch || !point) throw new Error("missing warning/watch fixture");
+  warning.office = "KNEW";
+  point[0] = -94.25;
+  update.alerts.reverse();
+  const { view, queryClient, scene } = renderAlerts(() => Promise.resolve(update));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const old = scene.alerts;
+  expect(old).toHaveLength(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
+  expect(scene.alerts?.[1]?.office).toBe("KNEW");
+  expect(scene.alerts?.[1]?.polygons).toBe(old?.[0]?.polygons);
+  expect(scene.alerts?.[0]?.polygons).not.toBe(old?.[1]?.polygons);
+  expect(scene.alerts?.[0]?.polygons[0]?.[0]?.[1]?.[0]).toBe(-94.25);
+  expect(old?.[1]?.polygons[0]?.[0]?.[1]?.[0]).not.toBe(-94.25);
+  view.unmount(); queryClient.clear();
+});
+
 it("labels the previous snapshot on failure and replaces it on the next successful refresh", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   const recovered = liveTimestamp(start + 2 * LIVE_MINUTE);
@@ -105,6 +160,18 @@ it("labels the previous snapshot on failure and replaces it on the next successf
     useMapStore.getState().setLayerVisible("watches", false);
   });
   expect(scene.alerts).toBeNull();
+  view.unmount(); queryClient.clear();
+});
+
+it("does not cache or show an empty reply for a different minute as a current all-clear", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const { view, queryClient, scene } = renderAlerts(() => Promise.resolve({ ...fixture, alerts: [] }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
+  expect(queryClient.getQueryState(mapKeys.alerts(next))?.status).toBe("error");
+  expect(queryClient.getQueryData(mapKeys.alerts(next))).toBeUndefined();
+  expect(scene.alerts).toHaveLength(2);
+  expect(screen.getByTestId("issues").textContent).toContain("NWS update failed");
   view.unmount(); queryClient.clear();
 });
 

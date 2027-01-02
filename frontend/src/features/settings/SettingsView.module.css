@@ -67,7 +67,7 @@
 .heading h2 { font-size: var(--font-size-heading); line-height: var(--line-height-tight); letter-spacing: -0.025em; }
 .heading p { color: var(--text-secondary); margin-top: var(--space-1); }
 .settingsBody { display: flex; flex-direction: column; gap: var(--space-6); container: settings-body / inline-size; }
-.settingsBody:has(> fieldset) { gap: var(--space-8); }
+.settingsBody:has(> fieldset) { gap: var(--space-4); }
 .settingsBody:has(.graphicsChoices) { gap: var(--space-4); }
 .section { min-width: 0; }
 .hint { display: block; color: var(--text-secondary); font-size: var(--font-size-small); line-height: var(--line-height-body); }
@@ -208,7 +208,7 @@
   .navigation button { padding-inline: var(--space-2); gap: var(--space-2); }
   .content { padding: var(--space-4) var(--space-5); }
   .heading { margin-bottom: var(--space-4); }
-  .settingsBody:has(> fieldset) { gap: var(--space-5); }
+  .settingsBody:has(> fieldset) { gap: var(--space-3); }
   .view:has(.navigation[data-open="true"]) { grid-template-rows: minmax(0, 1fr); }
   .view:has(.navigation[data-open="true"]) .content { display: none; }
   .sidebar header { flex: none; flex-wrap: wrap; }

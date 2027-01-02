@@ -87,8 +87,8 @@ export function AppearanceSettings(): ReactNode {
     </fieldset>
     <fieldset className={choices.fieldset} aria-describedby="sounding-hint">
       <legend>Sounding display</legend>
-      <SoundingLayoutPicker />
       <p id="sounding-hint" className={choices.legendHint}>Protanopia uses red and cyan traces.</p>
+      <SoundingLayoutPicker />
       <div className={choices.options}>{SOUNDING_STYLES.map(({ value, label }) =>
         <label key={value} className={choices.visualChoice}>
           <input type="radio" name="sounding-color-style" aria-label={`Sounding ${label}`} value={value}

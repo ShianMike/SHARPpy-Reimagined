@@ -19,6 +19,16 @@ test("keeps settings keyboard accessible across desktop and compact layouts", as
   await theme.getByRole("radio", { name: /^System/u }).press("ArrowRight");
   await expect(theme.getByRole("radio", { name: /^Light/u })).toBeChecked();
   await page.keyboard.press("Tab");
+  const classic = charts.getByRole("button", { name: "Classic", exact: true });
+  const beta = charts.getByRole("button", { name: "Beta", exact: true });
+  await expect(classic).toBeFocused();
+  await expect(classic).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Tab");
+  await expect(beta).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(beta).toHaveAttribute("aria-pressed", "true");
+  await expect(classic).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Tab");
   await expect(charts.getByRole("radio", { name: "Sounding Dark" })).toBeFocused();
   await page.keyboard.press("ArrowLeft");
   await expect(charts.getByRole("radio", { name: "Sounding Protanopia" })).toBeChecked();

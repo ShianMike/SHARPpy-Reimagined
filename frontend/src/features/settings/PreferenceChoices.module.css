@@ -107,11 +107,12 @@
 }
 .fieldset > legend:has(+ .legendHint) { float: inline-start; margin-inline-end: var(--space-3); }
 .legendHint { color: var(--text-secondary); font-size: var(--font-size-small); text-align: end; line-height: var(--line-height-body); }
-.fieldset + .fieldset { position: relative; margin-block-start: var(--space-6); }
+.fieldset + .fieldset { position: relative; margin-block-start: var(--space-4); }
+.legendHint + [role="group"] { clear: both; padding-inline-start: 0; }
 .fieldset + .fieldset::before {
   content: "";
   position: absolute;
-  inset: calc(-1 * var(--space-6)) 0 auto;
+  inset: calc(-1 * var(--space-4)) 0 auto;
   height: var(--hairline);
   background: var(--border-subtle);
 }
